@@ -427,7 +427,7 @@ test('cambio vista: live.js non invia richieste dal gestore viewchange', () => {
 
 test('live.html: id unici attesi, script nell\'ordine giusto; /presets sonda library_scenes.js', () => {
     const html = read('templates/partials/live.html').replace(/\{#[\s\S]*?#\}/g, '');
-    ['lv-root', 'lv-scene-name', 'lv-scene-dirty', 'lv-save', 'lv-saveas', 'lv-prev', 'lv-next', 'lv-scene-search', 'lv-strips', 'lv-rec', 'lv-play', 'lv-tstop', 'lv-part-panel', 'lv-master-rows'].forEach(id => assert.ok(html.includes('id="' + id + '"'), id));
+    ['lv-root', 'lv-scene-name', 'lv-scene-dirty', 'lv-save', 'lv-saveas', 'lv-prev', 'lv-next', 'lv-scene-search', 'lv-strips', 'lv-rec', 'lv-play', 'lv-tstop', 'lv-part-panel', 'lv-master-rows', 'lv-master-status', 'lv-scene-pick', 'lv-scenepop'].forEach(id => assert.ok(html.includes('id="' + id + '"'), id));
     assert.ok(html.indexOf('library_scenes.js') < html.indexOf('live.js'));
     assert.match(html, /library_scenes\.js" defer/);
     assert.ok(fs.existsSync(path.join(WEB, 'static/js/library_scenes.js')));
@@ -593,4 +593,29 @@ test('mixer: avviso modalita\' legacy, etichetta Rec con le parti, disarmo autom
     assert.match(js, /midi_mode/);
     assert.match(js, /autoArmed/);
     assert.match(js, /'Rec P'/);
+});
+
+test('master (F5): frazione <-> valore sulla scala dell\'effetto, tasti a passo dell\'effetto', () => {
+    const gain = live.MASTER.find((d) => d.key === 'gain');
+    const rev = live.MASTER.find((d) => d.key === 'reverb.level');
+    assert.equal(live.masterFraction(gain, 0), 0);
+    assert.equal(live.masterFraction(gain, 3), 1);
+    assert.equal(live.masterFraction(gain, 9), 1);
+    assert.equal(live.masterFromFraction(gain, 0.5), 1.5);
+    assert.equal(live.masterFromFraction(rev, 0.333), 0.35);              // arrotondato al passo 0.05
+    assert.equal(live.masterKey(gain, 1.0, 'ArrowUp', false), 1.1);
+    assert.equal(live.masterKey(gain, 2.5, 'ArrowUp', true), 3);
+    assert.equal(live.masterKey(rev, 0.4, 'Home', false), 0);
+    assert.equal(live.masterKey(rev, 0.4, 'x', false), null);
+    assert.equal(live.faderFraction(150, { top: 100, height: 100 }), 0.5);
+});
+
+test('pannello parte (F4): schede Suono | Avanzate, Volume e Pan in testata', () => {
+    const js = code('static/js/part_panel.js');
+    assert.match(js, /id: 'routing', label: 'Avanzate'/);
+    assert.ok(!/id: 'mix'/.test(js));
+    assert.ok(!/panes\.mix/.test(js));
+    assert.match(js, /addRow\(volHost, 10, false\)/);
+    const html = read('templates/partials/live.html');
+    assert.ok(html.indexOf('id="lv-master-rows"') > html.indexOf('id="lv-strips"'));      // master nel mixer
 });

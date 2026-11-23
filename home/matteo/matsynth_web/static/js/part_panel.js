@@ -519,9 +519,10 @@
     function setText(n, t) { if (n && n.textContent !== t) n.textContent = t; }
 
     var TABS = [
+        // Redesign F4: Volume e Pan stanno nella testata (sempre visibili); routing e reset canale sono configurazione,
+        // non esecuzione, e finiscono in "Avanzate". L'id resta 'routing' (avvisi e test lo usano).
         { id: 'sound', label: 'Suono', icon: 'fa-wave-square' },
-        { id: 'mix', label: 'Mix', icon: 'fa-sliders-h' },
-        { id: 'routing', label: 'Routing', icon: 'fa-route' }
+        { id: 'routing', label: 'Avanzate', icon: 'fa-cog' }
     ];
 
     function mountModern(container, opts) {
@@ -590,7 +591,8 @@
         var docked = !!dockHost;
         if (docked) { dockHost.textContent = ''; dockHost.appendChild(browserEl); } else container.appendChild(browserEl);
         var catByPart = {};                 // ultima categoria scelta per ogni parte
-        var mainEl = el('div', { class: 'pp-main' }, [tabsEl, panes.sound, panes.mix, panes.routing]);
+        panes.sound.classList.add('pp-pane-sound');
+        var mainEl = el('div', { class: 'pp-main' }, [tabsEl, panes.sound, panes.routing]);
         container.appendChild(mainEl);
         container.appendChild(statusEl);
 
@@ -702,12 +704,9 @@
             });
         }
 
-        function buildMixPane(part, allowed) {
-            var host = panes.mix;
-            host.textContent = '';
-            if (!part) { host.appendChild(note('Parti non ancora lette dal server.')); return; }
-            if (allowed.indexOf(10) >= 0) addRow(host, 10, false);
-            else if (isExternal(part)) host.appendChild(note('Pan non dichiarato da questo strumento.'));
+        // Fondo di "Avanzate": legame con Studio e reset del canale FluidSynth (con conferma).
+        function buildPartExtras(host, part) {
+            if (!part) return;
             host.appendChild(note('Questa parte è anche la traccia ' + (partId + 1) + ' di Studio: cambiare suono o controlli cambia anche la traccia.'));
             if (!isExternal(part)) {
                 var reset = el('button', { type: 'button', class: 'pp-btn', id: u + '-reset', text: 'Reset canale…' });
@@ -717,6 +716,7 @@
                         el('button', { type: 'button', class: 'pp-btn pp-btn-danger', 'data-act': 'reset-ok', text: 'Conferma reset' }),
                         el('button', { type: 'button', class: 'pp-btn', 'data-act': 'reset-cancel', text: 'Annulla' })])
                 ]);
+                host.appendChild(el('h4', { class: 'pp-subhead', text: 'Canale FluidSynth' }));
                 host.appendChild(el('div', { class: 'pp-actions' }, [reset]));
                 host.appendChild(confirmBox);
                 reset.addEventListener('click', function () { confirmBox.hidden = false; reset.disabled = true; });
@@ -738,8 +738,11 @@
         function buildVolume(part, allowed) {
             volHost.textContent = '';
             delete controls[7];
+            delete controls[10];
             if (part && allowed.indexOf(7) >= 0) addRow(volHost, 7, true);
             else if (part && isExternal(part)) volHost.appendChild(note('Volume (CC7) non dichiarato da questo strumento.', 'pp-note-small'));
+            if (part && allowed.indexOf(10) >= 0) addRow(volHost, 10, false);
+            else if (part && isExternal(part)) volHost.appendChild(note('Pan (CC10) non dichiarato da questo strumento.', 'pp-note-small'));
         }
 
         function buildStructure(part) {
@@ -747,7 +750,6 @@
             var allowed = allowedControls(part, curDevice(part));
             buildVolume(part, allowed);
             buildSoundPane(part, allowed);
-            buildMixPane(part, allowed);
             buildRoutingPane(part);
             updateChangeButton(part);
         }
@@ -875,6 +877,7 @@
             restore.addEventListener('click', function () { routingTouched = false; buildRoutingPane(curPart()); renderNotes(); });
             rdest.hidden = routingDraft.kind !== 'external';
             sync();
+            buildPartExtras(host, part);
         }
 
         /* ── avvisi e stato (si aggiornano senza ricostruire) ── */
