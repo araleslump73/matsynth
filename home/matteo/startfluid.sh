@@ -48,9 +48,49 @@ MIDI_MODE=$(jq -r '.midi_mode // "legacy"' "$STATE_FILE" 2>/dev/null)
 if [ "$MIDI_MODE" = "managed" ]; then AUTOCONNECT=0; else AUTOCONNECT=1; fi
 export MATSYNTH_MIDI_MODE="$MIDI_MODE"
 
+# 8. Synth Mug-73 (mug73d): solo se attivato in last_state.json ("mug73": true).
+#    FluidSynth e Mug-73 condividono la scheda tramite JACK: il Fantom accetta solo float a 48 kHz,
+#    che dmix di ALSA non sa mixare. Se JACK non parte (per esempio scheda spenta) si torna al
+#    percorso di sempre, FluidSynth da solo su ALSA. Senza "mug73" non cambia nulla.
+MUG73=$(jq -r '.mug73 // false' "$STATE_FILE" 2>/dev/null)
+MUG73_BIN="/home/matteo/mug73/mug73d"
+USE_JACK=0
+
 # Pulizia preventiva
 sudo killall -9 fluidsynth 2>/dev/null
 sudo killall -9 python3 2>/dev/null
+killall -9 mug73d jackd 2>/dev/null
+
+if [ "$MUG73" = "true" ] && [ -x "$MUG73_BIN" ] && command -v jackd >/dev/null; then
+    export JACK_NO_AUDIO_RESERVATION=1
+    JACK_DEV="${AUDIO_DEVICE#plug}"          # plughw:0 -> hw:0 (JACK converte da se')
+    JACK_SOCK="/dev/shm/jack_default_$(id -u)_0"
+    # -p 32 (prima di -d): poche porte, ~100 MB di memoria condivisa in meno rispetto al default.
+    # Dopo -d alsa: -p 128 -n 3 = 3 periodi da 128 campioni a 48 kHz (8 ms), -P solo uscita.
+    jackd -R -P 75 -p 32 -d alsa -d "$JACK_DEV" -r 48000 -p 128 -n 3 -P > /tmp/jackd.log 2>&1 &
+    JACK_PID=$!
+    for _ in $(seq 1 20); do
+        kill -0 "$JACK_PID" 2>/dev/null || break
+        if [ -S "$JACK_SOCK" ]; then
+            sleep 0.5
+            kill -0 "$JACK_PID" 2>/dev/null && USE_JACK=1
+            break
+        fi
+        sleep 0.25
+    done
+    if [ "$USE_JACK" != 1 ]; then
+        echo "JACK non partito su $JACK_DEV: FluidSynth da solo su ALSA, Mug-73 spento (vedi /tmp/jackd.log)"
+        kill -9 "$JACK_PID" 2>/dev/null
+    fi
+fi
+
+if [ "$USE_JACK" = 1 ]; then
+    AUDIO_OPTS=(-a jack -o audio.jack.autoconnect=1)
+    SAMPLE_RATE=48000
+else
+    AUDIO_OPTS=(-a alsa -o audio.alsa.device="$AUDIO_DEVICE")
+    SAMPLE_RATE=44100
+fi
 
 echo "=========================================="
 echo "MatSynth Startup Configuration"
@@ -66,6 +106,9 @@ if [ -n "$MIDI_DEVICE" ]; then
 else
     echo "MIDI Device:   Autoconnect"
 fi
+if [ "$USE_JACK" = 1 ]; then
+    echo "Audio:         JACK su $JACK_DEV (48 kHz, 128x3), Mug-73 attivo"
+fi
 echo "=========================================="
 
 # Avvio FluidSynth con parametri dinamici
@@ -73,8 +116,7 @@ fluidsynth -i -s \
   -g "$GAIN" \
   -o shell.prompt="" \
   -o synth.dynamic-sample-loading=1 \
-  -a alsa \
-  -o audio.alsa.device="$AUDIO_DEVICE" \
+  "${AUDIO_OPTS[@]}" \
   -o synth.cpu-cores=3 \
   -o midi.autoconnect=$AUTOCONNECT \
   -o synth.reverb.active=yes \
@@ -85,7 +127,7 @@ fluidsynth -i -s \
   -o synth.chorus.nr=2 \
   -o synth.chorus.speed=0.4 \
   -o synth.chorus.depth=8.0 \
-  -r 44100 \
+  -r "$SAMPLE_RATE" \
   -z 64 \
   "$SF2_PATH/$LAST_FONT" > /dev/null 2>&1 &
 
@@ -101,6 +143,13 @@ if [ "$MIDI_MODE" = "legacy" ] && [ -n "$MIDI_DEVICE" ]; then
         aconnect "$MIDI_DEVICE:0" "$FLUID_PORT:0" 2>/dev/null
         echo "MIDI connected: $MIDI_DEVICE -> $FLUID_PORT"
     fi
+fi
+
+# Mug-73: porta MIDI "Mug-73" (destinazione per il router), uscita su JACK, controllo su 127.0.0.1:7373.
+# Non conserva lo stato: suono e tempo glieli rimanda MatSynth.
+if [ "$USE_JACK" = 1 ]; then
+    "$MUG73_BIN" --backend jack > /tmp/mug73d.log 2>&1 &
+    sleep 1
 fi
 
 #web server
