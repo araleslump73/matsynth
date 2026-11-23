@@ -282,22 +282,67 @@
 }
 
 /* ── Layout a aree (redesign Suona) ───────────────────────────────────────────────────────────
- * Telefono: scena, mixer, parte selezionata (il browser e' un foglio). 768-1179: mixer in alto a tutta larghezza,
- * sotto scena | parte. Da 1180: mixer in alto, sotto scena | parte | browser suoni. */
+ * Sempre: barra scena, mixer. Sotto i 1180 px la parte selezionata a tutta larghezza (browser = foglio);
+ * da 1180 px parte | browser suoni affiancati. */
 .lv-root { grid-template-areas: "scenes" "mixer" "detail" "browser"; }
-.lv-scenes { grid-area: scenes; }
+.lv-scenes { grid-area: scenes; min-width: 0; }
 .lv-mixer { grid-area: mixer; min-width: 0; }
 .lv-detail { grid-area: detail; }
 .lv-browser { grid-area: browser; }
 @media (min-width: 768px) {
-    .lv-root { max-width: none; align-items: start; grid-template-columns: 260px minmax(0, 1fr);
-        grid-template-areas: "mixer mixer" "scenes detail" "browser browser"; }
+    .lv-root { max-width: none; align-items: start; }
 }
 @media (min-width: 1180px) {
-    .lv-root { grid-template-columns: 270px minmax(0, 1fr) minmax(320px, 1fr); grid-template-areas: "mixer mixer mixer" "scenes detail browser"; }
+    .lv-root { grid-template-columns: minmax(0, 1fr) minmax(340px, 1fr); grid-template-areas: "scenes scenes" "mixer mixer" "detail browser"; }
 }
 @media (min-width: 1440px) {
-    .lv-root { grid-template-columns: 300px minmax(0, 1fr) minmax(380px, 1fr); }
+    .lv-root { grid-template-columns: minmax(0, 1.1fr) minmax(400px, 1fr); }
+}
+
+/* ── Barra scena (F1) ────────────────────────────────────────────────────────────────────────
+ * Una riga: [<] [nome scena ▾] [>]  preferite (chip scorrevoli)  Salva  Salva come. Sul telefono va a capo in tre
+ * righe. Il nome apre un popover con ricerca ed elenco: richiamare una scena = 2 tocchi, una preferita = 1. */
+.lv-scenebar {
+    position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 8px 0 0; padding: 8px 10px;
+    background: var(--ms-surface); border: 1px solid var(--ms-border); border-radius: 12px;
+}
+.lv-scenenav { display: flex; align-items: stretch; gap: 6px; flex: 0 1 420px; min-width: 0; }
+.lv-scenepick {
+    flex: 1 1 0; min-width: 0; min-height: var(--ms-touch-primary); display: flex; align-items: center; gap: 8px; padding: 4px 12px;
+    background: #14202b; color: #fff; border: 1px solid #3c5568; border-radius: var(--ms-radius); text-align: left; cursor: pointer; touch-action: manipulation;
+}
+.lv-scenepick:hover { background: #1a2b3a; }
+.lv-scenepick[aria-expanded="true"] { border: 2px solid var(--ms-accent); }
+.lv-scenepick-label { flex: 0 0 auto; font-size: 0.68rem; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase; color: var(--ms-text-dim); }
+.lv-scenepick .lv-scenename { flex: 1 1 auto; min-width: 0; font-size: 1.05rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+.lv-scenepick .lv-pill { flex: 0 0 auto; }
+.lv-scenepick-caret { flex: 0 0 auto; color: var(--ms-accent); }
+.lv-favbar { flex: 1 1 200px; min-width: 0; }
+.lv-favchips { list-style: none; margin: 0; padding: 2px 0; display: flex; gap: 6px; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.lv-favchips[hidden] { display: none; }
+.lv-favchips .lv-scenebtn {
+    width: auto; flex-direction: row; min-height: var(--ms-touch); padding: 4px 14px; border-radius: 999px;
+    white-space: nowrap; font-size: 0.85rem; overflow-wrap: normal;
+}
+.lv-favchips .lv-scenebtn::before { content: "\2605"; color: var(--ms-warn); font-size: 0.8rem; }
+.lv-favchips .lv-scenebtn small { display: none; }               /* la corrente e' gia' marcata da bordo e ▶ */
+.lv-sceneacts { display: flex; gap: 6px; flex: 0 0 auto; margin-left: auto; }
+.lv-sceneacts .lv-btn { min-height: var(--ms-touch-primary); white-space: nowrap; }
+.lv-scenebar .lv-notice { flex: 1 1 100%; margin: 0; padding: 6px 10px; }
+.lv-scenepop {
+    position: absolute; z-index: 3500; top: calc(100% + 6px); left: 10px; width: min(460px, calc(100vw - 32px));
+    max-height: min(70vh, 560px); overflow-y: auto; overscroll-behavior: contain; padding: 10px;
+    background: #14141f; border: 2px solid var(--ms-accent); border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+}
+.lv-scenepop .lv-searchrow { margin: 0; }
+.lv-scenepop .lv-scenegrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 767px) {
+    .lv-scenenav { flex: 1 1 100%; }
+    .lv-favbar { flex-basis: 100%; }
+    .lv-sceneacts { flex: 1 1 100%; margin-left: 0; }
+    .lv-sceneacts .lv-btn { flex: 1 1 0; }
+    .lv-scenepop { left: 0; right: 0; width: auto; }
+    .lv-scenepick-label { display: none; }
 }
 
 /* ── Mixer: channel strip verticali ───────────────────────────────────────────────────────────

@@ -4,32 +4,43 @@
    Il contenuto dinamico lo disegna static/js/live.js; il pannello sonoro e' quello unico di static/js/part_panel.js. #}
 <div class="lv-root" id="lv-root">
 
-    <section class="lv-col lv-scenes" aria-labelledby="lv-scene-title">
-        <div class="ms-card lv-card">
-            <h2 id="lv-scene-title" class="ms-card-title">Scena attuale</h2>
-            <p class="lv-sceneline">
-                <strong id="lv-scene-name" class="lv-scenename">Nessuna scena caricata</strong>
-                <span id="lv-scene-dirty" class="lv-pill lv-pill-warn" hidden><i class="fas fa-pen" aria-hidden="true"></i> modificata</span>
-            </p>
-            <div class="lv-actions">
-                <button type="button" id="lv-save" class="lv-btn lv-btn-primary"><i class="fas fa-save" aria-hidden="true"></i> Salva</button>
-                <button type="button" id="lv-saveas" class="lv-btn"><i class="fas fa-plus" aria-hidden="true"></i> Salva come&hellip;</button>
-                <button type="button" class="lv-btn" data-open-panel="library" data-section="scene"><i class="fas fa-book" aria-hidden="true"></i> Tutte le scene&hellip;</button>
-            </div>
-            <div id="lv-transport-note" class="lv-notice" role="status" hidden>
-                <span>Play o Record sono attivi: il richiamo delle scene è bloccato finché non premi Stop.</span>
-                <button type="button" id="lv-stop" class="lv-btn lv-btn-danger"><i class="fas fa-stop" aria-hidden="true"></i> Stop</button>
-            </div>
-            <div class="lv-searchrow">
+    {# Barra scena (redesign F1): una riga sola sopra il mixer. [<] [nome ▾ (apre ricerca/elenco)] [>] preferite Salva Salva come.
+       Gli ID sono quelli di prima: live.js li usa per la logica scene, che non cambia. #}
+    <section class="lv-scenes" aria-labelledby="lv-scene-title">
+        <div class="lv-scenebar">
+            <h2 id="lv-scene-title" class="lv-sr">Scena</h2>
+            <div class="lv-scenenav">
                 <button type="button" id="lv-prev" class="lv-btn lv-btn-icon" aria-label="Scena precedente" title="Scena precedente"><i class="fas fa-chevron-left" aria-hidden="true"></i></button>
-                <label class="lv-sr" for="lv-scene-search">Cerca scena</label>
-                <input type="search" id="lv-scene-search" class="lv-input" placeholder="Cerca scena" autocomplete="off">
+                <button type="button" id="lv-scene-pick" class="lv-scenepick" aria-expanded="false" aria-controls="lv-scenepop" title="Cerca e scegli una scena">
+                    <span class="lv-scenepick-label">Scena</span>
+                    <strong id="lv-scene-name" class="lv-scenename">Nessuna scena caricata</strong>
+                    <span id="lv-scene-dirty" class="lv-pill lv-pill-warn" hidden><i class="fas fa-pen" aria-hidden="true"></i> modificata</span>
+                    <i class="fas fa-chevron-down lv-scenepick-caret" aria-hidden="true"></i>
+                </button>
                 <button type="button" id="lv-next" class="lv-btn lv-btn-icon" aria-label="Scena successiva" title="Scena successiva"><i class="fas fa-chevron-right" aria-hidden="true"></i></button>
             </div>
-            <p id="lv-scene-info" class="ms-note lv-info" role="status"></p>
-            <ul id="lv-scene-results" class="lv-scenegrid" hidden></ul>
-            <h3 id="lv-fav-title" class="lv-subtitle"><i class="fas fa-star" aria-hidden="true"></i> Scene preferite</h3>
-            <ul id="lv-favs" class="lv-scenegrid" aria-labelledby="lv-fav-title"></ul>
+            <div class="lv-favbar">
+                <h3 id="lv-fav-title" class="lv-sr">Scene preferite</h3>
+                <ul id="lv-favs" class="lv-favchips" aria-labelledby="lv-fav-title"></ul>
+            </div>
+            <div class="lv-sceneacts">
+                <button type="button" id="lv-save" class="lv-btn lv-btn-primary"><i class="fas fa-save" aria-hidden="true"></i> Salva</button>
+                <button type="button" id="lv-saveas" class="lv-btn"><i class="fas fa-plus" aria-hidden="true"></i> Salva come&hellip;</button>
+            </div>
+            <div id="lv-transport-note" class="lv-notice" role="status" hidden>
+                <span>Play o Record attivi: il richiamo delle scene è bloccato.</span>
+                <button type="button" id="lv-stop" class="lv-btn lv-btn-danger"><i class="fas fa-stop" aria-hidden="true"></i> Stop</button>
+            </div>
+            <div id="lv-scenepop" class="lv-scenepop" role="dialog" aria-label="Scegli una scena" hidden>
+                <div class="lv-searchrow">
+                    <label class="lv-sr" for="lv-scene-search">Cerca scena</label>
+                    <input type="search" id="lv-scene-search" class="lv-input" placeholder="Cerca scena" autocomplete="off">
+                    <button type="button" id="lv-scenepop-close" class="lv-btn">Chiudi</button>
+                </div>
+                <p id="lv-scene-info" class="ms-note lv-info" role="status"></p>
+                <ul id="lv-scene-results" class="lv-scenegrid"></ul>
+                <button type="button" class="lv-btn lv-btn-wide" data-open-panel="library" data-section="scene"><i class="fas fa-book" aria-hidden="true"></i> Tutte le scene in Libreria&hellip;</button>
+            </div>
         </div>
     </section>
 

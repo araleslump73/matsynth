@@ -187,6 +187,23 @@
             search: $('lv-scene-search'), info: $('lv-scene-info'), results: $('lv-scene-results'), favs: $('lv-favs')
         };
         var keys = { results: '', favs: '' };
+        var POP_MAX = 30;
+        var pickBtn = $('lv-scene-pick'), pop = $('lv-scenepop');
+        function openPop(open) {
+            pop.hidden = !open;
+            pickBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+            if (open) {
+                drawScenes();
+                // Su tablet/telefono la tastiera a schermo coprirebbe l'elenco: la ricerca prende il fuoco solo col mouse.
+                if (!(root.matchMedia && root.matchMedia('(pointer: coarse)').matches)) els.search.focus();
+            }
+        }
+        pickBtn.addEventListener('click', function () { openPop(pop.hidden); });
+        $('lv-scenepop-close').addEventListener('click', function () { openPop(false); pickBtn.focus(); });
+        pop.addEventListener('keydown', function (e) { if (e.key === 'Escape') { e.stopPropagation(); openPop(false); pickBtn.focus(); } });
+        doc.addEventListener('pointerdown', function (e) {
+            if (!pop.hidden && !pop.contains(e.target) && !pickBtn.contains(e.target)) openPop(false);
+        });
 
         function sceneButton(sc, cur) {
             var isCur = cur && cur.scene_id === sc.id;
@@ -211,8 +228,9 @@
             els.prev.disabled = busy || !prev;
             els.next.disabled = busy || !next;
             var q = els.search.value.trim();
-            var shown = q ? tools.filterScenes(list, q).slice(0, 8) : [];
-            els.results.hidden = !q;
+            // Popover scene: senza ricerca mostra le prime POP_MAX scene (2 tocchi per richiamarne una), con ricerca le corrispondenze.
+            var matches = q ? tools.filterScenes(list, q) : list;
+            var shown = matches.slice(0, POP_MAX);
             var rk = q + '|' + sceneKey(shown, cur.scene_id, false);
             if (rk !== keys.results) {
                 keys.results = rk;
@@ -229,10 +247,11 @@
             setText(els.info, scenes.loadError() ? scenes.loadError() :
                 !scenes.isLoaded() ? 'Lettura delle scene…' :
                 !list.length ? 'Nessuna scena salvata: premi «Salva come…» per creare la prima.' :
-                q ? (shown.length ? (tools.filterScenes(list, q).length > shown.length ? 'Prime ' + shown.length + ' corrispondenze: restringi la ricerca o apri la Libreria.' : shown.length + (shown.length === 1 ? ' scena trovata' : ' scene trovate')) : 'Nessuna scena corrisponde.') :
-                !favs.length ? 'Nessuna preferita: in Libreria premi «Preferita?» su una scena.' : '');
-            els.favs.hidden = !!q || !favs.length;
-            $('lv-fav-title').hidden = !!q || !favs.length;
+                q ? (shown.length ? (matches.length > shown.length ? 'Prime ' + shown.length + ' corrispondenze: restringi la ricerca o apri la Libreria.' : shown.length + (shown.length === 1 ? ' scena trovata' : ' scene trovate')) : 'Nessuna scena corrisponde.') :
+                matches.length > shown.length ? 'Prime ' + shown.length + ' di ' + matches.length + ' scene: cerca per trovare le altre.' :
+                !favs.length ? 'Suggerimento: segna le scene preferite in Libreria e le avrai sempre nella barra.' : '');
+            els.favs.hidden = !favs.length;
+            pickBtn.classList.toggle('has-favs', favs.length > 0);
         }
 
         function recallScene(id) { return scenes.recall(id); }
@@ -245,7 +264,7 @@
         rootEl.addEventListener('click', function (e) {
             var t = e.target.closest ? e.target.closest('button') : null;
             if (!t) return;
-            if (t.hasAttribute('data-scene')) { recallScene(t.getAttribute('data-scene')); return; }
+            if (t.hasAttribute('data-scene')) { recallScene(t.getAttribute('data-scene')); openPop(false); return; }
             if (t === els.save) { scenes.saveCurrent(); return; }
             if (t === els.saveAs) { scenes.saveAs(''); return; }
             if (t === els.stop) { scenes.stopTransport(); return; }
@@ -253,6 +272,7 @@
             if (t === els.next) { stepScene(1); return; }
         });
         els.search.addEventListener('input', function () { if (visible()) drawScenes(); });
+        pop.addEventListener('click', function (e) { if (e.target.closest && e.target.closest('[data-open-panel]')) openPop(false); });
 
         /* ── Parti: channel strip (redesign Suona, F2) ──
          * Una strip per parte: selezione (numero + nome + spia ingresso), sorgente Pi/Tastiera, fader volume (CC7),
