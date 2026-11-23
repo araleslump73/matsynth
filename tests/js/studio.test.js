@@ -3,6 +3,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const m = require('../../home/matteo/matsynth_web/static/js/studio_model.js');
+const fs = require('node:fs');
+const path = require('node:path');
+const WEB_DIR_S4 = path.join(__dirname, '..', '..', 'home', 'matteo', 'matsynth_web');
 
 function daw(extra) {
     return Object.assign({
@@ -95,8 +98,11 @@ test('commandStates: motivazioni con selezione vuota, clip singolo e multipli', 
     for (const k of ['copy', 'cut', 'duplicate', 'split', 'delete', 'transpose', 'move', 'resize', 'loop_from_sel']) {
         assert.equal(st[k].enabled, true, k);
     }
-    assert.equal(st.merge.enabled, false);
+    assert.equal(st.merge.enabled, true);              // S4: un clip singolo si unisce al successivo
     assert.match(st.paste.reason, /Appunti vuoti/);
+    st = m.commandStates({ daw: daw(), sel: clipSel([2]), cursorBeat: 9 });
+    assert.equal(st.merge.enabled, false);             // ultimo clip della traccia: niente dopo
+    assert.match(st.merge.reason, /Nessun clip dopo/);
 
     st = m.commandStates({ daw: daw(), sel: clipSel([1]), cursorBeat: 6 });
     assert.match(st.split.reason, /cursore/);
@@ -195,4 +201,37 @@ test('densita\' nei clip: il disegno ritaglia ogni barra sul rettangolo del clip
     const js = fs.readFileSync(path.join(__dirname, '..', '..', 'home', 'matteo', 'matsynth_web', 'static', 'js', 'studio.js'), 'utf8');
     assert.match(js, /function clipRect\(/);
     assert.match(js, /c\.rect\(rx, ry, rw, rh\); c\.clip\(\)/);
+});
+
+test('mergeTargets (S4): successivo, più clip, intervallo', () => {
+    const d = daw({ clips: { 0: [{ id: 5, start_beat: 8, end_beat: 12 }, { id: 1, start_beat: 0, end_beat: 4 }, { id: 9, start_beat: 4, end_beat: 6 }] } });
+    assert.deepEqual(m.mergeTargets(d, clipSel([1])).map((c) => c.id), [1, 9]);
+    assert.deepEqual(m.mergeTargets(d, clipSel([9])).map((c) => c.id), [9, 5]);
+    assert.deepEqual(m.mergeTargets(d, clipSel([5])).map((c) => c.id), [5]);
+    assert.deepEqual(m.mergeTargets(d, clipSel([5, 1])).map((c) => c.id), [1, 5]);
+    assert.deepEqual(m.mergeTargets(d, { kind: 'range', track: 0, start_beat: 3, end_beat: 9 }).map((c) => c.id), [1, 9, 5]);
+    assert.deepEqual(m.mergeTargets(d, { kind: 'none' }), []);
+    const r = m.buildRequest('merge', d, clipSel([1]));
+    assert.deepEqual(r.body.clip_ids, [1, 9]);
+    assert.ok(m.buildRequest('merge', d, clipSel([5])).error);
+});
+
+test('buildRequest move (D36): target_channel solo se la traccia cambia', () => {
+    const d = daw();
+    assert.equal(m.buildRequest('move', d, clipSel([1]), { target: 2, targetTrack: 3 }).body.target_channel, 3);
+    assert.equal(m.buildRequest('move', d, clipSel([1]), { target: 2, targetTrack: 0 }).body.target_channel, undefined);
+    assert.equal(m.buildRequest('move', d, clipSel([1]), { target: 2 }).body.target_channel, undefined);
+    assert.equal(m.buildRequest('move', d, clipSel([1]), { target: 2, targetTrack: 16 }).body.target_channel, undefined);
+});
+
+test('S4: forbici, tasti S/U/B e trascinamento tra tracce cablati in studio.js', () => {
+    const src = fs.readFileSync(path.join(WEB_DIR_S4, 'static/js/studio.js'), 'utf8');
+    assert.match(src, /ui\.tool === 'split'/);
+    assert.match(src, /function cutAt\(/);
+    assert.match(src, /map = 'split'/);
+    assert.match(src, /map = 'merge'/);
+    assert.match(src, /targetTrack: d\.targetTrack/);
+    const html = fs.readFileSync(path.join(WEB_DIR_S4, 'templates/partials/studio.html'), 'utf8');
+    assert.match(html, /data-st-tool="split"/);
+    assert.match(html, /id="st-cutline"/);
 });

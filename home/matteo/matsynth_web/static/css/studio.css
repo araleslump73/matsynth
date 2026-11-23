@@ -219,3 +219,11 @@
 .st-nav.is-static .st-nav-thumb { opacity: 0.35; }
 .st-nav:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--ms-accent); }
 @media (max-width: 700px) { .st-nav { margin-left: 0; } .st-nav::before { display: none; } }
+
+/* ── S4: forbici e trascinamento tra tracce ─────────────────────────────────────────────────── */
+.st-cutline { position: absolute; top: 0; left: 0; width: 0; border-left: 2px solid #ff5fa2; z-index: 4; pointer-events: none; }
+.st-cutline[hidden] { display: none; }
+.st-root[data-tool="split"] .st-clip { cursor: crosshair; touch-action: pan-y; }
+.st-root[data-tool="split"] .st-lane { touch-action: pan-y; }
+.st-row.is-drag-src .st-lane { z-index: 4; }               /* il clip trascinato resta sopra le altre righe */
+.st-clip.is-dragging { box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55); }

@@ -747,6 +747,13 @@
         var t = Number(lane.getAttribute('data-st-lane'));
         var s = sel();
         var d0 = { x: e.clientX, y: e.clientY, t: t, lane: lane, pointerId: e.pointerId, moved: false, startBeat: laneBeat(lane, e.clientX) };
+        if (ui.tool === 'split') {
+            // Forbici (S4): un tocco su un clip lo divide in quel punto (con lo snap); fuori dai clip non fa nulla.
+            d0.mode = clipEl ? 'cut' : 'tap-lane';
+            if (clipEl) d0.clipId = Number(clipEl.getAttribute('data-clip'));
+            ui.drag = d0;
+            return;
+        }
         if (clipEl) {
             var id = Number(clipEl.getAttribute('data-clip'));
             d0.clipEl = clipEl;
@@ -769,15 +776,24 @@
         var d = ui.drag;
         if (!d || e.pointerId !== d.pointerId) return;
         var dx = e.clientX - d.x;
-        if (!d.moved && Math.abs(dx) < DRAG_PX) return;
+        // Sposta: conta anche il movimento verticale (trascinamento su un'altra traccia, D36).
+        var dist = d.mode === 'move' ? Math.max(Math.abs(dx), Math.abs(e.clientY - d.y)) : Math.abs(dx);
+        if (!d.moved && dist < DRAG_PX) return;
         if (d.mode === 'tap-clip' || d.mode === 'tap-lane') return;
+        if (d.mode === 'cut') { d.moved = true; return; }          // il dito si e' mosso: era uno scorrimento, niente taglio
         d.moved = true;
         var delta = dx / ui.ppb;
         if (d.mode === 'move' && d.clip) {
             d.target = model.dragMove(d.clip, delta, ui.snap);
-            d.clipEl.style.transform = 'translateX(' + model.beatToX(d.target - d.clip.start_beat, ui.ppb) + 'px)';
+            // D36: la traccia di arrivo e' quella sotto il dito (righe visibili; le nascoste hanno altezza 0).
+            var over = rowAt(e.clientY);
+            d.targetTrack = over ? over.t : d.t;
+            var dy = over ? over.top - d.lane.getBoundingClientRect().top : 0;
+            d.clipEl.style.transform = 'translate(' + model.beatToX(d.target - d.clip.start_beat, ui.ppb) + 'px,' + dy + 'px)';
             d.clipEl.classList.add('is-dragging');
-            showReason('Sposta a ' + fmtBeat(d.target));
+            var srcRow = el.rowEls[d.t];
+            if (srcRow && !srcRow.classList.contains('is-drag-src')) srcRow.classList.add('is-drag-src');
+            showReason('Sposta a ' + fmtBeat(d.target) + (d.targetTrack !== d.t ? ' · traccia ' + (d.targetTrack + 1) + ' (' + model.trackLabel(daw(), d.targetTrack) + ')' : ''));
         } else if (d.mode === 'resize' && d.clip) {
             d.target = model.dragResize(d.clip, delta, ui.snap);
             d.clipEl.style.width = Math.max(6, model.beatToX(d.target - d.clip.start_beat, ui.ppb)) + 'px';
@@ -800,6 +816,9 @@
         ui.drag = null;
         if (e.type === 'pointercancel') { renderAll(); return; }
         var s = sel();
+        var srcRow = el.rowEls[d.t];
+        if (srcRow) srcRow.classList.remove('is-drag-src');
+        if (d.mode === 'cut') { if (!d.moved) cutAt(d.t, d.clipId, model.snapBeat(d.startBeat, ui.snap)); return; }
         if (!d.moved) {
             if (d.clipId !== undefined) {
                 state.setSelection(model.toggleClipSelection(s, d.t, d.clipId, ui.multi || e.shiftKey || e.ctrlKey || e.metaKey));
@@ -818,11 +837,14 @@
             return;
         }
         if ((d.mode === 'move' || d.mode === 'resize') && d.clip && d.target !== undefined) {
-            var unchanged = d.mode === 'move' ? d.target === d.clip.start_beat : d.target === d.clip.end_beat;
-            if (unchanged) { renderAll(); return; }
+            var across = d.mode === 'move' && d.targetTrack !== undefined && d.targetTrack !== d.t;
+            var unchanged = d.mode === 'move' ? d.target === d.clip.start_beat && !across : d.target === d.clip.end_beat;
+            if (unchanged) { ui.rowSig[d.t] = null; renderAll(); return; }
             showReason('');
-            var req = model.buildRequest(d.mode, daw(), sel(), { target: d.target });
-            edit(req, d.mode === 'move' ? 'Clip spostato' : 'Clip ridimensionato').then(function (r) {
+            var req = model.buildRequest(d.mode, daw(), sel(), { target: d.target, targetTrack: d.targetTrack });
+            edit(req, d.mode === 'move' ? (across ? 'Clip spostato sulla traccia ' + (d.targetTrack + 1) : 'Clip spostato') : 'Clip ridimensionato', function () {
+                if (across) state.setSelection({ kind: 'clip', track: d.targetTrack, clip_ids: [d.clipId] });
+            }).then(function (r) {
                 if (r && r.ok) return;
                 ui.rowSig[d.t] = null;          // annulla l'anteprima locale
                 renderAll();
@@ -831,6 +853,44 @@
                 }
             });
         }
+    }
+
+    // Riga visibile sotto una coordinata verticale: {t, top} oppure null.
+    function rowAt(clientY) {
+        for (var i = 0; i < el.rowEls.length; i++) {
+            var r = el.rowEls[i];
+            if (r.hidden) continue;
+            var b = r.getBoundingClientRect();
+            if (b.height > 0 && clientY >= b.top && clientY < b.bottom) return { t: Number(r.getAttribute('data-track')), top: b.top };
+        }
+        return null;
+    }
+
+    // Forbici: divide il clip `id` della traccia `t` a `beat`. Un tocco = una richiesta = un livello di undo.
+    function cutAt(t, id, beat) {
+        var c = model.findClip(daw(), t, id);
+        if (!c) return;
+        if (!model.splitPointOk(c, beat)) { showReason('Tocca dentro il clip, lontano dai bordi'); return; }
+        var s = { kind: 'clip', track: t, clip_ids: [id] };
+        state.setSelection(s);
+        var req = model.buildRequest('split', daw(), s, { cursorBeat: beat });
+        edit(req, null, function (b) {
+            var next = model.selectionAfter('split', s, b);
+            if (next) state.setSelection(next);
+            toast('Clip diviso a ' + fmtBeat(beat), 'ok');
+        });
+    }
+
+    // Anteprima del taglio sotto il mouse (solo puntatori con hover: sul touch il tocco divide direttamente).
+    function onCutHover(e) {
+        if (ui.tool !== 'split' || ui.drag) { if (!el.cutline.hidden) el.cutline.hidden = true; return; }
+        var clipEl = e.target.closest ? e.target.closest('.st-clip') : null;
+        var lane = e.target.closest ? e.target.closest('.st-lane') : null;
+        if (!clipEl || !lane) { el.cutline.hidden = true; return; }
+        var beat = model.snapBeat(laneBeat(lane, e.clientX), ui.snap);
+        el.cutline.hidden = false;
+        el.cutline.style.transform = 'translate(' + (HEAD_W + model.beatToX(beat, ui.ppb)) + 'px,' + lane.parentNode.offsetTop + 'px)';
+        el.cutline.style.height = lane.offsetHeight + 'px';
     }
 
     function onRulerTap(e) {
@@ -1072,6 +1132,9 @@
         else if (ctrl && (k === 'v' || k === 'V')) map = 'paste';
         else if (ctrl && (k === 'd' || k === 'D')) map = 'duplicate';
         else if (k === 'Delete' || k === 'Backspace') map = 'delete';
+        else if (!ctrl && !e.altKey && (k === 's' || k === 'S')) map = 'split';      // dividi alla posizione/cursore
+        else if (!ctrl && !e.altKey && (k === 'u' || k === 'U')) map = 'merge';      // unisci (col successivo)
+        else if (!ctrl && !e.altKey && (k === 'b' || k === 'B')) { e.preventDefault(); setTool(ui.tool === 'split' ? 'select' : 'split'); return; }
         if (map) {
             e.preventDefault();
             runOp(map, el.root.querySelector('[data-st-op="' + map + '"]'));
@@ -1109,6 +1172,8 @@
         el.rows.addEventListener('pointermove', onPointerMove);
         el.rows.addEventListener('pointerup', onPointerUp);
         el.rows.addEventListener('pointercancel', onPointerUp);
+        el.rows.addEventListener('pointermove', onCutHover);
+        el.rows.addEventListener('pointerleave', function () { el.cutline.hidden = true; });
         el.rows.addEventListener('keydown', function (e) {
             var c = e.target.closest && e.target.closest('.st-clip');
             if (c && (e.key === 'Enter' || e.key === ' ')) {
@@ -1193,7 +1258,7 @@
         el.root = $('st-root');
         if (!el.root) return;
         ['rows', 'scroll', 'content', 'playhead', 'cursor', 'density', 'ruler', 'bpm', 'meter', 'snap', 'play',
-            'record', 'undo', 'redo', 'click', 'loop', 'bbt', 'time', 'reason', 'swatches', 'mixer'].forEach(function (k) { el[k] = $('st-' + k); });
+            'record', 'undo', 'redo', 'click', 'loop', 'bbt', 'time', 'reason', 'swatches', 'mixer', 'cutline'].forEach(function (k) { el[k] = $('st-' + k); });
         el.nav = $('st-nav'); el.navThumb = $('st-nav-thumb'); el.navCanvas = $('st-nav-canvas'); el.navPlayhead = $('st-nav-playhead');
         el.rulerCanvas = $('st-ruler-canvas');
         el.rulerPlayhead = $('st-ruler-playhead');

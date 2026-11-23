@@ -175,6 +175,30 @@
         return !!clip && beat > clip.start_beat + SPLIT_MARGIN && beat < clip.end_beat - SPLIT_MARGIN;
     }
 
+    /* Clip da unire con un tocco (redesign S4):
+     *  - piu' clip selezionati: quelli;
+     *  - un solo clip: lui + il clip successivo sulla stessa traccia (quello che inizia per primo dopo il suo inizio),
+     *    cosi' dopo un Dividi si riunisce con un tocco;
+     *  - un intervallo: tutti i clip della traccia che lo toccano.
+     * Ritorna i clip ordinati per inizio (vuoto o 1 elemento = niente da unire). */
+    function mergeTargets(daw, sel) {
+        if (!sel || sel.kind === 'none') return [];
+        var list = clipsOf(daw, sel.track).slice().sort(function (a, b) { return a.start_beat - b.start_beat || a.id - b.id; });
+        if (sel.kind === 'range') {
+            return list.filter(function (c) { return c.start_beat < sel.end_beat && c.end_beat > sel.start_beat; });
+        }
+        var picked = selectedClips(daw, sel);
+        if (picked.length !== 1) return picked.slice().sort(function (a, b) { return a.start_beat - b.start_beat; });
+        var one = picked[0];
+        var next = null;
+        for (var i = 0; i < list.length; i++) {
+            var c = list[i];
+            if (c.id === one.id) continue;
+            if (c.start_beat > one.start_beat || (c.start_beat === one.start_beat && c.id > one.id)) { next = c; break; }
+        }
+        return next ? [one, next] : [one];
+    }
+
     function hasClipboard(daw) {
         var cb = daw && daw.clipboard;
         return !!(cb && cb.kind);   // il server manda null quando gli appunti sono vuoti
@@ -213,7 +237,8 @@
         var cursor = num(ctx.cursorBeat, NaN);
         set('split', busy || stopFirst || (!one ? 'Seleziona un solo clip' :
             (!splitPointOk(one, cursor) ? 'Porta il cursore dentro il clip selezionato' : '')));
-        set('merge', busy || stopFirst || (clips.length >= 2 ? '' : 'Seleziona almeno 2 clip della stessa traccia'));
+        set('merge', busy || stopFirst || (mergeTargets(daw, sel).length >= 2 ? '' :
+            (one ? 'Nessun clip dopo questo sulla traccia' : 'Seleziona un clip (si unisce al successivo), piu\' clip o un intervallo')));
         set('delete', busy || stopFirst || single);
         set('transpose', busy || stopFirst || single);
         set('move', busy || stopFirst || (one ? '' : 'Seleziona un solo clip'));
@@ -237,7 +262,8 @@
         var t = sel ? sel.track : 0;
         var needOne = ['split', 'move', 'resize', 'delete', 'duplicate', 'transpose'];
         if (needOne.indexOf(cmd) >= 0 && !one) return { error: 'Seleziona un clip' };
-        if (cmd === 'merge' && clips.length < 2) return { error: 'Seleziona almeno 2 clip' };
+        var toMerge = cmd === 'merge' ? mergeTargets(daw, sel) : [];
+        if (cmd === 'merge' && toMerge.length < 2) return { error: 'Niente da unire' };
         function body(extra) {
             var b = { channel: t };
             if (rev !== undefined && rev !== null) b.expected_revision = rev;
@@ -254,9 +280,13 @@
             case 'split':
                 return { method: 'POST', url: '/api/daw/clip/split', body: body({ clip_id: one.id, split_beat: num(opts.cursorBeat, 0) }) };
             case 'merge':
-                return { method: 'POST', url: '/api/daw/clip/merge', body: body({ clip_ids: clips.map(function (c) { return c.id; }) }) };
-            case 'move':
-                return { method: 'POST', url: '/api/daw/clip/move', body: body({ clip_id: one.id, target_start_beat: Math.max(0, num(opts.target, 0)) }) };
+                return { method: 'POST', url: '/api/daw/clip/merge', body: body({ clip_ids: toMerge.map(function (c) { return c.id; }) }) };
+            case 'move': {
+                var mv = { clip_id: one.id, target_start_beat: Math.max(0, num(opts.target, 0)) };
+                // D36: trascinamento su un'altra traccia
+                if (Number.isInteger(opts.targetTrack) && opts.targetTrack >= 0 && opts.targetTrack <= 15 && opts.targetTrack !== t) mv.target_channel = opts.targetTrack;
+                return { method: 'POST', url: '/api/daw/clip/move', body: body(mv) };
+            }
             case 'resize':
                 return { method: 'POST', url: '/api/daw/clip/resize', body: body({ clip_id: one.id, new_end_beat: num(opts.target, 0) }) };
             case 'delete':
@@ -348,6 +378,7 @@
         dragResize: dragResize,
         selectedClips: selectedClips,
         splitPointOk: splitPointOk,
+        mergeTargets: mergeTargets,
         hasClipboard: hasClipboard,
         trackLabel: trackLabel,
         commandStates: commandStates,
