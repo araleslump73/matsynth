@@ -381,7 +381,14 @@
         el.play.setAttribute('aria-label', playing && !rec ? 'Pausa' : 'Play');
         el.play.disabled = rec;                                   // in Record c'e' solo Stop (piano: niente pausa)
         el.record.disabled = playing && !rec;
-        el.record.setAttribute('aria-label', rec ? 'Ferma la registrazione' : 'Record');
+        var counting = !!d.is_counting_in;
+        el.record.classList.toggle('is-counting', counting);
+        el.record.setAttribute('aria-label', counting ? 'Annulla il preconteggio' : rec ? 'Ferma la registrazione' : 'Record' + (countIn() ? ' con preconteggio di ' + countIn() + ' battiti' : ''));
+        setText(el.record.querySelector('.st-btn-label'), counting ? 'Preconteggio…' : 'Rec');
+        var ci = $('st-rec-ci');
+        ci.hidden = !countIn() || counting || rec;
+        setText(ci, String(countIn()));
+        if (counting) el.play.disabled = true;
         el.undo.disabled = playing || rec || !d.can_undo || ui.busy;
         el.redo.disabled = playing || rec || !d.can_redo || ui.busy;
         el.bpm.disabled = playing || rec;
@@ -1138,8 +1145,9 @@
                 return transportCmd('rewind', null, btn);
             case 'play': return transportCmd(t.is_playing ? 'play_stop' : 'play_start', null, btn);
             case 'record':
+                if (daw().is_counting_in) return transportCmd('stop_all', null, btn);    // secondo tocco: annulla il preconteggio
                 if (t.is_recording) return transportCmd('record_stop', null, btn);
-                return transportCmd('record_start', { return_to_start: ui.returnToStart }, btn);
+                return transportCmd('record_start', recordOpts(), btn);
             case 'stop': return transportCmd('stop_all', null, btn);
             case 'undo': return edit({ method: 'POST', url: '/api/daw/undo', body: {} }, 'Annullato');
             case 'redo': return edit({ method: 'POST', url: '/api/daw/redo', body: {} }, 'Ripetuto');
@@ -1169,18 +1177,26 @@
             case 'show-all-tracks': return showAllTracks();
             case 'quantize': return toggleQuant();
             case 'tempo': return openPop('tempo');
-            case 'more': return openPop('more');
+            case 'more': $('st-countin').value = String(countIn()); return openPop('more');   // preferenza condivisa: riallinea
             case 'inspector': return setInspector(!ui.inspector);
             case 'deselect': state.clearSelection(); ui.cursorBeat = null; renderAll(); return;
             case 'quick-rec':
                 // Stato vuoto: arma la traccia 1 (se nessuna e' armata) e avvia il Record.
                 var armed = false;
                 for (var a = 0; a < 16; a++) armed = armed || flag(daw(), 'armed', a);
-                var go = function () { transportCmd('record_start', { return_to_start: ui.returnToStart }, btn); };
+                var go = function () { transportCmd('record_start', recordOpts(), btn); };
                 if (armed) return go();
                 return simple(btn, api.request('POST', '/api/daw/track/0/arm', { armed: true }), function () { refreshIfNoUpdate(); go(); });
             case 'editor': return openEditor();
         }
+    }
+
+    // Opzioni del Record: ritorno al punto di partenza (D6) e preconteggio (D38, preferenza condivisa con Suona).
+    function countIn() { var n = Number(state.getPref('rec.countIn', 0)); return [0, 2, 4, 8].indexOf(n) >= 0 ? n : 0; }
+    function recordOpts() {
+        var o = { return_to_start: ui.returnToStart };
+        if (countIn()) o.count_in_beats = countIn();
+        return o;
     }
 
     // Editor note/eventi (midi_editor.js) sulla traccia/clip della selezione; senza selezione la traccia 1.
@@ -1383,6 +1399,9 @@
             state.setPref('studio.snap', ui.snap);
             renderInspector();
         });
+        var ciSel = $('st-countin');
+        ciSel.value = String(countIn());
+        ciSel.addEventListener('change', function () { state.setPref('rec.countIn', Number(ciSel.value)); renderTransport(); });
         el.returnStart.addEventListener('change', function () {
             ui.returnToStart = !!el.returnStart.checked;
             state.setPref('studio.returnToStart', ui.returnToStart);

@@ -345,3 +345,11 @@
 .st-ruler { touch-action: pan-y; }
 .st-root.has-sel .st-content { padding-bottom: 150px; }
 @media (max-width: 767px) { .st-root.has-sel .st-content { padding-bottom: 260px; } }
+
+/* D38 preconteggio: numero di battiti sul Rec; durante il preconteggio il Rec lampeggia di giallo (nessuna animazione:
+   bordo e sfondo fissi) */
+.st-rec-ci { min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; background: #3a3a58; color: #fff; font-size: 0.7rem; font-weight: 800; line-height: 18px; text-align: center; }
+.st-rec-ci[hidden] { display: none; }
+.st-btn-rec.is-counting { background: #6b5200; border-color: var(--ms-warn); color: #fff; }
+.st-btn-rec.is-counting i { color: var(--ms-warn); }
+.st-btn-rec.is-counting .st-btn-label { display: inline; }

@@ -1040,9 +1040,14 @@ def _daw_refusal(code, message, http=None):
                http=e.get('http') or http)
 
 
-def _transport_start_record(channel, return_to_start=None):
+def _transport_start_record(channel, return_to_start=None, count_in_beats=None):
     """Logica comune HTTP/socket per Record. Ritorna (body, http).
-    `return_to_start` (D6): bool, assente = true."""
+    `return_to_start` (D6): bool, assente = true. `count_in_beats` (D38): intero
+    0-16, battiti di preconteggio prima che il Record parta (assente = 0)."""
+    if count_in_beats is None:
+        count_in_beats = 0
+    elif isinstance(count_in_beats, bool) or not isinstance(count_in_beats, int) or not 0 <= count_in_beats <= 16:
+        return err('BAD_REQUEST', 'count_in_beats: intero 0-16 atteso', {'field': 'count_in_beats'})
     if return_to_start is None:
         return_to_start = True
     elif not isinstance(return_to_start, bool):
@@ -1055,11 +1060,14 @@ def _transport_start_record(channel, return_to_start=None):
             return err('BAD_REQUEST', 'channel deve essere 0-15', {'field': 'channel'})
         if not daw.armed.get(channel):
             return err('NO_ARMED_TRACK', f"Canale {channel} non è armato. Attiva ARM prima di registrare.")
-        success = daw.start_recording(channel, return_to_start=return_to_start)
+        success = daw.start_recording(channel, return_to_start=return_to_start, count_in_beats=count_in_beats)
         armed_channels = [channel]
     else:
-        success = daw.start_recording(return_to_start=return_to_start)
+        success = daw.start_recording(return_to_start=return_to_start, count_in_beats=count_in_beats)
     if success:
+        if count_in_beats:
+            return ok(f"Preconteggio di {count_in_beats} battiti, poi registrazione su canali {armed_channels}",
+                      count_in_beats=count_in_beats), 200
         return ok(f"Registrazione avviata su canali {armed_channels}"), 200
     # M2: HTTP dalla tabella 2.3 (503 PORT_UNAVAILABLE, 409 TRANSPORT_ACTIVE);
     # l'override legacy "gia' in Record" (400) arriva da daw.last_error['http'].
@@ -1077,7 +1085,8 @@ def daw_start_recording():
     """Avvia la registrazione su tutti i canali armati"""
     try:
         data = request.get_json(silent=True) or {}
-        body, http = _transport_start_record(data.get('channel', None), data.get('return_to_start'))
+        body, http = _transport_start_record(data.get('channel', None), data.get('return_to_start'),
+                                             data.get('count_in_beats'))
         return jsonify(body), http
     except Exception as e:
         print(f"[DAW API] ECCEZIONE in start_recording: {e}")
@@ -3251,7 +3260,8 @@ def handle_transport_cmd(data):
         if cmd == 'play_start':
             return _transport_start_play()[0]
         if cmd == 'record_start':
-            return _transport_start_record(data.get('channel'), data.get('return_to_start'))[0]
+            return _transport_start_record(data.get('channel'), data.get('return_to_start'),
+                                           data.get('count_in_beats'))[0]
         if cmd == 'play_stop':
             return ack_ok() if daw.stop_playback() else ack_err('BAD_REQUEST', 'Nessuna riproduzione in corso')
         if cmd == 'record_stop':

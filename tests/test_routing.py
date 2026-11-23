@@ -192,6 +192,42 @@ class RoutingDawTests(unittest.TestCase):
         be.inputs[FANTOM_NAME].feed(mido.Message('note_on', channel=0, note=65, velocity=90))
         self.assertNotIn(('note_on', 65), [(m.type, m.note) for m in out.notes()])
 
+    def _clicks(self, out):
+        return [m.note for m in out.sent if m.type == 'note_on' and m.channel == midi_router.CLICK_CHANNEL and m.velocity]
+
+    def test_d38_count_in_clicks_then_records(self):
+        router, be = make_router(mode='managed')
+        daw = MultiTrackDAW(bpm=600, router=router)            # 1 battito = 0.1 s
+        daw.arm_track(0, True)
+        out = be.outputs[FLUID_NAME]
+        self.assertTrue(daw.start_recording(0, count_in_beats=4))
+        try:
+            self.assertTrue(daw.is_counting_in)
+            self.assertFalse(daw.is_recording)
+            self.assertFalse(daw.start_playback())             # trasporto occupato durante il preconteggio
+            self.assertTrue(wait_until(lambda: daw.is_recording, timeout=2))
+            self.assertFalse(daw.is_counting_in)
+            clicks = self._clicks(out)
+            self.assertEqual(len(clicks), 4)
+            self.assertEqual(clicks[0], midi_router.CLICK_ACCENT_NOTE)   # 4 battiti prima = inizio battuta
+            self.assertEqual(clicks[1:], [midi_router.CLICK_NOTE] * 3)
+        finally:
+            daw.stop_all()
+
+    def test_d38_stop_during_count_in_cancels_record(self):
+        router, be = make_router(mode='managed')
+        daw = MultiTrackDAW(bpm=60, router=router)             # 8 battiti = 8 s
+        daw.arm_track(0, True)
+        self.assertTrue(daw.start_recording(0, count_in_beats=8))
+        self.assertTrue(daw.stop_recording())                  # Stop annulla il preconteggio
+        self.assertFalse(daw.is_counting_in)
+        time.sleep(0.3)
+        self.assertFalse(daw.is_recording)
+        self.assertTrue(daw.start_recording(0, count_in_beats=2))
+        daw.stop_all()
+        self.assertFalse(daw.is_counting_in)
+        self.assertFalse(daw.is_recording)
+
     def test_d35_muted_part_still_records(self):
         router, be = make_router(mode='managed')
         daw = MultiTrackDAW(router=router)

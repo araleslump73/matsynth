@@ -47,6 +47,11 @@ class StudioRouteTests(_AppCase):
         self.assertEqual((r.status_code, self._code(r)), (409, 'REVISION_CONFLICT'))
         self.assertEqual(self.rev(), rev + 1)
 
+    def test_d38_count_in_validation(self):
+        for bad in ('x', 17, -1, True):
+            r = self.post('/api/daw/record/start', count_in_beats=bad)
+            self.assertEqual((r.status_code, self._code(r)), (400, 'BAD_REQUEST'), bad)
+
     def test_d36_move_to_other_track_route(self):
         cid = self._clip()
         rev = self.rev()

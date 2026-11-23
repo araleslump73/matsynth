@@ -293,3 +293,15 @@ test('library_midi: conferma prima di sovrascrivere un brano', () => {
     assert.match(src, /box\.addEventListener\('click'/);                   // listener sul contenitore della singola apertura
     assert.ok(!/host\.addEventListener/.test(src));
 });
+
+test('D38 preconteggio: preferenza condivisa, inviata con record_start, annullabile dal Rec', () => {
+    const st = fs.readFileSync(path.join(WEB_DIR_S4, 'static/js/studio.js'), 'utf8');
+    const lv = fs.readFileSync(path.join(WEB_DIR_S4, 'static/js/live.js'), 'utf8');
+    const html = fs.readFileSync(path.join(WEB_DIR_S4, 'templates/partials/studio.html'), 'utf8');
+    assert.match(html, /id="st-countin"/);
+    for (const src of [st, lv]) {
+        assert.match(src, /getPref\('rec\.countIn', 0\)/);
+        assert.match(src, /count_in_beats/);
+        assert.match(src, /is_counting_in/);
+    }
+});

@@ -489,3 +489,5 @@
     .lv-mixer-head { margin-bottom: 4px; }
     .lv-scenebar { padding: 6px 8px; }
 }
+
+.lv-tbtn-rec.is-counting { border: 2px solid var(--ms-warn); background: #6b5200; color: #fff; }

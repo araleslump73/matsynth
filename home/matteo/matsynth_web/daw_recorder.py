@@ -123,6 +123,11 @@ class MultiTrackDAW:
         self.update_thread = None  # Thread per aggiornamenti periodici via WebSocket
         self.stop_event = threading.Event()
         self.metronome_stop_event = threading.Event()
+        # D38 preconteggio: N click prima che il Record parta davvero (thread dedicato, annullabile con Stop)
+        self.is_counting_in = False
+        self.count_in_beats = 0
+        self._count_in_cancel = threading.Event()
+        self._count_in_thread = None
 
         # Undo/Redo stack (max 10 livelli, leggero per Pi Zero)
         self._undo_stack = []
@@ -448,7 +453,7 @@ class MultiTrackDAW:
                 print(f"[DAW] Errore in update loop: {e}")
                 time.sleep(0.5)
     
-    def start_recording(self, channel=None, return_to_start=True):
+    def start_recording(self, channel=None, return_to_start=True, count_in_beats=0):
         """
         Avvia la registrazione su canali armati
 
@@ -456,6 +461,10 @@ class MultiTrackDAW:
             channel: Canale MIDI (0-15) da registrare, o None per tutti i canali armati
             return_to_start: D6 (decisione utente): dopo lo Stop di QUESTO Record
                 la posizione torna al punto di partenza (default True).
+            count_in_beats: D38, battiti di preconteggio (0 = nessuno). Con N > 0 i
+                controlli si fanno subito, poi N click sul canale del metronomo e
+                solo allora parte il Record (stessa funzione, count_in_beats=0).
+                Stop durante il preconteggio lo annulla.
 
         Returns:
             bool: True se registrazione avviata, False altrimenti
@@ -475,6 +484,9 @@ class MultiTrackDAW:
         if self.is_recording:
             return self._fail('TRANSPORT_ACTIVE', "Registrazione gia' in corso",
                               {'is_playing': self.is_playing, 'is_recording': True}, http=400)
+        if self.is_counting_in:
+            return self._fail('TRANSPORT_ACTIVE', 'Preconteggio gia\' in corso',
+                              {'is_playing': self.is_playing, 'is_recording': False, 'is_counting_in': True}, http=400)
         if self.is_playing:
             # A23: niente secondo thread di playback.
             return self._fail('TRANSPORT_ACTIVE', "Ferma la riproduzione prima di registrare",
@@ -493,6 +505,21 @@ class MultiTrackDAW:
             return self._fail('PORT_UNAVAILABLE', 'Ingresso MIDI non disponibile per: ' +
                               ', '.join(f"traccia {p['track'] + 1}" for p in problems),
                               {'tracks': problems})
+
+        n = int(count_in_beats or 0)
+        if n > 0:
+            with self._edit_lock:
+                if self.is_recording or self.is_playing or self.is_counting_in:
+                    return self._fail('TRANSPORT_ACTIVE', "Trasporto gia' attivo",
+                                      {'is_playing': self.is_playing, 'is_recording': self.is_recording})
+                self.is_counting_in = True
+                self.count_in_beats = n
+                self._count_in_cancel.clear()
+            self._count_in_thread = threading.Thread(target=self._count_in_run, args=(channel, return_to_start, n), daemon=True)
+            self._count_in_thread.start()
+            print(f"[DAW] Preconteggio di {n} battiti, poi Record")
+            self._emit_state_change()
+            return True
         
         # Rilascio delle note rimaste aperte (solo canali toccati da MatSynth)
         self._send_all_notes_off()
@@ -552,8 +579,56 @@ class MultiTrackDAW:
         self._emit_state_change()  # Notifica via WebSocket
         return True
     
+    def _count_in_run(self, channel, return_to_start, n):
+        """D38: N click a tempo (accento sul primo di ogni battuta, contando a
+        ritroso dalla partenza), poi il Record. Tempi assoluti da un t0 unico:
+        nessuna deriva accumulata. Click solo sulla destinazione interna."""
+        bd = self.beat_duration
+        t0 = time.time() + 0.05
+        can_click = self.router.internal_available()
+        try:
+            for i in range(n):
+                if self._count_in_cancel.wait(max(0.0, t0 + i * bd - time.time())):
+                    return
+                if can_click:
+                    accent = (n - i) % self.beats_per_measure == 0
+                    note = midi_router.CLICK_ACCENT_NOTE if accent else midi_router.CLICK_NOTE
+                    self.router.send_internal(mido.Message('note_on', channel=midi_router.CLICK_CHANNEL,
+                                                           note=note, velocity=midi_router.CLICK_VELOCITY))
+                    if self._count_in_cancel.wait(0.05):
+                        self.router.send_internal(mido.Message('note_off', channel=midi_router.CLICK_CHANNEL, note=note, velocity=0))
+                        return
+                    self.router.send_internal(mido.Message('note_off', channel=midi_router.CLICK_CHANNEL, note=note, velocity=0))
+            if self._count_in_cancel.wait(max(0.0, t0 + n * bd - time.time())):
+                return
+        finally:
+            cancelled = self._count_in_cancel.is_set()
+            self.is_counting_in = False
+            self.count_in_beats = 0
+        if cancelled:
+            print("[DAW] Preconteggio annullato")
+            self._emit_state_change()
+            return
+        if not self.start_recording(channel, return_to_start=return_to_start):
+            print(f"[DAW] Record dopo il preconteggio non avviato: {self.last_error}")
+            self._emit_state_change()
+
+    def cancel_count_in(self):
+        """Stop durante il preconteggio: niente Record. True se c'era un preconteggio."""
+        if not self.is_counting_in:
+            return False
+        self._count_in_cancel.set()
+        th = self._count_in_thread
+        if th is not None and th.is_alive() and th is not threading.current_thread():
+            th.join(timeout=1.0)
+        self.is_counting_in = False
+        self._emit_state_change()
+        return True
+
     def stop_recording(self):
-        """Ferma la registrazione in corso"""
+        """Ferma la registrazione in corso (o annulla il preconteggio, D38)"""
+        if self.cancel_count_in():
+            return True
         if not self.is_recording:
             return False
         
@@ -685,7 +760,7 @@ class MultiTrackDAW:
         """Avvia la riproduzione di tutte le tracce registrate"""
         self.last_error = None
         self.last_warnings = []
-        if self.is_playing or self.is_recording:
+        if self.is_playing or self.is_recording or self.is_counting_in:
             return self._fail('NOTHING_TO_PLAY', "Riproduzione o registrazione gia' in corso")
         
         # Verifica che ci siano tracce da riprodurre
@@ -746,7 +821,8 @@ class MultiTrackDAW:
         return True
     
     def stop_all(self):
-        """Ferma registrazione e riproduzione"""
+        """Ferma registrazione e riproduzione (e un eventuale preconteggio)"""
+        self.cancel_count_in()
         self.stop_recording()
         self.stop_playback()
         self._stop_metronome()  # Ferma anche il metronomo
@@ -1075,7 +1151,7 @@ class MultiTrackDAW:
         return True
 
     def _refuse_transport(self, http=None):
-        if self.is_playing or self.is_recording:
+        if self.is_playing or self.is_recording or self.is_counting_in:
             self._fail('TRANSPORT_ACTIVE', 'Ferma Play/Record prima di modificare',
                        {'is_playing': self.is_playing, 'is_recording': self.is_recording}, http)
             return True
@@ -2028,6 +2104,8 @@ class MultiTrackDAW:
         return {
             'is_recording': self.is_recording,
             'is_playing': self.is_playing,
+            'is_counting_in': self.is_counting_in,
+            'count_in_beats': self.count_in_beats,
             'timeline_position': self.timeline_position,
             'bpm': self.bpm,
             'metronome_enabled': self.metronome_enabled,

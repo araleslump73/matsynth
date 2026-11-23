@@ -6,7 +6,7 @@
         <div class="st-group st-group-transport">
             <button type="button" class="st-btn st-icon" data-st-cmd="rewind" title="Torna all'inizio (Home)" aria-label="Torna all'inizio"><i class="fas fa-step-backward" aria-hidden="true"></i></button>
             <button type="button" class="st-btn st-btn-play" data-st-cmd="play" id="st-play" aria-label="Play"><i class="fas fa-play" aria-hidden="true"></i><span class="st-btn-label">Play</span></button>
-            <button type="button" class="st-btn st-btn-rec" data-st-cmd="record" id="st-record" aria-label="Record"><i class="fas fa-circle" aria-hidden="true"></i><span class="st-btn-label">Rec</span></button>
+            <button type="button" class="st-btn st-btn-rec" data-st-cmd="record" id="st-record" aria-label="Record"><i class="fas fa-circle" aria-hidden="true"></i><span class="st-btn-label">Rec</span><span class="st-rec-ci" id="st-rec-ci" title="Battiti di preconteggio" hidden></span></button>
             <button type="button" class="st-btn st-icon" data-st-cmd="stop" id="st-stop" aria-label="Stop"><i class="fas fa-stop" aria-hidden="true"></i></button>
         </div>
         <div class="st-pos" aria-live="off">
@@ -63,6 +63,11 @@
         <button type="button" class="st-btn st-toggle st-wide" data-st-cmd="follow" id="st-follow" aria-pressed="true"><i class="fas fa-crosshairs" aria-hidden="true"></i><span class="st-btn-label st-always">Segui la riproduzione</span></button>
         <button type="button" class="st-btn st-wide" data-st-cmd="show-all-tracks"><i class="fas fa-eye" aria-hidden="true"></i><span class="st-btn-label st-always">Mostra tutte le tracce</span></button>
         <h3 class="st-pop-title">Registrazione</h3>
+        <label class="ms-field"><span>Preconteggio (metronomo prima del Rec)</span>
+            <select id="st-countin" class="ms-select">
+                <option value="0">Nessuno</option><option value="2">2 battiti</option>
+                <option value="4">4 battiti</option><option value="8">8 battiti</option>
+            </select></label>
         <label class="st-check">
             <input type="checkbox" id="st-return-start" checked> <span>Dopo lo Stop di Rec torna al punto di partenza</span>
         </label>

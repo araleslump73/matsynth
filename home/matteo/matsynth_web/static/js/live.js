@@ -418,7 +418,10 @@
         function drawRecLabel() {
             var tr = state.get('transport') || {};
             var plan = recordPlan(state.get('daw'), selected);
-            var txt = tr.is_recording ? 'Stop Rec' : 'Rec P' + plan.tracks.map(function (x) { return x + 1; }).join(',');
+            var dw = state.get('daw') || {};
+            var txt = dw.is_counting_in ? 'Preconteggio…' : tr.is_recording ? 'Stop Rec' :
+                'Rec P' + plan.tracks.map(function (x) { return x + 1; }).join(',') + (countIn() ? ' · ' + countIn() : '');
+            recBtn.classList.toggle('is-counting', !!dw.is_counting_in);
             setText(recLabel, txt);
             recBtn.setAttribute('aria-label', tr.is_recording ? 'Ferma la registrazione' : 'Registra ' + (plan.tracks.length === 1 ? 'la parte ' : 'le parti ') + plan.tracks.map(function (x) { return x + 1; }).join(', '));
         }
@@ -553,15 +556,19 @@
             }
             wasRecording = rec;
         });
+        // Preconteggio (D38): stessa preferenza di Studio (menu Altre opzioni › Registrazione).
+        function countIn() { var n = Number(state.getPref('rec.countIn', 0)); return [0, 2, 4, 8].indexOf(n) >= 0 ? n : 0; }
         recBtn.addEventListener('click', function () {
             var tr = state.get('transport') || {};
+            var dw = state.get('daw') || {};
+            if (dw.is_counting_in) { transportCmd('stop_all'); return; }           // secondo tocco: annulla il preconteggio
             if (tr.is_recording) { transportCmd('record_stop'); return; }
             var plan = recordPlan(state.get('daw'), selected);
             var ready = plan.arm === null ? Promise.resolve({ ok: true }) : sendFlag(plan.arm, 'arm', true);
             ready.then(function (r) {
                 if (!r || !r.ok) return;
                 if (plan.arm !== null) autoArmed = plan.arm;
-                transportCmd('record_start').then(function (res) {
+                transportCmd('record_start', countIn() ? { count_in_beats: countIn() } : null).then(function (res) {
                     if (res.ok) mixSay('Registrazione su ' + (plan.tracks.length === 1 ? 'parte ' + (plan.tracks[0] + 1) : 'parti ' + plan.tracks.map(function (x) { return x + 1; }).join(', ')) + '.', 'ok');
                 });
             });
