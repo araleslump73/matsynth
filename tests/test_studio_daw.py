@@ -285,6 +285,28 @@ class ClipOpTests(_Base):
         self.assertIsNone(self.daw.move_clip(0, 1, ps.MAX_BEAT - 1))
         self.assertEqual(self.code(), 'BAD_REQUEST')
 
+    def test_d36_move_clip_to_other_track_one_undo(self):
+        self._overlap()
+        load_free = by_id(self.daw, 0)[0]
+        res = self.daw.move_clip(0, 1, 16.0, target_channel=3)
+        self.assertEqual(res, {'moved': 4, 'channel': 3})
+        g0, g3 = by_id(self.daw, 0), by_id(self.daw, 3)
+        self.assertNotIn(1, g0)                               # niente resta sulla traccia di partenza
+        self.assertEqual(g0[0], load_free)                    # eventi liberi e clip 2 intatti
+        self.assertIn(2, g0)
+        self.assertEqual(g3[1], [(17.0, NOTE_ON, 60), (18.0, NOTE_OFF, 60), (21.0, NOTE_ON, 62), (25.0, NOTE_OFF, 62)])
+        self.assertTrue(all((d[0] & 0x0F) == 3 for _b, d in self.daw.tracks[3]))   # canale riscritto
+        self.assertEqual([c['id'] for c in self.daw.get_clips(0)], [2])
+        c = self.daw.get_clips(3)[0]
+        self.assertEqual((c['id'], c['start_beat'], c['end_beat']), (1, 16.0, 24.0))
+        self.assertTrue(self.daw.has_data[3])
+        self.ok()
+        self.assertTrue(self.daw.undo())                      # un solo livello di undo ripristina tutto
+        self.assertIn(1, by_id(self.daw, 0))
+        self.assertEqual(self.daw.get_clips(3), [])
+        self.assertIsNone(self.daw.move_clip(0, 1, 0.0, target_channel=16))
+        self.assertEqual(self.code(), 'BAD_REQUEST')
+
     def test_delete_and_transpose_only_own_events(self):
         self._overlap()
         self.daw.transpose_clip(0, 2, 5)

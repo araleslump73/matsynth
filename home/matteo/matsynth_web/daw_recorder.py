@@ -1631,12 +1631,17 @@ class MultiTrackDAW:
             return None
         return self._get_clip(channel, clip_id)
 
-    def move_clip(self, channel, clip_id, target_start_beat, expected_revision=None):
+    def move_clip(self, channel, clip_id, target_start_beat, expected_revision=None, target_channel=None):
         """Sposta (6.4): delta su tutti gli eventi con l'ID del clip; ID e durata
         invariati; eventi liberi o di altri clip nella zona di arrivo NON
-        cambiano proprietario. start < 0 o oltre MAX_BEAT -> BAD_REQUEST."""
+        cambiano proprietario. start < 0 o oltre MAX_BEAT -> BAD_REQUEST.
+        D36: `target_channel` (facoltativo, diverso da `channel`) sposta il clip
+        su un'altra traccia nello stesso passo (un solo undo): eventi riscritti
+        sul canale di arrivo, stesso ID clip (gli ID sono unici nel progetto)."""
         self.last_error = None
         if not self._channel_ok(channel):
+            return None
+        if target_channel is not None and not self._channel_ok(target_channel, 'target_channel'):
             return None
         target = self._num_ok(target_start_beat, 'target_start_beat', 0.0, project_store.MAX_BEAT)
         if target is None:
@@ -1645,6 +1650,8 @@ class MultiTrackDAW:
             clip = self._clip_op_start(channel, clip_id, expected_revision)
             if clip is None:
                 return None
+            if target_channel is not None and target_channel != channel:
+                return self._move_clip_across_locked(channel, clip, target, target_channel)
             cid = int(clip['id'])
             old_start, old_end = float(clip['start_beat']), float(clip['end_beat'])
             delta = target - old_start
@@ -1671,6 +1678,31 @@ class MultiTrackDAW:
             self._density_dirty = True
             self._emit_state_change()
         return {'moved': len(mine)}
+
+    def _move_clip_across_locked(self, channel, clip, target, dest):
+        """D36: clip ed eventi posseduti da `channel` a `dest`, inizio a `target`."""
+        cid = int(clip['id'])
+        old_start, old_end = float(clip['start_beat']), float(clip['end_beat'])
+        delta = target - old_start
+        events = self.tracks[channel]
+        mine = self._clip_indices(channel, cid)
+        last = max((events[i][0] for i in mine), default=old_end)
+        if max(last, old_end) + delta > project_store.MAX_BEAT:
+            return self._nope('BAD_REQUEST', f'Spostamento oltre il beat {project_store.MAX_BEAT}',
+                              {'field': 'target_start_beat'})
+        self._push_undo()
+        payload = [(max(0.0, events[i][0] + delta) - target, events[i][1]) for i in mine]
+        if mine:
+            self._drop_indices(channel, set(mine))
+            self._insert_locked(dest, payload, target, [cid] * len(payload))
+        self.clips[channel] = [c for c in self.clips[channel] if int(c['id']) != cid]
+        moved = dict(clip)
+        moved['start_beat'] = target
+        moved['end_beat'] = old_end + delta
+        self.clips[dest].append(moved)
+        self._density_dirty = True
+        self._emit_state_change()
+        return {'moved': len(mine), 'channel': dest}
 
     def _delete_clip_locked(self, channel, clip, indices=None):
         cid = int(clip['id'])

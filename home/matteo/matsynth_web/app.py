@@ -1545,8 +1545,14 @@ def daw_move_clip():
         channel, clip_id, rev, bad = _studio_common(data)
         if bad:
             return _respond(bad)
+        target_channel = None
+        if data.get('target_channel') is not None:       # D36: spostamento su un'altra traccia
+            target_channel, bad = _studio_int(data, 'target_channel', 0, 15)
+            if bad:
+                return _respond(bad)
         return _studio_result(daw.move_clip(channel, clip_id, data.get('target_start_beat'),
-                                            expected_revision=rev), 'Sposta clip fallito')
+                                            expected_revision=rev, target_channel=target_channel),
+                              'Sposta clip fallito')
     except Exception as e:
         return _respond(err('INTERNAL', str(e)))
 

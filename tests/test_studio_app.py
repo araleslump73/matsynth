@@ -47,6 +47,16 @@ class StudioRouteTests(_AppCase):
         self.assertEqual((r.status_code, self._code(r)), (409, 'REVISION_CONFLICT'))
         self.assertEqual(self.rev(), rev + 1)
 
+    def test_d36_move_to_other_track_route(self):
+        cid = self._clip()
+        rev = self.rev()
+        r = self.post('/api/daw/clip/move', channel=0, clip_id=cid, target_start_beat=4.0, target_channel=2,
+                      expected_revision=rev)
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertEqual(self.rev(), rev + 1)
+        r = self.post('/api/daw/clip/move', channel=2, clip_id=cid, target_start_beat=4.0, target_channel='x')
+        self.assertEqual((r.status_code, self._code(r)), (400, 'BAD_REQUEST'))
+
     def test_not_found_bad_request_and_split_override(self):
         cid = self._clip()
         r = self.post('/api/daw/clip/delete', channel=0, clip_id=999)
