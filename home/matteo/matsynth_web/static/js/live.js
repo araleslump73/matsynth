@@ -214,7 +214,7 @@
             setText($('lv-part-current'), 'Parte ' + (selected + 1) + ' · ' + sel.name.textContent);
         }
 
-        var panel = pp.mount($('lv-part-panel'), { partId: selected });
+        var panel = pp.mount($('lv-part-panel'), { partId: selected, browserHost: $('lv-browser-host') });
 
         function selectPart(id) {
             if (!Number.isInteger(id) || id < 0 || id > 15) return;

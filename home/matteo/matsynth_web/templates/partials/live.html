@@ -1,5 +1,6 @@
 {# Vista Suona (fase ui-live). Una sola implementazione per telefono e tablet: sotto i 768 px le sezioni si impilano
-   (scena, parte, dettaglio, master); da 768 px in su diventano tre colonne (scene | parti | dettaglio) solo via CSS.
+   (scena, parte, dettaglio, master); da 768 px in su diventano tre colonne (scene | parti | dettaglio) solo via CSS,
+   da 1180 px quattro (+ browser suoni sempre aperto).
    Il contenuto dinamico lo disegna static/js/live.js; il pannello sonoro e' quello unico di static/js/part_panel.js. #}
 <div class="lv-root" id="lv-root">
 
@@ -57,6 +58,12 @@
             <div id="lv-master-rows"></div>
             <p id="lv-master-status" class="pp-status" role="status" aria-live="polite"></p>
         </div>
+    </section>
+
+    {# Browser suoni della parte selezionata (part_panel.js, opzione browserHost): colonna fissa da 1180 px,
+       foglio sopra la vista sotto quella larghezza (classe is-open messa dal pulsante del suono). #}
+    <section class="lv-col lv-browser" id="lv-browser" aria-label="Browser suoni">
+        <div class="ms-card lv-card lv-browser-card" id="lv-browser-host"></div>
     </section>
 
 </div>

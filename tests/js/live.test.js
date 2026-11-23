@@ -472,3 +472,37 @@ test('shell: la guardia legacy e\' in bubble con stopImmediatePropagation, regis
     const idx = read('templates/index.html');
     assert.ok(idx.indexOf('/static/js/shell.js') < idx.indexOf('/static/js/legacy_daw.js'));
 });
+
+/* ── Browser suoni: preferiti e recenti (redesign Suona, F3) ─────────── */
+
+test('toggleKey: aggiunge in coda, toglie se presente, scarta chiavi non valide', () => {
+    assert.deepEqual(pp.toggleKey([], '0-5'), ['0-5']);
+    assert.deepEqual(pp.toggleKey(['0-5', '0-7'], '0-5'), ['0-7']);
+    assert.deepEqual(pp.toggleKey(['0-1', 'x', 3, null], '0-2'), ['0-1', '0-2']);
+    assert.deepEqual(pp.toggleKey(undefined, '128-0'), ['128-0']);
+    const orig = ['0-1', '0-2'];
+    pp.toggleKey(orig, '0-3');
+    assert.deepEqual(orig, ['0-1', '0-2']);           // l'array salvato nelle preferenze non viene mutato
+});
+
+test('pushRecent: il piu\' recente in testa, niente doppioni, limite', () => {
+    assert.deepEqual(pp.pushRecent(['0-1', '0-2'], '0-2'), ['0-2', '0-1']);
+    assert.deepEqual(pp.pushRecent(null, '0-9'), ['0-9']);
+    const many = Array.from({ length: 20 }, (_, i) => '0-' + i);
+    const r = pp.pushRecent(many, '1-1');
+    assert.equal(r.length, pp.RECENT_MAX);
+    assert.equal(r[0], '1-1');
+    assert.deepEqual(pp.pushRecent(['0-1', '0-2', '0-3'], '0-4', 2), ['0-4', '0-1']);
+});
+
+test('pickByKeys: ordine delle chiavi, salta i suoni assenti nel SoundFont attivo', () => {
+    const l = pp.parseInstruments(['000-000 Piano', '000-048 Archi', '128-000 Batteria']);
+    assert.deepEqual(pp.pickByKeys(l, ['128-0', '5-5', '0-0']).map((i) => i.name), ['Batteria', 'Piano']);
+    assert.deepEqual(pp.pickByKeys(l, null), []);
+    assert.equal(pp.soundKeyOf(0, 48), '0-48');
+});
+
+test('vista Suona: il pannello monta il browser agganciato nella sua colonna', () => {
+    assert.match(code('static/js/live.js'), /browserHost:\s*\$\('lv-browser-host'\)/);
+    assert.match(read('templates/partials/live.html'), /id="lv-browser-host"/);
+});

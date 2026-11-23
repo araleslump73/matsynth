@@ -120,6 +120,31 @@
         return null;
     }
 
+    // Preferiti e recenti dei suoni: chiavi "bank-program" salvate nelle preferenze del browser (nessun backend).
+    // Valgono per qualunque SoundFont: con un SF diverso si mostrano solo le chiavi presenti nel suo elenco.
+    var RECENT_MAX = 12;
+    function soundKeyOf(bank, program) { return bank + '-' + program; }
+    function cleanKeys(list) {
+        return (Array.isArray(list) ? list : []).filter(function (k) { return typeof k === 'string' && /^\d+-\d+$/.test(k); });
+    }
+    function toggleKey(list, key) {
+        var l = cleanKeys(list);
+        var i = l.indexOf(key);
+        if (i >= 0) l.splice(i, 1); else l.push(key);
+        return l;
+    }
+    function pushRecent(list, key, max) {
+        var l = cleanKeys(list).filter(function (k) { return k !== key; });
+        l.unshift(key);
+        return l.slice(0, max || RECENT_MAX);
+    }
+    // Strumenti nell'ordine delle chiavi; le chiavi senza strumento nel SF attivo si saltano.
+    function pickByKeys(instruments, keys) {
+        var byKey = {};
+        (instruments || []).forEach(function (it) { byKey[soundKeyOf(it.bank, it.program)] = it; });
+        return cleanKeys(keys).map(function (k) { return byKey[k]; }).filter(Boolean);
+    }
+
     // Posizione di (bank, program) nell'elenco, -1 se assente.
     function indexOfInstrument(list, bank, program) {
         for (var i = 0; i < list.length; i++) if (list[i].bank === bank && list[i].program === program) return i;
@@ -557,7 +582,14 @@
             el('div', { class: 'pp-soundrow' }, [prevBtn, changeBtn, nextBtn]),
             volHost
         ]));
-        container.appendChild(browserEl);
+        // `browserHost` (vista Suona): il browser vive in un contenitore proprio e resta sempre aperto. Su schermo largo
+        // e' una colonna fissa, su schermo stretto un foglio che il CSS mostra con la classe `is-open` sull'host.
+        // Scegliere un suono NON lo chiude: si provano piu' suoni di fila. Senza host (Studio) resta il comportamento
+        // a scomparsa: il browser prende il posto delle schede e si chiude dopo la scelta.
+        var dockHost = opts.browserHost || null;
+        var docked = !!dockHost;
+        if (docked) { dockHost.textContent = ''; dockHost.appendChild(browserEl); } else container.appendChild(browserEl);
+        var catByPart = {};                 // ultima categoria scelta per ogni parte
         var mainEl = el('div', { class: 'pp-main' }, [tabsEl, panes.sound, panes.mix, panes.routing]);
         container.appendChild(mainEl);
         container.appendChild(statusEl);
@@ -878,6 +910,7 @@
             if (s !== sig) {
                 sig = s;
                 buildStructure(part);
+                if (docked && part) openBrowser();       // tipo di parte o parte cambiati: il browser agganciato si riallinea
                 soundKey = null;
                 routingKey = routingKeyOf(part);
             } else if (!routingTouched) {
@@ -895,7 +928,7 @@
             refreshSoundFields(part);
             if (browserOpen && browserDraw) {
                 var sk = part && part.sound ? part.sound.bank + '-' + part.sound.program : '';
-                if (sk !== browserSoundKey) { browserSoundKey = sk; browserDraw(); }
+                if (sk !== browserSoundKey) { browserSoundKey = sk; browserDraw(false); }   // suono cambiato altrove: si ricentra
             }
             var ext = isExternal(part);
             Object.keys(controls).forEach(function (cc) {
@@ -979,7 +1012,14 @@
         }
 
         /* ── browser strumenti (solo interni) ── */
+        // Vista agganciata: "chiudere" = chiudere il foglio (schermo stretto); il contenuto resta montato.
         function closeBrowser() {
+            if (docked) {
+                dockHost.classList.remove('is-open');
+                changeBtn.setAttribute('aria-expanded', 'false');
+                if (root.document.activeElement && dockHost.contains(root.document.activeElement)) changeBtn.focus();
+                return;
+            }
             browserOpen = false;
             browserDraw = null;
             browserSoundKey = null;
@@ -990,24 +1030,52 @@
             changeBtn.focus();
         }
 
+        function getKeys(pref) { return state && state.getPref ? cleanKeys(state.getPref(pref, [])) : []; }
+        function setKeys(pref, v) { if (state && state.setPref) state.setPref(pref, v); }
+
+        function focusSearchIfFine(search) {
+            // Su tablet/telefono la tastiera a schermo coprirebbe l'elenco: il campo si tocca solo se serve.
+            if (!(root.matchMedia && root.matchMedia('(pointer: coarse)').matches)) search.focus();
+        }
+
+        // Pulsante del suono: senza host apre/chiude il browser a scomparsa; con host apre/chiude il foglio
+        // (su schermo largo il browser e' gia' visibile: il tocco porta il fuoco sulla ricerca).
+        function toggleBrowser() {
+            if (!docked) { if (browserOpen) closeBrowser(); else openBrowser(); return; }
+            var part = curPart();
+            if (isExternal(part)) { selectTab('sound'); var nm = container.querySelector('#' + u + '-xname'); if (nm) nm.focus(); return; }
+            var open = !dockHost.classList.contains('is-open');
+            dockHost.classList.toggle('is-open', open);
+            changeBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+            if (!browserOpen) openBrowser();
+            var s = browserEl.querySelector('.pp-search');
+            if (open && s) focusSearchIfFine(s);
+        }
+
         function openBrowser() {
             var part = curPart();
             if (!part) return;
-            if (isExternal(part)) { selectTab('sound'); var nm = container.querySelector('#' + u + '-xname'); if (nm) nm.focus(); return; }
+            if (isExternal(part) && !docked) { selectTab('sound'); var nm = container.querySelector('#' + u + '-xname'); if (nm) nm.focus(); return; }
             browserOpen = true;
             browserSoundKey = part.sound ? part.sound.bank + '-' + part.sound.program : '';
-            mainEl.hidden = true;
+            if (!docked) { mainEl.hidden = true; changeBtn.setAttribute('aria-expanded', 'true'); }
             browserEl.hidden = false;
-            changeBtn.setAttribute('aria-expanded', 'true');
             browserEl.textContent = '';
+            var pid = partId;
             var search = el('input', { type: 'search', class: 'pp-text pp-search', id: u + '-isearch', placeholder: 'Cerca strumento, bank o programma', autocomplete: 'off', 'aria-label': 'Cerca strumento' });
             var closeB = el('button', { type: 'button', class: 'pp-btn pp-browserclose', text: 'Chiudi' });
-            var info = el('p', { class: 'pp-note', role: 'status' });
-            var cats = el('div', { class: 'pp-cats', role: 'group', 'aria-label': 'Categorie (famiglie General MIDI)' });
-            var category = '';
+            var info = el('p', { class: 'pp-note pp-browserinfo', role: 'status' });
+            var cats = el('div', { class: 'pp-cats', role: 'group', 'aria-label': 'Categorie: preferiti, recenti e famiglie General MIDI' });
+            var category = catByPart[pid] || '';
             var catsKey = null;
-            var list = el('ul', { class: 'pp-instlist' });
-            browserEl.appendChild(el('div', { class: 'pp-browserhead' }, [el('strong', { text: 'Scegli il suono della parte ' + (partId + 1) }), closeB]));
+            var list = el('ul', { class: 'pp-instlist', 'aria-label': 'Strumenti' });
+            browserEl.appendChild(el('div', { class: 'pp-browserhead' }, [el('strong', { text: 'Suono della parte ' + (pid + 1) }), closeB]));
+            if (isExternal(part)) {
+                // Parte esterna: il suono e' quello dello strumento collegato, non un elenco FluidSynth.
+                browserEl.appendChild(el('p', { class: 'pp-note', text: 'La parte ' + (pid + 1) + ' suona con uno strumento esterno: scegli il suono sullo strumento, oppure imposta Bank e Programma nella scheda Suono.' }));
+                browserDraw = function () {};
+                return;
+            }
             browserEl.appendChild(search);
             browserEl.appendChild(cats);
             browserEl.appendChild(info);
@@ -1015,21 +1083,29 @@
             var LIMIT = 120;
             var pickBusy = false;
             function drawCats() {
-                var found = instrumentsStore.loaded ? instrumentCategories(instrumentsStore.list) : [];
-                if (category && !found.some(function (c) { return c.id === category; })) category = '';
-                var key = found.map(function (c) { return c.id + c.count; }).join() + '|' + category;
+                var all = instrumentsStore.loaded ? instrumentsStore.list : [];
+                var found = all.length ? instrumentCategories(all) : [];
+                var favN = pickByKeys(all, getKeys('soundFavs')).length;
+                var recN = pickByKeys(all, getKeys('soundRecents')).length;
+                var special = [];
+                if (favN) special.push({ id: 'fav', label: '★ Preferiti', count: favN });
+                if (recN) special.push({ id: 'recent', label: 'Recenti', count: recN });
+                var valid = special.concat(found);
+                if (category && !valid.some(function (c) { return c.id === category; })) category = '';
+                var key = valid.map(function (c) { return c.id + c.count; }).join() + '|' + category;
                 if (key === catsKey) return;
                 catsKey = key;
                 cats.textContent = '';
-                cats.hidden = found.length < 2;
-                [{ id: '', label: 'Tutti' }].concat(found).forEach(function (c) {
-                    cats.appendChild(el('button', { type: 'button', class: 'pp-cat', 'data-cat': c.id, 'aria-pressed': c.id === category ? 'true' : 'false',
-                        text: c.label + (c.count ? ' ' + c.count : '') }));
+                cats.hidden = valid.length < 2 && !special.length;
+                special.concat([{ id: '', label: 'Tutti' }], found).forEach(function (c) {
+                    cats.appendChild(el('button', { type: 'button', class: 'pp-cat' + (c.id === 'fav' || c.id === 'recent' ? ' pp-cat-special' : ''), 'data-cat': c.id,
+                        'aria-pressed': c.id === category ? 'true' : 'false', text: c.label + (c.count ? ' ' + c.count : '') }));
                 });
             }
-            function draw() {
+            function draw(keepScroll) {
                 var p = curPart();
                 var sound = p && p.sound ? p.sound : {};
+                var oldTop = list.scrollTop;
                 list.textContent = '';
                 drawCats();
                 if (!instrumentsStore.loaded) {
@@ -1037,9 +1113,13 @@
                     if (!instrumentsStore.loading) list.appendChild(el('li', null, [el('button', { type: 'button', class: 'pp-btn', 'data-retry': '1', text: 'Riprova' })]));
                     return;
                 }
+                var favs = getKeys('soundFavs');
+                var base = category === 'fav' ? pickByKeys(instrumentsStore.list, favs) :
+                    category === 'recent' ? pickByKeys(instrumentsStore.list, getKeys('soundRecents')) : instrumentsStore.list;
+                var gm = category === 'fav' || category === 'recent' ? '' : category;
                 // Si filtra tutto e poi si disegna una finestra che contiene il suono attuale: con migliaia di voci
                 // il suono in uso non deve finire oltre il limite e restare irraggiungibile.
-                var res = filterInstruments(instrumentsStore.list, search.value, 0, category);
+                var res = filterInstruments(base, search.value, 0, gm);
                 var selIdx = -1;
                 for (var q = 0; q < res.items.length; q++) if (res.items[q].bank === sound.bank && res.items[q].program === sound.program) { selIdx = q; break; }
                 var win = windowAround(res.total, selIdx, LIMIT);
@@ -1049,31 +1129,57 @@
                     res.total > shown.length ? 'Mostrati ' + (win.start + 1) + '–' + win.end + ' di ' + res.total + ': cerca o scegli una categoria.' : res.total + (res.total === 1 ? ' strumento' : ' strumenti');
                 shown.forEach(function (it) {
                     var sel = it.bank === sound.bank && it.program === sound.program;
+                    var k = soundKeyOf(it.bank, it.program);
+                    var fav = favs.indexOf(k) >= 0;
                     var b = el('button', { type: 'button', class: 'pp-inst' + (sel ? ' is-selected' : ''), 'aria-current': sel ? 'true' : null,
                         'data-bank': it.bank, 'data-program': it.program }, [
                         el('span', { class: 'pp-inst-mark', 'aria-hidden': 'true', text: sel ? '✓' : '' }),
                         el('span', { class: 'pp-inst-name', text: it.name }),
                         el('small', { class: 'pp-inst-num', text: it.bank + '-' + it.program })]);
-                    list.appendChild(el('li', null, [b]));
+                    var star = el('button', { type: 'button', class: 'pp-star', 'data-fav': k, 'aria-pressed': fav ? 'true' : 'false',
+                        'aria-label': (fav ? 'Togli dai preferiti: ' : 'Aggiungi ai preferiti: ') + it.name, title: fav ? 'Togli dai preferiti' : 'Aggiungi ai preferiti' },
+                        [el('span', { 'aria-hidden': 'true', text: fav ? '★' : '☆' })]);
+                    list.appendChild(el('li', { class: 'pp-instrow' }, [b, star]));
                 });
+                if (keepScroll) { list.scrollTop = oldTop; return; }
                 // Si apre sul suono in uso (al centro), non in cima: niente scorrimento a mano per ritrovarlo.
                 var cur = list.querySelector('.is-selected');
                 list.scrollTop = cur ? Math.max(0, cur.offsetTop - (list.clientHeight - cur.offsetHeight) / 2) : 0;
             }
             browserDraw = draw;
-            search.addEventListener('input', draw);
+            search.addEventListener('input', function () { draw(false); });
             cats.addEventListener('click', function (e) {
                 var b = e.target.closest ? e.target.closest('.pp-cat') : null;
                 if (!b) return;
                 category = b.getAttribute('data-cat') || '';
-                draw();
+                catByPart[pid] = category;
+                draw(false);
             });
             closeB.addEventListener('click', closeBrowser);
-            browserEl.addEventListener('keydown', function (e) { if (e.key === 'Escape') { e.stopPropagation(); closeBrowser(); } });
+            browserEl.onkeydown = function (e) {
+                if (e.key === 'Escape') { e.stopPropagation(); closeBrowser(); return; }
+                // Frecce su/giu' tra ricerca e voci dell'elenco; Invio sulla voce = scelta (pulsante nativo).
+                if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+                var items = Array.prototype.slice.call(list.querySelectorAll('.pp-inst'));
+                if (!items.length) return;
+                var i = items.indexOf(root.document.activeElement);
+                var next = null;
+                if (e.target === search) next = e.key === 'ArrowDown' ? (list.querySelector('.pp-inst.is-selected') || items[0]) : null;
+                else if (i >= 0) next = e.key === 'ArrowDown' ? items[Math.min(items.length - 1, i + 1)] : (i === 0 ? search : items[i - 1]);
+                if (next) { next.focus(); e.preventDefault(); }
+            };
             list.addEventListener('click', function (e) {
                 if (e.target.closest && e.target.closest('[data-retry]')) {
-                    instrumentsStore.load(true).then(function () { if (browserOpen) draw(); });
-                    draw();
+                    instrumentsStore.load(true).then(function () { if (browserOpen) draw(false); });
+                    draw(false);
+                    return;
+                }
+                var st = e.target.closest ? e.target.closest('.pp-star') : null;
+                if (st) {
+                    setKeys('soundFavs', toggleKey(getKeys('soundFavs'), st.getAttribute('data-fav')));
+                    draw(true);
+                    var again = list.querySelector('[data-fav="' + st.getAttribute('data-fav') + '"]');
+                    if (again) again.focus();
                     return;
                 }
                 var b = e.target.closest ? e.target.closest('.pp-inst') : null;
@@ -1082,15 +1188,23 @@
                 b.disabled = true;
                 var bank = parseInt(b.getAttribute('data-bank'), 10), prog = parseInt(b.getAttribute('data-program'), 10);
                 var inst = findInstrument(instrumentsStore.list, bank, prog);
+                var prevKey = browserSoundKey;
+                browserSoundKey = bank + '-' + prog;     // scelto qui: l'elenco non deve saltare per ricentrarsi
                 patchPart({ sound: { bank: bank, program: prog, name: inst ? inst.name.slice(0, 64) : null } }, 'Suono cambiato').then(function (r) {
                     pickBusy = false;
-                    if (r && r.ok) closeBrowser(); else b.disabled = false;
+                    if (!(r && r.ok)) browserSoundKey = prevKey;
+                    if (r && r.ok) {
+                        setKeys('soundRecents', pushRecent(getKeys('soundRecents'), soundKeyOf(bank, prog)));
+                        if (!docked) { closeBrowser(); return; }
+                        draw(true);     // resta aperto: si provano altri suoni di fila
+                        var cur = list.querySelector('.is-selected');
+                        if (cur) cur.focus();
+                    } else b.disabled = false;
                 });
             });
-            draw();
-            instrumentsStore.load(!instrumentsStore.loaded && !instrumentsStore.loading ? true : false).then(function () { if (browserOpen) draw(); });
-            // Su tablet/telefono la tastiera a schermo coprirebbe l'elenco: il campo si tocca solo se serve.
-            if (!(root.matchMedia && root.matchMedia('(pointer: coarse)').matches)) search.focus();
+            draw(false);
+            instrumentsStore.load(!instrumentsStore.loaded && !instrumentsStore.loading ? true : false).then(function () { if (browserOpen && pid === partId) draw(false); });
+            if (!docked) focusSearchIfFine(search);
         }
 
         /* ── schede ── */
@@ -1142,7 +1256,7 @@
             var tab = e.target.closest ? e.target.closest('.pp-tab') : null;
             if (tab) { selectTab(tab.dataset.tab); return; }
             if (e.target.closest && e.target.closest('.pp-step')) { stepSound(e.target.closest('.pp-step-next') ? 1 : -1); return; }
-            if (e.target.closest && e.target.closest('.pp-change')) { if (browserOpen) closeBrowser(); else openBrowser(); return; }
+            if (e.target.closest && e.target.closest('.pp-change')) { toggleBrowser(); return; }
             if (e.target.closest && e.target.closest('.pp-alert')) selectTab('routing');
         }
 
@@ -1173,7 +1287,7 @@
             if (meta && meta.part_id !== undefined && meta.part_id !== partId) return;
             refresh();
         }) : function () {};
-        var unsubInst = onStore('instruments', function () { if (dead) return; refresh(); if (browserOpen && browserDraw) browserDraw(); });
+        var unsubInst = onStore('instruments', function () { if (dead) return; refresh(); if (browserOpen && browserDraw) browserDraw(false); });
         var unsubDev = onStore('devices', function () { if (!dead) refresh(); });
         // Il registro dispositivi serve a conoscere i `controls` di una parte esterna: si legge una volta.
         var p0 = curPart();
@@ -1185,7 +1299,7 @@
             setPart: function (id) {
                 if (!Number.isInteger(id) || id < 0 || id > 15 || id === partId) { if (id === partId) refresh(); return; }
                 coal.flush();          // eventuale ultimo valore ancora in coda va alla parte precedente
-                if (browserOpen) closeBrowser();
+                if (browserOpen && !docked) closeBrowser();
                 partId = id;
                 pendingIdx = null; stepInFlight = false; stepToken += 1;
                 dragging = {};
@@ -1214,6 +1328,7 @@
                 clearTimeout(statusTimer);
                 container.textContent = '';
                 container.classList.remove('pp');
+                if (docked) { dockHost.textContent = ''; dockHost.classList.remove('is-open'); }
             }
         };
     }
@@ -1230,6 +1345,7 @@
         parseInstruments: parseInstruments, filterInstruments: filterInstruments, findInstrument: findInstrument,
         instrumentCategory: instrumentCategory, instrumentCategories: instrumentCategories,
         indexOfInstrument: indexOfInstrument, stepIndex: stepIndex, windowAround: windowAround,
+        soundKeyOf: soundKeyOf, toggleKey: toggleKey, pushRecent: pushRecent, pickByKeys: pickByKeys, RECENT_MAX: RECENT_MAX,
         parseMidiField: parseMidiField, allowedControls: allowedControls, destinationLabel: destinationLabel,
         soundTitle: soundTitle, describeNotes: describeNotes, buildRoutingPatch: buildRoutingPatch,
         draftFromPart: draftFromPart, errorText: errorText, createCoalescer: createCoalescer, statusText: statusText,

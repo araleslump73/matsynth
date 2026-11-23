@@ -274,3 +274,45 @@
     .lv-actions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .lv-actions > .lv-btn { flex-direction: column; min-height: 56px; font-size: 0.8rem; }
 }
+
+/* ── Browser suoni agganciato (part_panel.js, opzione browserHost) ──────────────────────────
+ * Da 1180 px: quarta colonna, sempre aperta (non sticky: la barra globale e' gia' sticky e la coprirebbe).
+ * Sotto: foglio sopra la vista (telefono = schermo intero, tablet = cassetto a destra), aperto dal pulsante del suono.
+ * Un tocco su una voce applica il suono e il browser resta aperto: si provano piu' suoni di fila. */
+.lv-browser { min-width: 0; }
+.lv-browser-card .pp-browser { margin: 0; }
+.pp-instrow { display: flex; align-items: stretch; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
+.pp-instrow .pp-inst { flex: 1 1 0; min-width: 0; border-bottom: 0; }
+.pp-star {
+    flex: 0 0 var(--ms-touch); min-height: var(--ms-touch); padding: 0; background: transparent; border: 0;
+    color: var(--ms-text-dim); font-size: 1.2rem; line-height: 1; cursor: pointer; touch-action: manipulation;
+}
+.pp-star:hover { color: #fff; }
+.pp-star[aria-pressed="true"] { color: var(--ms-warn); }
+.pp-cat-special { border-color: #6a5a20; }
+.pp-cat-special[aria-pressed="true"] { border-color: var(--ms-warn); background: rgba(255, 193, 7, 0.16); }
+.pp-browserinfo { margin: 4px 0 6px; font-size: 0.78rem; }
+@media (max-width: 1179px) {
+    .lv-browser-card:not(.is-open) { display: none; }
+    .lv-browser-card.is-open {
+        position: fixed; inset: 0; z-index: 4500; margin: 0; border-radius: 0; border: 0;
+        display: flex; flex-direction: column; overflow: hidden;
+        padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+    }
+    .lv-browser-card.is-open .pp-browser { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+    .lv-browser-card.is-open .pp-instlist { flex: 1 1 auto; min-height: 0; max-height: none; }
+    .lv-browser-card .pp-browserclose { min-width: 96px; }
+}
+@media (min-width: 768px) and (max-width: 1179px) {
+    .lv-browser-card.is-open { left: auto; width: min(460px, 92vw); border-left: 2px solid var(--ms-accent); box-shadow: -8px 0 24px rgba(0, 0, 0, 0.55); }
+}
+@media (min-width: 1180px) {
+    .lv-root { grid-template-columns: 270px 220px minmax(0, 1fr) minmax(300px, 1fr); }
+    .lv-browser-card .pp-browserclose { display: none; }
+    .lv-browser-card .pp-instlist { max-height: calc(100vh - 300px); max-height: calc(100dvh - 300px); min-height: 240px; }
+    /* il pulsante del suono non apre nulla (il browser e' gia' visibile): niente freccia "apri" */
+    .lv-detail .pp-soundcaret.fa-chevron-down { visibility: hidden; }
+}
+@media (min-width: 1440px) {
+    .lv-root { grid-template-columns: 300px 250px minmax(0, 1fr) minmax(360px, 1fr); }
+}
