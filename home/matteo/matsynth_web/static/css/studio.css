@@ -269,9 +269,11 @@
 .st-head-btns { grid-template-columns: repeat(3, 36px); gap: 3px; }
 .st-mini { width: 36px; }
 @media (max-width: 767px) {
-    .st-head-btns { grid-template-columns: repeat(3, 30px); }
-    .st-mini { width: 30px; }
-    .st-head-sound { display: none; }
+    .st-head { gap: 2px; padding-right: 2px; }
+    .st-head-btns { grid-template-columns: repeat(3, 28px); gap: 2px; }
+    .st-mini { width: 28px; }
+    .st-head-num { min-width: 1.1em; }
+    .st-head-name { padding: 0 2px; gap: 4px; }
 }
 
 /* S3 - barra flottante sulla selezione: in basso sulla timeline, solo con una selezione */
@@ -330,3 +332,14 @@
 .st-clip::before { opacity: 0.28; }
 .st-clip-name { padding: 3px 8px; font-size: 0.74rem; letter-spacing: 0.2px; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8); }
 .st-clip.is-selected { border-width: 2px; box-shadow: 0 0 0 2px #fff inset, 0 0 0 1px var(--ms-accent); }
+
+/* Larghezza: sotto i 1440 px le azioni secondarie della barra restano icone (titolo e aria-label invariati);
+   la barra flottante va a capo invece di tagliare i comandi. */
+@media (max-width: 1439px) {
+    .st-mainbar > .st-group:not(.st-group-transport) .st-btn-label { display: none; }
+    .st-mainbar > .st-group:not(.st-group-transport) .st-btn { padding: 0; }
+}
+.st-selbar .st-context-cmds { flex-wrap: wrap; overflow: visible; row-gap: 4px; }
+
+/* S6: sul righello il trascinamento crea il loop (orizzontale), lo scorrimento verticale resta alla pagina. */
+.st-ruler { touch-action: pan-y; }

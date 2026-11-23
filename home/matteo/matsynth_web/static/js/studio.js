@@ -141,7 +141,7 @@
         }
     }
     // Larghezza intestazione: piu' stretta sul telefono (corsie piu' larghe).
-    function headWidth() { return root.matchMedia && root.matchMedia('(max-width: 767px)').matches ? 168 : 236; }
+    function headWidth() { return root.matchMedia && root.matchMedia('(max-width: 767px)').matches ? 200 : 236; }
 
     function showReason(text) {
         setText(el.reason, text || '');
@@ -578,10 +578,17 @@
         var g = rc.getContext('2d');
         g.setTransform(dpr, 0, 0, dpr, 0, 0);
         g.clearRect(0, 0, w, 32);
-        if (d.loop_end > d.loop_start) {
-            var lx = model.beatToX(d.loop_start, ui.ppb) - sl, lw = model.beatToX(d.loop_end - d.loop_start, ui.ppb);
-            g.fillStyle = d.loop_enabled ? 'rgba(0,212,255,0.28)' : 'rgba(154,156,176,0.18)';
-            g.fillRect(lx, 0, lw, 8);
+        // Loop (S6): fascia su tutta l'altezza del righello con bordi marcati; spenta = grigia.
+        var ls = ui.loopDrag ? ui.loopDrag.start : d.loop_start, le = ui.loopDrag ? ui.loopDrag.end : d.loop_end;
+        if (le > ls) {
+            var lx = model.beatToX(ls, ui.ppb) - sl, lw = model.beatToX(le - ls, ui.ppb);
+            var on = ui.loopDrag || d.loop_enabled;
+            g.fillStyle = on ? 'rgba(0,212,255,0.22)' : 'rgba(154,156,176,0.14)';
+            g.fillRect(lx, 0, lw, 32);
+            g.fillStyle = on ? '#00d4ff' : '#6a6c80';
+            g.fillRect(lx, 0, lw, 4);
+            g.fillRect(lx, 0, 2, 32);
+            g.fillRect(lx + lw - 2, 0, 2, 32);
         }
         g.font = '11px system-ui, sans-serif';
         model.rulerTicks(from, to + 1, ui.ppb, d.beats_per_measure || 4).forEach(function (tk) {
@@ -956,7 +963,46 @@
         el.cutline.style.height = lane.offsetHeight + 'px';
     }
 
+    // Trascinare sul righello disegna la regione di loop (con lo snap); al rilascio la imposta e accende il Loop.
+    function rulerBeat(clientX) {
+        var rect = el.ruler.getBoundingClientRect();
+        return model.snapBeat(model.xToBeat(clientX - rect.left + el.scroll.scrollLeft, ui.ppb), ui.snap);
+    }
+    function onRulerDown(e) {
+        if (e.button !== undefined && e.button !== 0) return;
+        ui.rulerDown = { x: e.clientX, id: e.pointerId, beat: rulerBeat(e.clientX) };
+        try { el.ruler.setPointerCapture(e.pointerId); } catch (x) { /* ignore */ }
+    }
+    function onRulerMove(e) {
+        var r = ui.rulerDown;
+        if (!r || e.pointerId !== r.id) return;
+        if (!ui.loopDrag && Math.abs(e.clientX - r.x) < DRAG_PX) return;
+        var rg = model.normalizeRange(r.beat, rulerBeat(e.clientX));
+        ui.loopDrag = { start: rg.start_beat, end: rg.end_beat };
+        showReason('Loop ' + fmtBeat(rg.start_beat) + ' – ' + fmtBeat(rg.end_beat));
+        scheduleCanvas();
+        e.preventDefault();
+    }
+    function onRulerUp(e) {
+        var r = ui.rulerDown;
+        if (!r || e.pointerId !== r.id) return;
+        ui.rulerDown = null;
+        var lp = ui.loopDrag;
+        ui.loopDrag = null;
+        if (!lp) return;                                   // era un tocco: lo gestisce onRulerTap (click)
+        ui.rulerDragged = true;
+        if (lp.end - lp.start < (ui.snap || 0.25)) { scheduleCanvas(); return; }
+        var wasOn = !!daw().loop_enabled;
+        simple(null, api.request('POST', '/api/daw/loop_points', { start_beat: lp.start, end_beat: lp.end }), function () {
+            if (!wasOn) transportCmd('toggle_loop', null, el.loop);
+            toast('Loop ' + fmtBeat(lp.start) + ' – ' + fmtBeat(lp.end), 'ok');
+            refreshIfNoUpdate();
+        });
+        scheduleCanvas();
+    }
+
     function onRulerTap(e) {
+        if (ui.rulerDragged) { ui.rulerDragged = false; return; }   // il click dopo un trascinamento non sposta la posizione
         var rect = el.ruler.getBoundingClientRect();
         var beat = model.snapBeat(model.xToBeat(e.clientX - rect.left + el.scroll.scrollLeft, ui.ppb), ui.snap);
         if (transport().is_recording) { showReason('Spostare la posizione durante il Record non e\' consentito'); return; }
@@ -1305,6 +1351,10 @@
             }
         });
         el.ruler.addEventListener('click', onRulerTap);
+        el.ruler.addEventListener('pointerdown', onRulerDown);
+        el.ruler.addEventListener('pointermove', onRulerMove);
+        el.ruler.addEventListener('pointerup', onRulerUp);
+        el.ruler.addEventListener('pointercancel', function () { ui.rulerDown = null; ui.loopDrag = null; scheduleCanvas(); });
         el.scroll.addEventListener('scroll', scheduleCanvas, { passive: true });
         el.nav.addEventListener('pointerdown', onNavDown);
         el.nav.addEventListener('pointermove', onNavMove);
