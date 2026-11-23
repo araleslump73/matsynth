@@ -67,6 +67,82 @@
 
     function nextPartId(id, dir) { return (id + (dir > 0 ? 1 : 15)) % 16; }
 
+    /* ── Channel strip (redesign Suona, F2) ── */
+
+    // Flag per traccia dallo stato DAW (`armed`/`muted`/`solo`): chiavi "0".."15" in JSON (contracts 2), int nei test.
+    function dawFlag(daw, key, t) {
+        var m = daw && daw[key];
+        if (!m) return false;
+        var v = m[String(t)];
+        if (v === undefined) v = m[t];
+        return !!v;
+    }
+
+    // Sorgente del suono di una parte: 'pi' (FluidSynth), 'keyboard' (la stessa tastiera da cui suona: destinazione =
+    // alias d'ingresso), 'external' (altro strumento esterno). `label` e' il testo breve della strip.
+    function sourceOf(part) {
+        if (!part || !part.destination) return { kind: 'pi', label: 'Pi' };
+        var d = part.destination;
+        if (d.kind !== 'external') return { kind: 'pi', label: 'Pi' };
+        var inAlias = part.input ? part.input.device_alias : null;
+        if (inAlias && d.device_alias === inAlias) return { kind: 'keyboard', label: 'Tastiera' };
+        return { kind: 'external', label: d.device_alias || 'Esterno' };
+    }
+
+    // PATCH per passare la parte a "suona con la tastiera" o "suona con il Pi" (un tocco nella strip).
+    //  - tastiera: destinazione = lo strumento d'ingresso della parte, monitor SPENTO. Il router non invia Local Control:
+    //    con la tastiera in Local On il suono lo fa la tastiera stessa, il Pi registra e in riproduzione le rimanda le
+    //    note. Con il monitor acceso ogni nota suonerebbe due volte.
+    //  - Pi: destinazione interna, monitor acceso; `memory` ({sound, cc}) riporta l'ultimo suono interno usato,
+    //    altrimenti il backend rimette il suono predefinito del canale (sez. 3.2).
+    // `device` = voce del registro dispositivi per l'alias d'ingresso (serve sapere se ha un'uscita).
+    function sourcePatch(part, target, device, memory) {
+        if (!part || !part.destination) return { error: 'Parte non ancora letta dal server.' };
+        var ch = part.destination.channel | 0;
+        if (target === 'keyboard') {
+            var alias = part.input ? part.input.device_alias : null;
+            if (!alias) return { error: 'La parte ' + (part.part_id + 1) + ' non ha uno strumento d\'ingresso: sceglilo in Avanzate › Routing.' };
+            if (device === null || device === undefined) return { error: 'Registro dispositivi non ancora letto: riprova tra un attimo.' };
+            if (!device.output) return { error: 'La tastiera «' + (device.label || alias) + '» non ha un\'uscita MIDI registrata: aggiungila in Impostazioni › Dispositivi MIDI.' };
+            var inCh = part.input.channel;
+            return { patch: { destination: { kind: 'external', device_alias: alias, channel: Number.isInteger(inCh) ? inCh : ch }, monitor: false } };
+        }
+        var patch = { destination: { kind: 'internal', device_alias: null, channel: ch }, monitor: true };
+        if (memory && memory.sound && Number.isInteger(memory.sound.bank) && Number.isInteger(memory.sound.program)) {
+            patch.sound = { bank: memory.sound.bank, program: memory.sound.program, name: memory.sound.name || null };
+            if (memory.cc && typeof memory.cc === 'object') patch.cc = memory.cc;
+        }
+        return { patch: patch };
+    }
+
+    // Valore del fader (0-127) da una posizione verticale: in alto = 127. `rect` = {top, height}.
+    function faderValue(clientY, rect) {
+        if (!rect || !(rect.height > 0)) return 0;
+        var f = 1 - (clientY - rect.top) / rect.height;
+        return Math.max(0, Math.min(127, Math.round(f * 127)));
+    }
+
+    // Tasti del fader (ruolo slider ARIA). Ritorna il nuovo valore o null se il tasto non e' gestito.
+    function faderKey(value, key, shift) {
+        var step = shift ? 10 : 1;
+        switch (key) {
+            case 'ArrowUp': case 'ArrowRight': return Math.min(127, value + step);
+            case 'ArrowDown': case 'ArrowLeft': return Math.max(0, value - step);
+            case 'PageUp': return Math.min(127, value + 10);
+            case 'PageDown': return Math.max(0, value - 10);
+            case 'Home': return 0;
+            case 'End': return 127;
+            default: return null;
+        }
+    }
+
+    // Rec dalla vista Suona: registra le tracce armate; se nessuna lo e', arma prima la parte selezionata.
+    function recordPlan(daw, selected) {
+        var armed = [];
+        for (var t = 0; t < 16; t++) if (dawFlag(daw, 'armed', t)) armed.push(t);
+        return armed.length ? { arm: null, tracks: armed } : { arm: selected, tracks: [selected] };
+    }
+
     function sceneKey(list, curId, favOnly) {
         return list.filter(function (s) { return !favOnly || s.favorite; })
             .map(function (s) { return s.id + '\u0001' + s.name + '\u0001' + (s.favorite ? 1 : 0) + (s.valid === false ? 'x' : '') + (s.id === curId ? 'c' : ''); }).join('\u0002');
@@ -178,41 +254,245 @@
         });
         els.search.addEventListener('input', function () { if (visible()) drawScenes(); });
 
-        /* ── Parti ── */
-        var partList = $('lv-partlist');
-        var partsBox = $('lv-parts');
-        var toggle = $('lv-part-toggle');
-        var rows = [];
+        /* ── Parti: channel strip (redesign Suona, F2) ──
+         * Una strip per parte: selezione (numero + nome + spia ingresso), sorgente Pi/Tastiera, fader volume (CC7),
+         * Mute/Solo (lo stesso mute di Studio, vale anche dal vivo: D35), ARM. La struttura si crea una volta; gli
+         * aggiornamenti (parts_update fino a 10 Hz, daw_state_update) cambiano solo testi, attributi e una variabile CSS. */
+        var stripList = $('lv-strips');
+        var mixStatus = $('lv-mix-status');
+        var recBtn = $('lv-rec'), playBtn = $('lv-play'), tstopBtn = $('lv-tstop');
+        var strips = [];
+        var faderDrag = -1;                       // parte il cui fader e' sotto il dito (niente eco dal server)
+        var flagBusy = {};                        // "t:flag" -> richiesta in corso
+        var srcBusy = {};                         // parte -> cambio sorgente in corso
+        var mixTimer = null;
+        function mixSay(msg, kind) {
+            mixStatus.setAttribute('data-kind', kind || 'info');
+            mixStatus.textContent = msg ? (kind === 'error' ? 'Errore: ' : kind === 'warn' ? 'Attenzione: ' : '') + msg : '';
+            root.clearTimeout(mixTimer);
+            if (msg && kind !== 'error' && kind !== 'warn') mixTimer = root.setTimeout(function () { mixStatus.textContent = ''; }, 4000);
+        }
         for (var i = 0; i < 16; i++) {
-            var name = h('strong', { class: 'lv-part-name' });
-            var dest = h('small', { class: 'lv-part-dest' });
-            var flag = h('span', { class: 'lv-part-flag', hidden: true, title: 'Avvisi di routing: apri la scheda Routing della parte' }, [h('span', { 'aria-hidden': 'true', text: '⚠' }), h('span', { class: 'lv-sr', text: ' avvisi' })]);
-            var btn = h('button', { type: 'button', class: 'lv-part', 'data-part': i, 'aria-pressed': 'false' }, [
-                h('span', { class: 'lv-part-n', text: String(i + 1) }), h('span', { class: 'lv-part-text' }, [name, dest]), flag]);
-            partList.appendChild(h('li', null, [btn]));
-            rows.push({ btn: btn, name: name, dest: dest, flag: flag });
+            var sName = h('span', { class: 'lv-strip-name' });
+            var sFlag = h('span', { class: 'lv-strip-flag', hidden: true, title: 'Avvisi di routing' }, [h('span', { 'aria-hidden': 'true', text: '⚠' }), h('span', { class: 'lv-sr', text: ' avvisi' })]);
+            var sLed = h('span', { class: 'lv-led', 'aria-hidden': 'true' });
+            var sel = h('button', { type: 'button', class: 'lv-strip-sel', 'data-act': 'select', 'aria-pressed': 'false' }, [
+                h('span', { class: 'lv-strip-top' }, [h('span', { class: 'lv-strip-n', text: String(i + 1) }), sLed, sFlag]), sName]);
+            var src = h('button', { type: 'button', class: 'lv-strip-src', 'data-act': 'source' });
+            var fill = h('span', { class: 'lv-fader-fill' });
+            var fader = h('div', { class: 'lv-fader', role: 'slider', tabindex: '0', 'aria-valuemin': '0', 'aria-valuemax': '127',
+                'aria-valuenow': '100', 'aria-orientation': 'vertical', 'aria-label': 'Volume parte ' + (i + 1) }, [
+                h('span', { class: 'lv-fader-track' }, [fill]), h('span', { class: 'lv-fader-thumb' })]);
+            var val = h('span', { class: 'lv-fader-val', 'aria-hidden': 'true', text: '100' });
+            var mute = h('button', { type: 'button', class: 'lv-flag lv-flag-m', 'data-act': 'mute', 'aria-pressed': 'false', 'aria-label': 'Mute parte ' + (i + 1), title: 'Mute (vale anche per quello che suoni)', text: 'M' });
+            var solo = h('button', { type: 'button', class: 'lv-flag lv-flag-s', 'data-act': 'solo', 'aria-pressed': 'false', 'aria-label': 'Solo parte ' + (i + 1), title: 'Solo', text: 'S' });
+            var arm = h('button', { type: 'button', class: 'lv-flag lv-flag-arm', 'data-act': 'arm', 'aria-pressed': 'false', 'aria-label': 'Arma la parte ' + (i + 1) + ' per la registrazione', title: 'Arma per la registrazione' },
+                [h('span', { class: 'lv-arm-dot', 'aria-hidden': 'true' }), ' REC']);
+            var li = h('li', { class: 'lv-strip', 'data-part': i }, [sel, src, h('div', { class: 'lv-fader-wrap' }, [fader, val]),
+                h('div', { class: 'lv-strip-ms' }, [mute, solo]), arm]);
+            stripList.appendChild(li);
+            strips.push({ li: li, sel: sel, name: sName, flag: sFlag, led: sLed, src: src, fader: fader, val: val, mute: mute, solo: solo, arm: arm,
+                v: -1, srcKey: '', ledTimer: null });
+        }
+
+        function setPressed(b, on) { var s = on ? 'true' : 'false'; if (b.getAttribute('aria-pressed') !== s) b.setAttribute('aria-pressed', s); }
+
+        function showFader(r, v, enabled) {
+            if (r.v !== v) {
+                r.v = v;
+                r.fader.style.setProperty('--v', (v / 127).toFixed(3));   // frazione 0-1: il CSS la usa per riempimento e cursore
+                r.fader.setAttribute('aria-valuenow', String(v));
+                r.val.textContent = String(v);
+            }
+            var dis = enabled ? null : 'true';
+            if (r.fader.getAttribute('aria-disabled') !== dis) {
+                if (dis) r.fader.setAttribute('aria-disabled', 'true'); else r.fader.removeAttribute('aria-disabled');
+                r.fader.tabIndex = enabled ? 0 : -1;
+            }
         }
 
         function drawParts() {
             var partsState = state.get('parts');
             var conflicts = partsState && partsState.conflicts ? partsState.conflicts : [];
             var inst = pp.instruments.loaded ? pp.instruments.list : null;
+            var daw = state.get('daw');
             for (var k = 0; k < 16; k++) {
-                var info = partRowInfo(state.getPart(k), k, pp, inst, pp.runtimeFor(k), conflicts);
-                var r = rows[k];
+                var part = state.getPart(k);
+                var info = partRowInfo(part, k, pp, inst, pp.runtimeFor(k), conflicts);
+                var r = strips[k];
                 setText(r.name, info.name);
-                setText(r.dest, info.dest);
                 r.flag.hidden = info.warn === 0;
                 var on = k === selected;
-                if (r.btn.getAttribute('aria-pressed') !== (on ? 'true' : 'false')) {
-                    r.btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-                    r.btn.classList.toggle('is-selected', on);
-                    if (on) r.btn.setAttribute('aria-current', 'true'); else r.btn.removeAttribute('aria-current');
+                if (r.sel.getAttribute('aria-pressed') !== (on ? 'true' : 'false')) {
+                    setPressed(r.sel, on);
+                    r.li.classList.toggle('is-selected', on);
+                    if (on) r.sel.setAttribute('aria-current', 'true'); else r.sel.removeAttribute('aria-current');
                 }
+                var so = sourceOf(part);
+                var sk = so.kind + '|' + so.label;
+                if (sk !== r.srcKey) {
+                    r.srcKey = sk;
+                    r.src.textContent = so.label;
+                    r.src.setAttribute('data-src', so.kind);
+                    r.src.setAttribute('aria-label', 'Parte ' + (k + 1) + ', suona con: ' + so.label + '. Tocca per passare a ' + (so.kind === 'pi' ? 'la tastiera' : 'il Pi'));
+                    r.src.title = so.kind === 'pi' ? 'Suona con il Pi: tocca per usare il suono della tastiera' : 'Suona con ' + so.label + ': tocca per tornare al Pi';
+                }
+                r.src.disabled = !part || !!srcBusy[k];
+                var dev = pp.isExternal(part) ? pp.devices.get(part.destination.device_alias) : null;
+                var allowed = part ? pp.allowedControls(part, dev).indexOf(7) >= 0 : false;
+                if (faderDrag !== k) showFader(r, part && part.cc && part.cc[7] !== undefined ? part.cc[7] : 100, allowed);
+                var muted = dawFlag(daw, 'muted', k);
+                setPressed(r.mute, muted);
+                setPressed(r.solo, dawFlag(daw, 'solo', k));
+                setPressed(r.arm, dawFlag(daw, 'armed', k));
+                if (r.li.classList.contains('is-muted') !== muted) r.li.classList.toggle('is-muted', muted);
             }
-            var sel = rows[selected];
-            setText($('lv-part-current'), 'Parte ' + (selected + 1) + ' · ' + sel.name.textContent);
+            var tr = state.get('transport') || {};
+            setPressed(recBtn, !!tr.is_recording);
+            setPressed(playBtn, !!tr.is_playing);
         }
+
+        /* Volume dalle strip: stesso invio coalescato del pannello (max 1 ogni 40 ms + valore finale). */
+        var faderCoal = pp.createCoalescer(function (key, v, meta) {
+            state.updatePartCC(meta.part, 7, v, { origin: 'lv-strip' });
+            api.command('cc_update', { chan: meta.part, cc: 7, val: v }, { method: 'GET', url: '/cc/' + meta.part + '/7/' + v }).then(function (res) {
+                if (!res.ok) mixSay('Volume parte ' + (meta.part + 1) + ': ' + pp.errorText(res), 'error');
+            });
+        }, pp.THROTTLE_MS);
+        function setFader(t, v, final) {
+            showFader(strips[t], v, true);
+            faderCoal.push(String(t), v, { part: t }, !!final);
+        }
+        function faderEnabled(r) { return r.fader.getAttribute('aria-disabled') !== 'true'; }
+        function stripOf(node) { var li = node.closest ? node.closest('.lv-strip') : null; return li ? parseInt(li.getAttribute('data-part'), 10) : -1; }
+        stripList.addEventListener('pointerdown', function (e) {
+            var f = e.target.closest ? e.target.closest('.lv-fader') : null;
+            if (!f) return;
+            var t = stripOf(f);
+            if (!faderEnabled(strips[t])) { mixSay('Questo strumento non dichiara il volume (CC7).', 'warn'); return; }
+            faderDrag = t;
+            if (f.setPointerCapture) { try { f.setPointerCapture(e.pointerId); } catch (err) { /* puntatore gia' rilasciato */ } }
+            setFader(t, faderValue(e.clientY, f.getBoundingClientRect()), false);
+            e.preventDefault();
+        });
+        stripList.addEventListener('pointermove', function (e) {
+            if (faderDrag < 0) return;
+            setFader(faderDrag, faderValue(e.clientY, strips[faderDrag].fader.getBoundingClientRect()), false);
+        });
+        function endFader() {
+            if (faderDrag < 0) return;
+            var t = faderDrag;
+            faderDrag = -1;
+            setFader(t, strips[t].v, true);       // valore finale garantito
+        }
+        stripList.addEventListener('pointerup', endFader);
+        stripList.addEventListener('pointercancel', endFader);
+        stripList.addEventListener('lostpointercapture', endFader);
+        stripList.addEventListener('keydown', function (e) {
+            var f = e.target.classList && e.target.classList.contains('lv-fader') ? e.target : null;
+            if (!f) return;
+            var t = stripOf(f);
+            if (!faderEnabled(strips[t])) return;
+            var nv = faderKey(strips[t].v < 0 ? 100 : strips[t].v, e.key, e.shiftKey);
+            if (nv === null) return;
+            e.preventDefault();
+            e.stopPropagation();                  // le frecce sul fader non arrivano alle scorciatoie globali
+            setFader(t, nv, true);
+        });
+
+        /* Mute / Solo / ARM: stessi endpoint di Studio; lo stato torna da daw_state_update (rilettura se manca). */
+        var dawSeq = 0;
+        state.subscribe('daw', function () { dawSeq += 1; if (visible()) drawParts(); else stale = true; });
+        function refreshDaw() {
+            return api.request('GET', '/api/daw/state').then(function (r) {
+                if (r.ok && r.body && r.body.data) state.ingestDawState(r.body.data);
+                return r;
+            });
+        }
+        function sendFlag(t, flag, on) {
+            var key = { arm: 'armed', mute: 'muted', solo: 'solo' }[flag];
+            var id = t + ':' + flag;
+            if (flagBusy[id]) return Promise.resolve(null);
+            flagBusy[id] = true;
+            var body = {};
+            body[key] = on;
+            var seq = dawSeq;
+            return api.request('POST', '/api/daw/track/' + t + '/' + flag, body).then(function (r) {
+                flagBusy[id] = false;
+                if (!r.ok) { mixSay(pp.errorText(r), 'error'); return r; }
+                root.setTimeout(function () { if (dawSeq === seq) refreshDaw(); }, 250);
+                return r;
+            });
+        }
+
+        /* Sorgente Pi / Tastiera: un tocco. L'ultimo suono interno si ricorda per parte (preferenze), cosi' tornando
+         * al Pi la parte riprende il suono che aveva invece del predefinito del canale. */
+
+        function toggleSource(t) {
+            var part = state.getPart(t);
+            if (!part || srcBusy[t]) return;
+            var cur = sourceOf(part).kind;
+            var target = cur === 'pi' ? 'keyboard' : 'pi';
+            var mem = state.getPref('livePiSound', {}) || {};
+            var inAlias = part.input ? part.input.device_alias : null;
+            function go() {
+                var plan = sourcePatch(part, target, inAlias && pp.devices.loaded ? pp.devices.get(inAlias) : undefined, mem[t]);
+                if (plan.error) { mixSay(plan.error, 'warn'); return; }
+                if (cur === 'pi' && part.sound) {
+                    var next = Object.assign({}, mem);
+                    next[t] = { sound: part.sound, cc: part.cc || {} };
+                    state.setPref('livePiSound', next);
+                }
+                srcBusy[t] = true;
+                strips[t].src.disabled = true;
+                api.request('PATCH', '/api/parts/' + t, plan.patch).then(function (r) {
+                    srcBusy[t] = false;
+                    strips[t].src.disabled = false;
+                    if (!r.ok) { mixSay('Parte ' + (t + 1) + ': ' + pp.errorText(r), 'error'); return; }
+                    if (r.body && r.body.part) state.mergePartsUpdate({ parts: [r.body.part], runtime: r.body.runtime ? [r.body.runtime] : undefined, conflicts: r.body.conflicts });
+                    mixSay(target === 'keyboard' ? 'Parte ' + (t + 1) + ': suona con la tastiera (il Pi registra e in riproduzione le rimanda le note).'
+                        : 'Parte ' + (t + 1) + ': suona con il Pi.', 'ok');
+                });
+            }
+            if (target === 'keyboard' && inAlias && !pp.devices.loaded) pp.devices.load(false).then(go); else go();
+        }
+
+        /* Trasporto essenziale in Suona: Rec (arma la parte selezionata se nessuna traccia e' armata), Play, Stop. */
+        function transportCmd(cmd, extra) {
+            var payload = Object.assign({ cmd: cmd }, extra || {});
+            var url = { play_start: '/api/daw/play/start', play_stop: '/api/daw/play/stop', record_start: '/api/daw/record/start',
+                record_stop: '/api/daw/record/stop', stop_all: '/api/daw/stop_all' }[cmd];
+            return api.command('transport_cmd', payload, { method: 'POST', url: url, body: extra || {} }).then(function (r) {
+                if (!r.ok) mixSay(pp.errorText(r), 'error');
+                return r;
+            });
+        }
+        recBtn.addEventListener('click', function () {
+            var tr = state.get('transport') || {};
+            if (tr.is_recording) { transportCmd('record_stop'); return; }
+            var plan = recordPlan(state.get('daw'), selected);
+            var ready = plan.arm === null ? Promise.resolve({ ok: true }) : sendFlag(plan.arm, 'arm', true);
+            ready.then(function (r) {
+                if (!r || !r.ok) return;
+                transportCmd('record_start').then(function (res) {
+                    if (res.ok) mixSay('Registrazione su ' + (plan.tracks.length === 1 ? 'parte ' + (plan.tracks[0] + 1) : 'parti ' + plan.tracks.map(function (x) { return x + 1; }).join(', ')) + '.', 'ok');
+                });
+            });
+        });
+        playBtn.addEventListener('click', function () { var tr = state.get('transport') || {}; transportCmd(tr.is_playing ? 'play_stop' : 'play_start'); });
+        tstopBtn.addEventListener('click', function () { transportCmd('stop_all'); });
+
+        /* Spia d'ingresso: `input_activity` (router, max ~10 Hz) accende la spia per 150 ms. Niente animazioni. */
+        if (api.on) api.on('input_activity', function (d) {
+            if (!visible() || !d || !Array.isArray(d.parts)) return;
+            d.parts.forEach(function (t) {
+                var r = strips[t];
+                if (!r) return;
+                r.led.classList.add('is-on');
+                root.clearTimeout(r.ledTimer);
+                r.ledTimer = root.setTimeout(function () { r.led.classList.remove('is-on'); }, 150);
+            });
+        });
 
         var panel = pp.mount($('lv-part-panel'), { partId: selected, browserHost: $('lv-browser-host') });
 
@@ -222,20 +502,21 @@
             state.setPref('livePart', id);       // la selezione sopravvive a orientamento, cambio vista e ricarica
             panel.setPart(id);
             drawParts();
-            partsBox.classList.remove('is-open');
-            toggle.setAttribute('aria-expanded', 'false');
         }
-        partList.addEventListener('click', function (e) {
-            var b = e.target.closest ? e.target.closest('.lv-part') : null;
-            if (b) selectPart(parseInt(b.getAttribute('data-part'), 10));
+        stripList.addEventListener('click', function (e) {
+            var b = e.target.closest ? e.target.closest('button[data-act]') : null;
+            if (!b) return;
+            var t = stripOf(b);
+            var act = b.getAttribute('data-act');
+            if (act === 'select') { selectPart(t); return; }
+            if (act === 'source') { toggleSource(t); return; }
+            if (act === 'mute' || act === 'solo' || act === 'arm') {
+                var tr = state.get('transport') || {};
+                if (act === 'arm' && tr.is_recording) { mixSay('Ferma la registrazione prima di cambiare l\'arm.', 'warn'); return; }
+                sendFlag(t, act, b.getAttribute('aria-pressed') !== 'true');
+            }
         });
-        $('lv-part-prev').addEventListener('click', function () { selectPart(nextPartId(selected, -1)); });
-        $('lv-part-next').addEventListener('click', function () { selectPart(nextPartId(selected, 1)); });
-        toggle.addEventListener('click', function () {
-            var open = !partsBox.classList.contains('is-open');
-            partsBox.classList.toggle('is-open', open);
-            toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-        });
+        state.subscribe('transport', function () { if (visible()) { var tr = state.get('transport') || {}; setPressed(recBtn, !!tr.is_recording); setPressed(playBtn, !!tr.is_playing); } });
 
         /* ── Master interno ── */
         var masterHost = $('lv-master-rows');
@@ -328,13 +609,15 @@
         state.subscribe('parts', function () { if (visible()) drawParts(); else stale = true; });
         scenes.subscribe(function () { if (visible()) drawScenes(); else stale = true; });
         pp.onStore('instruments', function () { if (visible()) drawParts(); else stale = true; });
+        pp.onStore('devices', function () { if (visible()) drawParts(); else stale = true; });   // CC7 dichiarato, Pi/Tastiera
         pp.instruments.load(false);
         // Gli elenchi strumenti cambiano solo dopo un caricamento SoundFont: si ridisegna il nome dei suoni.
         var lastConnected = state.get('connection').connected;
         state.subscribe('connection', function (c) {
             if (c.connected && !lastConnected) {
                 // Riconnessione (anche primo collegamento): si rileggono i dati propri della vista, una volta.
-                scenes.refresh(); loadMaster(); pp.instruments.load(true);
+                scenes.refresh(); loadMaster(); pp.instruments.load(true); pp.devices.load(true);
+                if (!state.get('daw')) refreshDaw();
             }
             lastConnected = c.connected;
         });
@@ -345,6 +628,8 @@
 
         scenes.refresh();
         loadMaster();
+        pp.devices.load(false);                   // serve per Pi/Tastiera e per il CC7 delle parti esterne
+        if (!state.get('daw')) refreshDaw();
         redrawAll();
 
         MS.live.selectPart = selectPart;
@@ -352,6 +637,7 @@
 
     return {
         init: init, MASTER: MASTER, clampStep: clampStep, formatMaster: formatMaster, masterFromState: masterFromState,
-        partRowInfo: partRowInfo, nextPartId: nextPartId, sceneKey: sceneKey
+        partRowInfo: partRowInfo, nextPartId: nextPartId, sceneKey: sceneKey,
+        dawFlag: dawFlag, sourceOf: sourceOf, sourcePatch: sourcePatch, faderValue: faderValue, faderKey: faderKey, recordPlan: recordPlan
     };
 });

@@ -427,7 +427,7 @@ test('cambio vista: live.js non invia richieste dal gestore viewchange', () => {
 
 test('live.html: id unici attesi, script nell\'ordine giusto; /presets sonda library_scenes.js', () => {
     const html = read('templates/partials/live.html').replace(/\{#[\s\S]*?#\}/g, '');
-    ['lv-root', 'lv-scene-name', 'lv-scene-dirty', 'lv-save', 'lv-saveas', 'lv-prev', 'lv-next', 'lv-scene-search', 'lv-partlist', 'lv-part-panel', 'lv-master-rows'].forEach(id => assert.ok(html.includes('id="' + id + '"'), id));
+    ['lv-root', 'lv-scene-name', 'lv-scene-dirty', 'lv-save', 'lv-saveas', 'lv-prev', 'lv-next', 'lv-scene-search', 'lv-strips', 'lv-rec', 'lv-play', 'lv-tstop', 'lv-part-panel', 'lv-master-rows'].forEach(id => assert.ok(html.includes('id="' + id + '"'), id));
     assert.ok(html.indexOf('library_scenes.js') < html.indexOf('live.js'));
     assert.match(html, /library_scenes\.js" defer/);
     assert.ok(fs.existsSync(path.join(WEB, 'static/js/library_scenes.js')));
@@ -505,4 +505,81 @@ test('pickByKeys: ordine delle chiavi, salta i suoni assenti nel SoundFont attiv
 test('vista Suona: il pannello monta il browser agganciato nella sua colonna', () => {
     assert.match(code('static/js/live.js'), /browserHost:\s*\$\('lv-browser-host'\)/);
     assert.match(read('templates/partials/live.html'), /id="lv-browser-host"/);
+});
+
+/* ── Channel strip (redesign Suona, F2) ─────────────────────────────── */
+
+const kbPart = (over) => Object.assign({
+    part_id: 2, input: { device_alias: 'fantom', channel: null },
+    destination: { kind: 'internal', device_alias: null, channel: 2 }, monitor: true,
+    sound: { bank: 0, program: 5, name: 'Piano' }, cc: { 7: 90 } }, over || {});
+
+test('dawFlag: chiavi stringa (JSON) e intere, assenza = false', () => {
+    assert.equal(live.dawFlag({ muted: { '3': true } }, 'muted', 3), true);
+    assert.equal(live.dawFlag({ armed: { 4: true } }, 'armed', 4), true);
+    assert.equal(live.dawFlag({ solo: {} }, 'solo', 1), false);
+    assert.equal(live.dawFlag(null, 'muted', 0), false);
+});
+
+test('sourceOf: Pi, tastiera (destinazione = ingresso) o altro strumento esterno', () => {
+    assert.equal(live.sourceOf(kbPart()).kind, 'pi');
+    assert.equal(live.sourceOf(null).kind, 'pi');
+    const kb = kbPart({ destination: { kind: 'external', device_alias: 'fantom', channel: 0 } });
+    assert.deepEqual(live.sourceOf(kb), { kind: 'keyboard', label: 'Tastiera' });
+    const ext = kbPart({ destination: { kind: 'external', device_alias: 'jv1080', channel: 0 } });
+    assert.deepEqual(live.sourceOf(ext), { kind: 'external', label: 'jv1080' });
+});
+
+test('sourcePatch: tastiera = destinazione sull\'ingresso con monitor spento; errori chiari', () => {
+    const dev = { alias: 'fantom', label: 'FANTOM', output: { client: 'F', port: 'P' } };
+    assert.deepEqual(live.sourcePatch(kbPart(), 'keyboard', dev).patch,
+        { destination: { kind: 'external', device_alias: 'fantom', channel: 2 }, monitor: false });
+    const ch5 = kbPart({ input: { device_alias: 'fantom', channel: 5 } });
+    assert.equal(live.sourcePatch(ch5, 'keyboard', dev).patch.destination.channel, 5);   // stesso canale dell'ingresso
+    assert.match(live.sourcePatch(kbPart(), 'keyboard', { alias: 'fantom', output: null }).error, /uscita MIDI/);
+    assert.match(live.sourcePatch(kbPart({ input: { device_alias: null, channel: null } }), 'keyboard', dev).error, /ingresso/);
+    assert.match(live.sourcePatch(kbPart(), 'keyboard', undefined).error, /non ancora letto/);
+    assert.ok(live.sourcePatch(null, 'pi').error);
+});
+
+test('sourcePatch: ritorno al Pi con monitor acceso e ultimo suono interno ricordato', () => {
+    const kb = kbPart({ destination: { kind: 'external', device_alias: 'fantom', channel: 2 }, monitor: false });
+    assert.deepEqual(live.sourcePatch(kb, 'pi', null, null).patch,
+        { destination: { kind: 'internal', device_alias: null, channel: 2 }, monitor: true });
+    const mem = { sound: { bank: 0, program: 48, name: 'Archi' }, cc: { 7: 80 } };
+    const p = live.sourcePatch(kb, 'pi', null, mem).patch;
+    assert.deepEqual(p.sound, { bank: 0, program: 48, name: 'Archi' });
+    assert.deepEqual(p.cc, { 7: 80 });
+    assert.equal(live.sourcePatch(kb, 'pi', null, { sound: { name: 'x' } }).patch.sound, undefined);   // memoria non valida
+});
+
+test('faderValue / faderKey: verticale (in alto = 127), limiti e tasti', () => {
+    const r = { top: 100, height: 100 };
+    assert.equal(live.faderValue(100, r), 127);
+    assert.equal(live.faderValue(200, r), 0);
+    assert.equal(live.faderValue(150, r), 64);
+    assert.equal(live.faderValue(50, r), 127);
+    assert.equal(live.faderValue(400, r), 0);
+    assert.equal(live.faderValue(150, { top: 0, height: 0 }), 0);
+    assert.equal(live.faderKey(100, 'ArrowUp', false), 101);
+    assert.equal(live.faderKey(125, 'ArrowUp', true), 127);
+    assert.equal(live.faderKey(5, 'PageDown', false), 0);
+    assert.equal(live.faderKey(50, 'End', false), 127);
+    assert.equal(live.faderKey(50, 'a', false), null);
+});
+
+test('recordPlan: tracce armate, altrimenti arma la parte selezionata', () => {
+    assert.deepEqual(live.recordPlan({ armed: { '1': true, '4': true } }, 0), { arm: null, tracks: [1, 4] });
+    assert.deepEqual(live.recordPlan({ armed: {} }, 7), { arm: 7, tracks: [7] });
+    assert.deepEqual(live.recordPlan(null, 0), { arm: 0, tracks: [0] });
+});
+
+test('mixer: fader senza scorrimento pagina, bersagli >= 44 px, nessun vecchio selettore parti', () => {
+    const css = read('static/css/live.css');
+    assert.match(css, /\.lv-fader \{[^}]*touch-action: none/);
+    assert.match(css, /\.lv-flag \{[^}]*min-height: var\(--ms-touch\)/);
+    assert.match(css, /\.lv-strip-src \{[^}]*min-height: var\(--ms-touch\)/);
+    const js = code('static/js/live.js');
+    assert.ok(!/lv-part-toggle|lv-partlist|lv-part-prev/.test(js));
+    assert.match(js, /api\.on\('input_activity'/);
 });

@@ -1,6 +1,6 @@
-{# Vista Suona (fase ui-live). Una sola implementazione per telefono e tablet: sotto i 768 px le sezioni si impilano
-   (scena, parte, dettaglio, master); da 768 px in su diventano tre colonne (scene | parti | dettaglio) solo via CSS,
-   da 1180 px quattro (+ browser suoni sempre aperto).
+{# Vista Suona (fase ui-live, redesign 2026-11). Una sola implementazione per telefono e tablet, layout solo via CSS:
+   in alto il mixer delle 16 parti (channel strip, scorrevoli in orizzontale), sotto scena | parte selezionata |
+   browser suoni (colonna fissa da 1180 px, foglio sotto quella larghezza).
    Il contenuto dinamico lo disegna static/js/live.js; il pannello sonoro e' quello unico di static/js/part_panel.js. #}
 <div class="lv-root" id="lv-root">
 
@@ -33,17 +33,18 @@
         </div>
     </section>
 
-    <section class="lv-col lv-parts" id="lv-parts" aria-labelledby="lv-part-title">
-        <div class="ms-card lv-card">
-            <h2 id="lv-part-title" class="ms-card-title">Parti (1-16)</h2>
-            <div class="lv-partnav">
-                <button type="button" id="lv-part-prev" class="lv-btn lv-btn-icon" aria-label="Parte precedente"><i class="fas fa-chevron-left" aria-hidden="true"></i></button>
-                <button type="button" id="lv-part-toggle" class="lv-btn lv-btn-grow" aria-expanded="false" aria-controls="lv-partlist">
-                    <span id="lv-part-current" class="lv-part-current">Parte 1</span> <i class="fas fa-chevron-down" aria-hidden="true"></i>
-                </button>
-                <button type="button" id="lv-part-next" class="lv-btn lv-btn-icon" aria-label="Parte successiva"><i class="fas fa-chevron-right" aria-hidden="true"></i></button>
+    <section class="lv-mixer" id="lv-parts" aria-labelledby="lv-part-title">
+        <div class="ms-card lv-card lv-mixer-card">
+            <div class="lv-mixer-head">
+                <h2 id="lv-part-title" class="ms-card-title">Parti</h2>
+                <div class="lv-tport" role="group" aria-label="Registrazione e riproduzione">
+                    <button type="button" id="lv-rec" class="lv-btn lv-tbtn lv-tbtn-rec" aria-pressed="false" title="Registra le parti armate (se nessuna lo è, arma la parte selezionata)"><span class="lv-arm-dot" aria-hidden="true"></span> Rec</button>
+                    <button type="button" id="lv-play" class="lv-btn lv-tbtn" aria-pressed="false"><i class="fas fa-play" aria-hidden="true"></i> Play</button>
+                    <button type="button" id="lv-tstop" class="lv-btn lv-tbtn"><i class="fas fa-stop" aria-hidden="true"></i> Stop</button>
+                </div>
+                <p id="lv-mix-status" class="pp-status lv-mix-status" role="status" aria-live="polite"></p>
             </div>
-            <ul id="lv-partlist" class="lv-partlist"></ul>
+            <ul id="lv-strips" class="lv-strips" aria-label="Channel strip delle 16 parti"></ul>
         </div>
     </section>
 
