@@ -26,7 +26,6 @@
 
     var el = {};
     var ui = {
-        legacy: !!state.getPref('studio.legacy', false),
         ppb: state.getPref('studio.zoom', model.DEFAULT_ZOOM),
         snap: state.getPref('studio.snap', 0.25),
         tool: 'select',
@@ -63,7 +62,7 @@
     function isActive() { var t = transport(); return !!(t.is_playing || t.is_recording); }
     function visible() {
         var v = $('view-studio');
-        return !!(v && !v.hidden && !ui.legacy);
+        return !!(v && !v.hidden);
     }
 
     function renderHiddenTracks() {
@@ -1057,7 +1056,7 @@
                 return;
             }
             case 'show-all-tracks': return showAllTracks();
-            case 'legacy': return setLegacy(true);
+            case 'quantize': return toggleQuant();
             case 'editor': return openEditor();
         }
     }
@@ -1091,6 +1090,48 @@
         for (var i = 0; i < b.length; i++) b[i].setAttribute('aria-pressed', String(b[i].getAttribute('data-st-tool') === tool));
     }
 
+    /* ── Quantizza (dalla vecchia vista classica) ── */
+    var quantAll = false;
+    function toggleQuant(force) {
+        var open = force === undefined ? el.quant.hidden : !!force;
+        el.quant.hidden = !open;
+        $('st-quant-btn').setAttribute('aria-expanded', String(open));
+        if (open) {
+            var g = String(ui.snap);
+            if (el.quant.querySelector('#st-q-grid option[value="' + g + '"]')) $('st-q-grid').value = g;   // parte dallo snap attuale
+            drawQuant();
+        }
+    }
+    function drawQuant() {
+        var s = sel();
+        var hasTrack = s.kind !== 'none' && s.track >= 0;
+        if (!hasTrack) quantAll = true;
+        $('st-q-one').disabled = !hasTrack;
+        $('st-q-one').textContent = hasTrack ? 'Traccia ' + (s.track + 1) + ' (' + model.trackLabel(daw(), s.track) + ')' : 'Nessuna traccia selezionata';
+        $('st-q-one').setAttribute('aria-pressed', String(!quantAll));
+        $('st-q-all').setAttribute('aria-pressed', String(quantAll));
+        $('st-q-str-v').textContent = $('st-q-str').value + '%';
+        var sw = Number($('st-q-sw').value);
+        $('st-q-sw-v').textContent = sw + '%' + (sw === 50 ? ' (dritto)' : '');
+    }
+    function applyQuant() {
+        var s = sel();
+        var body = { grid: Number($('st-q-grid').value), strength: Number($('st-q-str').value), swing: Number($('st-q-sw').value),
+            channels: quantAll || s.kind === 'none' ? [] : [s.track] };
+        edit({ method: 'POST', url: '/api/daw/quantize', body: body }, null, function (b) {
+            toast(b.events_modified ? b.events_modified + ' note quantizzate' : 'Nessuna nota da quantizzare', 'ok');
+        });
+    }
+    function wireQuant() {
+        el.quant.addEventListener('input', drawQuant);
+        $('st-q-one').addEventListener('click', function () { quantAll = false; drawQuant(); });
+        $('st-q-all').addEventListener('click', function () { quantAll = true; drawQuant(); });
+        $('st-q-apply').addEventListener('click', applyQuant);
+        $('st-q-close').addEventListener('click', function () { toggleQuant(false); });
+        el.quant.addEventListener('keydown', function (e) { if (e.key === 'Escape') { e.stopPropagation(); toggleQuant(false); } });
+        state.subscribe('selection', function () { if (!el.quant.hidden) drawQuant(); });
+    }
+
     function setTab(tab) {
         ui.tab = tab;
         var tabs = el.root.querySelectorAll('[data-st-tab]');
@@ -1101,23 +1142,8 @@
         renderInspector();
     }
 
-    // Vista classica: il markup legacy (piano roll, editor eventi) resta disponibile finche' ui-editor non lo
-    // sostituisce. Una sola delle due e' visibile; il loop di disegno legacy si ferma quando e' nascosta.
-    function setLegacy(on) {
-        ui.legacy = !!on;
-        state.setPref('studio.legacy', ui.legacy);
-        el.root.hidden = ui.legacy;
-        var box = $('studio-legacy');
-        if (box) box.hidden = !ui.legacy;
-        el.backBar.hidden = !ui.legacy;
-        if (ui.legacy) root.requestAnimationFrame(function () { root.dispatchEvent(new root.Event('resize')); });
-        else { renderAll(); scheduleDensity(); }
-    }
-
     /* ── Tastiera (solo vista nuova visibile) ────────────────────────── */
-    // Ascoltato su body in bubbling: arriva dopo i listener degli elementi (Invio sui clip, campi) e prima
-    // di quelli legacy su document, che con la vista nuova visibile non devono agire sulla selezione
-    // nascosta della vista classica.
+    // Ascoltato su body in bubbling: arriva dopo i listener degli elementi (Invio sui clip, campi).
     function onKeydown(e) {
         if (!visible()) return;
         if (doc.body.classList.contains('ms-panel-open')) return;
@@ -1140,6 +1166,7 @@
             runOp(map, el.root.querySelector('[data-st-op="' + map + '"]'));
             return;
         }
+        if (ctrl && (k === 's' || k === 'S')) { e.preventDefault(); if (MS.songs) MS.songs.save(); return; }   // Salva brano MIDI
         if (ctrl && (k === 'z' || k === 'Z')) { e.preventDefault(); onTransport(e.shiftKey ? 'redo' : 'undo'); return; }
         if (ctrl && (k === 'y' || k === 'Y')) { e.preventDefault(); onTransport('redo'); return; }
         if (k === ' ' && !(e.target.closest && e.target.closest('button'))) { e.preventDefault(); onTransport(transport().is_recording ? 'stop' : 'play'); return; }
@@ -1224,7 +1251,6 @@
             if (!e.target.hasAttribute('data-st-vol')) return;
             sendVolume(Number(e.target.getAttribute('data-st-vol')), Number(e.target.value), true);
         });
-        el.backBar.addEventListener('click', function (e) { if (e.target.closest('button')) setLegacy(false); });
         doc.body.addEventListener('keydown', onKeydown);
         el.trackName.addEventListener('keydown', function (e) {
             if (e.key === 'Enter') { e.preventDefault(); runOp('rename'); }
@@ -1244,7 +1270,7 @@
         state.subscribe('selection', function () { if (visible()) { renderTracks(); renderCommands(); renderInspector(); } });
         state.subscribe('parts', function () { if (visible() && ui.tab === 'mixer') renderMixer(); });
         doc.addEventListener('matsynth:viewchange', function (e) {
-            if (e.detail && e.detail.view === 'studio' && !ui.legacy) {
+            if (e.detail && e.detail.view === 'studio') {
                 root.requestAnimationFrame(function () {
                     renderAll(); scheduleDensity();
                     // Con la vista nascosta le misure erano 0: alla prima apparizione si ricalcolano le sfumature.
@@ -1258,7 +1284,7 @@
         el.root = $('st-root');
         if (!el.root) return;
         ['rows', 'scroll', 'content', 'playhead', 'cursor', 'density', 'ruler', 'bpm', 'meter', 'snap', 'play',
-            'record', 'undo', 'redo', 'click', 'loop', 'bbt', 'time', 'reason', 'swatches', 'mixer', 'cutline'].forEach(function (k) { el[k] = $('st-' + k); });
+            'record', 'undo', 'redo', 'click', 'loop', 'bbt', 'time', 'reason', 'swatches', 'mixer', 'cutline', 'quant'].forEach(function (k) { el[k] = $('st-' + k); });
         el.nav = $('st-nav'); el.navThumb = $('st-nav-thumb'); el.navCanvas = $('st-nav-canvas'); el.navPlayhead = $('st-nav-playhead');
         el.rulerCanvas = $('st-ruler-canvas');
         el.rulerPlayhead = $('st-ruler-playhead');
@@ -1272,13 +1298,6 @@
         el.trackSize = $('st-track-size'); el.hiddenBar = $('st-hidden-bar'); el.hiddenTracks = $('st-hidden-tracks');
         el.dupDest = $('st-dup-dest'); el.dupConfig = $('st-dup-config');
         el.soundEmpty = $('st-sound-empty'); el.soundHost = $('st-sound-host');
-        // Barra "Torna a Studio" sopra la vista classica (creata qui: il markup legacy non va modificato).
-        el.backBar = doc.createElement('div');
-        el.backBar.className = 'st-backbar';
-        el.backBar.innerHTML = '<button type="button" class="ms-btn ms-btn-secondary"><i class="fas fa-arrow-left" aria-hidden="true"></i> Torna a Studio</button>' +
-            '<span class="ms-note">Vista classica: piano roll ed editor eventi. Le operazioni sui clip sono nella vista Studio.</span>';
-        var box = $('studio-legacy');
-        if (box) box.parentNode.insertBefore(el.backBar, box);
         el.root.style.setProperty('--st-head', HEAD_W + 'px');
         el.root.style.setProperty('--st-row', ROW_H + 'px');
         // Nome accessibile stabile: le etichette si nascondono sugli schermi stretti e il title dei
@@ -1297,13 +1316,14 @@
         buildSwatches();
         setTool('select');
         wire();
-        setLegacy(ui.legacy);
+        wireQuant();
+        el.root.hidden = false;
+        if (state.getPref('studio.legacy', false)) state.setPref('studio.legacy', false);   // la vista classica non esiste piu'
     }
 
     MS.studio = {
         // Diagnostica per i test in browser.
-        debug: function () { return { legacy: ui.legacy, ppb: ui.ppb, busy: ui.busy, cursorBeat: ui.cursorBeat, densityRev: ui.densityRev }; },
-        setLegacy: setLegacy
+        debug: function () { return { ppb: ui.ppb, busy: ui.busy, cursorBeat: ui.cursorBeat, densityRev: ui.densityRev }; }
     };
 
     init();

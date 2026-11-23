@@ -7,8 +7,7 @@
  *    visibilita' e focus. (Verifica statica: queste funzioni non chiamano api.*.)
  *  - Un solo socket (api.js) e ogni listener e' registrato UNA volta in init(): i cambi vista non ne aggiungono.
  *  - Nessun timer periodico: gli aggiornamenti arrivano da eventi; il DOM si tocca solo se il testo cambia.
- * Va caricato dopo units/state/api/part_panel/library e PRIMA di legacy_daw.js: la parte sincrona di boot
- * (pannello Mix/Suono legacy, select snap) deve esistere quando parte il codice legacy. */
+ * Va caricato dopo units/state/api/part_panel/library e prima di studio.js (boot sincrono). */
 (function (root) {
     'use strict';
     var MS = root.MatSynth = root.MatSynth || {};
@@ -53,8 +52,7 @@
         if (view !== prev) {
             doc.dispatchEvent(new root.CustomEvent('matsynth:viewchange', { detail: { view: view, previous: prev } }));
             if (view !== 'live') {
-                // I canvas legacy misurano la larghezza: dopo essere stati nascosti vanno rimisurati.
-                // Il listener 'resize' legacy riavvia anche il loop di disegno fermato mentre la vista era nascosta.
+                // I canvas (Studio, editor note) misurano la larghezza: dopo essere stati nascosti vanno rimisurati.
                 root.requestAnimationFrame(function () { root.dispatchEvent(new root.Event('resize')); });
             }
         }
@@ -109,7 +107,7 @@
         if (!openPanelName) return;
         var panel = $('ms-panel-' + openPanelName);
         if (e.key === 'Escape') {
-            // Un modale legacy aperto sopra il pannello (z-index maggiore) ha la precedenza: non chiudere sotto.
+            // Un dialogo aperto sopra il pannello (z-index maggiore) ha la precedenza: non chiudere sotto.
             var modals = doc.querySelectorAll('.modal-overlay');
             for (var m = 0; m < modals.length; m++) {
                 if (modals[m].style.display !== 'none' && modals[m].offsetParent !== null) return;
@@ -129,16 +127,6 @@
         }
     }
 
-    /* ── Scorciatoie legacy: attive solo in Studio ─────────────────────── */
-    // I listener legacy su document (Spazio = Play, Ctrl+S, ...) restano. Questa guardia e' in fase di bubble
-    // su document ed e' registrata PRIMA di legacy_daw.js: stopImmediatePropagation ferma solo i listener legacy
-    // successivi, mentre i listener dei target (pannelli, barra globale, vista Suona, Studio su body) hanno gia'
-    // ricevuto il tasto. Si zittisce il legacy fuori da Studio, con un pannello aperto o con il focus nella shell.
-    function guardLegacyShortcuts(e) {
-        var t = e.target;
-        var inChrome = t && t.closest && t.closest('.ms-globalbar, .ms-panel, #view-live');
-        if (currentView !== 'studio' || openPanelName || inChrome) e.stopImmediatePropagation();
-    }
 
     /* ── Barra globale ─────────────────────────────────────────────────── */
     function renderConnection() {
@@ -287,9 +275,8 @@
             // Clic sullo sfondo scuro (fuori dal foglio) = chiudi.
             if (openPanelName && e.target.classList && e.target.classList.contains('ms-panel')) closePanel();
         });
-        // Pannello in cattura (Esc/Tab prima di tutto); guardia legacy in bubble (vedi guardLegacyShortcuts).
+        // Pannello in cattura: Esc/Tab prima di tutto.
         doc.addEventListener('keydown', onPanelKeydown, true);
-        doc.addEventListener('keydown', guardLegacyShortcuts, false);
         var panic_ = $('ms-panic');
         if (panic_) panic_.addEventListener('click', panic);
 
@@ -324,19 +311,12 @@
     function registerDefaultSections() {
         if (!library) return;
         placeholderSection('scene', 'Scene', 'Le scene (preset completi dei 16 canali) si gestiscono oggi dalla pagina Preset: salva, richiama, cerca, rinomina, elimina.', '/presets', 'Apri la pagina Preset');
-        placeholderSection('progetti', 'Progetti', 'I progetti nativi arriveranno con la fase Studio. Per ora Nuovo / Salva / Apri sono nel menu File di Studio.');
-        placeholderSection('midi', 'MIDI', 'Gestione dei file MIDI (salva, importa, scarica, elimina) disponibile dal menu File di Studio.');
+        placeholderSection('progetti', 'Brani MIDI', 'Lettura dei brani salvati…');   // sostituito da library_midi.js
         placeholderSection('soundfont', 'SoundFont', 'Elenco e caricamento dei SoundFont si trovano oggi nella pagina Impostazioni.', '/settings', 'Apri Impostazioni');
     }
 
     function bootSync() {
         registerDefaultSections();
-        // 1) Pannello Mix/Suono di Studio, stesso markup dell'originale ma generato dal modulo unico.
-        var legacyHost = $('panel-mixer-body');
-        if (legacyHost && partPanel) partPanel.mount(legacyHost, { legacy: true });
-        // 2) Etichette snap dalla tabella unica (A12). Selezione iniziale come prima: Studio 1/32, piano roll 1/16.
-        units.fillSnapSelect($('daw-snap-grid'), 0.125);
-        units.fillSnapSelect($('pr-snap-grid'), 0.25);
     }
 
     function init() {
@@ -368,6 +348,6 @@
         }
     };
 
-    // I file sono in fondo al <body>: il DOM sopra esiste gia'. Boot sincrono, prima di legacy_daw.js.
+    // I file sono in fondo al <body>: il DOM sopra esiste gia'. Boot sincrono, prima di studio.js.
     init();
 })(window);

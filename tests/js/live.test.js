@@ -464,13 +464,10 @@ test('filterInstruments con categoria: si combina con la ricerca e il totale con
     assert.equal(pp.filterInstruments(l, '', 10, 'organ').total, 0);
 });
 
-test('shell: la guardia legacy e\' in bubble con stopImmediatePropagation, registrata prima di legacy_daw.js', () => {
+test('shell: nessuna guardia per le scorciatoie legacy (vista classica rimossa)', () => {
     const sh = code('static/js/shell.js');
-    assert.match(sh, /addEventListener\('keydown', guardLegacyShortcuts, false\)/);
-    assert.match(sh, /function guardLegacyShortcuts[\s\S]*?stopImmediatePropagation\(\)/);
-    assert.doesNotMatch(sh, /function guardLegacyShortcuts\(e\) \{[^}]*\be\.stopPropagation\(\)/);
-    const idx = read('templates/index.html');
-    assert.ok(idx.indexOf('/static/js/shell.js') < idx.indexOf('/static/js/legacy_daw.js'));
+    assert.ok(!/guardLegacyShortcuts/.test(sh));
+    assert.ok(!/legacy_daw\.js/.test(read('templates/index.html')));
 });
 
 /* ── Browser suoni: preferiti e recenti (redesign Suona, F3) ─────────── */

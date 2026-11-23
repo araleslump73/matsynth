@@ -787,6 +787,16 @@ class MidiRouteTests(_AppCase):
         t3 = [m for m in mid.tracks[1] if not m.is_meta]
         self.assertEqual(t3[0].type, 'program_change')          # bank 128 su canale 3: solo PC
 
+    def test_midi_save_overwrite_flag(self):
+        self.app.daw.add_note(0, 60, 100, 0.0, 1.0)
+        r = self.client.post('/api/daw/midi/save', json={'name': 'brano'})
+        self.assertEqual(r.get_json()['filename'], 'brano.mid')
+        r = self.client.post('/api/daw/midi/save', json={'name': 'brano'})          # senza flag: copia con suffisso
+        self.assertEqual(r.get_json()['filename'], 'brano_2.mid')
+        r = self.client.post('/api/daw/midi/save', json={'name': 'brano', 'overwrite': True})
+        self.assertEqual(r.get_json()['filename'], 'brano.mid')                     # Salva: stesso file
+        self.assertFalse(os.path.exists(os.path.join(self.app.MIDI_DIR, 'brano_3.mid')))
+
     def test_import_unsaved_changes_and_conversion(self):
         self.app.project_state.mark_dirty()
         r = self._upload(discard_changes='false')

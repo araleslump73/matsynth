@@ -340,57 +340,6 @@
     }
 
     /* ── Markup legacy: identico a index.html originale (ID, classi, handler inline) ── */
-    function legacyMarkup() {
-        var sound = SOUND_CONTROLS.map(function (c) {
-            return '' +
-                '<div class="col">' +
-                '<div class="vertical-slider-group">' +
-                '<span id="val-' + c.cc + '" class="val-badge">64</span>' +
-                '<div class="vertical-range-container">' +
-                '<input type="range" class="form-range vertical-slider" id="cc-slider-' + c.cc + '" min="0" max="127" value="64" ' +
-                'oninput="updateCC(' + c.cc + ', this.value); document.getElementById(\'val-' + c.cc + '\').innerText=this.value">' +
-                '</div>' +
-                '<label class="slider-label-vert"><i class="fas ' + c.icon + ' d-block mb-1"></i>&nbsp;' + c.short + '</label>' +
-                '</div></div>';
-        }).join('');
-        return '' +
-            '<div class="daw-panel-tabs">' +
-            '<button class="daw-panel-tab active" data-tab="tab-mix" onclick="switchMixerTab(\'tab-mix\')"><i class="fas fa-sliders-h"></i> MIX</button>' +
-            '<button class="daw-panel-tab" data-tab="tab-sound" onclick="switchMixerTab(\'tab-sound\')"><i class="fas fa-wave-square"></i> SOUND</button>' +
-            '</div>' +
-            '<div id="tab-mix" class="daw-tab-pane active">' +
-            '<span id="tab-mix-inline-hint" class="daw-tab-inline-hint" style="display:none;"><i class="fas fa-info-circle"></i> Vol/Pan visibili inline nella track in modalità large</span>' +
-            '<div class="mb-3 p-3" style="background: rgba(0, 255, 136, 0.08); border-radius: 10px; border: 1px solid rgba(0, 255, 136, 0.2);">' +
-            '<div class="d-flex justify-content-between align-items-center mb-2">' +
-            '<label class="slider-label icon-label mb-0" style="color: #00ff88; font-size: 0.9rem;"><i class="fas fa-volume-up"></i> VOLUME (CC7)</label>' +
-            '<span id="val-7" class="badge-custom" style="font-size: 0.9rem; padding: 4px 12px;">100</span></div>' +
-            '<input type="range" class="form-range" id="vol-slider" min="0" max="127" value="100" ' +
-            'oninput="updateCC(7, this.value); document.getElementById(\'val-7\').innerText=this.value" style="height: 8px;">' +
-            '</div>' +
-            '<div class="mb-3 p-3" style="background: rgba(0, 180, 255, 0.08); border-radius: 10px; border: 1px solid rgba(0, 180, 255, 0.2);">' +
-            '<div class="d-flex justify-content-between align-items-center mb-2">' +
-            '<label class="slider-label icon-label mb-0" style="color: #00b4ff; font-size: 0.9rem;"><i class="fas fa-arrows-alt-h"></i> PAN (CC10)</label>' +
-            '<span id="val-10" class="badge-custom" style="font-size: 0.9rem; padding: 4px 12px;">C</span></div>' +
-            '<input type="range" class="form-range" id="pan-slider" min="0" max="127" value="64" ' +
-            'oninput="updateCC(10, this.value); updatePanLabel(this.value)" style="height: 8px;">' +
-            '<div class="d-flex justify-content-between text-muted" style="font-size: 0.7rem; margin-top: 4px;"><span>L</span><span>C</span><span>R</span></div>' +
-            '</div></div>' +
-            '<div id="tab-sound" class="daw-tab-pane"><div class="row g-2">' + sound + '</div></div>';
-    }
-
-    function mountLegacy(container, opts) {
-        container.innerHTML = legacyMarkup();
-        return {
-            // In Studio la parte attiva e' decisa dal codice legacy (setControlChannel): qui solo inoltro.
-            setPart: function (id) { if (typeof root.setControlChannel === 'function') root.setControlChannel(id); },
-            refresh: function () {},
-            destroy: function () { container.textContent = ''; }
-        };
-    }
-
-    /* ══════════════════ Archivi condivisi (una sola copia per pagina) ══════════════════
-     * Elenco strumenti del SoundFont e registro dispositivi servono a tutti i pannelli montati: si leggono una
-     * volta e solo su richiesta esplicita o al cambio di SoundFont/porte, mai a ogni cambio vista. */
     var listeners = { instruments: [], devices: [] };
     function emit(kind) { listeners[kind].slice().forEach(function (fn) { try { fn(); } catch (e) { /* un pannello non blocca gli altri */ } }); }
     function onStore(kind, fn) {
@@ -1352,7 +1301,7 @@
     function mount(container, opts) {
         opts = opts || {};
         if (!container) throw new Error('partPanel.mount: container mancante');
-        return opts.legacy ? mountLegacy(container, opts) : mountModern(container, opts);
+        return mountModern(container, opts);
     }
 
     return {

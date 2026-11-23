@@ -67,10 +67,6 @@
         </section>
         <section id="view-studio" class="ms-view ms-view-studio" aria-label="Studio" hidden>
             {% include 'partials/studio.html' %}
-            {# Vista classica (piano roll/editor eventi legacy): visibile solo se scelta da studio.js. #}
-            <div id="studio-legacy" class="st-legacy">
-            {% include 'partials/studio_legacy.html' %}
-            </div>
         </section>
         <section id="view-editor" class="ms-view ms-view-editor" aria-label="Editor MIDI" hidden>
             {% include 'partials/editor.html' %}
@@ -92,8 +88,6 @@
         {% include 'partials/settings.html' %}
     </div>
 
-    {# Modali del DAW attuale: overlay fissi, fuori dalle viste perche' apribili anche dalla Libreria. #}
-    {% include 'partials/legacy_modals.html' %}
 
     <div id="ms-toast" class="ms-toast" role="status" aria-live="polite" hidden></div>
 
@@ -104,11 +98,11 @@
     <script src="/static/js/part_panel.js"></script>
     <script src="/static/js/library.js"></script>
     <script src="/static/js/shell.js"></script>
-    <script src="/static/js/legacy_daw.js"></script>
     <script src="/static/js/studio_model.js"></script>
     <script src="/static/js/studio.js"></script>
 <script src="/static/js/editor_model.js"></script>
 <script src="/static/js/midi_editor.js"></script>
+<script src="/static/js/library_midi.js" defer></script>
     <script src="/static/vendor/bootstrap/js/bootstrap.bundle.min.js"></script>
 </body>
 </html>

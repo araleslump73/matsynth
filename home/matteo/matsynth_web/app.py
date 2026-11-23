@@ -3312,11 +3312,13 @@ def daw_midi_save():
         if not safe_name:
             safe_name = f"session_{int(time.time())}"
 
-        # Evita sovrascritture: aggiungi suffisso
+        # Evita sovrascritture: aggiungi suffisso. `overwrite: true` (Salva del brano aperto, redesign Studio)
+        # riscrive invece lo stesso file.
+        overwrite = data.get('overwrite') is True
         base_name = safe_name
         filepath = os.path.join(MIDI_DIR, f"{safe_name}.mid")
         counter = 2
-        while os.path.exists(filepath):
+        while os.path.exists(filepath) and not overwrite:
             safe_name = f"{base_name}_{counter}"
             filepath = os.path.join(MIDI_DIR, f"{safe_name}.mid")
             counter += 1

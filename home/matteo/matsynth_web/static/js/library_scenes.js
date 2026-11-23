@@ -596,6 +596,7 @@
 
         function toast(m, kind) { if (MS.shell && MS.shell.toast) MS.shell.toast(m, kind); }
         var ui = createDialogUi(doc, root, toast);
+        MS.dialogs = ui;            // dialoghi in pagina condivisi (Brani MIDI di Studio)
         var service = createSceneService({ api: api, state: state, ui: ui, errorText: partPanel ? partPanel.errorText : null });
 
         function h(tag, attrs, kids) {

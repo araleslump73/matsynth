@@ -47,7 +47,29 @@
         <div class="st-group st-group-end">
             <button type="button" class="st-btn" data-open-panel="library" data-section="progetti"><i class="fas fa-folder-open" aria-hidden="true"></i><span class="st-btn-label">Progetti/MIDI</span></button>
             <button type="button" class="st-btn" data-st-cmd="editor" title="Editor note ed eventi della traccia o del clip selezionato"><i class="fas fa-edit" aria-hidden="true"></i><span class="st-btn-label">Editor note</span></button>
-            <button type="button" class="st-btn" data-st-cmd="legacy" title="Vista classica: piano roll ed editor eventi precedenti"><i class="fas fa-columns" aria-hidden="true"></i><span class="st-btn-label">Vista classica</span></button>
+            <button type="button" class="st-btn" data-st-cmd="quantize" id="st-quant-btn" aria-expanded="false" aria-controls="st-quant" title="Quantizza le note (allinea alla griglia)"><i class="fas fa-magic" aria-hidden="true"></i><span class="st-btn-label">Quantizza</span></button>
+        </div>
+    </div>
+
+    {# Quantizzazione (portata dalla vecchia vista classica): griglia, forza, swing, traccia selezionata o tutte. #}
+    <div id="st-quant" class="st-pop" role="dialog" aria-label="Quantizza" hidden>
+        <h3 class="st-pop-title"><i class="fas fa-magic" aria-hidden="true"></i> Quantizza note</h3>
+        <label class="ms-field"><span>Griglia</span>
+            <select id="st-q-grid" class="ms-select">
+                <option value="1">1/4</option><option value="0.5">1/8</option><option value="0.25" selected>1/16</option>
+                <option value="0.125">1/32</option><option value="0.0625">1/64</option>
+            </select></label>
+        <label class="ms-field"><span>Forza <output id="st-q-str-v">100%</output></span>
+            <input type="range" id="st-q-str" min="0" max="100" step="5" value="100" class="pp-range"></label>
+        <label class="ms-field"><span>Swing <output id="st-q-sw-v">50% (dritto)</output></span>
+            <input type="range" id="st-q-sw" min="0" max="100" step="5" value="50" class="pp-range"></label>
+        <div class="pp-segrow" role="group" aria-label="Tracce da quantizzare">
+            <button type="button" class="pp-seg" id="st-q-one" aria-pressed="true">Traccia selezionata</button>
+            <button type="button" class="pp-seg" id="st-q-all" aria-pressed="false">Tutte le tracce</button>
+        </div>
+        <div class="ms-actions">
+            <button type="button" class="ms-btn" id="st-q-apply"><i class="fas fa-bolt" aria-hidden="true"></i> Applica</button>
+            <button type="button" class="ms-btn ms-btn-secondary" id="st-q-close">Chiudi</button>
         </div>
     </div>
 

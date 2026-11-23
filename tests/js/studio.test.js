@@ -235,3 +235,32 @@ test('S4: forbici, tasti S/U/B e trascinamento tra tracce cablati in studio.js',
     assert.match(html, /data-st-tool="split"/);
     assert.match(html, /id="st-cutline"/);
 });
+
+const songs = require('../../home/matteo/matsynth_web/static/js/library_midi.js');
+
+test('library_midi: nome brano, elenco normalizzato (recenti prima), ricerca e dimensioni', () => {
+    assert.equal(songs.songName('Ballata_2.mid'), 'Ballata_2');
+    assert.equal(songs.songName('X.MIDI'), 'X');
+    const l = songs.normalizeList([
+        { filename: 'a.mid', name: 'Àlba', size: 2048, modified: '2026-11-01 10:00' },
+        { filename: 'b.mid', size: 10, modified: '2026-11-20 09:00' },
+        { name: 'senza file' }, null]);
+    assert.deepEqual(l.map((f) => f.filename), ['b.mid', 'a.mid']);
+    assert.equal(l[0].name, 'b');
+    assert.deepEqual(songs.filterSongs(l, 'alba').map((f) => f.filename), ['a.mid']);
+    assert.equal(songs.filterSongs(l, '').length, 2);
+    assert.equal(songs.sizeText(2048), '2.0 KB');
+    assert.equal(songs.sizeText(10), '10 B');
+    assert.deepEqual(songs.normalizeList({ data: [] }), []);
+});
+
+test('Studio: Quantizza e Brani MIDI al posto della vista classica', () => {
+    const html = fs.readFileSync(path.join(WEB_DIR_S4, 'templates/partials/studio.html'), 'utf8');
+    assert.match(html, /data-st-cmd="quantize"/);
+    assert.match(html, /id="st-quant"/);
+    const js = fs.readFileSync(path.join(WEB_DIR_S4, 'static/js/studio.js'), 'utf8');
+    assert.match(js, /'\/api\/daw\/quantize'/);
+    assert.match(js, /MS\.songs\.save\(\)/);
+    const idx = fs.readFileSync(path.join(WEB_DIR_S4, 'templates/index.html'), 'utf8');
+    assert.match(idx, /library_midi\.js" defer/);
+});

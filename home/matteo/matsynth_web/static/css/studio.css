@@ -8,10 +8,7 @@
     flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; min-width: 0;
     color: var(--ms-text); background: var(--ms-bg);
 }
-.st-root[hidden], .st-legacy[hidden], .st-backbar[hidden] { display: none !important; }
-.st-legacy { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-.st-backbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 6px 10px; border-bottom: 1px solid var(--ms-border); }
-.st-backbar .ms-note { margin: 0; }
+.st-root[hidden] { display: none !important; }
 
 /* ── Barre ───────────────────────────────────────────────────────── */
 /* Barre su una riga con scorrimento orizzontale: andando a capo rubavano righe alla timeline. */
@@ -227,3 +224,14 @@
 .st-root[data-tool="split"] .st-lane { touch-action: pan-y; }
 .st-row.is-drag-src .st-lane { z-index: 4; }               /* il clip trascinato resta sopra le altre righe */
 .st-clip.is-dragging { box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55); }
+
+/* Pannello a comparsa (Quantizza; poi anche BPM/menu): sopra la timeline, a destra. */
+.st-root { position: relative; }
+.st-pop {
+    position: absolute; z-index: 40; right: 10px; top: 112px; width: min(340px, calc(100vw - 24px)); padding: 12px;
+    background: #14141f; border: 2px solid var(--ms-accent); border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+}
+.st-pop[hidden] { display: none; }
+.st-pop-title { margin: 0 0 10px; font-size: 0.95rem; font-weight: 800; color: #fff; }
+.st-pop .ms-field > span { display: flex; justify-content: space-between; }
+.st-pop .pp-range { width: 100%; }

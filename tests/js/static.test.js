@@ -26,26 +26,17 @@ test('nessun ID duplicato nella pagina composta (A9)', () => {
     ids.forEach(id => seen.set(id, (seen.get(id) || 0) + 1));
     const dup = [...seen].filter(([, n]) => n > 1).map(([id]) => id);
     assert.deepEqual(dup, [], 'ID duplicati: ' + dup.join(', '));
-    assert.ok(seen.has('midi-file-input'));
-    assert.ok(seen.has('midi-file-input-modal'));
-    assert.ok(ids.length > 100, 'la pagina composta deve contenere il DAW (' + ids.length + ' ID)');
+    assert.ok(seen.has('st-root') && seen.has('lv-root'), 'la pagina composta deve contenere Suona e Studio');
 });
 
-test('ogni funzione legacy referenziata da onclick/onchange/oninput esiste in legacy_daw.js o in un modulo', () => {
+test('vista classica rimossa (D34 chiusa): niente legacy_daw.js, partial legacy o handler inline', () => {
     const html = compose('templates/index.html');
-    const legacy = read('static/js/legacy_daw.js');
-    const partPanel = read('static/js/part_panel.js');
-    const calls = new Set();
-    for (const m of html.matchAll(/\son(?:click|change|input|focus|blur|keydown)="([^"]*)"/g)) {
-        for (const c of m[1].matchAll(/(?<![.\w'])([A-Za-z_]\w*)\s*\(/g)) calls.add(c[1]);
-    }
-    const builtin = new Set(['if', 'event', 'stopPropagation', 'click', 'getElementById', 'blur']);
-    const missing = [...calls].filter(fn => !builtin.has(fn) &&
-        !new RegExp('function\\s+' + fn + '\\s*\\(').test(legacy) && !new RegExp('\\b' + fn + '\\s*=').test(legacy));
-    assert.deepEqual(missing, [], 'handler senza definizione: ' + missing.join(', '));
-    // Il pannello legacy generato da part_panel.js usa handler inline che devono esistere in legacy_daw.js.
-    const generated = [...partPanel.matchAll(/(updateCC|switchMixerTab|updatePanLabel)\(/g)].map(m => m[1]);
-    new Set(generated).forEach(fn => assert.match(legacy, new RegExp('function\\s+' + fn + '\\s*\\(')));
+    assert.ok(!fs.existsSync(path.join(WEB, 'static/js/legacy_daw.js')));
+    assert.ok(!fs.existsSync(path.join(WEB, 'templates/partials/studio_legacy.html')));
+    assert.ok(!fs.existsSync(path.join(WEB, 'templates/partials/legacy_modals.html')));
+    assert.ok(!/legacy_daw\.js|studio-legacy|data-st-cmd="legacy"/.test(html));
+    assert.ok(!/\son(?:click|change|input)="/.test(html), 'nessun handler inline nella pagina');
+    assert.ok(!/mountLegacy|legacyMarkup/.test(read('static/js/part_panel.js')));
 });
 
 test('un solo io() nel codice: solo api.js', () => {
@@ -53,7 +44,6 @@ test('un solo io() nel codice: solo api.js', () => {
     assert.deepEqual(offenders, []);
     assert.equal((read('static/js/api.js').match(/env\.io\(/g) || []).length, 1);
     assert.ok(!/\bio\(\)/.test(read('templates/index.html')), 'niente io() inline nella pagina');
-    assert.match(read('static/js/legacy_daw.js'), /dawSocket\s*=\s*window\.MatSynth\.api\.socket\(\)/);
 });
 
 test('shell.showView/openPanel/closePanel non chiamano api (nessun comando al cambio vista)', () => {
