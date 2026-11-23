@@ -84,3 +84,21 @@ e porte MIDI finte (`tests/helpers.py`):
 - Tempo tra la scelta di uno strumento e il cambio di suono mentre è in corso una lettura `inst` (la console FluidSynth risponde in serie).
 - Richiamo di una scena con SoundFont diverso (tempi reali di caricamento) e con un dispositivo esterno scollegato (`PORTS_UNAVAILABLE`).
 - Touch reale: scorrimento dell'elenco strumenti e della riga categorie, slider senza salti, nessun gesto nascosto.
+
+## Redesign della vista Suona (2026-11-23, branch `feature/ui-redesign`)
+
+Decisioni dell'utente: channel strip verticali, mute lato backend (D35), routing fuori da Suona, ogni parte sceglie se suonare con il Pi o con la tastiera.
+
+- **Layout** (solo CSS, aree della griglia): barra scena → mixer → parte selezionata | browser suoni (affiancati da 1180 px; sotto, il browser è un foglio).
+- **Barra scena** (F1): `[<] [nome ▾] [>]`, preferite come chip (1 tocco), Salva e Salva come. Il nome apre un popover con ricerca ed elenco (le prime 30 scene). Gli ID sono rimasti quelli di prima.
+- **Mixer** (F2): 16 strip con selezione, spia d'ingresso (`input_activity`), Pi/Tastiera, fader CC7 a puntatore (`touch-action: none`), M/S/ARM. A destra la strip master (F5) con Volume, Reverb e Chorus. Rec/Play/Stop: Rec registra le parti armate; se nessuna lo è arma la parte selezionata e la disarma allo stop. Il pulsante mostra le parti ("Rec P2").
+- **Pi/Tastiera**: "Tastiera" = destinazione esterna sull'alias d'ingresso della parte, monitor spento (il router non invia Local Control). Tornando su "Pi", la parte riprende l'ultimo suono interno, salvato nelle preferenze `livePiSound`. In modalità `legacy` il mixer mostra un avviso: la scelta vale per la riproduzione, ma dal vivo suona sempre anche FluidSynth.
+- **Browser suoni** (F3): opzione `browserHost` di `partPanel.mount`. Resta aperto dopo la scelta. Preferiti e recenti sono salvati nelle preferenze (`soundFavs`, `soundRecents`, chiavi `bank-program`).
+- **Pannello parte** (F4): schede `Suono | Avanzate`; Volume e Pan in testata. Vale anche per l'inspector di Studio.
+- **Scorciatoie** (F6): 1..0 e Maiusc+1..6 per le parti, PagSu/PagGiù per le scene, `[` `]` per il suono, M per il mute, / per la ricerca. Sono registrate in cattura e attive solo con Suona visibile.
+
+### Da verificare sul Pi e sul tablet/telefono
+- Fader col dito (nessuno scorrimento della pagina), scorrimento orizzontale del mixer, foglio del browser a schermo intero e a cassetto.
+- Modalità `managed`: Pi/Tastiera dal vivo; Mute/Solo sul monitor (D35); spie d'ingresso.
+- Flusso completo: parte 1 su Tastiera → Rec → Stop; parte 2 su Pi → Rec (si sente la parte 1) → Play: la parte 1 deve tornare alla tastiera sul suo canale.
+- Prestazioni del ridisegno delle strip con `parts_update` a 10 Hz.
