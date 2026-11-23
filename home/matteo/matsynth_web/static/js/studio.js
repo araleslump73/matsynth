@@ -1,6 +1,6 @@
 /* MatSynth - studio.js (fase ui-studio)
  * Vista Studio: trasporto unico, tracce (arm/mute/solo), timeline con clip e intervalli, barra contestuale,
- * inspector Clip | Traccia | Suono | Mixer. Logica pura in studio_model.js.
+ * inspector a scomparsa Clip | Traccia | Suono, intestazioni traccia come mini strip. Logica pura in studio_model.js.
  *
  * Regole (contracts.md 2.6, 6.4-6.8, 9; piano sez. 10):
  *  - Le modifiche sono SERIALIZZATE: una sola richiesta di editing in volo; durante l'attesa i comandi sono
@@ -19,7 +19,7 @@
     var api = MS.api, state = MS.state, units = MS.units, model = MS.studioModel, shell = MS.shell;
     if (!api || !state || !units || !model) return;
 
-    var HEAD_W = 188;          // larghezza intestazione traccia (px), uguale al CSS --st-head
+    var HEAD_W = 236;          // larghezza intestazione traccia (px), impostata nel CSS --st-head da studio.js (headWidth)
     var ROW_H = 64;            // altezza corsia (px), uguale al CSS --st-row
     var DRAG_PX = 6;           // soglia oltre la quale un tocco diventa trascinamento
     var DENSITY_DEBOUNCE = 150;
@@ -33,6 +33,7 @@
         follow: state.getPref('studio.follow', true) !== false,
         returnToStart: state.getPref('studio.returnToStart', true) !== false,
         tab: 'clip',
+        inspector: false,
         cursorBeat: null,
         busy: false,
         totalBeats: 64,
@@ -48,8 +49,8 @@
         lastDawSeq: 0,
         partPanel: null,
         partPanelTrack: null,
-        mixerBuilt: false,
         ccTimers: {},
+        ledTimers: {},
         reasonTimer: null
     };
     if (model.ZOOM_LEVELS.indexOf(ui.ppb) < 0) ui.ppb = model.DEFAULT_ZOOM;
@@ -113,6 +114,34 @@
     function cursorOrPlayhead() { return ui.cursorBeat !== null ? ui.cursorBeat : posBeat(); }
     function fmtBeat(b) { return units.beatsToBBT(b, daw().beats_per_measure || 4).text; }
     function trackLayout() { return model.trackGeometry(ui.rowSizes, ui.hiddenTracks); }
+
+    // Sorgente e suono nell'intestazione (stessi dati del mixer di Suona): "Pi · Grand Piano", "Tastiera", alias.
+    function headSound(t) {
+        var pp = MS.partPanel;
+        var part = state.getPart ? state.getPart(t) : null;
+        if (!part || !pp) return { src: '', snd: '', kind: 'pi' };
+        var d = part.destination || {};
+        var inAlias = part.input ? part.input.device_alias : null;
+        var kind = d.kind !== 'external' ? 'pi' : (inAlias && d.device_alias === inAlias ? 'keyboard' : 'external');
+        var src = kind === 'pi' ? 'Pi' : kind === 'keyboard' ? 'Tastiera' : (d.device_alias || 'Esterno');
+        var snd = pp.soundTitle(part, pp.instruments && pp.instruments.loaded ? pp.instruments.list : null).name;
+        return { src: src, snd: snd, kind: kind };
+    }
+    function renderHeadSound(head, t) {
+        var hs = headSound(t);
+        var srcEl = head.querySelector('.st-head-src');
+        setText(srcEl, hs.src);
+        if (srcEl.getAttribute('data-src') !== hs.kind) srcEl.setAttribute('data-src', hs.kind);
+        setText(head.querySelector('.st-head-snd'), hs.kind === 'keyboard' ? '' : hs.snd);
+        var vol = head.querySelector('.st-head-vol');
+        if (doc.activeElement !== vol && !ui.ccTimers[t]) {
+            var p = state.getPart ? state.getPart(t) : null;
+            var v = String(p && p.cc && p.cc[7] !== undefined ? p.cc[7] : 100);
+            if (vol.value !== v) vol.value = v;
+        }
+    }
+    // Larghezza intestazione: piu' stretta sul telefono (corsie piu' larghe).
+    function headWidth() { return root.matchMedia && root.matchMedia('(max-width: 767px)').matches ? 168 : 236; }
 
     function showReason(text) {
         setText(el.reason, text || '');
@@ -196,7 +225,11 @@
             row.innerHTML =
                 '<div class="st-head" data-st-head="' + t + '">' +
                 '<span class="st-head-color"></span>' +
-                '<button type="button" class="st-head-name" data-st-select-track="' + t + '"><span class="st-head-num">' + (t + 1) + '</span><span class="st-head-label"></span></button>' +
+                '<div class="st-head-main">' +
+                '<button type="button" class="st-head-name" data-st-select-track="' + t + '"><span class="st-head-num">' + (t + 1) + '</span><span class="st-led" aria-hidden="true"></span><span class="st-head-label"></span></button>' +
+                '<button type="button" class="st-head-sound" data-st-sound-track="' + t + '" title="Suono della traccia: tocca per cambiarlo"><span class="st-head-src"></span><span class="st-head-snd"></span></button>' +
+                '<input type="range" class="st-head-vol pp-range" min="0" max="127" value="100" data-st-vol="' + t + '" aria-label="Volume traccia ' + (t + 1) + '">' +
+                '</div>' +
                 '<div class="st-head-btns">' +
                 '<button type="button" class="st-mini st-arm" data-st-flag="arm" data-t="' + t + '" aria-pressed="false" aria-label="Arma traccia ' + (t + 1) + '">R</button>' +
                 '<button type="button" class="st-mini st-mute" data-st-flag="mute" data-t="' + t + '" aria-pressed="false" aria-label="Muto traccia ' + (t + 1) + '">M</button>' +
@@ -215,23 +248,6 @@
             html += '<button type="button" class="st-swatch" data-st-color="' + i + '" style="background:' + c + '" aria-label="Colore ' + (i + 1) + '" aria-pressed="false"></button>';
         });
         el.swatches.innerHTML = html;
-    }
-
-    function buildMixer() {
-        if (ui.mixerBuilt) return;
-        ui.mixerBuilt = true;
-        var html = '';
-        for (var t = 0; t < 16; t++) {
-            html += '<div class="st-mix-row" data-t="' + t + '">' +
-                '<button type="button" class="st-mix-name" data-st-select-track="' + t + '"><span class="st-head-num">' + (t + 1) + '</span> <span class="st-mix-label"></span></button>' +
-                '<input type="range" class="st-mix-vol" min="0" max="127" value="100" data-st-vol="' + t + '" aria-label="Volume traccia ' + (t + 1) + '">' +
-                '<span class="st-mix-val">100</span>' +
-                '<button type="button" class="st-mini st-mute" data-st-flag="mute" data-t="' + t + '" aria-pressed="false" aria-label="Muto traccia ' + (t + 1) + '">M</button>' +
-                '<button type="button" class="st-mini st-solo" data-st-flag="solo" data-t="' + t + '" aria-pressed="false" aria-label="Solo traccia ' + (t + 1) + '">S</button>' +
-                '</div>';
-        }
-        el.mixer.innerHTML = '<p class="ms-note">Volume (CC7) delle parti; per pan e suono usa la scheda Suono.</p>' + html;
-        renderMixer();
     }
 
     /* ── Render ──────────────────────────────────────────────────────── */
@@ -253,10 +269,12 @@
             var rowHeight = geometry.heights[t];
             row.hidden = ui.hiddenTracks[t];
             row.style.height = rowHeight + 'px';
+            if (row.getAttribute('data-size') !== ui.rowSizes[t]) row.setAttribute('data-size', ui.rowSizes[t]);   // CSS: suono/volume per altezza
             var color = trackColor(d, t);
             var head = row.firstChild;
             head.firstChild.style.background = color;
             setText(head.querySelector('.st-head-label'), model.trackLabel(d, t));
+            renderHeadSound(head, t);
             ['arm:armed', 'mute:muted', 'solo:solo'].forEach(function (pair) {
                 var p = pair.split(':');
                 var b = head.querySelector('[data-st-flag="' + p[0] + '"]');
@@ -372,6 +390,9 @@
         el.loop.setAttribute('aria-pressed', String(!!d.loop_enabled));
         if (doc.activeElement !== el.bpm && d.bpm && String(Math.round(d.bpm)) !== el.bpm.value) el.bpm.value = String(Math.round(d.bpm));
         if (d.beats_per_measure && el.meter.value !== String(d.beats_per_measure)) el.meter.value = String(d.beats_per_measure);
+        setText(el.tempoBpm, String(Math.round(d.bpm || 120)));
+        setText(el.tempoMeter, (d.beats_per_measure || 4) + '/4');
+        el.tempoBtn.disabled = playing || rec;
         renderPlayhead();
     }
 
@@ -390,10 +411,73 @@
             btns[i].setAttribute('data-reason', st.reason);
         }
         var s = sel();
+        var kind = selKind(s);
+        el.selbar.hidden = kind === null;
+        if (kind !== null && el.selbar.getAttribute('data-kind') !== kind) {
+            el.selbar.setAttribute('data-kind', kind);
+            var items = el.selbar.querySelectorAll('[data-for]');
+            for (var k = 0; k < items.length; k++) items[k].hidden = items[k].getAttribute('data-for').split(' ').indexOf(kind) < 0;
+            var groups = el.selbar.querySelectorAll('.st-cmdgroup');
+            for (var g = 0; g < groups.length; g++) {
+                if (groups[g].hasAttribute('data-for')) continue;
+                groups[g].hidden = !groups[g].querySelector('[data-for]:not([hidden])');
+            }
+        }
         setText(el.selText, model.describeSelection(daw(), s, daw().beats_per_measure || 4, units.beatsToBBT));
         setText(el.cursorText, 'Cursore ' + fmtBeat(cursorOrPlayhead()) + (ui.cursorBeat === null ? ' (posizione)' : ''));
         el.undo.disabled = isActive() || !daw().can_undo || ui.busy;
         el.redo.disabled = isActive() || !daw().can_redo || ui.busy;
+    }
+
+    // Tipo di selezione per la barra flottante: one | many | range | track | null (niente selezione).
+    function selKind(s) {
+        if (!s || s.kind === 'none') return null;
+        if (s.kind === 'clip') return (s.clip_ids || []).length > 1 ? 'many' : 'one';
+        if (s.kind === 'range') return 'range';
+        return 'track';
+    }
+
+    function renderEmpty() {
+        var d = daw();
+        var any = false;
+        for (var t = 0; t < 16 && !any; t++) any = flag(d, 'has_data', t) || model.clipsOf(d, t).length > 0;
+        el.empty.hidden = any || !!transport().is_recording;
+    }
+
+    /* ── Popover (tempo, altre opzioni, quantizza): uno alla volta, chiusi da Esc o da un tocco fuori ── */
+    var POPS = { tempo: 'st-tempo-btn', more: 'st-more-btn', quant: 'st-quant-btn' };
+    function openPop(name, force) {
+        var pop = el[name], btn = $(POPS[name]);
+        var open = force === undefined ? pop.hidden : !!force;
+        Object.keys(POPS).forEach(function (n) {
+            if (n !== name && !el[n].hidden) { el[n].hidden = true; $(POPS[n]).setAttribute('aria-expanded', 'false'); }
+        });
+        pop.hidden = !open;
+        btn.setAttribute('aria-expanded', String(open));
+        if (open) {
+            // Sotto il pulsante, senza uscire dalla vista.
+            var rw = el.root.clientWidth, bw = pop.offsetWidth;
+            pop.style.left = Math.max(8, Math.min(btn.offsetLeft, rw - bw - 8)) + 'px';
+            pop.style.top = (btn.offsetTop + btn.offsetHeight + 6) + 'px';
+            var f = pop.querySelector('input, select, button');
+            if (f && !(root.matchMedia && root.matchMedia('(pointer: coarse)').matches)) f.focus();
+        }
+        return open;
+    }
+    function closePops() { Object.keys(POPS).forEach(function (n) { if (!el[n].hidden) openPop(n, false); }); }
+
+    /* ── Inspector a scomparsa ── */
+    function setInspector(open) {
+        ui.inspector = !!open;
+        state.setPref('studio.inspector', ui.inspector);
+        el.inspector.hidden = !ui.inspector;
+        el.root.classList.toggle('has-inspector', ui.inspector);
+        $('st-insp-btn').setAttribute('aria-pressed', String(ui.inspector));
+        if (ui.inspector) {
+            var k = selKind(sel());
+            if (k === 'track' && ui.tab === 'clip') setTab('track'); else renderInspector();
+        }
+        scheduleCanvas();
     }
 
     function renderInspector() {
@@ -439,7 +523,6 @@
             }
         }
         if (ui.tab === 'sound') mountSound();
-        if (ui.tab === 'mixer') renderMixer();
     }
 
     function escapeHtml(s) {
@@ -464,26 +547,6 @@
         return v === undefined || v === null ? 100 : Number(v);
     }
 
-    function renderMixer() {
-        if (!ui.mixerBuilt) return;
-        var d = daw();
-        var rows = el.mixer.querySelectorAll('.st-mix-row');
-        for (var t = 0; t < rows.length; t++) {
-            var r = rows[t];
-            setText(r.querySelector('.st-mix-label'), model.trackLabel(d, t));
-            var vol = r.querySelector('.st-mix-vol');
-            if (doc.activeElement !== vol && !ui.ccTimers[t]) {
-                var v = String(partVolume(t));
-                if (vol.value !== v) vol.value = v;
-                setText(r.querySelector('.st-mix-val'), v);
-            }
-            ['mute:muted', 'solo:solo'].forEach(function (pair) {
-                var p = pair.split(':');
-                r.querySelector('[data-st-flag="' + p[0] + '"]').setAttribute('aria-pressed', String(flag(d, p[1], t)));
-            });
-        }
-    }
-
     function renderAll() {
         if (!el.root) return;
         ui.totalBeats = model.timelineBeats(daw(), ui.cursorBeat || 0);
@@ -491,6 +554,7 @@
         renderTransport();
         renderCommands();
         renderInspector();
+        renderEmpty();
         scheduleCanvas();
     }
 
@@ -1057,6 +1121,17 @@
             }
             case 'show-all-tracks': return showAllTracks();
             case 'quantize': return toggleQuant();
+            case 'tempo': return openPop('tempo');
+            case 'more': return openPop('more');
+            case 'inspector': return setInspector(!ui.inspector);
+            case 'deselect': state.clearSelection(); ui.cursorBeat = null; renderAll(); return;
+            case 'quick-rec':
+                // Stato vuoto: arma la traccia 1 (se nessuna e' armata) e avvia il Record.
+                var armed = false;
+                for (var a = 0; a < 16; a++) armed = armed || flag(daw(), 'armed', a);
+                var go = function () { transportCmd('record_start', { return_to_start: ui.returnToStart }, btn); };
+                if (armed) return go();
+                return simple(btn, api.request('POST', '/api/daw/track/0/arm', { armed: true }), function () { refreshIfNoUpdate(); go(); });
             case 'editor': return openEditor();
         }
     }
@@ -1093,9 +1168,7 @@
     /* ── Quantizza (dalla vecchia vista classica) ── */
     var quantAll = false;
     function toggleQuant(force) {
-        var open = force === undefined ? el.quant.hidden : !!force;
-        el.quant.hidden = !open;
-        $('st-quant-btn').setAttribute('aria-expanded', String(open));
+        var open = openPop('quant', force);
         if (open) {
             var g = String(ui.snap);
             if (el.quant.querySelector('#st-q-grid option[value="' + g + '"]')) $('st-q-grid').value = g;   // parte dallo snap attuale
@@ -1138,7 +1211,6 @@
         for (var i = 0; i < tabs.length; i++) tabs[i].setAttribute('aria-selected', String(tabs[i].getAttribute('data-st-tab') === tab));
         var panes = el.root.querySelectorAll('[data-st-pane]');
         for (var j = 0; j < panes.length; j++) panes[j].hidden = panes[j].getAttribute('data-st-pane') !== tab;
-        if (tab === 'mixer') buildMixer();
         renderInspector();
     }
 
@@ -1161,6 +1233,19 @@
         else if (!ctrl && !e.altKey && (k === 's' || k === 'S')) map = 'split';      // dividi alla posizione/cursore
         else if (!ctrl && !e.altKey && (k === 'u' || k === 'U')) map = 'merge';      // unisci (col successivo)
         else if (!ctrl && !e.altKey && (k === 'b' || k === 'B')) { e.preventDefault(); setTool(ui.tool === 'split' ? 'select' : 'split'); return; }
+        else if (!ctrl && !e.altKey && (k === 'v' || k === 'V')) { e.preventDefault(); setTool('select'); return; }
+        else if (!ctrl && !e.altKey && (k === 'h' || k === 'H')) { e.preventDefault(); setTool('pan'); return; }
+        else if (!ctrl && !e.altKey && (k === 'l' || k === 'L')) { e.preventDefault(); onTransport('loop', el.loop); return; }
+        else if (!ctrl && !e.altKey && (k === 'i' || k === 'I')) { e.preventDefault(); setInspector(!ui.inspector); return; }
+        else if (!ctrl && !e.altKey && (k === 'r' || k === 'R')) {
+            e.preventDefault();
+            var rs = sel();
+            if (rs.kind !== 'none') { var ab = el.rowEls[rs.track].querySelector('[data-st-flag="arm"]'); if (ab) onFlag(ab); }
+            return;
+        }
+        else if (!ctrl && k === 'Home') { e.preventDefault(); onTransport('rewind'); return; }
+        else if (!ctrl && (k === '+' || k === '=')) { e.preventDefault(); onTransport('zoom-in'); return; }
+        else if (!ctrl && (k === '-' || k === '_')) { e.preventDefault(); onTransport('zoom-out'); return; }
         if (map) {
             e.preventDefault();
             runOp(map, el.root.querySelector('[data-st-op="' + map + '"]'));
@@ -1170,7 +1255,10 @@
         if (ctrl && (k === 'z' || k === 'Z')) { e.preventDefault(); onTransport(e.shiftKey ? 'redo' : 'undo'); return; }
         if (ctrl && (k === 'y' || k === 'Y')) { e.preventDefault(); onTransport('redo'); return; }
         if (k === ' ' && !(e.target.closest && e.target.closest('button'))) { e.preventDefault(); onTransport(transport().is_recording ? 'stop' : 'play'); return; }
-        if (k === 'Escape') { state.clearSelection(); ui.cursorBeat = null; renderAll(); }
+        if (k === 'Escape') {
+            if (Object.keys(POPS).some(function (n) { return !el[n].hidden; })) { closePops(); return; }
+            state.clearSelection(); ui.cursorBeat = null; renderAll();
+        }
     }
 
     /* ── Cablaggio ───────────────────────────────────────────────────── */
@@ -1184,6 +1272,13 @@
             if (b.hasAttribute('data-st-tool')) return setTool(b.getAttribute('data-st-tool'));
             if (b.hasAttribute('data-st-tab')) return setTab(b.getAttribute('data-st-tab'));
             if (b.hasAttribute('data-st-show-track')) return showTrack(Number(b.getAttribute('data-st-show-track')));
+            if (b.hasAttribute('data-st-sound-track')) {
+                // Riga "sorgente · suono" dell'intestazione: seleziona la traccia e apre i dettagli sul Suono.
+                state.setSelection({ kind: 'track', track: Number(b.getAttribute('data-st-sound-track')) });
+                setTab('sound');
+                if (!ui.inspector) setInspector(true);
+                return;
+            }
             if (b.hasAttribute('data-st-select-track')) {
                 var t = Number(b.getAttribute('data-st-select-track'));
                 state.setSelection({ kind: 'track', track: t });
@@ -1241,15 +1336,31 @@
             ui.returnToStart = !!el.returnStart.checked;
             state.setPref('studio.returnToStart', ui.returnToStart);
         });
-        el.mixer.addEventListener('input', function (e) {
+        el.rows.addEventListener('input', function (e) {
             if (!e.target.hasAttribute('data-st-vol')) return;
-            var t = Number(e.target.getAttribute('data-st-vol'));
-            setText(e.target.parentNode.querySelector('.st-mix-val'), e.target.value);
-            sendVolume(t, Number(e.target.value), false);
+            sendVolume(Number(e.target.getAttribute('data-st-vol')), Number(e.target.value), false);
         });
-        el.mixer.addEventListener('change', function (e) {
+        el.rows.addEventListener('change', function (e) {
             if (!e.target.hasAttribute('data-st-vol')) return;
             sendVolume(Number(e.target.getAttribute('data-st-vol')), Number(e.target.value), true);
+        });
+        // Spia d'ingresso per traccia (stesso evento del mixer di Suona).
+        if (api.on) api.on('input_activity', function (d) {
+            if (!visible() || !d || !Array.isArray(d.parts)) return;
+            d.parts.forEach(function (t) {
+                var led = el.rowEls[t] && el.rowEls[t].querySelector('.st-led');
+                if (!led) return;
+                led.classList.add('is-on');
+                clearTimeout(ui.ledTimers[t]);
+                ui.ledTimers[t] = setTimeout(function () { led.classList.remove('is-on'); }, 150);
+            });
+        });
+        root.addEventListener('resize', function () {
+            var w = headWidth();
+            if (w === HEAD_W) return;
+            HEAD_W = w;
+            el.root.style.setProperty('--st-head', HEAD_W + 'px');
+            if (visible()) renderAll();
         });
         doc.body.addEventListener('keydown', onKeydown);
         el.trackName.addEventListener('keydown', function (e) {
@@ -1268,7 +1379,10 @@
             if (!(meta && meta.tick)) renderCommands();
         });
         state.subscribe('selection', function () { if (visible()) { renderTracks(); renderCommands(); renderInspector(); } });
-        state.subscribe('parts', function () { if (visible() && ui.tab === 'mixer') renderMixer(); });
+        state.subscribe('parts', function () {
+            if (!visible()) return;
+            for (var t = 0; t < 16; t++) renderHeadSound(el.rowEls[t].firstChild, t);
+        });
         doc.addEventListener('matsynth:viewchange', function (e) {
             if (e.detail && e.detail.view === 'studio') {
                 root.requestAnimationFrame(function () {
@@ -1284,7 +1398,7 @@
         el.root = $('st-root');
         if (!el.root) return;
         ['rows', 'scroll', 'content', 'playhead', 'cursor', 'density', 'ruler', 'bpm', 'meter', 'snap', 'play',
-            'record', 'undo', 'redo', 'click', 'loop', 'bbt', 'time', 'reason', 'swatches', 'mixer', 'cutline', 'quant'].forEach(function (k) { el[k] = $('st-' + k); });
+            'record', 'undo', 'redo', 'click', 'loop', 'bbt', 'time', 'reason', 'swatches', 'cutline', 'quant', 'selbar', 'inspector', 'empty', 'tempo', 'more'].forEach(function (k) { el[k] = $('st-' + k); });
         el.nav = $('st-nav'); el.navThumb = $('st-nav-thumb'); el.navCanvas = $('st-nav-canvas'); el.navPlayhead = $('st-nav-playhead');
         el.rulerCanvas = $('st-ruler-canvas');
         el.rulerPlayhead = $('st-ruler-playhead');
@@ -1297,7 +1411,9 @@
         el.trackEmpty = $('st-track-empty'); el.trackForm = $('st-track-form'); el.trackName = $('st-track-name');
         el.trackSize = $('st-track-size'); el.hiddenBar = $('st-hidden-bar'); el.hiddenTracks = $('st-hidden-tracks');
         el.dupDest = $('st-dup-dest'); el.dupConfig = $('st-dup-config');
+        el.tempoBtn = $('st-tempo-btn'); el.tempoBpm = $('st-tempo-bpm'); el.tempoMeter = $('st-tempo-meter');
         el.soundEmpty = $('st-sound-empty'); el.soundHost = $('st-sound-host');
+        HEAD_W = headWidth();
         el.root.style.setProperty('--st-head', HEAD_W + 'px');
         el.root.style.setProperty('--st-row', ROW_H + 'px');
         // Nome accessibile stabile: le etichette si nascondono sugli schermi stretti e il title dei
@@ -1317,6 +1433,17 @@
         setTool('select');
         wire();
         wireQuant();
+        // Popover: un tocco fuori li chiude (non i tocchi sul loro pulsante, che fa da interruttore).
+        doc.addEventListener('pointerdown', function (e) {
+            Object.keys(POPS).forEach(function (n) {
+                if (el[n].hidden) return;
+                if (el[n].contains(e.target) || $(POPS[n]).contains(e.target)) return;
+                openPop(n, false);
+            });
+        }, true);
+        // Doppio tocco su un clip o su una corsia: apre i dettagli.
+        el.rows.addEventListener('dblclick', function (e) { if (e.target.closest('.st-lane')) setInspector(true); });
+        setInspector(state.getPref('studio.inspector', false) === true);
         el.root.hidden = false;
         if (state.getPref('studio.legacy', false)) state.setPref('studio.legacy', false);   // la vista classica non esiste piu'
     }

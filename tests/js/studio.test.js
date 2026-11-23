@@ -264,3 +264,21 @@ test('Studio: Quantizza e Brani MIDI al posto della vista classica', () => {
     const idx = fs.readFileSync(path.join(WEB_DIR_S4, 'templates/index.html'), 'utf8');
     assert.match(idx, /library_midi\.js" defer/);
 });
+
+test('Studio (S1/S2/S3/S5/S7): barra unica, barra flottante per tipo di selezione, inspector a scomparsa, niente Mixer', () => {
+    const html = fs.readFileSync(path.join(WEB_DIR_S4, 'templates/partials/studio.html'), 'utf8');
+    assert.equal((html.match(/class="st-bar /g) || []).length, 1);                 // una sola barra
+    assert.match(html, /id="st-tempo"[^>]*hidden/);
+    assert.match(html, /id="st-more"[^>]*hidden/);
+    assert.match(html, /id="st-selbar"[^>]*hidden/);
+    assert.match(html, /id="st-inspector"[^>]*hidden/);
+    assert.match(html, /id="st-empty"/);
+    assert.ok(!/data-st-tab="mixer"|id="st-mixer"/.test(html));
+    ['split', 'merge', 'duplicate', 'copy', 'cut', 'paste', 'transpose', 'create', 'loop_from_sel', 'clear_range', 'delete', 'move', 'resize',
+        'rename', 'duplicate_track', 'clear_track', 'clear_all'].forEach((op) => assert.match(html, new RegExp('data-st-op="' + op + '"'), op));
+    const js = fs.readFileSync(path.join(WEB_DIR_S4, 'static/js/studio.js'), 'utf8');
+    assert.match(js, /function selKind\(/);
+    assert.match(js, /function setInspector\(/);
+    assert.match(js, /data-st-sound-track/);
+    assert.ok(!/function buildMixer|function renderMixer/.test(js));
+});
