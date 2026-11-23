@@ -24,7 +24,7 @@
 .ed-keys { position: relative; flex: 0 0 var(--ed-keys); overflow: hidden; border-right: 1px solid var(--ms-border); touch-action: none; cursor: pointer; }
 .ed-grid { position: relative; flex: 1 1 auto; min-width: 0; overflow: hidden; }
 .ed-canvas, .ed-ruler canvas, .ed-keys canvas, .ed-vel canvas { position: absolute; left: 0; top: 0; display: block; pointer-events: none; }
-.ed-scroll { position: absolute; inset: 0; overflow: auto; touch-action: none; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
+.ed-scroll { position: absolute; inset: 0; overflow: auto; touch-action: none; -webkit-overflow-scrolling: touch; }
 .ed-root[data-tool="pan"] .ed-scroll { touch-action: pan-x pan-y; cursor: grab; }
 .ed-root[data-tool="draw"] .ed-scroll { cursor: crosshair; }
 .ed-root[data-tool="erase"] .ed-scroll { cursor: not-allowed; }

@@ -19,7 +19,7 @@
     var api = MS.api, state = MS.state, units = MS.units, model = MS.studioModel, shell = MS.shell;
     if (!api || !state || !units || !model) return;
 
-    var HEAD_W = 168;          // larghezza intestazione traccia (px), uguale al CSS --st-head
+    var HEAD_W = 188;          // larghezza intestazione traccia (px), uguale al CSS --st-head
     var ROW_H = 64;            // altezza corsia (px), uguale al CSS --st-row
     var DRAG_PX = 6;           // soglia oltre la quale un tocco diventa trascinamento
     var DENSITY_DEBOUNCE = 150;
@@ -80,6 +80,7 @@
             button.textContent = String(t + 1);
             el.hiddenTracks.appendChild(button);
         });
+        el.hiddenTracks.dispatchEvent(new root.Event('st:overflow'));
     }
 
     function cycleTrackSize(t) {
@@ -246,6 +247,8 @@
         var width = Math.ceil(ui.totalBeats * ui.ppb);
         var geometry = trackLayout();
         el.content.style.width = (HEAD_W + width) + 'px';
+        el.content.style.setProperty('--st-beat', ui.ppb + 'px');
+        el.content.style.setProperty('--st-measure', (ui.ppb * (d.beats_per_measure || 4)) + 'px');
         for (var t = 0; t < 16; t++) {
             var row = el.rowEls[t];
             var rowHeight = geometry.heights[t];
@@ -289,6 +292,19 @@
         renderHiddenTracks();
     }
 
+    // Rettangolo di un clip dentro la sua corsia: lo usano sia i <div> sia il disegno della densita',
+    // cosi' le note non possono uscire dal clip (stesso calcolo, un solo posto).
+    function clipRect(it, rowHeight) {
+        var c = it.clip;
+        var h = (rowHeight - 6) / it.lanes;
+        return {
+            x: model.beatToX(c.start_beat, ui.ppb),
+            w: Math.max(6, model.beatToX(c.end_beat - c.start_beat, ui.ppb)),
+            y: 3 + it.lane * h,
+            h: Math.max(10, h - 2)
+        };
+    }
+
     function renderClips(lane, t, clips, color, rowHeight) {
         var old = lane.querySelectorAll('.st-clip');
         for (var i = 0; i < old.length; i++) lane.removeChild(old[i]);
@@ -303,11 +319,11 @@
             div.setAttribute('tabindex', '0');
             div.setAttribute('aria-pressed', 'false');
             div.setAttribute('aria-label', (c.name || 'Clip ' + c.id) + ', da ' + fmtBeat(c.start_beat) + ' a ' + fmtBeat(c.end_beat));
-            var h = (rowHeight - 6) / it.lanes;
-            div.style.left = model.beatToX(c.start_beat, ui.ppb) + 'px';
-            div.style.width = Math.max(6, model.beatToX(c.end_beat - c.start_beat, ui.ppb)) + 'px';
-            div.style.top = (3 + it.lane * h) + 'px';
-            div.style.height = Math.max(10, h - 2) + 'px';
+            var g = clipRect(it, rowHeight);
+            div.style.left = g.x + 'px';
+            div.style.width = g.w + 'px';
+            div.style.top = g.y + 'px';
+            div.style.height = g.h + 'px';
             div.style.borderColor = color;
             div.style.setProperty('--st-clip-color', color);
             div.innerHTML = '<span class="st-clip-name"></span><span class="st-clip-handle" data-st-handle="1" aria-hidden="true"></span>';
@@ -318,6 +334,7 @@
     }
 
     function renderPlayhead() {
+        navPlayhead();
         var x = model.beatToX(posBeat(), ui.ppb);
         el.playhead.style.transform = 'translateX(' + (HEAD_W + x) + 'px)';
         var sl = el.scroll.scrollLeft;
@@ -526,6 +543,7 @@
         if (dm && dm.tracks) {
             var slot = dm.slot_beats || 0.125;
             var first = Math.max(0, Math.floor(from / slot)), last = Math.ceil(to / slot);
+            var recording = !!transport().is_recording;
             for (var t = 0; t < 16; t++) {
                 if (ui.hiddenTracks[t]) continue;
                 var arr = dm.tracks[t] || dm.tracks[String(t)];
@@ -533,17 +551,157 @@
                 c.fillStyle = trackColor(d, t);
                 var rowHeight = geometry.heights[t];
                 var y0 = geometry.tops[t];
-                for (var i = first; i < Math.min(last, arr.length); i++) {
-                    var n = arr[i];
-                    if (!n) continue;
-                    var bh = Math.min(rowHeight - 12, 4 + n * 4);
-                    c.globalAlpha = 0.55;
-                    c.fillRect(model.beatToX(i * slot, ui.ppb) - sl, y0 + rowHeight - 4 - bh, Math.max(1, slot * ui.ppb - 0.5), bh);
+                var clips = model.clipsOf(d, t);
+                // Ogni barra e' ritagliata sul rettangolo del proprio clip (bordo escluso) e alta in proporzione:
+                // nessuna nota esce dal clip, nemmeno sul primo/ultimo slot o con clip sovrapposti su piu' corsie.
+                model.layoutClips(clips).forEach(function (it) {
+                    var cl = it.clip;
+                    if (cl.end_beat < from || cl.start_beat > to) return;
+                    var r = clipRect(it, rowHeight);
+                    var rx = r.x - sl + 2, ry = y0 + r.y + 2, rw = r.w - 4, rh = r.h - 4;
+                    if (rw <= 0 || rh <= 0) return;
+                    var room = rh > 30 ? rh - 17 : rh * 0.6;      // sopra le barre resta il nome del clip
+                    c.save();
+                    c.beginPath(); c.rect(rx, ry, rw, rh); c.clip();
+                    c.globalAlpha = 0.9;
+                    var a = Math.max(first, Math.floor(cl.start_beat / slot)), b = Math.min(last, Math.ceil(cl.end_beat / slot), arr.length);
+                    for (var i = a; i < b; i++) {
+                        var n = arr[i];
+                        if (!n) continue;
+                        var bh = Math.min(room, 3 + n * 3);
+                        c.fillRect(model.beatToX(i * slot, ui.ppb) - sl, ry + rh - bh, Math.max(1, slot * ui.ppb - 0.5), bh);
+                    }
+                    c.restore();
+                });
+                if (recording) {
+                    // Take in corso: ancora senza clip (nasce allo Stop). Barre tenui sul fondo della corsia.
+                    c.globalAlpha = 0.4;
+                    for (var j = first; j < Math.min(last, arr.length); j++) {
+                        if (!arr[j]) continue;
+                        var mid = (j + 0.5) * slot, covered = false;
+                        for (var k = 0; k < clips.length; k++) if (mid >= clips[k].start_beat && mid < clips[k].end_beat) { covered = true; break; }
+                        if (covered) continue;
+                        var fh = Math.min(rowHeight - 14, 3 + arr[j] * 3);
+                        c.fillRect(model.beatToX(j * slot, ui.ppb) - sl, y0 + rowHeight - 5 - fh, Math.max(1, slot * ui.ppb - 0.5), fh);
+                    }
                 }
             }
             c.globalAlpha = 1;
         }
         renderPlayhead();
+        renderNav();
+    }
+
+    /* ── Navigatore orizzontale (al posto della scrollbar nativa) ──────
+     * Striscia sotto la timeline: la miniatura mostra i clip di tutte le tracce, il riquadro e' la parte visibile.
+     * Si trascina il riquadro oppure si tocca un punto per centrarvi la vista: bersaglio ampio, adatto al dito. */
+    var NAV = { sig: '', drag: null, m: null };
+
+    function navMetrics() {
+        var laneW = Math.max(0, el.scroll.scrollWidth - HEAD_W);
+        var viewW = Math.max(1, el.scroll.clientWidth - HEAD_W);
+        var total = Math.max(laneW, viewW);
+        var navW = el.nav.clientWidth;
+        return { total: total, viewW: viewW, navW: navW, scrollable: total > viewW + 1 };
+    }
+
+    function renderNav() {
+        if (!el.nav) return;
+        var m = navMetrics();
+        if (!m.navW) return;
+        var thumbW = m.scrollable ? Math.max(40, Math.min(m.navW, m.navW * m.viewW / m.total)) : m.navW;
+        var range = m.total - m.viewW;
+        var left = m.scrollable ? (m.navW - thumbW) * Math.min(1, el.scroll.scrollLeft / range) : 0;
+        el.navThumb.style.width = thumbW + 'px';
+        el.navThumb.style.transform = 'translateX(' + left + 'px)';
+        el.nav.classList.toggle('is-static', !m.scrollable);
+        el.nav.setAttribute('aria-valuenow', String(m.scrollable ? Math.round(100 * el.scroll.scrollLeft / range) : 0));
+        NAV.m = m;
+        navPlayhead();
+        // Miniatura: ridisegnata solo se cambiano clip, colori, zoom o larghezza (non a ogni scorrimento).
+        var d = daw(), parts = [m.navW, m.total, ui.ppb];
+        for (var t = 0; t < 16; t++) parts.push(ui.hiddenTracks[t] ? 'h' : JSON.stringify(model.clipsOf(d, t)) + trackColor(d, t));
+        var sig = parts.join('|');
+        if (sig === NAV.sig) return;
+        NAV.sig = sig;
+        var dpr = Math.min(2, root.devicePixelRatio || 1), h = el.nav.clientHeight;
+        var cv = el.navCanvas;
+        cv.width = Math.round(m.navW * dpr); cv.height = Math.round(h * dpr);
+        cv.style.width = m.navW + 'px'; cv.style.height = h + 'px';
+        var g = cv.getContext('2d');
+        g.setTransform(dpr, 0, 0, dpr, 0, 0);
+        g.clearRect(0, 0, m.navW, h);
+        var shown = [];
+        for (var k = 0; k < 16; k++) if (!ui.hiddenTracks[k]) shown.push(k);
+        var lineH = Math.max(1.5, Math.min(3, (h - 8) / Math.max(1, shown.length)));
+        var pitch = shown.length > 1 ? (h - 8 - lineH) / (shown.length - 1) : 0;
+        shown.forEach(function (tr, i) {
+            g.fillStyle = trackColor(d, tr);
+            model.clipsOf(d, tr).forEach(function (c) {
+                var x = model.beatToX(c.start_beat, ui.ppb) / m.total * m.navW;
+                var w = Math.max(2, model.beatToX(c.end_beat - c.start_beat, ui.ppb) / m.total * m.navW);
+                g.fillRect(x, 4 + i * pitch, w, lineH);
+            });
+        });
+    }
+
+    // Solo trasformazione su misure gia' note: si chiama a ogni tick del trasporto senza rileggere il layout.
+    function navPlayhead() {
+        var m = NAV.m;
+        if (!m || !el.navPlayhead) return;
+        el.navPlayhead.style.transform = 'translateX(' + Math.max(0, Math.min(m.navW - 2, model.beatToX(posBeat(), ui.ppb) / m.total * m.navW)) + 'px)';
+    }
+
+    function navScrollTo(x, grab) {
+        var m = navMetrics();
+        if (!m.scrollable) return;
+        var thumbW = Math.max(40, Math.min(m.navW, m.navW * m.viewW / m.total));
+        var frac = (x - grab) / Math.max(1, m.navW - thumbW);
+        el.scroll.scrollLeft = Math.max(0, Math.min(1, frac)) * (m.total - m.viewW);
+    }
+
+    function onNavDown(e) {
+        var m = navMetrics();
+        if (!m.scrollable) return;
+        var rect = el.nav.getBoundingClientRect();
+        var x = e.clientX - rect.left;
+        var tr = el.navThumb.getBoundingClientRect();
+        var onThumb = e.clientX >= tr.left && e.clientX <= tr.right;
+        // Tocco fuori dal riquadro: lo centra sul punto toccato, poi si puo' proseguire trascinando.
+        var grab = onThumb ? e.clientX - tr.left : tr.width / 2;
+        NAV.drag = { grab: grab, id: e.pointerId };
+        try { el.nav.setPointerCapture(e.pointerId); } catch (err) { /* puntatore gia' rilasciato */ }
+        navScrollTo(x, grab);
+        e.preventDefault();
+    }
+    function onNavMove(e) {
+        if (!NAV.drag || e.pointerId !== NAV.drag.id) return;
+        navScrollTo(e.clientX - el.nav.getBoundingClientRect().left, NAV.drag.grab);
+    }
+    function onNavUp(e) { if (NAV.drag && e.pointerId === NAV.drag.id) NAV.drag = null; }
+    function onNavKey(e) {
+        var step = Math.max(40, el.scroll.clientWidth * 0.25), dir = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+        if (e.key === 'Home') el.scroll.scrollLeft = 0;
+        else if (e.key === 'End') el.scroll.scrollLeft = el.scroll.scrollWidth;
+        else if (dir) el.scroll.scrollLeft += dir * step;
+        else return;
+        e.preventDefault();
+    }
+
+    // Barre che scorrono in orizzontale senza scrollbar: una sfumatura sul lato dove c'e' altro da vedere.
+    var watched = [];
+    function watchOverflow(node) {
+        if (!node) return;
+        watched.push(node);
+        function upd() {
+            var more = node.scrollWidth > node.clientWidth + 2;
+            node.classList.toggle('has-more-r', more && node.scrollLeft + node.clientWidth < node.scrollWidth - 2);
+            node.classList.toggle('has-more-l', more && node.scrollLeft > 2);
+        }
+        node.addEventListener('scroll', upd, { passive: true });
+        root.addEventListener('resize', upd);
+        root.requestAnimationFrame(upd);
+        node.addEventListener('st:overflow', upd);
     }
 
     function scheduleDensity() {
@@ -961,6 +1119,18 @@
         });
         el.ruler.addEventListener('click', onRulerTap);
         el.scroll.addEventListener('scroll', scheduleCanvas, { passive: true });
+        el.nav.addEventListener('pointerdown', onNavDown);
+        el.nav.addEventListener('pointermove', onNavMove);
+        el.nav.addEventListener('pointerup', onNavUp);
+        el.nav.addEventListener('pointercancel', onNavUp);
+        el.nav.addEventListener('keydown', onNavKey);
+        Array.prototype.forEach.call(el.root.querySelectorAll('.st-bar, .st-context-cmds, .st-hidden-tracks'), watchOverflow);
+        // Comandi a sola icona: il nome compare come suggerimento (e resta nell'etichetta per i lettori di schermo).
+        Array.prototype.forEach.call(el.root.querySelectorAll('.st-btn'), function (b) {
+            var lab = b.querySelector('.st-btn-label');
+            if (!b.getAttribute('title')) b.setAttribute('title', b.getAttribute('aria-label') || (lab ? lab.textContent : ''));
+            if (lab && !b.getAttribute('aria-label')) b.setAttribute('aria-label', lab.textContent);
+        });
         root.addEventListener('resize', scheduleCanvas);
         el.bpm.addEventListener('change', function () {
             var v = Number(el.bpm.value);
@@ -1010,7 +1180,11 @@
         state.subscribe('parts', function () { if (visible() && ui.tab === 'mixer') renderMixer(); });
         doc.addEventListener('matsynth:viewchange', function (e) {
             if (e.detail && e.detail.view === 'studio' && !ui.legacy) {
-                root.requestAnimationFrame(function () { renderAll(); scheduleDensity(); });
+                root.requestAnimationFrame(function () {
+                    renderAll(); scheduleDensity();
+                    // Con la vista nascosta le misure erano 0: alla prima apparizione si ricalcolano le sfumature.
+                    watched.forEach(function (n) { n.dispatchEvent(new root.Event('st:overflow')); });
+                });
             }
         });
     }
@@ -1020,6 +1194,7 @@
         if (!el.root) return;
         ['rows', 'scroll', 'content', 'playhead', 'cursor', 'density', 'ruler', 'bpm', 'meter', 'snap', 'play',
             'record', 'undo', 'redo', 'click', 'loop', 'bbt', 'time', 'reason', 'swatches', 'mixer'].forEach(function (k) { el[k] = $('st-' + k); });
+        el.nav = $('st-nav'); el.navThumb = $('st-nav-thumb'); el.navCanvas = $('st-nav-canvas'); el.navPlayhead = $('st-nav-playhead');
         el.rulerCanvas = $('st-ruler-canvas');
         el.rulerPlayhead = $('st-ruler-playhead');
         el.selText = $('st-sel-text');

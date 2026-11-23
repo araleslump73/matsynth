@@ -171,3 +171,28 @@ test('describeSelection e trackLabel', () => {
     assert.match(m.describeSelection(d, clipSel([1, 2])), /^2 clip/);
     assert.equal(m.describeSelection(d, null), 'Nessuna selezione');
 });
+
+test('allineamento timeline: HEAD_W di studio.js = --st-head di studio.css e l\'intestazione non puo\' allargarsi', () => {
+    // Regressione: l'intestazione traccia (flex-basis 168 px) cresceva a ~187 px per il contenuto, mentre righello, playhead e
+    // densita' restavano a 168: le barre delle note finivano fuori dai rettangoli dei clip.
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const web = path.join(__dirname, '..', '..', 'home', 'matteo', 'matsynth_web', 'static');
+    const js = fs.readFileSync(path.join(web, 'js', 'studio.js'), 'utf8');
+    const css = fs.readFileSync(path.join(web, 'css', 'studio.css'), 'utf8');
+    const jsW = /var HEAD_W = (\d+);/.exec(js);
+    const cssW = /--st-head:\s*(\d+)px/.exec(css);
+    assert.ok(jsW && cssW, 'costanti non trovate');
+    assert.equal(jsW[1], cssW[1]);
+    const head = /\.st-head \{[^}]*\}/.exec(css)[0];
+    assert.match(head, /min-width:\s*0/);
+    assert.match(head, /max-width:\s*var\(--st-head\)/);
+});
+
+test('densita\' nei clip: il disegno ritaglia ogni barra sul rettangolo del clip', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const js = fs.readFileSync(path.join(__dirname, '..', '..', 'home', 'matteo', 'matsynth_web', 'static', 'js', 'studio.js'), 'utf8');
+    assert.match(js, /function clipRect\(/);
+    assert.match(js, /c\.rect\(rx, ry, rw, rh\); c\.clip\(\)/);
+});

@@ -72,6 +72,12 @@
                     <div class="st-playhead" id="st-playhead"></div>
                 </div>
             </div>
+            <div class="st-nav" id="st-nav" role="scrollbar" aria-orientation="horizontal" aria-controls="st-scroll"
+                 aria-label="Posizione nella timeline: trascina o tocca per spostarti" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0">
+                <canvas class="st-nav-canvas" id="st-nav-canvas" aria-hidden="true"></canvas>
+                <div class="st-nav-playhead" id="st-nav-playhead" aria-hidden="true"></div>
+                <div class="st-nav-thumb" id="st-nav-thumb" aria-hidden="true"></div>
+            </div>
             <div class="st-context" role="toolbar" aria-label="Operazioni sulla selezione">
                 <div class="st-context-info">
                     <span id="st-sel-text" class="st-sel-text">Nessuna selezione</span>
@@ -79,20 +85,30 @@
                     <span id="st-reason" class="st-reason" role="status" aria-live="polite"></span>
                 </div>
                 <div class="st-context-cmds">
+                    <div class="st-cmdgroup">
                     <button type="button" class="st-btn" data-st-op="copy"><i class="fas fa-copy" aria-hidden="true"></i><span class="st-btn-label">Copia</span></button>
                     <button type="button" class="st-btn" data-st-op="cut"><i class="fas fa-cut" aria-hidden="true"></i><span class="st-btn-label">Taglia</span></button>
                     <button type="button" class="st-btn" data-st-op="paste"><i class="fas fa-paste" aria-hidden="true"></i><span class="st-btn-label">Incolla</span></button>
                     <button type="button" class="st-btn" data-st-op="duplicate"><i class="fas fa-clone" aria-hidden="true"></i><span class="st-btn-label">Duplica</span></button>
+                    </div>
+                    <div class="st-cmdgroup">
                     <button type="button" class="st-btn" data-st-op="split"><i class="fas fa-grip-lines-vertical" aria-hidden="true"></i><span class="st-btn-label">Dividi</span></button>
                     <button type="button" class="st-btn" data-st-op="merge"><i class="fas fa-object-group" aria-hidden="true"></i><span class="st-btn-label">Unisci</span></button>
+                    </div>
+                    <div class="st-cmdgroup st-cmdgroup-xpose">
                     <button type="button" class="st-btn" data-st-op="transpose" data-semitones="-1" aria-label="Trasponi -1 semitono"><span class="st-btn-label st-always">−1</span></button>
                     <button type="button" class="st-btn" data-st-op="transpose" data-semitones="1" aria-label="Trasponi +1 semitono"><span class="st-btn-label st-always">+1</span></button>
                     <button type="button" class="st-btn" data-st-op="transpose" data-semitones="-12" aria-label="Trasponi -1 ottava"><span class="st-btn-label st-always">−8va</span></button>
                     <button type="button" class="st-btn" data-st-op="transpose" data-semitones="12" aria-label="Trasponi +1 ottava"><span class="st-btn-label st-always">+8va</span></button>
+                    </div>
+                    <div class="st-cmdgroup">
                     <button type="button" class="st-btn" data-st-op="create"><i class="fas fa-plus-square" aria-hidden="true"></i><span class="st-btn-label">Crea clip</span></button>
                     <button type="button" class="st-btn" data-st-op="loop_from_sel"><i class="fas fa-retweet" aria-hidden="true"></i><span class="st-btn-label">Loop qui</span></button>
+                    </div>
+                    <div class="st-cmdgroup">
                     <button type="button" class="st-btn st-btn-danger" data-st-op="clear_range"><i class="fas fa-eraser" aria-hidden="true"></i><span class="st-btn-label">Cancella intervallo</span></button>
                     <button type="button" class="st-btn st-btn-danger" data-st-op="delete"><i class="fas fa-trash-alt" aria-hidden="true"></i><span class="st-btn-label">Elimina</span></button>
+                    </div>
                 </div>
             </div>
         </div>
