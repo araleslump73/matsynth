@@ -729,6 +729,7 @@ class MidiRouter:
         self._routes = tuple((None, ch) for ch in range(16))
         self._bootstrap_unsaved = False    # keyboard-main di bootstrap senza ingresso, non su disco (H1)
         self._recorder = None              # callable(parti, msg, t) della DAW
+        self._live_gate = None             # udibilita' per parte (mute/solo DAW) applicata anche al monitor (D35)
         self._activity = bytearray(16)
         self._deferred = _Deferred()
         self._poll_stop = threading.Event()
@@ -1261,6 +1262,13 @@ class MidiRouter:
     def set_recorder(self, fn):
         self._recorder = fn
 
+    def set_live_gate(self, gate):
+        """D35: stessa sequenza per parte del gate di playback (mute/solo della
+        DAW), applicata anche al monitor live. Letta sotto il lock della porta in
+        send_track: un mute + release_live_tracks concorrente non lascia passare
+        un note-on dopo il rilascio. La registrazione NON e' filtrata."""
+        self._live_gate = gate
+
     @staticmethod
     def _send_locked(op, msg, live=False):
         """Invio + tracciamento sotto op.lock. Ritorna True/None (None =
@@ -1463,6 +1471,18 @@ class MidiRouter:
         for op, chans in by_op.values():
             self._release_out(op, sorted(chans), scope='transport')
 
+    def release_live_tracks(self, tracks):
+        """Rilascia le note/sustain del MONITOR LIVE delle parti (mute dal vivo, D35).
+        Le note del trasporto restano: per quelle c'e' release_tracks."""
+        routes = self._routes
+        by_op = {}
+        for t in tracks:
+            op, ch = routes[t]
+            if op is not None:
+                by_op.setdefault(id(op), (op, set()))[1].add(ch)
+        for op, chans in by_op.values():
+            self._release_out(op, sorted(chans), scope='live')
+
     def release_part_notes(self, part_id):
         self.release_tracks((part_id,))
 
@@ -1521,8 +1541,9 @@ class MidiRouter:
                     return
                 now = time.time()
                 ch = msg.channel
+                gate = self._live_gate
                 for t in ip.mon[ch]:            # vuota in legacy: zero reinvii
-                    send_track(t, msg, live=True)   # copia solo se il canale va rimappato
+                    send_track(t, msg, gate=gate, live=True)   # copia solo se il canale va rimappato
                 match = ip.match[ch]
                 if match:
                     rec = self._recorder

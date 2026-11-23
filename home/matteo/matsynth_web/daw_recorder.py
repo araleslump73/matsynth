@@ -176,6 +176,8 @@ class MultiTrackDAW:
             self.router = midi_router.MidiRouter()
             self.router.start(poll=False, check_alsa=False)
         self.router.set_recorder(self._on_router_input)
+        if hasattr(self.router, 'set_live_gate'):
+            self.router.set_live_gate(self._audible)   # D35: mute/solo valgono anche per cio' che si suona dal vivo
         print(f"[DAW] MIDI input: {getattr(self.midi_input, 'name', None)}, "
               f"interno: {self.router.internal_status()}")
 
@@ -868,13 +870,16 @@ class MultiTrackDAW:
 
     def _apply_audibility(self):
         """Mute/solo con effetto immediato (A25): il gate viene letto dal
-        router sotto il lock della porta a ogni invio; le tracce diventate
-        mute rilasciano subito note e sustain."""
+        router sotto il lock della porta a ogni invio (playback e, da D35,
+        monitor live); le tracce diventate mute rilasciano subito note e sustain."""
         before = bytes(self._audible)
         self._update_audible()
         silenced = [ch for ch in range(16) if before[ch] and not self._audible[ch]]
         if silenced and self.is_playing:
             self.router.release_tracks(silenced)
+        # D35: il gate vale anche per il monitor live; le note tenute sulla parte appena mutata si spengono subito.
+        if silenced and hasattr(self.router, 'release_live_tracks'):
+            self.router.release_live_tracks(silenced)
     
     def _refuse_clear_in_record(self):
         """Review M2: Svuota durante il Record romperebbe gli indici del take

@@ -172,6 +172,40 @@ class RoutingDawTests(unittest.TestCase):
         finally:
             daw.stop_all()
 
+    def test_d35_mute_and_solo_gate_live_monitor_and_release_held_note(self):
+        on = mido.Message('note_on', channel=0, note=60, velocity=90)
+        router, be = make_router(mode='managed')
+        daw = MultiTrackDAW(router=router)
+        out = be.outputs[FLUID_NAME]
+        be.inputs[FANTOM_NAME].feed(on)                   # nota tenuta dal vivo sulla parte 0
+        self.assertEqual([(m.type, m.note) for m in out.notes()], [('note_on', 60)])
+        daw.mute_track(0, True)
+        self.assertIn(('note_off', 0, 60), [(m.type, m.channel, m.note) for m in out.notes()])
+        del out.sent[:]
+        be.inputs[FANTOM_NAME].feed(mido.Message('note_on', channel=0, note=62, velocity=90))
+        self.assertEqual(out.notes(), [])                 # parte mutata: il monitor non suona
+        daw.mute_track(0, False)
+        be.inputs[FANTOM_NAME].feed(mido.Message('note_on', channel=0, note=64, velocity=90))
+        self.assertEqual([(m.type, m.note) for m in out.notes()], [('note_on', 64)])
+        del out.sent[:]
+        daw.solo_track(3, True)                           # solo su un'altra parte: la 0 tace anche dal vivo
+        be.inputs[FANTOM_NAME].feed(mido.Message('note_on', channel=0, note=65, velocity=90))
+        self.assertNotIn(('note_on', 65), [(m.type, m.note) for m in out.notes()])
+
+    def test_d35_muted_part_still_records(self):
+        router, be = make_router(mode='managed')
+        daw = MultiTrackDAW(router=router)
+        daw.mute_track(0, True)
+        daw.arm_track(0, True)
+        self.assertTrue(daw.start_recording(0))
+        try:
+            time.sleep(0.05)                              # oltre RECORD_GRACE_S
+            be.inputs[FANTOM_NAME].feed(mido.Message('note_on', channel=0, note=60, velocity=90))
+            be.inputs[FANTOM_NAME].feed(mido.Message('note_off', channel=0, note=60, velocity=0))
+        finally:
+            daw.stop_all()
+        self.assertTrue(daw.has_data[0])
+
     def test_seek_during_playback_releases(self):
         daw, _, out = self._held_note_playing()
         try:
