@@ -583,3 +583,14 @@ test('mixer: fader senza scorrimento pagina, bersagli >= 44 px, nessun vecchio s
     assert.ok(!/lv-part-toggle|lv-partlist|lv-part-prev/.test(js));
     assert.match(js, /api\.on\('input_activity'/);
 });
+
+test('mixer: avviso modalita\' legacy, etichetta Rec con le parti, disarmo automatico dopo la presa', () => {
+    const html = read('templates/partials/live.html');
+    assert.match(html, /id="lv-mode-note"[^>]*hidden/);
+    assert.match(html, /data-section="modalita"/);
+    assert.match(html, /id="lv-rec-label"/);
+    const js = code('static/js/live.js');
+    assert.match(js, /midi_mode/);
+    assert.match(js, /autoArmed/);
+    assert.match(js, /'Rec P'/);
+});

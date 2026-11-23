@@ -392,3 +392,7 @@
     /* tutte e 16 le strip entrano: niente scorrimento */
     .lv-strips { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); overflow: visible; }
 }
+
+.lv-mode-note { flex: 1 1 100%; margin: 0; padding: 6px 10px; border: 1px dashed var(--ms-warn); border-radius: 8px; font-size: 0.8rem; line-height: 1.4; color: var(--ms-text); }
+.lv-mode-note i { color: var(--ms-warn); margin-right: 4px; }
+.lv-linkbtn { min-height: 0; padding: 0; background: none; border: 0; color: var(--ms-accent); text-decoration: underline; font: inherit; cursor: pointer; }

@@ -260,7 +260,9 @@
          * aggiornamenti (parts_update fino a 10 Hz, daw_state_update) cambiano solo testi, attributi e una variabile CSS. */
         var stripList = $('lv-strips');
         var mixStatus = $('lv-mix-status');
-        var recBtn = $('lv-rec'), playBtn = $('lv-play'), tstopBtn = $('lv-tstop');
+        var recBtn = $('lv-rec'), playBtn = $('lv-play'), tstopBtn = $('lv-tstop'), recLabel = $('lv-rec-label');
+        var modeNote = $('lv-mode-note');
+        var midiMode = null;                      // modalita' MIDI effettiva da /get_state (legacy | managed)
         var strips = [];
         var faderDrag = -1;                       // parte il cui fader e' sotto il dito (niente eco dal server)
         var flagBusy = {};                        // "t:flag" -> richiesta in corso
@@ -350,6 +352,16 @@
             var tr = state.get('transport') || {};
             setPressed(recBtn, !!tr.is_recording);
             setPressed(playBtn, !!tr.is_playing);
+            drawRecLabel();
+        }
+
+        // "Rec P2": la parte (o le parti) che il prossimo Rec registrera', cosi' non ci sono sorprese.
+        function drawRecLabel() {
+            var tr = state.get('transport') || {};
+            var plan = recordPlan(state.get('daw'), selected);
+            var txt = tr.is_recording ? 'Stop Rec' : 'Rec P' + plan.tracks.map(function (x) { return x + 1; }).join(',');
+            setText(recLabel, txt);
+            recBtn.setAttribute('aria-label', tr.is_recording ? 'Ferma la registrazione' : 'Registra ' + (plan.tracks.length === 1 ? 'la parte ' : 'le parti ') + plan.tracks.map(function (x) { return x + 1; }).join(', '));
         }
 
         /* Volume dalle strip: stesso invio coalescato del pannello (max 1 ogni 40 ms + valore finale). */
@@ -450,8 +462,10 @@
                     strips[t].src.disabled = false;
                     if (!r.ok) { mixSay('Parte ' + (t + 1) + ': ' + pp.errorText(r), 'error'); return; }
                     if (r.body && r.body.part) state.mergePartsUpdate({ parts: [r.body.part], runtime: r.body.runtime ? [r.body.runtime] : undefined, conflicts: r.body.conflicts });
-                    mixSay(target === 'keyboard' ? 'Parte ' + (t + 1) + ': suona con la tastiera (il Pi registra e in riproduzione le rimanda le note).'
-                        : 'Parte ' + (t + 1) + ': suona con il Pi.', 'ok');
+                    var dch = plan.patch.destination.channel + 1;
+                    mixSay(target === 'keyboard' ? 'Parte ' + (t + 1) + ': suona con la tastiera (canale ' + dch + '). Il Pi registra e in riproduzione le rimanda le note.' +
+                        (midiMode === 'legacy' ? ' In modalità legacy, dal vivo suona anche FluidSynth.' : '')
+                        : 'Parte ' + (t + 1) + ': suona con il Pi.', midiMode === 'legacy' && target === 'keyboard' ? 'warn' : 'ok');
                 });
             }
             if (target === 'keyboard' && inAlias && !pp.devices.loaded) pp.devices.load(false).then(go); else go();
@@ -467,6 +481,19 @@
                 return r;
             });
         }
+        // La parte armata da Rec (non dall'utente) si disarma allo stop: la presa successiva va sulla parte selezionata
+        // allora, non di nuovo su questa (flusso "una traccia con la tastiera, un'altra con il Pi").
+        var autoArmed = null;
+        var wasRecording = false;
+        state.subscribe('transport', function (tr) {
+            var rec = !!(tr && tr.is_recording);
+            if (wasRecording && !rec && autoArmed !== null) {
+                var t = autoArmed;
+                autoArmed = null;
+                if (dawFlag(state.get('daw'), 'armed', t)) sendFlag(t, 'arm', false);
+            }
+            wasRecording = rec;
+        });
         recBtn.addEventListener('click', function () {
             var tr = state.get('transport') || {};
             if (tr.is_recording) { transportCmd('record_stop'); return; }
@@ -474,6 +501,7 @@
             var ready = plan.arm === null ? Promise.resolve({ ok: true }) : sendFlag(plan.arm, 'arm', true);
             ready.then(function (r) {
                 if (!r || !r.ok) return;
+                if (plan.arm !== null) autoArmed = plan.arm;
                 transportCmd('record_start').then(function (res) {
                     if (res.ok) mixSay('Registrazione su ' + (plan.tracks.length === 1 ? 'parte ' + (plan.tracks[0] + 1) : 'parti ' + plan.tracks.map(function (x) { return x + 1; }).join(', ')) + '.', 'ok');
                 });
@@ -516,7 +544,7 @@
                 sendFlag(t, act, b.getAttribute('aria-pressed') !== 'true');
             }
         });
-        state.subscribe('transport', function () { if (visible()) { var tr = state.get('transport') || {}; setPressed(recBtn, !!tr.is_recording); setPressed(playBtn, !!tr.is_playing); } });
+        state.subscribe('transport', function () { if (visible()) { var tr = state.get('transport') || {}; setPressed(recBtn, !!tr.is_recording); setPressed(playBtn, !!tr.is_playing); drawRecLabel(); } });
 
         /* ── Master interno ── */
         var masterHost = $('lv-master-rows');
@@ -592,6 +620,9 @@
                 if (!r.ok || !r.body || typeof r.body !== 'object') { masterSay('Valori master non letti: ' + pp.errorText(r), 'warn'); return; }
                 masterValues = masterFromState(r.body);
                 drawMaster();
+                var mm = r.body.midi_mode;
+                midiMode = mm && typeof mm === 'object' ? mm.effective : (typeof mm === 'string' ? mm : null);
+                modeNote.hidden = midiMode !== 'legacy';
             });
         }
 
