@@ -37,6 +37,33 @@ test('filterInstruments: parole multiple, accenti e bank-program, limite con tot
     assert.equal(pp.filterInstruments(l, 'xyz', 5).total, 0);
 });
 
+test('stepIndex: avanti/indietro con giro completo e partenza da suono assente', () => {
+    assert.equal(pp.stepIndex(5, 0, 1), 1);
+    assert.equal(pp.stepIndex(5, 4, 1), 0);          // dopo l'ultimo si torna al primo
+    assert.equal(pp.stepIndex(5, 0, -1), 4);         // prima del primo si va all'ultimo
+    assert.equal(pp.stepIndex(5, -1, 1), 0);         // suono attuale fuori elenco: primo / ultimo
+    assert.equal(pp.stepIndex(5, -1, -1), 4);
+    assert.equal(pp.stepIndex(0, 0, 1), -1);
+    assert.equal(pp.stepIndex(1, 0, 1), 0);
+});
+
+test('indexOfInstrument: posizione per bank/program, -1 se assente', () => {
+    const l = pp.parseInstruments(['000-000 A', '000-001 B', '128-000 C']);
+    assert.equal(pp.indexOfInstrument(l, 0, 1), 1);
+    assert.equal(pp.indexOfInstrument(l, 128, 0), 2);
+    assert.equal(pp.indexOfInstrument(l, 5, 5), -1);
+});
+
+test('windowAround: la finestra contiene sempre il suono attuale, anche oltre il limite', () => {
+    assert.deepEqual(pp.windowAround(50, 10, 120), { start: 0, end: 50 });           // sta tutto
+    assert.deepEqual(pp.windowAround(1000, 10, 120), { start: 0, end: 120 });        // dentro la prima finestra
+    const w = pp.windowAround(1000, 500, 120);
+    assert.ok(w.start <= 500 && 500 < w.end && w.end - w.start === 120, JSON.stringify(w));
+    const last = pp.windowAround(1000, 999, 120);
+    assert.deepEqual(last, { start: 880, end: 1000 });                               // non esce dall'elenco
+    assert.deepEqual(pp.windowAround(1000, -1, 120), { start: 0, end: 120 });        // suono non nell'elenco filtrato
+});
+
 test('parseMidiField: vuoto = null, 0..127, errore altrimenti (mai coercizione silenziosa)', () => {
     assert.deepEqual(pp.parseMidiField(''), { value: null, error: null });
     assert.deepEqual(pp.parseMidiField('  '), { value: null, error: null });

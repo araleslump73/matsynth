@@ -148,19 +148,32 @@
 /* ── Pannello sonoro (estensioni di part_panel.js) ─────────────────── */
 .pp { min-width: 0; }
 .pp, .pp * { overflow-wrap: anywhere; }
-.pp-head { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
-.pp-titlerow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
-.pp-title { font-size: 1.15rem; font-weight: 800; color: #fff; }
-.pp-dest { color: var(--ms-text-dim); font-size: 0.85rem; flex: 1 1 100%; }
+.pp-head { display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
+.pp-titlerow { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.pp-title { font-size: 1.05rem; font-weight: 800; color: #fff; }
+.pp-dest { flex: 1 1 0; min-width: 0; color: var(--ms-text-dim); font-size: 0.8rem; }
+.pp-titlerow .pp-alert { align-self: center; }
 .pp-alert {
     min-height: var(--ms-touch); padding: 0 12px; background: rgba(255, 193, 7, 0.1); color: var(--ms-warn);
     border: 2px solid var(--ms-warn); border-radius: var(--ms-radius); font-weight: 700; cursor: pointer; touch-action: manipulation;
 }
-.pp-soundrow { display: flex; align-items: center; gap: 10px; }
-.pp-soundtext { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
-.pp-soundname { font-size: 1.1rem; color: #fff; }
-.pp-sounddetail { color: var(--ms-text-dim); }
-.pp-change { flex: 0 0 auto; }
+/* Suono: [<] nome (tocca per l'elenco) [>] come il display di una tastiera. */
+.pp-soundrow { display: flex; align-items: stretch; gap: 8px; }
+.pp-step { flex: 0 0 56px; min-height: 64px; padding: 0; font-size: 1.15rem; }
+.pp-soundbtn {
+    flex: 1 1 0; min-width: 0; min-height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 6px 14px; text-align: left; color: #fff; cursor: pointer; touch-action: manipulation;
+    background: #0d2733; border: 2px solid var(--ms-accent); border-radius: var(--ms-radius);
+}
+.pp-soundbtn:hover { background: #12394b; }
+.pp-soundbtn:disabled { opacity: 0.5; cursor: not-allowed; border-style: dashed; }
+.pp-soundtext { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pp-soundname, .pp-sounddetail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-soundname { font-size: 1.15rem; line-height: 1.2; color: #fff; }
+.pp-sounddetail { color: #9fc3d1; font-size: 0.75rem; }
+.pp-soundcaret { flex: 0 0 auto; color: var(--ms-accent); font-size: 1rem; }
+.pp-soundbtn[aria-expanded="true"] .pp-soundcaret { transform: rotate(180deg); }
+.pp-pane > .pp-note:first-child { margin-top: 0; }
 .pp-tabs { gap: 6px; }
 .pp-tab { min-height: var(--ms-touch-primary); }
 .pp-pane { padding-top: 2px; }
@@ -211,7 +224,10 @@
 .pp-browser { margin: 4px 0 10px; }
 .pp-browserhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .pp-browserhead .pp-btn { min-height: var(--ms-touch); }
-.pp-instlist { list-style: none; margin: 0; padding: 0; max-height: 52vh; max-height: 52dvh; overflow-y: auto; -webkit-overflow-scrolling: touch; border: 1px solid #44445f; border-radius: var(--ms-radius); }
+.pp-browserhead strong { min-width: 0; font-size: 0.95rem; color: #fff; }
+.pp-inst { min-height: 48px; }
+.pp-inst.is-selected { border-left: 4px solid var(--ms-accent); padding-left: 6px; }
+.pp-instlist { position: relative; list-style: none; margin: 0; padding: 0; max-height: 52vh; max-height: 52dvh; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; border: 1px solid #44445f; border-radius: var(--ms-radius); }
 .pp-inst {
     width: 100%; min-height: var(--ms-touch); display: flex; align-items: center; gap: 8px; padding: 6px 10px; text-align: left;
     background: transparent; color: var(--ms-text); border: 0; border-bottom: 1px solid rgba(255, 255, 255, 0.08); cursor: pointer; touch-action: manipulation;
@@ -223,10 +239,38 @@
 .pp-inst-name { flex: 1 1 0; min-width: 0; }
 .pp-inst-num { flex: 0 0 auto; color: var(--ms-text-dim); }
 .pp-search { margin-bottom: 4px; }
-.pp-cats { display: flex; gap: 6px; overflow-x: auto; -webkit-overflow-scrolling: touch; padding: 4px 0 6px; scrollbar-width: thin; }
+.pp-cats { display: flex; gap: 6px; overflow-x: auto; -webkit-overflow-scrolling: touch; padding: 4px 0 6px; }
 .pp-cats[hidden] { display: none; }
 .pp-cat {
     flex: 0 0 auto; min-height: var(--ms-touch); padding: 4px 12px; border-radius: 999px; border: 1px solid #44445f;
     background: #1a1a2e; color: var(--ms-text); font-size: 0.85rem; white-space: nowrap; cursor: pointer; touch-action: manipulation;
 }
 .pp-cat[aria-pressed="true"] { background: rgba(0, 212, 255, 0.18); border-color: var(--ms-accent); color: #fff; font-weight: 700; }
+
+/* ── Vista Suona: ordine e densita' (riorganizzazione dopo la prova sul tablet) ───────────────
+ * Telefono: una colonna, nell'ordine in cui si suona -> scena, parte (selettore + suono + volume), master.
+ * Il selettore delle parti e la parte selezionata formano un'unica scheda; i titoli di sezione restano per i lettori
+ * di schermo ma non occupano spazio (il contenuto e' gia' autoesplicativo). */
+.lv-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--ms-gap); margin: 10px 0; }
+.lv-actions > .lv-btn { flex: none; flex-direction: column; gap: 4px; min-height: 56px; padding: 6px 4px; font-size: 0.8rem; line-height: 1.15; }
+.lv-actions > .lv-btn i { font-size: 1rem; }
+.lv-sceneline { margin-bottom: 6px; }
+.lv-scenename { font-size: 1.15rem; }
+.lv-subtitle { margin: 12px 0 6px; }
+@media (max-width: 767px) {
+    .lv-parts .ms-card-title, .lv-detail > .lv-card:first-child > .ms-card-title {
+        position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; margin: 0;
+    }
+    .lv-parts > .lv-card { margin-bottom: 0; padding-bottom: 8px; border-bottom: 0; border-radius: 12px 12px 0 0; }
+    .lv-detail > .lv-card:first-child { margin-top: 0; border-top: 1px dashed var(--ms-border); border-radius: 0 0 12px 12px; padding-top: 12px; }
+    .lv-part-current { font-size: 1rem; }
+    .lv-scenegrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (min-width: 768px) {
+    .lv-actions { grid-template-columns: minmax(0, 1fr); }
+    .lv-actions > .lv-btn { flex-direction: row; min-height: var(--ms-touch); font-size: 0.9rem; }
+}
+@media (min-width: 1024px) {
+    .lv-actions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .lv-actions > .lv-btn { flex-direction: column; min-height: 56px; font-size: 0.8rem; }
+}

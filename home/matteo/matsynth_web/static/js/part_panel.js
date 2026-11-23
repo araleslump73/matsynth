@@ -120,6 +120,28 @@
         return null;
     }
 
+    // Posizione di (bank, program) nell'elenco, -1 se assente.
+    function indexOfInstrument(list, bank, program) {
+        for (var i = 0; i < list.length; i++) if (list[i].bank === bank && list[i].program === program) return i;
+        return -1;
+    }
+
+    // Suono successivo (+1) o precedente (-1) nell'ordine dell'elenco, con giro completo ai due estremi.
+    // `from` = indice di partenza (o -1 se il suono attuale non e' in elenco: si parte dal primo/ultimo).
+    function stepIndex(length, from, dir) {
+        if (!length) return -1;
+        if (from < 0 || from >= length) return dir > 0 ? 0 : length - 1;
+        return (from + (dir > 0 ? 1 : -1) + length) % length;
+    }
+
+    // Finestra di al piu' `limit` voci che contiene l'indice `anchor` (se c'e'): l'elenco filtrato puo' essere piu' lungo
+    // del limite e il suono attuale non deve restare fuori dalla parte disegnata.
+    function windowAround(total, anchor, limit) {
+        if (!limit || total <= limit) return { start: 0, end: total };
+        var start = anchor >= limit ? Math.min(total - limit, Math.max(0, anchor - Math.floor(limit / 2))) : 0;
+        return { start: start, end: start + limit };
+    }
+
     // Campo MIDI 0..127 oppure vuoto (= null = "non inviare quel messaggio", 3.1).
     function parseMidiField(text) {
         var t = String(text === undefined || text === null ? '' : text).trim();
@@ -490,6 +512,10 @@
         var activeTab = 'sound';
         var browserOpen = false;
         var browserDraw = null;
+        var browserSoundKey = null;         // suono marcato nell'elenco aperto: se cambia (frecce, scena) l'elenco si riallinea
+        var pendingIdx = null;              // suono scelto con le frecce e non ancora confermato dal server
+        var stepInFlight = false;
+        var stepToken = 0;                  // cambia con la parte: scarta le risposte di una parte lasciata
         var busy = false;
         var sig = null;                     // firma della struttura corrente
         var controls = {};                  // cc -> {range, num, hint, unsent}
@@ -506,7 +532,14 @@
         var alertBtn = el('button', { type: 'button', class: 'pp-alert', hidden: true });
         var soundName = el('strong', { class: 'pp-soundname' });
         var soundDetail = el('small', { class: 'pp-sounddetail' });
-        var changeBtn = el('button', { type: 'button', class: 'pp-btn pp-btn-primary pp-change' });
+        var soundIcon = el('i', { class: 'fas fa-chevron-down pp-soundcaret', 'aria-hidden': 'true' });
+        // Un unico controllo "display": [<] nome del suono (apre l'elenco) [>]. Le frecce scorrono l'elenco degli strumenti.
+        var changeBtn = el('button', { type: 'button', class: 'pp-soundbtn pp-change', 'aria-haspopup': 'true', 'aria-expanded': 'false' },
+            [el('span', { class: 'pp-soundtext' }, [soundName, soundDetail]), soundIcon]);
+        var prevBtn = el('button', { type: 'button', class: 'pp-btn pp-step pp-step-prev', 'aria-label': 'Suono precedente', title: 'Suono precedente' },
+            [el('i', { class: 'fas fa-chevron-left', 'aria-hidden': 'true' })]);
+        var nextBtn = el('button', { type: 'button', class: 'pp-btn pp-step pp-step-next', 'aria-label': 'Suono successivo', title: 'Suono successivo' },
+            [el('i', { class: 'fas fa-chevron-right', 'aria-hidden': 'true' })]);
         var volHost = el('div', { class: 'pp-volhost' });
         var tabsEl = el('div', { class: 'pp-tabs', role: 'tablist', 'aria-label': 'Controlli della parte' });
         var panes = {};
@@ -521,7 +554,7 @@
 
         container.appendChild(el('div', { class: 'pp-head' }, [
             el('div', { class: 'pp-titlerow' }, [titleEl, destEl, alertBtn]),
-            el('div', { class: 'pp-soundrow' }, [el('div', { class: 'pp-soundtext' }, [soundName, soundDetail]), changeBtn]),
+            el('div', { class: 'pp-soundrow' }, [prevBtn, changeBtn, nextBtn]),
             volHost
         ]));
         container.appendChild(browserEl);
@@ -620,16 +653,8 @@
                 SOUND_CONTROLS.forEach(function (c2) { if (allowed.indexOf(c2.cc) >= 0) { addRow(host, c2.cc, false); any = true; } });
                 if (!any) host.appendChild(note('Questo strumento non dichiara controlli sonori (CC71-75): nessun cursore. Per altri messaggi usa l\'editor eventi in Studio.'));
             } else {
-                var s2 = part.sound || {};
-                var sn = note(internalSoundNote(s2));
-                sn.id = u + '-snote';
-                host.appendChild(sn);
                 SOUND_CONTROLS.forEach(function (c3) { addRow(host, c3.cc, false); });
             }
-        }
-
-        function internalSoundNote(s) {
-            return 'Suono interno (FluidSynth): bank ' + s.bank + ', programma ' + s.program + '. Usa "Cambia suono" per scegliere da elenco.';
         }
 
         // Dopo un richiamo scena o un cambio da un altro client i campi del suono seguono lo stato, tranne quello in uso.
@@ -639,8 +664,6 @@
             var key = JSON.stringify(s);
             if (key === soundKey) return;
             soundKey = key;
-            var sn = container.querySelector('#' + u + '-snote');
-            if (sn) setText(sn, internalSoundNote(s));
             [['xname', s.name], ['xmsb', s.bank_msb], ['xlsb', s.bank_lsb], ['xpc', s.program]].forEach(function (f) {
                 var inp = container.querySelector('#' + u + '-' + f[0]);
                 if (inp && root.document.activeElement !== inp) inp.value = f[1] === null || f[1] === undefined ? '' : String(f[1]);
@@ -699,10 +722,13 @@
 
         function updateChangeButton(part) {
             var ext = isExternal(part);
-            changeBtn.textContent = '';
-            changeBtn.appendChild(el('i', { class: 'fas ' + (ext ? 'fa-pen' : 'fa-music'), 'aria-hidden': 'true' }));
-            changeBtn.appendChild(root.document.createTextNode(' ' + (ext ? 'Modifica suono' : 'Cambia suono')));
+            soundIcon.className = 'fas pp-soundcaret ' + (ext ? 'fa-pen' : 'fa-chevron-down');
+            changeBtn.setAttribute('aria-label', ext ? 'Modifica il suono della parte' : 'Scegli il suono della parte');
             changeBtn.disabled = !part;
+            // Le frecce scorrono l'elenco degli strumenti FluidSynth: per uno strumento esterno non esiste un elenco.
+            prevBtn.hidden = nextBtn.hidden = ext;
+            prevBtn.disabled = nextBtn.disabled = !part;
+            container.classList.toggle('pp-ext', ext);
         }
 
         /* ── routing ── */
@@ -862,9 +888,15 @@
             setText(titleEl, 'Parte ' + (partId + 1));
             setText(destEl, destinationLabel(part, curDevice(part)));
             var t = soundTitle(part, instrumentsStore.loaded ? instrumentsStore.list : null);
+            var pend = pendingIdx !== null ? instrumentsStore.list[pendingIdx] : null;
+            if (pend) t = { name: pend.name, detail: 'Bank ' + pend.bank + ' · Programma ' + pend.program };   // risposta in volo: si vede subito
             setText(soundName, t.name);
             setText(soundDetail, t.detail);
             refreshSoundFields(part);
+            if (browserOpen && browserDraw) {
+                var sk = part && part.sound ? part.sound.bank + '-' + part.sound.program : '';
+                if (sk !== browserSoundKey) { browserSoundKey = sk; browserDraw(); }
+            }
             var ext = isExternal(part);
             Object.keys(controls).forEach(function (cc) {
                 var c = controls[cc];
@@ -905,6 +937,38 @@
             });
         }
 
+        /* ── frecce suono: passo avanti/indietro nell'elenco ──
+         * Toccate in fretta, le richieste non si perdono ne' si accodano tutte: conta solo l'ultimo suono voluto,
+         * inviato appena la richiesta in corso finisce (uso tipico: scorrere i suoni ascoltandoli). */
+        function stepSound(dir) {
+            var part = curPart();
+            if (!part || isExternal(part) || !api) return;
+            var tok = stepToken;
+            instrumentsStore.load(false).then(function (list) {
+                if (dead || tok !== stepToken) return;
+                if (!list.length) { say('Elenco strumenti non disponibile: riprova tra poco.', 'error'); return; }
+                var p = curPart();
+                var from = pendingIdx !== null ? pendingIdx : (p && p.sound ? indexOfInstrument(list, p.sound.bank, p.sound.program) : -1);
+                pendingIdx = stepIndex(list.length, from, dir);
+                refresh();
+                flushStep();
+            });
+        }
+
+        function flushStep() {
+            if (stepInFlight || pendingIdx === null || dead) return;
+            var idx = pendingIdx, it = instrumentsStore.list[idx], tok = stepToken;
+            if (!it) { pendingIdx = null; return; }
+            stepInFlight = true;
+            patchPart({ sound: { bank: it.bank, program: it.program, name: it.name.slice(0, 64) } }, 'Suono cambiato').then(function (r) {
+                stepInFlight = false;
+                if (dead || tok !== stepToken) return;
+                if (r === null) { setTimeout(flushStep, 120); return; }          // un'altra modifica della parte era in corso
+                if (!r.ok || pendingIdx === idx) { pendingIdx = null; refresh(); return; }
+                flushStep();                                                      // nel frattempo e' stato chiesto un altro suono
+            });
+        }
+
         // Dopo un esito sconosciuto lo stato autoritativo si rilegge (2.6): nessuna ripetizione automatica.
         function resync() {
             api.request('GET', '/api/parts').then(function (r) {
@@ -918,6 +982,7 @@
         function closeBrowser() {
             browserOpen = false;
             browserDraw = null;
+            browserSoundKey = null;
             browserEl.hidden = true;
             browserEl.textContent = '';
             mainEl.hidden = false;
@@ -930,12 +995,13 @@
             if (!part) return;
             if (isExternal(part)) { selectTab('sound'); var nm = container.querySelector('#' + u + '-xname'); if (nm) nm.focus(); return; }
             browserOpen = true;
+            browserSoundKey = part.sound ? part.sound.bank + '-' + part.sound.program : '';
             mainEl.hidden = true;
             browserEl.hidden = false;
             changeBtn.setAttribute('aria-expanded', 'true');
             browserEl.textContent = '';
             var search = el('input', { type: 'search', class: 'pp-text pp-search', id: u + '-isearch', placeholder: 'Cerca strumento, bank o programma', autocomplete: 'off', 'aria-label': 'Cerca strumento' });
-            var closeB = el('button', { type: 'button', class: 'pp-btn', text: 'Chiudi elenco' });
+            var closeB = el('button', { type: 'button', class: 'pp-btn pp-browserclose', text: 'Chiudi' });
             var info = el('p', { class: 'pp-note', role: 'status' });
             var cats = el('div', { class: 'pp-cats', role: 'group', 'aria-label': 'Categorie (famiglie General MIDI)' });
             var category = '';
@@ -971,11 +1037,17 @@
                     if (!instrumentsStore.loading) list.appendChild(el('li', null, [el('button', { type: 'button', class: 'pp-btn', 'data-retry': '1', text: 'Riprova' })]));
                     return;
                 }
-                var res = filterInstruments(instrumentsStore.list, search.value, LIMIT, category);
+                // Si filtra tutto e poi si disegna una finestra che contiene il suono attuale: con migliaia di voci
+                // il suono in uso non deve finire oltre il limite e restare irraggiungibile.
+                var res = filterInstruments(instrumentsStore.list, search.value, 0, category);
+                var selIdx = -1;
+                for (var q = 0; q < res.items.length; q++) if (res.items[q].bank === sound.bank && res.items[q].program === sound.program) { selIdx = q; break; }
+                var win = windowAround(res.total, selIdx, LIMIT);
+                var shown = res.items.slice(win.start, win.end);
                 info.textContent = instrumentsStore.error ? instrumentsStore.error :
                     res.total === 0 ? 'Nessuno strumento corrisponde.' :
-                    res.total > res.items.length ? 'Primi ' + res.items.length + ' di ' + res.total + ': restringi la ricerca.' : res.total + (res.total === 1 ? ' strumento' : ' strumenti');
-                res.items.forEach(function (it) {
+                    res.total > shown.length ? 'Mostrati ' + (win.start + 1) + '–' + win.end + ' di ' + res.total + ': cerca o scegli una categoria.' : res.total + (res.total === 1 ? ' strumento' : ' strumenti');
+                shown.forEach(function (it) {
                     var sel = it.bank === sound.bank && it.program === sound.program;
                     var b = el('button', { type: 'button', class: 'pp-inst' + (sel ? ' is-selected' : ''), 'aria-current': sel ? 'true' : null,
                         'data-bank': it.bank, 'data-program': it.program }, [
@@ -984,6 +1056,9 @@
                         el('small', { class: 'pp-inst-num', text: it.bank + '-' + it.program })]);
                     list.appendChild(el('li', null, [b]));
                 });
+                // Si apre sul suono in uso (al centro), non in cima: niente scorrimento a mano per ritrovarlo.
+                var cur = list.querySelector('.is-selected');
+                list.scrollTop = cur ? Math.max(0, cur.offsetTop - (list.clientHeight - cur.offsetHeight) / 2) : 0;
             }
             browserDraw = draw;
             search.addEventListener('input', draw);
@@ -1014,7 +1089,8 @@
             });
             draw();
             instrumentsStore.load(!instrumentsStore.loaded && !instrumentsStore.loading ? true : false).then(function () { if (browserOpen) draw(); });
-            search.focus();
+            // Su tablet/telefono la tastiera a schermo coprirebbe l'elenco: il campo si tocca solo se serve.
+            if (!(root.matchMedia && root.matchMedia('(pointer: coarse)').matches)) search.focus();
         }
 
         /* ── schede ── */
@@ -1065,6 +1141,7 @@
         function onClick(e) {
             var tab = e.target.closest ? e.target.closest('.pp-tab') : null;
             if (tab) { selectTab(tab.dataset.tab); return; }
+            if (e.target.closest && e.target.closest('.pp-step')) { stepSound(e.target.closest('.pp-step-next') ? 1 : -1); return; }
             if (e.target.closest && e.target.closest('.pp-change')) { if (browserOpen) closeBrowser(); else openBrowser(); return; }
             if (e.target.closest && e.target.closest('.pp-alert')) selectTab('routing');
         }
@@ -1110,6 +1187,7 @@
                 coal.flush();          // eventuale ultimo valore ancora in coda va alla parte precedente
                 if (browserOpen) closeBrowser();
                 partId = id;
+                pendingIdx = null; stepInFlight = false; stepToken += 1;
                 dragging = {};
                 routingTouched = false;
                 say('', 'info');
@@ -1151,6 +1229,7 @@
         // Parte pura e archivi condivisi (usati da live.js / library_scenes.js e dai test)
         parseInstruments: parseInstruments, filterInstruments: filterInstruments, findInstrument: findInstrument,
         instrumentCategory: instrumentCategory, instrumentCategories: instrumentCategories,
+        indexOfInstrument: indexOfInstrument, stepIndex: stepIndex, windowAround: windowAround,
         parseMidiField: parseMidiField, allowedControls: allowedControls, destinationLabel: destinationLabel,
         soundTitle: soundTitle, describeNotes: describeNotes, buildRoutingPatch: buildRoutingPatch,
         draftFromPart: draftFromPart, errorText: errorText, createCoalescer: createCoalescer, statusText: statusText,
