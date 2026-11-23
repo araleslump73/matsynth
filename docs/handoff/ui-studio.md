@@ -98,3 +98,37 @@ Raspberry Pi, browser diretto (2026-11-23): Studio si apre senza errori visibili
 - Fluidità di rendering con molte note: costo della density map dopo ogni revisione, CPU del browser sul tablet, carico del Pi durante Play con la vista aperta (aggiornamenti `transport` frequenti).
 - Layout su schermi bassi (smartphone in orizzontale): inspector a 30vh e barra contestuale scorrevole.
 - Record + "Ritorno" con il FANTOM reale; i rifiuti 409 durante il Record.
+
+## Redesign della vista Studio (2026-11-23, branch `feature/ui-redesign`)
+
+Decisioni dell'utente: lo split divide un clip in un punto e si può riunire (un clip o più clip); i clip si trascinano su altre tracce; il vecchio piano roll ("Vista classica") è eliminato; la scheda Mixer è tolta (il mixer completo è in Suona).
+
+- **Una sola barra**: trasporto, posizione, chip tempo (popover BPM/Metro), Click/Loop, strumenti (Seleziona, Forbici, Scorri, Multi), Annulla/Ripeti, Note, Quantizza, Brani, Dettagli. Il menu ⋯ contiene Snap, Zoom, Segui, Mostra tutte le tracce, "torna al punto di partenza dopo Rec" e il promemoria delle scorciatoie.
+- **Split / Unisci / tra tracce**:
+  - Forbici (B): un tocco divide il clip nel punto toccato.
+  - S: divide il clip alla posizione o al cursore.
+  - U / Unisci: un clip si unisce al successivo; più clip, o un intervallo, si uniscono tutti (`mergeTargets`).
+  - Trascinando un clip selezionato in verticale cambia traccia (D36), un solo undo.
+- **Barra flottante** (`#st-selbar`): compare solo con una selezione e mostra solo i comandi pertinenti (`data-for`: one, many, range, track).
+- **Intestazioni traccia**: spia d'ingresso, sorgente Pi/Tastiera/alias e suono (un tocco apre Dettagli › Suono), R/M/S, volume nell'altezza "grande".
+- **Dettagli** a scomparsa (I o doppio tocco): Clip, Traccia, Suono. Su schermi da 1400 px affiancano la timeline, sul telefono sono un foglio in basso.
+- **Loop**: trascinando sul righello si crea il loop e si accende; la fascia del loop è ben visibile.
+- **Stato vuoto**: "Arma la traccia 1 e registra" / "Apri o importa un brano".
+- **Vista classica eliminata** (D37). Le funzioni che erano solo lì:
+  - menu File e Gestione MIDI → Libreria › Brani MIDI (`library_midi.js`; Salva riscrive con `overwrite`, chiedendo conferma alla prima volta nella pagina o se un altro dispositivo ha aperto altro);
+  - Quantizza → popover in Studio.
+
+### Verificato
+- Test JS e Python.
+- Prova end-to-end in Chrome headless con mouse e tastiera reali: B più tocco divide, U unisce, S divide al cursore, trascinamento dalla traccia 3 alla 4, Ctrl+Z annulla.
+
+### Non fatto (dal piano)
+- "Dividi a ogni battuta".
+- Trascinamento dei bordi del loop: ora si ridisegna trascinando sul righello.
+- Controllo unico "Trasponi − 0 +": restano i 4 pulsanti.
+
+### Da verificare su Pi e tablet
+- Trascinamento tra tracce col dito.
+- Forbici al tocco.
+- Popover e foglio Dettagli su telefono.
+- Prestazioni con molte note.
