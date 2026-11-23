@@ -472,3 +472,20 @@
 @media (min-width: 600px) {
     .pp:not(.pp-ext) .pp-pane-sound:not([hidden]) { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); column-gap: 18px; }
 }
+
+/* Promemoria scorciatoie (F6): solo con mouse/tastiera, non sui touch. */
+.lv-keys { margin: 10px 0 0; font-size: 0.75rem; line-height: 1.6; color: var(--ms-text-dim); }
+.lv-keys kbd { padding: 0 5px; border: 1px solid #55557a; border-radius: 4px; background: #20202f; color: var(--ms-text); font-size: 0.72rem; }
+@media (pointer: coarse) { .lv-keys { display: none; } }
+
+/* Schermi bassi (tablet in orizzontale): mixer piu' compatto, cosi' parte e browser restano in vista.
+   I bersagli toccabili restano >= 44 px: si accorciano solo fader, spaziature e testata. */
+@media (min-width: 768px) and (max-height: 900px) {
+    .lv-strip { gap: 4px; padding: 4px; }
+    .lv-strip.is-selected { padding: 3px; }
+    .lv-strip-sel { min-height: 46px; padding: 2px 4px; }
+    .lv-fader { height: 76px; }
+    .lv-fader-master { min-height: 76px; }
+    .lv-mixer-head { margin-bottom: 4px; }
+    .lv-scenebar { padding: 6px 8px; }
+}

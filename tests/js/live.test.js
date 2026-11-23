@@ -619,3 +619,19 @@ test('pannello parte (F4): schede Suono | Avanzate, Volume e Pan in testata', ()
     const html = read('templates/partials/live.html');
     assert.ok(html.indexOf('id="lv-master-rows"') > html.indexOf('id="lv-strips"'));      // master nel mixer
 });
+
+test('scorciatoie (F6): parti, scene, suono, mute, ricerca; nessuna con Ctrl/Alt/Meta', () => {
+    const k = (code, key, extra) => live.shortcutAction(Object.assign({ code, key }, extra || {}));
+    assert.deepEqual(k('Digit1', '1'), { type: 'part', id: 0 });
+    assert.deepEqual(k('Digit0', '0'), { type: 'part', id: 9 });
+    assert.deepEqual(k('Digit6', '&', { shiftKey: true }), { type: 'part', id: 15 });
+    assert.equal(k('Digit7', '/', { shiftKey: true }), null);
+    assert.deepEqual(k('PageDown', 'PageDown'), { type: 'scene', dir: 1 });
+    assert.deepEqual(k('BracketLeft', '['), { type: 'sound', dir: -1 });
+    assert.deepEqual(k('KeyM', 'm'), { type: 'mute' });
+    assert.deepEqual(k('Slash', '/'), { type: 'search' });
+    assert.equal(k('Digit1', '1', { ctrlKey: true }), null);
+    assert.equal(k('KeyS', 's'), null);
+    const js = code('static/js/live.js');
+    assert.match(js, /doc\.addEventListener\('keydown', function \(e\) \{\s*if \(!visible\(\)/);   // in cattura, solo con Suona visibile
+});

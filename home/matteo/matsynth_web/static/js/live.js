@@ -153,6 +153,28 @@
         }
     }
 
+    // Scorciatoie della vista Suona (F6). `e` = {key, code, shiftKey, ctrlKey, altKey, metaKey}.
+    //  1..9, 0 = parti 1-10; Maiusc+1..6 = parti 11-16; PagSu/PagGiu = scena precedente/successiva;
+    //  [ ] = suono precedente/successivo della parte; M = mute della parte; / = cerca suono.
+    function shortcutAction(e) {
+        if (!e || e.ctrlKey || e.altKey || e.metaKey) return null;
+        var m = /^Digit(\d)$/.exec(e.code || '');
+        if (m) {
+            var d = parseInt(m[1], 10);
+            if (e.shiftKey) return d >= 1 && d <= 6 ? { type: 'part', id: 9 + d } : null;
+            return { type: 'part', id: d === 0 ? 9 : d - 1 };
+        }
+        switch (e.key) {
+            case 'PageUp': return { type: 'scene', dir: -1 };
+            case 'PageDown': return { type: 'scene', dir: 1 };
+            case '[': return { type: 'sound', dir: -1 };
+            case ']': return { type: 'sound', dir: 1 };
+            case 'm': case 'M': return { type: 'mute' };
+            case '/': return { type: 'search' };
+            default: return null;
+        }
+    }
+
     // Rec dalla vista Suona: registra le tracce armate; se nessuna lo e', arma prima la parte selezionata.
     function recordPlan(daw, selected) {
         var armed = [];
@@ -718,6 +740,25 @@
         if (!state.get('daw')) refreshDaw();
         redrawAll();
 
+        /* ── Scorciatoie (F6) ──
+         * In cattura su document: la guardia delle scorciatoie legacy della shell (bubble) fermerebbe un listener
+         * registrato dopo di lei. Attive solo con Suona visibile, nessun pannello/dialogo aperto e il fuoco fuori dai
+         * campi di testo; i fader gestiscono da se' le frecce (qui non ci sono frecce). */
+        doc.addEventListener('keydown', function (e) {
+            if (!visible() || e.defaultPrevented) return;
+            var t = e.target;
+            if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+            if (doc.querySelector('.ms-panel:not([hidden]), .lv-dlg-overlay')) return;
+            var a = shortcutAction(e);
+            if (!a) return;
+            e.preventDefault();
+            if (a.type === 'part') selectPart(a.id);
+            else if (a.type === 'scene') stepScene(a.dir);
+            else if (a.type === 'sound') panel.step(a.dir);
+            else if (a.type === 'mute') sendFlag(selected, 'mute', !dawFlag(state.get('daw'), 'muted', selected));
+            else if (a.type === 'search') panel.openSearch();
+        }, true);
+
         MS.live.selectPart = selectPart;
     }
 
@@ -725,6 +766,6 @@
         init: init, MASTER: MASTER, clampStep: clampStep, formatMaster: formatMaster, masterFromState: masterFromState,
         partRowInfo: partRowInfo, nextPartId: nextPartId, sceneKey: sceneKey,
         dawFlag: dawFlag, sourceOf: sourceOf, sourcePatch: sourcePatch, faderValue: faderValue, faderFraction: faderFraction,
-        masterFraction: masterFraction, masterFromFraction: masterFromFraction, masterKey: masterKey, faderKey: faderKey, recordPlan: recordPlan
+        masterFraction: masterFraction, masterFromFraction: masterFromFraction, masterKey: masterKey, shortcutAction: shortcutAction, faderKey: faderKey, recordPlan: recordPlan
     };
 });

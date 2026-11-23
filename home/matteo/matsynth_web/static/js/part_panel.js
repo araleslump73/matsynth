@@ -1314,6 +1314,19 @@
                 refresh();
             },
             getPart: function () { return partId; },
+            step: function (dir) { stepSound(dir > 0 ? 1 : -1); },          // scorciatoie [ ] della vista Suona
+            // Scorciatoia "/": apre il browser (foglio su schermo stretto) e mette il fuoco sulla ricerca.
+            openSearch: function () {
+                var part = curPart();
+                if (!part || isExternal(part)) return;
+                if (!docked) { if (!browserOpen) openBrowser(); }
+                else {
+                    if (!browserOpen) openBrowser();
+                    if (!dockHost.classList.contains('is-open')) { dockHost.classList.add('is-open'); changeBtn.setAttribute('aria-expanded', 'true'); }
+                }
+                var s = browserEl.querySelector('.pp-search');
+                if (s) s.focus();
+            },
             refresh: refresh,
             destroy: function () {
                 dead = true;

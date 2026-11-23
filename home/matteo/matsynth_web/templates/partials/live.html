@@ -40,6 +40,8 @@
                 <p id="lv-scene-info" class="ms-note lv-info" role="status"></p>
                 <ul id="lv-scene-results" class="lv-scenegrid"></ul>
                 <button type="button" class="lv-btn lv-btn-wide" data-open-panel="library" data-section="scene"><i class="fas fa-book" aria-hidden="true"></i> Tutte le scene in Libreria&hellip;</button>
+                <p class="lv-keys"><strong>Tastiera:</strong> <kbd>PagSu</kbd>/<kbd>PagGiù</kbd> scena · <kbd>1</kbd>…<kbd>0</kbd> parti 1-10, <kbd>Maiusc</kbd>+<kbd>1</kbd>…<kbd>6</kbd> parti 11-16 ·
+                    <kbd>[</kbd> <kbd>]</kbd> suono · <kbd>M</kbd> mute · <kbd>/</kbd> cerca suono</p>
             </div>
         </div>
     </section>
@@ -54,8 +56,8 @@
                     <button type="button" id="lv-tstop" class="lv-btn lv-tbtn"><i class="fas fa-stop" aria-hidden="true"></i> Stop</button>
                 </div>
                 <p id="lv-mode-note" class="lv-mode-note" hidden><i class="fas fa-info-circle" aria-hidden="true"></i>
-                    Modalità MIDI <strong>legacy</strong>: la tastiera è collegata direttamente a FluidSynth, quindi dal vivo suona sempre anche il Pi e Mute non vale per quello che suoni.
-                    Per scegliere Pi o Tastiera per ogni parte passa alla modalità gestita (managed) in <button type="button" class="lv-linkbtn" data-open-panel="settings" data-section="modalita">Impostazioni › Modalità</button>.</p>
+                    Modalità MIDI <strong>legacy</strong>: dal vivo suona sempre anche il Pi e Mute non vale per quello che suoni.
+                    Pi/Tastiera per parte richiede la modalità managed: <button type="button" class="lv-linkbtn" data-open-panel="settings" data-section="modalita">Impostazioni › Modalità</button>.</p>
                 <p id="lv-mix-status" class="pp-status lv-mix-status" role="status" aria-live="polite"></p>
             </div>
             <div class="lv-mixrow">
