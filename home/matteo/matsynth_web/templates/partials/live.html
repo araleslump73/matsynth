@@ -58,7 +58,15 @@
                     Per scegliere Pi o Tastiera per ogni parte passa alla modalità gestita (managed) in <button type="button" class="lv-linkbtn" data-open-panel="settings" data-section="modalita">Impostazioni › Modalità</button>.</p>
                 <p id="lv-mix-status" class="pp-status lv-mix-status" role="status" aria-live="polite"></p>
             </div>
-            <ul id="lv-strips" class="lv-strips" aria-label="Channel strip delle 16 parti"></ul>
+            <div class="lv-mixrow">
+                <ul id="lv-strips" class="lv-strips" aria-label="Channel strip delle 16 parti"></ul>
+                {# Strip master (F5): sempre visibile a destra delle parti (sotto, sul telefono). Vale solo per FluidSynth. #}
+                <div class="lv-master" role="group" aria-labelledby="lv-master-title">
+                    <h3 id="lv-master-title" class="lv-master-title" title="Vale solo per FluidSynth: non cambia l'audio degli strumenti esterni">Master Pi</h3>
+                    <div id="lv-master-rows" class="lv-master-rows"></div>
+                    <p id="lv-master-status" class="pp-status lv-master-status" role="status" aria-live="polite"></p>
+                </div>
+            </div>
         </div>
     </section>
 
@@ -66,12 +74,6 @@
         <div class="ms-card lv-card">
             <h2 id="lv-detail-title" class="ms-card-title">Parte selezionata</h2>
             <div id="lv-part-panel"></div>
-        </div>
-        <div class="ms-card lv-card lv-master" aria-labelledby="lv-master-title">
-            <h2 id="lv-master-title" class="ms-card-title">Master interno</h2>
-            <p class="ms-note">Vale solo per FluidSynth: non cambia l'audio degli strumenti esterni.</p>
-            <div id="lv-master-rows"></div>
-            <p id="lv-master-status" class="pp-status" role="status" aria-live="polite"></p>
         </div>
     </section>
 

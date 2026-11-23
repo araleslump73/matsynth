@@ -115,11 +115,28 @@
         return { patch: patch };
     }
 
-    // Valore del fader (0-127) da una posizione verticale: in alto = 127. `rect` = {top, height}.
-    function faderValue(clientY, rect) {
+    // Frazione 0-1 di un fader verticale da una posizione: in alto = 1. `rect` = {top, height}.
+    function faderFraction(clientY, rect) {
         if (!rect || !(rect.height > 0)) return 0;
-        var f = 1 - (clientY - rect.top) / rect.height;
-        return Math.max(0, Math.min(127, Math.round(f * 127)));
+        return Math.max(0, Math.min(1, 1 - (clientY - rect.top) / rect.height));
+    }
+    // Valore CC (0-127) del fader delle parti.
+    function faderValue(clientY, rect) { return Math.round(faderFraction(clientY, rect) * 127); }
+
+    // Fader master: scala propria di ogni effetto (MASTER[].min/max/step).
+    function masterFraction(def, v) { return def.max > def.min ? Math.max(0, Math.min(1, (v - def.min) / (def.max - def.min))) : 0; }
+    function masterFromFraction(def, f) { return clampStep(def, def.min + f * (def.max - def.min)); }
+    function masterKey(def, value, key, shift) {
+        var step = def.step * (shift ? 10 : 1);
+        switch (key) {
+            case 'ArrowUp': case 'ArrowRight': return clampStep(def, value + step);
+            case 'ArrowDown': case 'ArrowLeft': return clampStep(def, value - step);
+            case 'PageUp': return clampStep(def, value + def.step * 10);
+            case 'PageDown': return clampStep(def, value - def.step * 10);
+            case 'Home': return def.min;
+            case 'End': return def.max;
+            default: return null;
+        }
     }
 
     // Tasti del fader (ruolo slider ARIA). Ritorna il nuovo valore o null se il tasto non e' gestito.
@@ -566,12 +583,13 @@
         });
         state.subscribe('transport', function () { if (visible()) { var tr = state.get('transport') || {}; setPressed(recBtn, !!tr.is_recording); setPressed(playBtn, !!tr.is_playing); drawRecLabel(); } });
 
-        /* ── Master interno ── */
+        /* ── Master interno (F5): strip con tre fader verticali (Volume, Reverb, Chorus) ──
+         * Stesso componente fader delle parti, con scala propria (MASTER[].min/max/step); invio coalescato invariato. */
         var masterHost = $('lv-master-rows');
         var masterStatus = $('lv-master-status');
         var masterEls = {};
         var masterTimer = null;
-        var masterDrag = {};
+        var masterDrag = null;                    // chiave dell'effetto sotto il dito
         function masterSay(msg, kind) {
             masterStatus.setAttribute('data-kind', kind || 'info');
             masterStatus.textContent = msg ? (kind === 'error' ? 'Errore: ' : kind === 'warn' ? 'Attenzione: ' : '') + msg : '';
@@ -585,55 +603,72 @@
             });
         }, pp.THROTTLE_MS);
 
-        MASTER.forEach(function (d, idx) {
-            var id = 'lv-m' + idx;
-            var range = h('input', { type: 'range', class: 'pp-range pp-range-xl', id: id, min: d.min, max: d.max, step: d.step, value: d.def, 'data-eff': d.key });
-            var num = h('input', { type: 'number', class: 'pp-num', id: id + '-num', min: d.min, max: d.max, step: d.step, inputmode: 'decimal', value: formatMaster(d, d.def), 'data-eff': d.key, 'aria-label': d.label + ' valore numerico' });
-            var unk = h('span', { class: 'pp-unsent', hidden: true, text: 'non letto' });
-            masterHost.appendChild(h('div', { class: 'pp-row pp-row-xl' }, [h('label', { class: 'pp-label', for: id, text: d.label + ' ' }, [unk]), num, range]));
-            masterEls[d.key] = { range: range, num: num, unk: unk, def: d };
+        var MASTER_SHORT = { gain: 'Vol', 'reverb.level': 'Rev', 'chorus.level': 'Cho' };
+        MASTER.forEach(function (d) {
+            var fill = h('span', { class: 'lv-fader-fill' });
+            var fader = h('div', { class: 'lv-fader lv-fader-master', role: 'slider', tabindex: '0', 'data-eff': d.key,
+                'aria-valuemin': String(d.min), 'aria-valuemax': String(d.max), 'aria-valuenow': String(d.def), 'aria-orientation': 'vertical',
+                'aria-label': d.label + ' (FluidSynth)' }, [h('span', { class: 'lv-fader-track' }, [fill]), h('span', { class: 'lv-fader-thumb' })]);
+            var val = h('span', { class: 'lv-fader-val', text: formatMaster(d, d.def) });
+            masterHost.appendChild(h('div', { class: 'lv-master-ch' }, [h('span', { class: 'lv-master-lbl', 'aria-hidden': 'true', text: MASTER_SHORT[d.key] || d.label }), fader, val]));
+            masterEls[d.key] = { fader: fader, val: val, def: d, v: null };
         });
         function showMaster(key, value, known) {
             var m = masterEls[key];
-            var s = String(value);
-            if (m.range.value !== s) m.range.value = s;
-            var t = formatMaster(m.def, value);
-            if (m.num.value !== t) m.num.value = t;
-            m.unk.hidden = known !== false;
+            if (m.v !== value) {
+                m.v = value;
+                m.fader.style.setProperty('--v', masterFraction(m.def, value).toFixed(3));
+                m.fader.setAttribute('aria-valuenow', String(value));
+            }
+            var t = formatMaster(m.def, value) + (known === false ? '?' : '');
+            setText(m.val, t);
+            m.val.title = known === false ? 'Valore non letto dal server: è quello predefinito' : '';
         }
         function drawMaster() {
             MASTER.forEach(function (d) {
-                var m = masterEls[d.key];
-                if (masterDrag[d.key] || doc.activeElement === m.range || doc.activeElement === m.num) return;
+                if (masterDrag === d.key) return;
                 var v = masterValues[d.key];
                 showMaster(d.key, v.value, v.known);
             });
         }
-        masterHost.addEventListener('input', function (e) {
-            var t = e.target;
-            if (t.type !== 'range' || !t.dataset.eff) return;
-            var m = masterEls[t.dataset.eff];
-            var v = clampStep(m.def, t.value);
-            masterValues[t.dataset.eff] = { value: v, known: true };
-            showMaster(t.dataset.eff, v, true);
-            coal.push(t.dataset.eff, v, null, false);
+        function setMaster(key, v, final) {
+            masterValues[key] = { value: v, known: true };
+            showMaster(key, v, true);
+            coal.push(key, v, null, !!final);
+        }
+        masterHost.addEventListener('pointerdown', function (e) {
+            var f = e.target.closest ? e.target.closest('.lv-fader') : null;
+            if (!f) return;
+            var key = f.getAttribute('data-eff');
+            masterDrag = key;
+            if (f.setPointerCapture) { try { f.setPointerCapture(e.pointerId); } catch (err) { /* puntatore gia' rilasciato */ } }
+            setMaster(key, masterFromFraction(masterEls[key].def, faderFraction(e.clientY, f.getBoundingClientRect())), false);
+            e.preventDefault();
         });
-        masterHost.addEventListener('change', function (e) {
-            var t = e.target;
-            if (!t.dataset.eff) return;
-            masterDrag[t.dataset.eff] = false;
-            if (t.type === 'number' && String(t.value).trim() === '') { drawMaster(); return; }
-            var m = masterEls[t.dataset.eff];
-            var v = clampStep(m.def, t.value);
-            masterValues[t.dataset.eff] = { value: v, known: true };
-            showMaster(t.dataset.eff, v, true);
-            coal.push(t.dataset.eff, v, null, true);
+        masterHost.addEventListener('pointermove', function (e) {
+            if (!masterDrag) return;
+            var m = masterEls[masterDrag];
+            setMaster(masterDrag, masterFromFraction(m.def, faderFraction(e.clientY, m.fader.getBoundingClientRect())), false);
         });
-        masterHost.addEventListener('pointerdown', function (e) { if (e.target.dataset && e.target.dataset.eff && e.target.type === 'range') masterDrag[e.target.dataset.eff] = true; });
-        function endDrag() { masterDrag = {}; }
+        function endDrag() {
+            if (!masterDrag) return;
+            var key = masterDrag;
+            masterDrag = null;
+            setMaster(key, masterValues[key].value, true);     // valore finale garantito
+        }
         masterHost.addEventListener('pointerup', endDrag);
         masterHost.addEventListener('pointercancel', endDrag);
         masterHost.addEventListener('lostpointercapture', endDrag);
+        masterHost.addEventListener('keydown', function (e) {
+            var key = e.target.getAttribute ? e.target.getAttribute('data-eff') : null;
+            if (!key) return;
+            var m = masterEls[key];
+            var nv = masterKey(m.def, masterValues[key].value, e.key, e.shiftKey);
+            if (nv === null) return;
+            e.preventDefault();
+            e.stopPropagation();
+            setMaster(key, nv, true);
+        });
 
         function loadMaster() {
             api.request('GET', '/get_state').then(function (r) {
@@ -689,6 +724,7 @@
     return {
         init: init, MASTER: MASTER, clampStep: clampStep, formatMaster: formatMaster, masterFromState: masterFromState,
         partRowInfo: partRowInfo, nextPartId: nextPartId, sceneKey: sceneKey,
-        dawFlag: dawFlag, sourceOf: sourceOf, sourcePatch: sourcePatch, faderValue: faderValue, faderKey: faderKey, recordPlan: recordPlan
+        dawFlag: dawFlag, sourceOf: sourceOf, sourcePatch: sourcePatch, faderValue: faderValue, faderFraction: faderFraction,
+        masterFraction: masterFraction, masterFromFraction: masterFromFraction, masterKey: masterKey, faderKey: faderKey, recordPlan: recordPlan
     };
 });
