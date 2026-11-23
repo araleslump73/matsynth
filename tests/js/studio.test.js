@@ -282,3 +282,14 @@ test('Studio (S1/S2/S3/S5/S7): barra unica, barra flottante per tipo di selezion
     assert.match(js, /data-st-sound-track/);
     assert.ok(!/function buildMixer|function renderMixer/.test(js));
 });
+
+test('library_midi: conferma prima di sovrascrivere un brano', () => {
+    assert.equal(songs.needsOverwriteConfirm(false, null, 'A'), true);      // prima volta in questa pagina
+    assert.equal(songs.needsOverwriteConfirm(true, 'A', 'A'), false);
+    assert.equal(songs.needsOverwriteConfirm(true, 'A', 'B'), true);        // un altro dispositivo ha aperto altro
+    assert.equal(songs.needsOverwriteConfirm(true, null, 'B'), false);
+    assert.equal(songs.needsOverwriteConfirm(true, 'A', null), false);
+    const src = fs.readFileSync(path.join(WEB_DIR_S4, 'static/js/library_midi.js'), 'utf8');
+    assert.match(src, /box\.addEventListener\('click'/);                   // listener sul contenitore della singola apertura
+    assert.ok(!/host\.addEventListener/.test(src));
+});

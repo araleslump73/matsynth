@@ -3461,6 +3461,9 @@ def daw_midi_upload():
             counter += 1
         with open(filepath, 'wb') as out:
             out.write(midi_bytes)
+        # Nome effettivo (con l'eventuale suffisso _2...): il client lo usa per il successivo "Salva".
+        if isinstance(body, dict):
+            body['filename'] = os.path.basename(filepath)
         # Suono iniziale gia' applicato da _midi_import (router + parts + channels).
         return jsonify(body), http
     except RuntimeError as e:

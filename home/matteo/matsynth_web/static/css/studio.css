@@ -343,3 +343,5 @@
 
 /* S6: sul righello il trascinamento crea il loop (orizzontale), lo scorrimento verticale resta alla pagina. */
 .st-ruler { touch-action: pan-y; }
+.st-root.has-sel .st-content { padding-bottom: 150px; }
+@media (max-width: 767px) { .st-root.has-sel .st-content { padding-bottom: 260px; } }

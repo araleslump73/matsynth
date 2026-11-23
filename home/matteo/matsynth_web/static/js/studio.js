@@ -413,6 +413,7 @@
         var s = sel();
         var kind = selKind(s);
         el.selbar.hidden = kind === null;
+        el.root.classList.toggle('has-sel', kind !== null);      // spazio sotto le tracce: la barra non copre le ultime
         if (kind !== null && el.selbar.getAttribute('data-kind') !== kind) {
             el.selbar.setAttribute('data-kind', kind);
             var items = el.selbar.querySelectorAll('[data-for]');

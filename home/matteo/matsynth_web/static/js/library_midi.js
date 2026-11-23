@@ -34,6 +34,14 @@
             .sort(function (a, b) { return a.modified < b.modified ? 1 : a.modified > b.modified ? -1 : a.name.localeCompare(b.name); });
     }
 
+    // Salva sul brano aperto: conferma se in questa pagina non c'e' ancora stato un salvataggio/apertura (il nome
+    // arriva dalle preferenze di QUESTO browser) o se il brano del server e' cambiato da allora (un altro
+    // dispositivo ha aperto o importato altro). `projectName` = nome del progetto del server (project_state).
+    function needsOverwriteConfirm(sessionOk, lastProjectName, projectName) {
+        if (!sessionOk) return true;
+        return !!(projectName && lastProjectName !== null && lastProjectName !== undefined && projectName !== lastProjectName);
+    }
+
     function sizeText(bytes) { return bytes >= 1024 ? (bytes / 1024).toFixed(1) + ' KB' : bytes + ' B'; }
 
     // Filtra per parole (tutte presenti), senza maiuscole/accenti.
@@ -66,6 +74,14 @@
         function icon(name) { return h('i', { class: 'fas fa-' + name, 'aria-hidden': 'true' }); }
 
         var current = state.getPref('songName', null);         // brano aperto/salvato per ultimo (Salva lo riusa)
+        var sessionOk = false;                                  // in questa pagina c'e' gia' stato un salva/apri/importa riuscito
+        var lastProject = null;                                 // nome del progetto del server a quel momento
+        function projectName() { var pr = state.get('project'); return pr && pr.name ? String(pr.name) : null; }
+        var markUntil = 0;
+        function markSession() { sessionOk = true; lastProject = projectName(); markUntil = Date.now() + 3000; }
+        // Il nome del progetto lo aggiorna il server via socket, a volte dopo la risposta HTTP: un cambio che arriva
+        // subito dopo un'operazione di questo client e' nostro, non di un altro dispositivo.
+        state.subscribe('project', function () { if (Date.now() < markUntil) lastProject = projectName(); });
         var list = [], loaded = false, loading = false, busy = false;
         var listeners = [];
         function emit() { listeners.slice().forEach(function (fn) { try { fn(); } catch (e) { /* una vista non blocca le altre */ } }); }
@@ -107,13 +123,23 @@
                 if (!r.ok) { toast('Brano non salvato: ' + errText(r), 'error'); emit(); return r; }
                 var file = r.body && (r.body.filename || (r.body.data && r.body.data.filename));
                 setCurrent(file ? songName(file) : name);
+                markSession();
                 toast('Brano salvato: ' + (current || name), 'ok');
                 load();
                 return r;
             });
         }
         // Salva = riscrive il brano aperto; senza nome chiede come Salva come (che non sovrascrive mai: suffisso _2...).
-        function save() { return current ? doSave(current, true) : saveAs(); }
+        // Prima di riscrivere un file chiede conferma se il nome potrebbe non corrispondere a cio' che c'e' in Studio.
+        function save() {
+            if (!current) return saveAs();
+            if (!needsOverwriteConfirm(sessionOk, lastProject, projectName())) return doSave(current, true);
+            var d = dlg();
+            var ask = d ? d.choice({ title: 'Sovrascrivere «' + current + '»?', body: 'Il file «' + current + '» sul Pi viene sostituito con le tracce attuali di Studio.',
+                actions: [{ id: 'ow', label: 'Sovrascrivi', kind: 'danger' }, { id: 'as', label: 'Salva come…', kind: 'primary' }, { id: 'no', label: 'Annulla' }], dismissId: 'no' })
+                : Promise.resolve(root.confirm('Sovrascrivere «' + current + '»?') ? 'ow' : 'no');
+            return ask.then(function (id) { return id === 'ow' ? doSave(current, true) : id === 'as' ? saveAs() : null; });
+        }
         function saveAs() {
             return askName('Salva brano come…', current || '').then(function (v) {
                 v = v ? String(v).trim() : '';
@@ -134,6 +160,7 @@
                     }
                     if (!r.ok) { toast('Brano non aperto: ' + errText(r), 'error'); return r; }
                     setCurrent(f.name);
+                    markSession();
                     var w = r.body && Array.isArray(r.body.warnings) && r.body.warnings.length;
                     toast('Brano aperto: ' + f.name + (w ? ' (con avvisi)' : ''), w ? 'warn' : 'ok');
                     refreshDaw();
@@ -169,8 +196,10 @@
             return api.request('POST', '/api/daw/midi/upload', fd, { timeout: 60000 }).then(function (r) {
                 busy = false; emit();
                 if (!r.ok) { toast('Importazione non riuscita: ' + errText(r), 'error'); return r; }
-                setCurrent(songName(file.name));
-                toast('Brano importato: ' + file.name, 'ok');
+                // Nome con cui il server l'ha salvato (puo' avere il suffisso _2 se esisteva gia').
+                setCurrent(songName(r.body && r.body.filename ? r.body.filename : file.name));
+                markSession();
+                toast('Brano importato: ' + (current || file.name), 'ok');
                 refreshDaw();
                 load();
                 return r;
@@ -192,6 +221,7 @@
                 return api.request('POST', '/api/daw/clear_all', {}).then(function (r) {
                     if (!r.ok) { toast(errText(r), 'error'); return r; }
                     setCurrent(null);
+                    markSession();
                     toast('Nuovo brano', 'ok');
                     refreshDaw();
                     return r;
@@ -211,9 +241,10 @@
                 h('button', { type: 'button', class: 'lv-btn', 'data-act': 'saveas' }, [icon('plus'), ' Salva come…']),
                 h('button', { type: 'button', class: 'lv-btn', 'data-act': 'import' }, [icon('upload'), ' Importa dal PC…']),
                 h('button', { type: 'button', class: 'lv-btn', 'data-act': 'new' }, [icon('file'), ' Nuovo brano'])]);
-            host.appendChild(h('div', { class: 'lb-root' }, [cur, actions, q, info, ul]));
+            var box = h('div', { class: 'lb-root' }, [cur, actions, q, info, ul]);
+            host.appendChild(box);
             function draw() {
-                if (!host.isConnected) { off(); return; }
+                if (!box.isConnected) { off(); return; }
                 cur.textContent = '';
                 cur.appendChild(h('span', { class: 'lv-scenepick-label', text: 'Brano aperto ' }));
                 cur.appendChild(h('strong', { text: current || 'senza nome (non ancora salvato)' }));
@@ -234,7 +265,7 @@
                 Array.prototype.forEach.call(actions.querySelectorAll('button'), function (b) { b.disabled = busy; });
             }
             function byFile(fn) { for (var i = 0; i < list.length; i++) if (list[i].filename === fn) return list[i]; return null; }
-            host.addEventListener('click', function (e) {
+            box.addEventListener('click', function (e) {
                 var b = e.target.closest ? e.target.closest('button') : null;
                 if (!b) return;
                 var act = b.getAttribute('data-act');
@@ -259,5 +290,6 @@
         };
     }
 
-    return { init: init, songName: songName, normalizeList: normalizeList, filterSongs: filterSongs, sizeText: sizeText };
+    return { init: init, songName: songName, normalizeList: normalizeList, filterSongs: filterSongs, sizeText: sizeText,
+        needsOverwriteConfirm: needsOverwriteConfirm };
 });

@@ -733,6 +733,12 @@ class MidiRouteTests(_AppCase):
         data.update(form)
         return self.client.post('/api/daw/midi/upload', data=data, content_type='multipart/form-data')
 
+    def test_upload_returns_saved_filename_with_suffix(self):
+        r = self._upload()
+        self.assertEqual(r.get_json()['filename'], 'bank.mid')
+        r = self._upload()
+        self.assertEqual(r.get_json()['filename'], 'bank_2.mid')     # stesso nome: suffisso, e il client lo sa
+
     def test_m1_import_keeps_router_parts_and_channels_coherent(self):
         r = self._upload()
         self.assertEqual(r.status_code, 200, r.get_json())
