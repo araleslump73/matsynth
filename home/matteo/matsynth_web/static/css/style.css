@@ -271,8 +271,8 @@ body.daw-app { height: 100vh; height: 100dvh; min-height: 0; }
 .ms-tbar .st-btn-play, .ms-tbar .st-btn-rec { min-width: 84px; font-size: 0.95rem; }
 .ms-tbar .st-chip { min-height: 48px; }
 .ms-gb-end { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; margin-left: auto; }
-.ms-conn[data-state="online"] #ms-conn-text { display: none; }          /* collegato: basta il pallino verde */
-.ms-conn[data-state="online"] { padding: 2px 8px; min-height: 28px; }
+.ms-conn[data-state="online"] { display: none; }    /* collegato: nessun segnale; compare solo quando c'e' un problema */
+.ms-globalbar .ms-tbar > .st-group + .st-group, .ms-globalbar .ms-tbar > .st-pos + .st-group { padding-left: 8px; }
 .ms-menu { position: relative; }
 .ms-menu-pop {
     position: absolute; right: 0; top: calc(100% + 6px); z-index: 3100; min-width: 220px; padding: 6px;
@@ -285,6 +285,23 @@ body.daw-app { height: 100vh; height: 100dvh; min-height: 0; }
 }
 .ms-menu-item i { width: 1.2em; font-size: 1.05rem; color: var(--ms-accent); }
 .ms-menu-item:hover, .ms-menu-item:focus-visible { background: #20203a; }
+/* Strumenti di Studio nella barra in alto: solo icone da 48 px, visibili solo in Studio. */
+.ms-globalbar .ms-viewtools { display: none; flex: 0 0 auto; gap: 6px; }
+body[data-view="studio"] .ms-globalbar .ms-viewtools { display: flex; }
+.ms-viewtools .st-btn { min-width: 48px; min-height: 48px; padding: 0; }
+.ms-viewtools .st-btn i { font-size: 1.1rem; }
+.ms-viewtools .st-btn-label { display: none; }
+/* Sotto i 1400 px: Click e Loop solo icona, "Non salvato" solo pallino (testo nel title): la barra sta su una riga. */
+@media (max-width: 1400px) {
+    .ms-gb-row { column-gap: 6px; }
+    .ms-viewnav .ms-nav-btn { padding: 0 10px; }
+    .ms-viewtools [data-st-cmd="editor"] { display: none; }          /* "Modifica note" e' nei menu di clip e tracce */
+    .ms-tbar .st-chip { padding: 0 10px; }
+    .ms-tbar .st-chip .st-chip-unit { display: none; }               /* "120 · 4/4" senza la parola BPM */
+    .ms-tbar #st-click .st-btn-label, .ms-tbar #st-loop .st-btn-label { display: none; }
+    #ms-dirty-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    #ms-dirty { padding: 2px 8px; }
+}
 /* Schermo non abbastanza largo per una riga: il trasporto va sulla seconda riga, intera. */
 @media (max-width: 1100px) {
     .ms-tbar { order: 3; flex-basis: 100%; }

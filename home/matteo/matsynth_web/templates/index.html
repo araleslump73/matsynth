@@ -46,7 +46,7 @@
                     <span id="st-time" class="st-time">00:00.0</span>
                 </div>
                 <button type="button" class="st-chip" data-st-cmd="tempo" id="st-tempo-btn" aria-expanded="false" aria-controls="st-tempo" title="Tempo e metro">
-                    <strong id="st-tempo-bpm">120</strong> BPM · <span id="st-tempo-meter">4/4</span> <i class="fas fa-caret-down" aria-hidden="true"></i>
+                    <strong id="st-tempo-bpm">120</strong><span class="st-chip-unit"> BPM</span> · <span id="st-tempo-meter">4/4</span> <i class="fas fa-caret-down" aria-hidden="true"></i>
                 </button>
                 <div class="st-group">
                     <button type="button" class="st-btn st-toggle" data-st-cmd="metronome" id="st-click" aria-pressed="false" title="Metronomo"><i class="fas fa-drum" aria-hidden="true"></i><span class="st-btn-label">Click</span></button>
@@ -57,11 +57,18 @@
                     <button type="button" class="st-btn st-icon" data-st-cmd="redo" id="st-redo" aria-label="Ripeti" title="Ripeti (Ctrl+Y)"><i class="fas fa-redo" aria-hidden="true"></i></button>
                 </div>
             </div>
+            {# Strumenti di Studio (note, quantizza, dettagli, altre opzioni): visibili solo in Studio, li pilota studio.js #}
+                <div class="st-group st-group-end ms-viewtools" role="toolbar" aria-label="Strumenti di Studio">
+                    <button type="button" class="st-btn" data-st-cmd="editor" title="Editor note ed eventi della traccia o del clip selezionato"><i class="fas fa-edit" aria-hidden="true"></i><span class="st-btn-label">Note</span></button>
+                    <button type="button" class="st-btn" data-st-cmd="quantize" id="st-quant-btn" aria-expanded="false" aria-controls="st-quant" title="Quantizza le note (allinea alla griglia)"><i class="fas fa-magic" aria-hidden="true"></i><span class="st-btn-label">Quantizza</span></button>
+                    <button type="button" class="st-btn st-toggle st-icon" data-st-cmd="inspector" id="st-insp-btn" aria-pressed="false" title="Dettagli: clip, traccia, suono (I)" aria-label="Dettagli"><i class="fas fa-info-circle" aria-hidden="true"></i></button>
+                    <button type="button" class="st-btn st-icon" data-st-cmd="more" id="st-more-btn" aria-expanded="false" aria-controls="st-more" title="Altre opzioni" aria-label="Altre opzioni"><i class="fas fa-ellipsis-h" aria-hidden="true"></i></button>
+                </div>
             <div class="ms-gb-end">
                 <span id="ms-conn" class="ms-pill ms-conn" data-state="connecting" role="status" title="Collegamento a MatSynth">
                     <span class="ms-dot" aria-hidden="true"></span><span id="ms-conn-text">Connessione&hellip;</span>
                 </span>
-                <span id="ms-dirty" class="ms-pill ms-pill-warn" role="status" hidden>
+                <span id="ms-dirty" class="ms-pill ms-pill-warn" role="status" title="Modifiche non salvate" hidden>
                     <span class="ms-dot" aria-hidden="true"></span><span id="ms-dirty-text">Non salvato</span>
                 </span>
                 <div class="ms-menu">

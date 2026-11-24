@@ -232,8 +232,22 @@ test('S4: forbici, tasti S/U/B e trascinamento tra tracce cablati in studio.js',
     assert.match(src, /map = 'merge'/);
     assert.match(src, /targetTrack: d\.targetTrack/);
     const html = fs.readFileSync(path.join(WEB_DIR_S4, 'templates/partials/studio.html'), 'utf8');
-    assert.match(html, /data-st-tool="split"/);
     assert.match(html, /id="st-cutline"/);
+    // fase 2: niente pulsanti strumento (forbici, manina, multipla): gesti e menu contestuale
+    assert.ok(!/data-st-tool=/.test(html));
+    assert.match(html, /data-st-op="split"[^>]*data-for="one"/);          // "Dividi qui" nel menu della clip
+    assert.match(html, /data-st-cmd="multi"/);                            // "Seleziona anche altre clip"
+});
+
+test('fase 2: gesti e menu contestuale cablati', () => {
+    const src = fs.readFileSync(path.join(WEB_DIR_S4, 'static/js/studio.js'), 'utf8');
+    ['function onLongPress(', 'function startGesture(', 'function moveGesture(', 'function startInertia(', 'function openCtx(',
+        'function closeCtx(', 'function onContextMenu('].forEach((f) => assert.ok(src.includes(f), f));
+    assert.match(src, /LONG_MS = 450/);
+    assert.match(src, /addEventListener\('contextmenu', onContextMenu\)/);
+    const css = fs.readFileSync(path.join(WEB_DIR_S4, 'static/css/studio.css'), 'utf8');
+    assert.match(css, /#st-rows \* \{ touch-action: none; \}/);
+    assert.match(css, /-webkit-touch-callout: none/);
 });
 
 const songs = require('../../home/matteo/matsynth_web/static/js/library_midi.js');
@@ -256,7 +270,7 @@ test('library_midi: nome brano, elenco normalizzato (recenti prima), ricerca e d
 
 test('Studio: Quantizza e Brani MIDI al posto della vista classica', () => {
     const html = fs.readFileSync(path.join(WEB_DIR_S4, 'templates/partials/studio.html'), 'utf8');
-    assert.match(html, /data-st-cmd="quantize"/);
+    assert.match(fs.readFileSync(path.join(WEB_DIR_S4, 'templates/index.html'), 'utf8'), /data-st-cmd="quantize"/);   // ora nella barra in alto
     assert.match(html, /id="st-quant"/);
     const js = fs.readFileSync(path.join(WEB_DIR_S4, 'static/js/studio.js'), 'utf8');
     assert.match(js, /'\/api\/daw\/quantize'/);
@@ -267,10 +281,12 @@ test('Studio: Quantizza e Brani MIDI al posto della vista classica', () => {
 
 test('Studio (S1/S2/S3/S5/S7): barra unica, barra flottante per tipo di selezione, inspector a scomparsa, niente Mixer', () => {
     const html = fs.readFileSync(path.join(WEB_DIR_S4, 'templates/partials/studio.html'), 'utf8');
-    assert.equal((html.match(/class="st-bar /g) || []).length, 1);                 // una sola barra
+    assert.equal((html.match(/class="st-bar /g) || []).length, 0);                 // nessuna barra propria: tutto in alto
+    assert.ok(!/id="st-root"[^>]*>\s*<\/div>/.test(html), 'st-root non si chiude subito');
     const index = fs.readFileSync(path.join(WEB_DIR_S4, 'templates/index.html'), 'utf8');
     assert.match(index, /id="st-tempo"[^>]*hidden/);                        // il tempo sta nella barra in alto
     assert.equal((index.match(/id="ms-tbar"/g) || []).length, 1);
+    assert.match(index, /class="st-group st-group-end ms-viewtools"/);      // Note, Quantizza, Dettagli, ⋯ di Studio
     assert.ok(!/data-st-cmd="(play|record|stop|rewind|undo|redo|metronome|loop|tempo)"/.test(html), 'trasporto fuori da Studio');
     assert.match(html, /id="st-more"[^>]*hidden/);
     assert.match(html, /id="st-selbar"[^>]*hidden/);

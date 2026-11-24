@@ -361,3 +361,51 @@
     position: absolute; width: 1000px; transform-origin: 0 0; will-change: transform; pointer-events: none;
     z-index: 2; border-left: 2px solid; border-radius: 2px;
 }
+
+/* ══ Redesign fase 2: gesti e menu contestuale ═══════════════════════════════════════════════════════════════
+ * Le tracce gestiscono da sole i tocchi (studio.js: scorrimento con inerzia, due dita, pizzico, tieni premuto):
+ * niente gesti del browser, niente selezione del testo ne' menu "tieni premuto" di Chrome sulle tracce. */
+.st-root #st-rows, .st-root #st-rows * { touch-action: none; }
+.st-root #st-rows input[type="range"] { touch-action: pan-y; }
+.st-root .st-scroll, .st-root #st-rows { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+
+/* Menu contestuale (ex barra della selezione): colonna di voci grandi, vicino al dito (posizione da studio.js). */
+.st-selbar.st-ctx {
+    position: fixed; left: 0; top: 0; right: auto; bottom: auto; z-index: 3300;
+    width: min(320px, calc(100vw - 16px)); max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); overflow-y: auto;
+    flex-direction: column; gap: 2px; padding: 6px; border-radius: 14px; border: 1px solid #44445f;
+    background: rgba(20, 20, 31, 0.98); box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+}
+.st-ctx .st-context-info { flex-direction: column; gap: 2px; padding: 4px 8px 6px; margin: 0; font-size: 0.78rem; white-space: normal; }
+.st-ctx .st-sel-text { color: #fff; font-weight: 700; }
+.st-ctx .st-cursor-text { color: var(--ms-text-dim); }
+.st-ctx .st-context-cmds { display: flex; flex-direction: column; flex-wrap: nowrap; gap: 0; overflow: visible; }
+.st-ctx .st-cmdgroup { flex-direction: column; gap: 0; padding: 4px 0; margin: 0; border-right: 0; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+.st-ctx .st-cmdgroup:first-child { border-top: 0; }
+.st-ctx .st-cmdgroup .st-btn {
+    justify-content: flex-start; gap: 12px; width: 100%; min-height: 48px; padding: 0 12px;
+    border: 0; border-radius: 8px; background: transparent; font-size: 0.95rem; font-weight: 600;
+}
+.st-ctx .st-cmdgroup .st-btn i { width: 1.2em; font-size: 1.05rem; color: var(--ms-accent); }
+.st-ctx .st-cmdgroup .st-btn:hover, .st-ctx .st-cmdgroup .st-btn:focus-visible { background: #20203a; }
+.st-ctx .st-btn-label { display: inline !important; }
+.st-ctx .st-btn[aria-disabled="true"] { opacity: 0.4; }
+.st-ctx .st-btn-danger, .st-ctx .st-btn-danger i { color: #ff8a80; }
+/* Trasponi e Arma/Muto/Solo: una riga di pulsanti uguali */
+.st-ctx .st-cmdgroup-xpose, .st-ctx .st-cmdgroup-flags { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 4px; }
+.st-ctx .st-cmdgroup-xpose .st-cmdlabel { flex: 1 0 100%; padding: 0 8px 2px; }
+.st-ctx .st-cmdgroup-xpose .st-btn, .st-ctx .st-cmdgroup-flags .st-btn {
+    flex: 1 1 0; width: auto; min-width: 0; justify-content: center; padding: 0 4px; background: #1b1b2c; border: 1px solid var(--ms-border);
+}
+.st-ctx .st-cmdgroup-flags .st-btn[aria-pressed="true"] { border-color: var(--ms-accent); background: rgba(0, 212, 255, 0.16); color: #fff; }
+
+/* Avviso breve durante i gesti ("Sposta a 3.1.1"): in alto sulla timeline, non copre i comandi. */
+.st-hint {
+    position: absolute; z-index: 25; top: 40px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 24px);
+    padding: 6px 12px; border-radius: 16px; background: rgba(20, 20, 31, 0.95); border: 1px solid #3a3a58;
+    font-size: 0.85rem; font-weight: 600; pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.st-hint:empty { display: none; }
+/* Il riquadro "Il brano e' vuoto" non ferma i gesti sulle tracce sotto: solo i suoi pulsanti si toccano. */
+.st-empty { pointer-events: none; }
+.st-empty button, .st-empty a { pointer-events: auto; }

@@ -422,8 +422,15 @@
         }
         var s = sel();
         var kind = selKind(s);
-        el.selbar.hidden = kind === null;
-        el.root.classList.toggle('has-sel', kind !== null);      // spazio sotto le tracce: la barra non copre le ultime
+        if (kind === null) ui.ctxOpen = false;
+        if (Number.isInteger(s.track)) {
+            var fb = el.selbar.querySelectorAll('[data-st-cmd="track-flag"]');
+            for (var f = 0; f < fb.length; f++) {
+                var fk = { arm: 'armed', mute: 'muted', solo: 'solo' }[fb[f].getAttribute('data-flag')];
+                fb[f].setAttribute('aria-pressed', String(flag(daw(), fk, s.track)));
+            }
+        }
+        el.selbar.hidden = kind === null || !ui.ctxOpen;          // menu contestuale: si apre col dito (openCtx)
         if (kind !== null && el.selbar.getAttribute('data-kind') !== kind) {
             el.selbar.setAttribute('data-kind', kind);
             var items = el.selbar.querySelectorAll('[data-for]');
@@ -897,57 +904,162 @@
         state.setSelection({ kind: 'track', track: t });
     }
 
+    /* Gesti (redesign fase 2). Tocco: 1 dito sul vuoto o sulle intestazioni = scorre (con inerzia); 1 dito su una
+     * clip = la trascina; 2 dita = scorrono, pizzico = zoom; tieni premuto = menu (sul vuoto, trascinando dopo,
+     * selezioni un intervallo); tocco su una clip gia' selezionata = menu. Mouse: come prima (trascinare sul vuoto =
+     * intervallo), tasto destro = menu. Tutto nel browser: nessun messaggio in piu' al Pi. */
+    var LONG_MS = 450;
+    function isTouch(e) { return e.pointerType === 'touch' || e.pointerType === 'pen'; }
+    function headTrack(target) {
+        var h = target.closest ? target.closest('.st-head') : null;
+        return h ? Number(h.getAttribute('data-st-head')) : null;
+    }
+    function clearLong(d) { if (d && d.longTimer) { clearTimeout(d.longTimer); d.longTimer = null; } }
+    function stopInertia() { if (ui.inertia) { ui.inertia.stop = true; ui.inertia = null; } }
+
     function onPointerDown(e) {
         if (e.button !== undefined && e.button !== 0) return;
+        if (e.target.closest && e.target.closest('input, select, textarea')) return;   // volume della traccia: e' un cursore
+        stopInertia();
+        if (isTouch(e)) {
+            ui.touches = ui.touches || {};
+            ui.touches[e.pointerId] = { x: e.clientX, y: e.clientY };
+            var ids = Object.keys(ui.touches);
+            if (ids.length >= 2) { startGesture(); return; }
+            ui.lastTouch = Date.now();
+        }
         var clipEl = e.target.closest('.st-clip');
         var lane = e.target.closest('.st-lane');
-        if (!lane) return;
-        var t = Number(lane.getAttribute('data-st-lane'));
+        var ht = lane ? null : headTrack(e.target);
+        if (!lane && ht === null) return;
+        var t = lane ? Number(lane.getAttribute('data-st-lane')) : ht;
         var s = sel();
-        var d0 = { x: e.clientX, y: e.clientY, t: t, lane: lane, pointerId: e.pointerId, moved: false, startBeat: laneBeat(lane, e.clientX) };
-        if (ui.tool === 'split') {
-            // Forbici (S4): un tocco su un clip lo divide in quel punto (con lo snap); fuori dai clip non fa nulla.
+        var d0 = { x: e.clientX, y: e.clientY, t: t, lane: lane, pointerId: e.pointerId, moved: false, touch: isTouch(e),
+                   startBeat: lane ? laneBeat(lane, e.clientX) : 0, sl: el.scroll.scrollLeft, st: el.scroll.scrollTop, samples: [] };
+        if (ht !== null) {
+            // Intestazione: il tocco resta ai suoi pulsanti; se il dito si muove scorre, se resta premuto apre il menu traccia.
+            if (!d0.touch) return;
+            d0.mode = 'pan';
+            d0.head = true;
+        } else if (ui.tool === 'split' && !d0.touch) {
+            // Forbici (solo tastiera/mouse, tasto B): un clic su un clip lo divide in quel punto.
             d0.mode = clipEl ? 'cut' : 'tap-lane';
             if (clipEl) d0.clipId = Number(clipEl.getAttribute('data-clip'));
             ui.drag = d0;
             return;
-        }
-        if (clipEl) {
+        } else if (clipEl) {
             var id = Number(clipEl.getAttribute('data-clip'));
             d0.clipEl = clipEl;
             d0.clipId = id;
-            var selected = s.kind === 'clip' && s.track === t && s.clip_ids.length === 1 && s.clip_ids[0] === id;
-            if (selected && ui.tool === 'select' && !isActive()) {
-                d0.mode = e.target.hasAttribute('data-st-handle') ? 'resize' : 'move';
+            d0.wasSelected = s.kind === 'clip' && s.track === t && s.clip_ids.indexOf(id) >= 0;
+            if (!isActive() && !ui.multi) {
+                d0.mode = d0.wasSelected && e.target.hasAttribute('data-st-handle') ? 'resize' : 'move';
                 d0.clip = model.findClip(daw(), t, id);
-                try { clipEl.setPointerCapture(e.pointerId); } catch (x) { /* ignore */ }
                 e.preventDefault();
             } else d0.mode = 'tap-clip';
         } else {
-            d0.mode = ui.tool === 'select' ? 'range' : 'tap-lane';
-            if (d0.mode === 'range') { try { lane.setPointerCapture(e.pointerId); } catch (x) { /* ignore */ } }
+            d0.mode = d0.touch ? 'pan' : 'range';
         }
+        try { (d0.lane || el.rows).setPointerCapture(e.pointerId); } catch (x) { /* ignore */ }
+        if (d0.touch) d0.longTimer = setTimeout(function () { onLongPress(d0); }, LONG_MS);
         ui.drag = d0;
     }
 
+    // Tieni premuto: menu della clip, dello spazio vuoto (poi trascinando: intervallo) o della traccia.
+    function onLongPress(d) {
+        d.longTimer = null;
+        if (ui.drag !== d || d.moved) return;
+        d.longFired = true;
+        if (root.navigator && root.navigator.vibrate) { try { root.navigator.vibrate(15); } catch (x) { /* ignore */ } }
+        if (d.clipId !== undefined) {
+            var s = sel();
+            if (!(s.kind === 'clip' && s.track === d.t && s.clip_ids.indexOf(d.clipId) >= 0)) {
+                state.setSelection({ kind: 'clip', track: d.t, clip_ids: [d.clipId] });
+            }
+            ui.cursorBeat = model.snapBeat(d.startBeat, ui.snap);      // "Dividi qui"
+            d.mode = 'menu';
+        } else if (d.head) {
+            selectTrack(d.t);
+            d.mode = 'menu';
+        } else {
+            ui.cursorBeat = model.snapBeat(d.startBeat, ui.snap);
+            state.setSelection({ kind: 'track', track: d.t });
+            d.mode = 'range';                                           // trascinando ora: intervallo
+        }
+        renderAll();
+        openCtx(d.x, d.y);
+    }
+
+    // Due dita: scorrimento e pizzico (zoom sui livelli di ZOOM_LEVELS, fermo il punto sotto le dita).
+    function touchCentre() {
+        var ids = Object.keys(ui.touches), a = ui.touches[ids[0]], b = ui.touches[ids[1]];
+        return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) };
+    }
+    function startGesture() {
+        var d = ui.drag;
+        if (d) {
+            clearLong(d);
+            if (d.clipEl) { d.clipEl.style.transform = ''; d.clipEl.classList.remove('is-dragging'); }
+            if (d.lane && d.lane.firstChild) d.lane.firstChild.hidden = true;
+            ui.drag = null;
+            showReason('');
+        }
+        closeCtx();
+        var c = touchCentre();
+        var rect = el.scroll.getBoundingClientRect();
+        ui.gest = { cx: c.x, cy: c.y, dist: c.dist, sl: el.scroll.scrollLeft, st: el.scroll.scrollTop, ppb: ui.ppb,
+                    beat: model.xToBeat(el.scroll.scrollLeft + c.x - rect.left - HEAD_W, ui.ppb) };
+        ui.suppressClick = true;
+    }
+    function moveGesture() {
+        var g = ui.gest, c = touchCentre();
+        var want = g.ppb * c.dist / g.dist, levels = model.ZOOM_LEVELS, best = ui.ppb;
+        for (var i = 0; i < levels.length; i++) if (Math.abs(Math.log(levels[i] / want)) < Math.abs(Math.log(best / want))) best = levels[i];
+        if (best !== ui.ppb) {
+            ui.ppb = best;
+            state.setPref('studio.zoom', best);
+            renderAll();
+        }
+        var rect = el.scroll.getBoundingClientRect();
+        el.scroll.scrollLeft = Math.max(0, model.beatToX(g.beat, ui.ppb) - (c.x - rect.left - HEAD_W));
+        el.scroll.scrollTop = Math.max(0, g.st - (c.y - g.cy));
+    }
+
     function onPointerMove(e) {
+        if (ui.touches && ui.touches[e.pointerId]) ui.touches[e.pointerId] = { x: e.clientX, y: e.clientY };
+        if (ui.gest) { moveGesture(); e.preventDefault(); return; }
         var d = ui.drag;
         if (!d || e.pointerId !== d.pointerId) return;
-        var dx = e.clientX - d.x;
-        // Sposta: conta anche il movimento verticale (trascinamento su un'altra traccia, D36).
-        var dist = d.mode === 'move' ? Math.max(Math.abs(dx), Math.abs(e.clientY - d.y)) : Math.abs(dx);
+        var dx = e.clientX - d.x, dy = e.clientY - d.y;
+        var dist = d.mode === 'move' || d.mode === 'pan' ? Math.max(Math.abs(dx), Math.abs(dy)) : Math.abs(dx);
         if (!d.moved && dist < DRAG_PX) return;
+        clearLong(d);
+        if (d.mode === 'menu') return;                                  // menu aperto col dito fermo: il resto lo fa il menu
         if (d.mode === 'tap-clip' || d.mode === 'tap-lane') return;
-        if (d.mode === 'cut') { d.moved = true; return; }          // il dito si e' mosso: era uno scorrimento, niente taglio
+        if (d.mode === 'cut') { d.moved = true; return; }
+        if (!d.moved && d.longFired) closeCtx();                        // dopo il menu, trascinando si seleziona l'intervallo
         d.moved = true;
+        if (d.mode === 'pan') {
+            el.scroll.scrollLeft = Math.max(0, d.sl - dx);
+            el.scroll.scrollTop = Math.max(0, d.st - dy);
+            d.samples.push({ t: e.timeStamp, x: e.clientX, y: e.clientY });
+            if (d.samples.length > 5) d.samples.shift();
+            ui.suppressClick = true;
+            e.preventDefault();
+            return;
+        }
         var delta = dx / ui.ppb;
         if (d.mode === 'move' && d.clip) {
+            if (!d.wasSelected && !d.selectedNow) {                     // trascinare una clip la seleziona
+                d.selectedNow = true;
+                state.setSelection({ kind: 'clip', track: d.t, clip_ids: [d.clipId] });
+            }
             d.target = model.dragMove(d.clip, delta, ui.snap);
             // D36: la traccia di arrivo e' quella sotto il dito (righe visibili; le nascoste hanno altezza 0).
             var over = rowAt(e.clientY);
             d.targetTrack = over ? over.t : d.t;
-            var dy = over ? over.top - d.lane.getBoundingClientRect().top : 0;
-            d.clipEl.style.transform = 'translate(' + model.beatToX(d.target - d.clip.start_beat, ui.ppb) + 'px,' + dy + 'px)';
+            var oy = over ? over.top - d.lane.getBoundingClientRect().top : 0;
+            d.clipEl.style.transform = 'translate(' + model.beatToX(d.target - d.clip.start_beat, ui.ppb) + 'px,' + oy + 'px)';
             d.clipEl.classList.add('is-dragging');
             var srcRow = el.rowEls[d.t];
             if (srcRow && !srcRow.classList.contains('is-drag-src')) srcRow.classList.add('is-drag-src');
@@ -957,7 +1069,7 @@
             d.clipEl.style.width = Math.max(6, model.beatToX(d.target - d.clip.start_beat, ui.ppb)) + 'px';
             d.clipEl.classList.add('is-dragging');
             showReason('Fine a ' + fmtBeat(d.target));
-        } else if (d.mode === 'range') {
+        } else if (d.mode === 'range' && d.lane) {
             var r = model.normalizeRange(model.snapBeat(d.startBeat, ui.snap), model.snapBeat(laneBeat(d.lane, e.clientX), ui.snap));
             d.range = r;
             var rg = d.lane.firstChild;
@@ -968,21 +1080,66 @@
         e.preventDefault();
     }
 
+    // Inerzia dopo uno scorrimento col dito (rallenta e si ferma; un nuovo tocco la interrompe).
+    function startInertia(d) {
+        var sm = d.samples;
+        if (sm.length < 2) return;
+        var a = sm[0], b = sm[sm.length - 1], dt = Math.max(1, b.t - a.t);
+        if (dt > 120) return;
+        var vx = (b.x - a.x) / dt, vy = (b.y - a.y) / dt;                 // px/ms
+        if (Math.abs(vx) < 0.2 && Math.abs(vy) < 0.2) return;
+        var it = ui.inertia = { stop: false }, last = null;
+        root.requestAnimationFrame(function step(ts) {
+            if (it.stop) return;
+            var ms = last === null ? 16 : Math.min(40, ts - last);
+            last = ts;
+            el.scroll.scrollLeft -= vx * ms;
+            el.scroll.scrollTop -= vy * ms;
+            var k = Math.pow(0.94, ms / 16);
+            vx *= k; vy *= k;
+            if (Math.abs(vx) < 0.02 && Math.abs(vy) < 0.02) { ui.inertia = null; return; }
+            root.requestAnimationFrame(step);
+        });
+    }
+
     function onPointerUp(e) {
+        if (ui.touches && ui.touches[e.pointerId]) {
+            delete ui.touches[e.pointerId];
+            if (ui.gest) {
+                if (Object.keys(ui.touches).length < 2) { ui.gest = null; scheduleCanvas(); }
+                setTimeout(function () { ui.suppressClick = false; }, 0);
+                return;
+            }
+        }
         var d = ui.drag;
         if (!d || e.pointerId !== d.pointerId) return;
         ui.drag = null;
+        clearLong(d);
+        setTimeout(function () { ui.suppressClick = false; }, 0);
         if (e.type === 'pointercancel') { renderAll(); return; }
         var s = sel();
         var srcRow = el.rowEls[d.t];
         if (srcRow) srcRow.classList.remove('is-drag-src');
         if (d.mode === 'cut') { if (!d.moved) cutAt(d.t, d.clipId, model.snapBeat(d.startBeat, ui.snap)); return; }
+        if (d.mode === 'menu') return;
+        if (d.mode === 'pan') {
+            if (d.moved) { startInertia(d); return; }
+            if (d.head) return;                                         // tocco sull'intestazione: i suoi pulsanti
+            if (d.longFired) return;
+        }
         if (!d.moved) {
+            if (d.longFired) return;
             if (d.clipId !== undefined) {
+                if (d.wasSelected && !ui.multi && !(e.shiftKey || e.ctrlKey || e.metaKey)) {
+                    openCtx(e.clientX, e.clientY);                      // seconda volta sulla stessa clip: il menu
+                    return;
+                }
                 state.setSelection(model.toggleClipSelection(s, d.t, d.clipId, ui.multi || e.shiftKey || e.ctrlKey || e.metaKey));
             } else {
+                if (ui.multi) { ui.multi = false; showReason(''); }
                 ui.cursorBeat = model.snapBeat(d.startBeat, ui.snap);
                 state.setSelection({ kind: 'track', track: d.t });
+                closeCtx();
             }
             renderAll();
             return;
@@ -990,6 +1147,9 @@
         if (d.mode === 'range' && d.range) {
             if (d.range.end_beat > d.range.start_beat) {
                 state.setSelection({ kind: 'range', track: d.t, start_beat: d.range.start_beat, end_beat: d.range.end_beat });
+                renderAll();
+                if (d.touch) openCtx(e.clientX, e.clientY);              // intervallo col dito: subito le sue azioni
+                return;
             }
             renderAll();
             return;
@@ -1011,6 +1171,49 @@
                 }
             });
         }
+    }
+
+    // Tasto destro (mouse) sulle tracce: stesso menu del "tieni premuto". Su Android il menu di Chrome non si apre mai.
+    function onContextMenu(e) {
+        e.preventDefault();
+        if (ui.lastTouch && Date.now() - ui.lastTouch < 1500) return;  // col dito ci pensa il tieni premuto
+        var clipEl = e.target.closest('.st-clip'), lane = e.target.closest('.st-lane');
+        var ht = lane ? null : headTrack(e.target);
+        if (!lane && ht === null) return;
+        var t = lane ? Number(lane.getAttribute('data-st-lane')) : ht;
+        if (clipEl) {
+            var id = Number(clipEl.getAttribute('data-clip')), s = sel();
+            if (!(s.kind === 'clip' && s.track === t && s.clip_ids.indexOf(id) >= 0)) state.setSelection({ kind: 'clip', track: t, clip_ids: [id] });
+            ui.cursorBeat = model.snapBeat(laneBeat(lane, e.clientX), ui.snap);
+        } else if (lane) {
+            var s2 = sel();
+            if (!(s2.kind === 'range' && s2.track === t)) {
+                ui.cursorBeat = model.snapBeat(laneBeat(lane, e.clientX), ui.snap);
+                state.setSelection({ kind: 'track', track: t });
+            }
+        } else selectTrack(t);
+        renderAll();
+        openCtx(e.clientX, e.clientY);
+    }
+
+    /* Menu contestuale: la barra delle operazioni sulla selezione, aperta vicino al dito e sempre dentro lo schermo. */
+    function openCtx(x, y) {
+        if (selKind(sel()) === null) return;
+        ui.ctxOpen = true;
+        renderCommands();
+        var m = el.selbar;
+        m.hidden = false;
+        m.style.left = '0px'; m.style.top = '0px';
+        var vw = root.innerWidth, vh = root.innerHeight, w = m.offsetWidth, h = m.offsetHeight;
+        var left = Math.max(8, Math.min(x + 12, vw - w - 8));
+        var top = y + 12 + h <= vh - 8 ? y + 12 : Math.max(8, y - h - 12);    // sotto il dito, o sopra se non c'e' spazio
+        m.style.left = left + 'px';
+        m.style.top = top + 'px';
+    }
+    function closeCtx() {
+        if (!ui.ctxOpen) return;
+        ui.ctxOpen = false;
+        if (el.selbar) el.selbar.hidden = true;
     }
 
     // Riga visibile sotto una coordinata verticale: {t, top} oppure null.
@@ -1244,9 +1447,25 @@
             case 'metronome': return simple(btn, api.request('POST', '/api/daw/metronome/toggle', {}), refreshIfNoUpdate);
             case 'loop': return transportCmd('toggle_loop', null, btn);
             case 'multi':
-                ui.multi = !ui.multi;
-                btn.setAttribute('aria-pressed', String(ui.multi));
+                // dal menu: i prossimi tocchi su altre clip le aggiungono alla selezione; un tocco sul vuoto finisce
+                ui.multi = true;
+                showReason('Tocca le altre clip da unire, poi tienine premuta una per Unisci');
                 return;
+            case 'track-flag': {
+                var tf = sel().track;
+                if (!Number.isInteger(tf)) return;
+                var fl = btn.getAttribute('data-flag'), key = { arm: 'armed', mute: 'muted', solo: 'solo' }[fl];
+                if (fl === 'arm' && transport().is_recording) { showReason('Cambia l\'arm prima del Record'); return; }
+                var body = {};
+                body[key] = !flag(daw(), key, tf);
+                return simple(btn, api.request('POST', '/api/daw/track/' + tf + '/' + fl, body), function () { refreshIfNoUpdate(); });
+            }
+            case 'track-sound':
+                setInspector(true);
+                return setTab('sound');
+            case 'track-edit':
+                setInspector(true);
+                return setTab('track');
             case 'follow':
                 ui.follow = !ui.follow;
                 state.setPref('studio.follow', ui.follow);
@@ -1419,6 +1638,7 @@
         if (ctrl && (k === 'y' || k === 'Y')) { e.preventDefault(); onTransport('redo'); return; }
         if (k === ' ' && !(e.target.closest && e.target.closest('button'))) { e.preventDefault(); onTransport(transport().is_recording ? 'stop' : 'play'); return; }
         if (k === 'Escape') {
+            if (ui.ctxOpen) { closeCtx(); return; }
             if (Object.keys(POPS).some(function (n) { return !el[n].hidden; })) { closePops(); return; }
             state.clearSelection(); ui.cursorBeat = null; renderAll();
         }
@@ -1426,14 +1646,17 @@
 
     /* ── Cablaggio ───────────────────────────────────────────────────── */
     function wire() {
-        var tbar = $('ms-tbar');
-        if (tbar) tbar.addEventListener('click', function (e) {
-            var b = e.target.closest('button[data-st-cmd]');
-            if (b && tbar.contains(b)) onTransport(b.getAttribute('data-st-cmd'), b);
+        // barra in alto: trasporto (ogni vista) e strumenti di Studio (visibili solo in Studio)
+        doc.querySelectorAll('#ms-tbar, .ms-viewtools').forEach(function (bar) {
+            bar.addEventListener('click', function (e) {
+                var b = e.target.closest('button[data-st-cmd]');
+                if (b && bar.contains(b)) onTransport(b.getAttribute('data-st-cmd'), b);
+            });
         });
         el.root.addEventListener('click', function (e) {
             var b = e.target.closest('button');
             if (!b || !el.root.contains(b)) return;
+            if (ui.ctxOpen && el.selbar.contains(b) && b.getAttribute('aria-disabled') !== 'true') setTimeout(closeCtx, 0);
             if (b.hasAttribute('data-st-op')) return runOp(b.getAttribute('data-st-op'), b);
             if (b.hasAttribute('data-st-cmd')) return onTransport(b.getAttribute('data-st-cmd'), b);
             if (b.hasAttribute('data-st-flag')) return onFlag(b);
@@ -1462,6 +1685,9 @@
         el.rows.addEventListener('pointermove', onPointerMove);
         el.rows.addEventListener('pointerup', onPointerUp);
         el.rows.addEventListener('pointercancel', onPointerUp);
+        el.rows.addEventListener('contextmenu', onContextMenu);
+        // dopo uno scorrimento o un gesto a due dita il "click" finale non deve premere pulsanti delle intestazioni
+        el.rows.addEventListener('click', function (e) { if (ui.suppressClick) { e.stopPropagation(); e.preventDefault(); } }, true);
         el.rows.addEventListener('pointermove', onCutHover);
         el.rows.addEventListener('pointerleave', function () { el.cutline.hidden = true; });
         el.rows.addEventListener('keydown', function (e) {
@@ -1634,6 +1860,7 @@
         wireQuant();
         // Popover: un tocco fuori li chiude (non i tocchi sul loro pulsante, che fa da interruttore).
         doc.addEventListener('pointerdown', function (e) {
+            if (ui.ctxOpen && !el.selbar.contains(e.target)) closeCtx();
             Object.keys(POPS).forEach(function (n) {
                 if (el[n].hidden) return;
                 if (el[n].contains(e.target) || $(POPS[n]).contains(e.target)) return;

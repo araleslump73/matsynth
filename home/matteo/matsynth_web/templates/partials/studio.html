@@ -3,21 +3,6 @@
    sulla selezione (solo i comandi che servono), inspector a scomparsa Clip | Traccia | Suono.
    Pilotato da static/js/studio.js (logica pura in studio_model.js). Nessun handler inline: un listener delegato per area. #}
 <div id="st-root" class="st-root" hidden>
-    <div class="st-bar st-mainbar" role="toolbar" aria-label="Trasporto e strumenti">
-        <div class="st-group st-tools" role="radiogroup" aria-label="Strumento">
-            <button type="button" class="st-btn st-toggle st-icon" data-st-tool="select" aria-pressed="true" title="Seleziona e sposta (V)" aria-label="Seleziona"><i class="fas fa-mouse-pointer" aria-hidden="true"></i></button>
-            <button type="button" class="st-btn st-toggle st-icon" data-st-tool="split" aria-pressed="false" title="Forbici: tocca un clip per dividerlo in quel punto (B)" aria-label="Forbici"><i class="fas fa-cut" aria-hidden="true"></i></button>
-            <button type="button" class="st-btn st-toggle st-icon" data-st-tool="pan" aria-pressed="false" title="Scorri la timeline (H)" aria-label="Scorri"><i class="fas fa-hand-paper" aria-hidden="true"></i></button>
-            <button type="button" class="st-btn st-toggle st-icon" data-st-cmd="multi" id="st-multi" aria-pressed="false" title="Selezione multipla: tocca piu' clip (per Unisci)" aria-label="Selezione multipla"><i class="fas fa-layer-group" aria-hidden="true"></i></button>
-        </div>
-        <div class="st-group st-group-end">
-            <button type="button" class="st-btn" data-st-cmd="editor" title="Editor note ed eventi della traccia o del clip selezionato"><i class="fas fa-edit" aria-hidden="true"></i><span class="st-btn-label">Note</span></button>
-            <button type="button" class="st-btn" data-st-cmd="quantize" id="st-quant-btn" aria-expanded="false" aria-controls="st-quant" title="Quantizza le note (allinea alla griglia)"><i class="fas fa-magic" aria-hidden="true"></i><span class="st-btn-label">Quantizza</span></button>
-            <button type="button" class="st-btn" data-open-panel="library" data-section="progetti" title="Brani MIDI: nuovo, salva, apri, importa (Ctrl+S salva)"><i class="fas fa-folder-open" aria-hidden="true"></i><span class="st-btn-label">Brani</span></button>
-            <button type="button" class="st-btn st-toggle st-icon" data-st-cmd="inspector" id="st-insp-btn" aria-pressed="false" title="Dettagli: clip, traccia, suono (I)" aria-label="Dettagli"><i class="fas fa-info-circle" aria-hidden="true"></i></button>
-            <button type="button" class="st-btn st-icon" data-st-cmd="more" id="st-more-btn" aria-expanded="false" aria-controls="st-more" title="Altre opzioni" aria-label="Altre opzioni"><i class="fas fa-ellipsis-h" aria-hidden="true"></i></button>
-        </div>
-    </div>
 
     {# Popover: altre opzioni (impostazioni della vista e della registrazione) #}
     <div id="st-more" class="st-pop st-pop-more" role="dialog" aria-label="Altre opzioni" hidden>
@@ -108,26 +93,30 @@
                 <div class="st-nav-thumb" id="st-nav-thumb" aria-hidden="true"></div>
             </div>
 
-            {# Barra flottante: compare solo con una selezione e mostra solo i comandi che hanno senso per quella selezione
-               (data-for: one = un clip, many = piu' clip, range = intervallo, track = traccia). #}
-            <div class="st-context st-selbar" id="st-selbar" role="toolbar" aria-label="Operazioni sulla selezione" hidden>
+            {# Avvisi brevi durante i gesti ("Sposta a 3.1.1", motivi di un comando non disponibile). #}
+            <span id="st-reason" class="st-reason st-hint" role="status" aria-live="polite"></span>
+
+            {# Menu contestuale (redesign fase 2): si apre tenendo premuto (o toccando di nuovo una clip selezionata, o col
+               tasto destro), vicino al dito e sempre dentro lo schermo. Mostra solo i comandi per la selezione:
+               data-for one = una clip, many = piu' clip, range = intervallo, track = traccia/spazio vuoto. #}
+            <div class="st-context st-selbar st-ctx" id="st-selbar" role="menu" aria-label="Operazioni sulla selezione" hidden>
                 <div class="st-context-info">
                     <span id="st-sel-text" class="st-sel-text">Nessuna selezione</span>
                     <span id="st-cursor-text" class="st-cursor-text"></span>
-                    <span id="st-reason" class="st-reason" role="status" aria-live="polite"></span>
                 </div>
                 <div class="st-context-cmds">
                     <div class="st-cmdgroup">
-                        <button type="button" class="st-btn" data-st-op="split" data-for="one" title="Dividi alla posizione (S)"><i class="fas fa-grip-lines-vertical" aria-hidden="true"></i><span class="st-btn-label">Dividi</span></button>
+                        <button type="button" class="st-btn" data-st-op="split" data-for="one" title="Dividi nel punto premuto (S)"><i class="fas fa-grip-lines-vertical" aria-hidden="true"></i><span class="st-btn-label">Dividi qui</span></button>
                         <button type="button" class="st-btn" data-st-op="merge" data-for="one many range" title="Unisci (U)"><i class="fas fa-object-group" aria-hidden="true"></i><span class="st-btn-label">Unisci</span></button>
+                        <button type="button" class="st-btn" data-st-cmd="multi" data-for="one many"><i class="fas fa-layer-group" aria-hidden="true"></i><span class="st-btn-label">Seleziona anche altre clip</span></button>
                         <button type="button" class="st-btn" data-st-op="duplicate" data-for="one" title="Duplica (Ctrl+D)"><i class="fas fa-clone" aria-hidden="true"></i><span class="st-btn-label">Duplica</span></button>
                         <button type="button" class="st-btn" data-st-op="create" data-for="range"><i class="fas fa-plus-square" aria-hidden="true"></i><span class="st-btn-label">Crea clip</span></button>
-                        <button type="button" class="st-btn" data-st-cmd="editor" data-for="one track" title="Apri le note nell'editor"><i class="fas fa-edit" aria-hidden="true"></i><span class="st-btn-label">Note</span></button>
+                        <button type="button" class="st-btn" data-st-cmd="editor" data-for="one track" title="Apri le note nell'editor"><i class="fas fa-edit" aria-hidden="true"></i><span class="st-btn-label">Modifica note</span></button>
                     </div>
                     <div class="st-cmdgroup">
                         <button type="button" class="st-btn" data-st-op="copy" data-for="one range" title="Copia (Ctrl+C)"><i class="fas fa-copy" aria-hidden="true"></i><span class="st-btn-label">Copia</span></button>
                         <button type="button" class="st-btn" data-st-op="cut" data-for="one range" title="Taglia (Ctrl+X)"><i class="fas fa-cut" aria-hidden="true"></i><span class="st-btn-label">Taglia</span></button>
-                        <button type="button" class="st-btn" data-st-op="paste" data-for="one range track" title="Incolla alla posizione (Ctrl+V)"><i class="fas fa-paste" aria-hidden="true"></i><span class="st-btn-label">Incolla</span></button>
+                        <button type="button" class="st-btn" data-st-op="paste" data-for="one range track" title="Incolla alla posizione (Ctrl+V)"><i class="fas fa-paste" aria-hidden="true"></i><span class="st-btn-label">Incolla qui</span></button>
                         <button type="button" class="st-btn" data-st-op="loop_from_sel" data-for="one range"><i class="fas fa-retweet" aria-hidden="true"></i><span class="st-btn-label">Loop qui</span></button>
                     </div>
                     <div class="st-cmdgroup st-cmdgroup-xpose" data-for="one" role="group" aria-label="Trasponi">
@@ -137,11 +126,21 @@
                         <button type="button" class="st-btn" data-st-op="transpose" data-semitones="1" data-for="one" aria-label="Trasponi +1 semitono"><span class="st-btn-label st-always">+1</span></button>
                         <button type="button" class="st-btn" data-st-op="transpose" data-semitones="12" data-for="one" aria-label="Trasponi +1 ottava"><span class="st-btn-label st-always">+8va</span></button>
                     </div>
+                    <div class="st-cmdgroup st-cmdgroup-flags" data-for="track" role="group" aria-label="Traccia">
+                        <button type="button" class="st-btn st-toggle" data-st-cmd="track-flag" data-flag="arm" data-for="track" aria-pressed="false"><span class="st-btn-label st-always">● Arma</span></button>
+                        <button type="button" class="st-btn st-toggle" data-st-cmd="track-flag" data-flag="mute" data-for="track" aria-pressed="false"><span class="st-btn-label st-always">M Muto</span></button>
+                        <button type="button" class="st-btn st-toggle" data-st-cmd="track-flag" data-flag="solo" data-for="track" aria-pressed="false"><span class="st-btn-label st-always">S Solo</span></button>
+                    </div>
+                    <div class="st-cmdgroup" data-for="track">
+                        <button type="button" class="st-btn" data-st-cmd="track-sound" data-for="track"><i class="fas fa-music" aria-hidden="true"></i><span class="st-btn-label">Suono della traccia</span></button>
+                        <button type="button" class="st-btn" data-st-cmd="track-edit" data-for="track"><i class="fas fa-palette" aria-hidden="true"></i><span class="st-btn-label">Nome, colore, duplica…</span></button>
+                        <button type="button" class="st-btn" data-st-cmd="track-size" data-for="track"><i class="fas fa-arrows-alt-v" aria-hidden="true"></i><span class="st-btn-label">Altezza della traccia</span></button>
+                        <button type="button" class="st-btn" data-st-cmd="hide-track" data-for="track"><i class="fas fa-eye-slash" aria-hidden="true"></i><span class="st-btn-label">Nascondi la traccia</span></button>
+                    </div>
                     <div class="st-cmdgroup">
                         <button type="button" class="st-btn st-btn-danger" data-st-op="clear_range" data-for="range"><i class="fas fa-eraser" aria-hidden="true"></i><span class="st-btn-label">Cancella intervallo</span></button>
                         <button type="button" class="st-btn st-btn-danger" data-st-op="delete" data-for="one" title="Elimina (Canc)"><i class="fas fa-trash-alt" aria-hidden="true"></i><span class="st-btn-label">Elimina</span></button>
-                        <button type="button" class="st-btn st-icon" data-st-cmd="inspector" data-for="one many range track" aria-label="Dettagli" title="Dettagli (I)"><i class="fas fa-info-circle" aria-hidden="true"></i></button>
-                        <button type="button" class="st-btn st-icon" data-st-cmd="deselect" data-for="one many range track" aria-label="Annulla la selezione" title="Annulla la selezione (Esc)"><i class="fas fa-times" aria-hidden="true"></i></button>
+                        <button type="button" class="st-btn" data-st-cmd="inspector" data-for="one many range track" title="Dettagli (I)"><i class="fas fa-info-circle" aria-hidden="true"></i><span class="st-btn-label">Dettagli</span></button>
                     </div>
                 </div>
             </div>
