@@ -184,7 +184,7 @@
 
     // Synth Mug-73 e JACK (campo `engine` di /api/audio_devices; letti da startfluid.sh, sez. 8).
     var ENGINE_RATES = [44100, 48000], ENGINE_PERIODS = [64, 128, 256, 512, 1024], ENGINE_NPERIODS = [2, 3, 4];
-    var ENGINE_DEFAULTS = { available: false, mug73_available: false, jack: false, mug73: false, audio_rate: 48000, jack_period: 128, jack_periods: 3, mug73_outputs: '1,2' };
+    var ENGINE_DEFAULTS = { available: false, mug73_available: false, jack: false, mug73: false, audio_rate: 48000, jack_period: 128, jack_periods: 3, mug73_outputs: '1,2', mug73_level_db: 0 };
 
     function engineView(body) {
         var e = isObj(body) && isObj(body.engine) ? body.engine : {};
@@ -198,6 +198,7 @@
         if (ENGINE_PERIODS.indexOf(e.jack_period) >= 0) v.jack_period = e.jack_period;
         if (ENGINE_NPERIODS.indexOf(e.jack_periods) >= 0) v.jack_periods = e.jack_periods;
         if (typeof e.mug73_outputs === 'string' && /^\d{1,2},\d{1,2}$/.test(e.mug73_outputs)) v.mug73_outputs = e.mug73_outputs;
+        if (typeof e.mug73_level_db === 'number' && e.mug73_level_db >= -12 && e.mug73_level_db <= 12) v.mug73_level_db = e.mug73_level_db;
         return v;
     }
 
@@ -713,9 +714,27 @@
                 field('Numero di periodi', nperSel, 'st-nperiods'),
                 latency,
                 note('Se JACK non parte (scheda spenta) FluidSynth suona da solo sulle uscite 1 e 2, come prima.')]));
+            // Livello di Mug-73 rispetto a FluidSynth: gia' tarato (stesso volume allo stesso fader); qui la
+            // correzione a orecchio. Vale subito (POST /api/mug73/level), senza riavvio.
+            var lvSel = h('select', { id: 'st-mug73-level', class: 'ms-select', disabled: true });
+            for (var db = 12; db >= -12; db -= 2) lvSel.appendChild(h('option', { value: String(db), text: db === 0 ? '0 dB (tarato)' : (db > 0 ? '+' : '−') + Math.abs(db) + ' dB' }));
+            var lvOut = status();
+            lvSel.addEventListener('change', function () {
+                var v = +lvSel.value;
+                lvSel.disabled = true;
+                setStatus(lvOut, 'busy', 'Invio…');
+                http.request('POST', '/api/mug73/level', { db: v }).then(function (r) {
+                    lvSel.disabled = false;
+                    if (r.ok) { if (engState) engState.mug73_level_db = v; setStatus(lvOut, 'ok', 'Livello applicato.'); }
+                    else { setStatus(lvOut, 'error', 'Livello non applicato: ' + errorText(r)); if (engState) lvSel.value = String(engState.mug73_level_db); }
+                });
+            });
             host.appendChild(card('Synth Mug-73', [
                 engNote,
-                h('label', { class: 'st-check', for: 'st-mug73' }, [engOn, h('span', { text: 'Attiva Mug-73 (accende anche JACK)' })])]));
+                h('label', { class: 'st-check', for: 'st-mug73' }, [engOn, h('span', { text: 'Attiva Mug-73 (accende anche JACK)' })]),
+                field('Volume rispetto a FluidSynth', lvSel, 'st-mug73-level'),
+                note('A 0 dB Mug-73 e FluidSynth suonano allo stesso volume con lo stesso fader, e il fader Master del Pi li muove insieme. Cambia subito, senza riavvio.'),
+                lvOut]));
             var matrix = routesCard(host, gen);
             host.appendChild(card('Tastiera per il collegamento ALSA (modalità Legacy)', [
                 note('In modalità Legacy lo script di avvio collega questa tastiera a FluidSynth. Le associazioni per alias (scheda MIDI) valgono per il router di MatSynth e sono un\'altra cosa.'),
@@ -748,6 +767,8 @@
                     engState = engineView(rs[0].body);
                     jackOn.checked = engState.jack;
                     engOn.checked = engState.mug73;
+                    lvSel.value = String(Math.round(engState.mug73_level_db / 2) * 2);
+                    lvSel.disabled = !engState.mug73_available;
                     rateSel.value = String(engState.audio_rate);
                     periodSel.value = String(engState.jack_period);
                     nperSel.value = String(engState.jack_periods);

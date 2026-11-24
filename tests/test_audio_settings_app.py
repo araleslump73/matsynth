@@ -178,6 +178,18 @@ class AudioSettingsApiTest(unittest.TestCase):
         self.assertEqual(emitted, [('mug73_changed', {'reason': 'sound'}), ('mug73_changed', {'reason': 'volume', 'vol': 10.0}),
                                    ('mug73_changed', {'reason': 'sound'})])
 
+    def test_mug73_level_saved_live_without_restart(self):
+        self._write_state({'gain': 0.5})
+        r = self.client.post('/api/mug73/level', json={'db': -3})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self._state()['mug73_level_db'], -3)
+        self.assertAlmostEqual(r.get_json()['out_gain'], self.app.mug73_link.out_gain(0.5, -3), places=4)
+        self.assertAlmostEqual(self.app._mug73_out(), self.app.mug73_link.out_gain(0.5, -3), places=4)
+        for bad in ({'db': 20}, {'db': 'x'}, {'db': True}, {}):
+            self.assertEqual(self.client.post('/api/mug73/level', json=bad).status_code, 400)
+        time.sleep(1.3)
+        self.run.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

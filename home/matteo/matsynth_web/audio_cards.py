@@ -49,7 +49,8 @@ def playback_channels(stream_text):
 
 
 # JACK e synth Mug-73 (letti da startfluid.sh, vedi l'intestazione della sezione 8 dello script).
-ENGINE_DEFAULTS = {'jack': False, 'mug73': False, 'audio_rate': 48000, 'jack_period': 128, 'jack_periods': 3, 'mug73_outputs': '1,2'}
+ENGINE_DEFAULTS = {'jack': False, 'mug73': False, 'audio_rate': 48000, 'jack_period': 128, 'jack_periods': 3, 'mug73_outputs': '1,2',
+                   'mug73_level_db': 0}
 RATES = (44100, 48000)
 PERIODS = (64, 128, 256, 512, 1024)
 NPERIODS = (2, 3, 4)
@@ -68,6 +69,9 @@ def engine_view(state):
             out[k] = v
     if _valid_outputs(state.get('mug73_outputs')):
         out['mug73_outputs'] = state['mug73_outputs']
+    lv = state.get('mug73_level_db')
+    # livello di Mug-73 rispetto a FluidSynth (dB): si cambia con POST /api/mug73/level, senza riavvio
+    out['mug73_level_db'] = lv if isinstance(lv, (int, float)) and not isinstance(lv, bool) and -12 <= lv <= 12 else 0
     return out
 
 

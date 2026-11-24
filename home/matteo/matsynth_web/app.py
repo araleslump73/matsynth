@@ -226,8 +226,24 @@ del _boot_state
 # Inizializza il sistema DAW Multi-Track
 daw = MultiTrackDAW(bpm=120, socketio=socketio, router=router)
 
-# Synth Mug-73 (startfluid.sh, sez. 8): strumento "mug73" nel registro (destinazione delle parti) e tempo
-# del DAW rimandato a mug73d, che non conserva nulla, a ogni (ri)connessione e a ogni cambio.
+# Synth Mug-73 (startfluid.sh, sez. 8): strumento "mug73" nel registro (destinazione delle parti); tempo del
+# DAW e livello d'uscita rimandati a mug73d, che non conserva nulla, a ogni (ri)connessione e a ogni cambio.
+_mix_cache = {'mtime': None, 'out': mug73_link.out_gain(1.0)}
+
+def _mug73_out():
+    """Livello d'uscita di Mug-73 = taratura sopra FluidSynth x fader Master del Pi (gain) x livello scelto in
+    Impostazioni (mug73_level_db). Lo stato si rilegge solo se il file e' cambiato (una stat ogni giro)."""
+    try:
+        mt = os.stat(STATE_FILE).st_mtime_ns
+    except OSError:
+        mt = None
+    if mt != _mix_cache['mtime']:
+        _mix_cache['mtime'] = mt
+        with STATE_LOCK:
+            st = get_last_state()
+        _mix_cache['out'] = mug73_link.out_gain(st.get('gain', 1.0), st.get('mug73_level_db', 0))
+    return _mix_cache['out']
+
 mug73 = None
 if get_last_state().get('mug73') is True:
     try:
@@ -240,7 +256,8 @@ if get_last_state().get('mug73') is True:
         for p in router.get_parts():
             if p['destination']['kind'] == 'external' and p['destination']['device_alias'] == mug73_link.MUG73_ALIAS:
                 router.apply_part(p, send='all')
-    mug73 = mug73_link.Mug73Link(lambda: daw.bpm, on_connect=_mug73_resend)
+    # ogni 0,3 s: il fader Master trascinato muove anche Mug-73 senza ritardo percepibile (costo: una stat)
+    mug73 = mug73_link.Mug73Link(lambda: daw.bpm, on_connect=_mug73_resend, get_out=_mug73_out, interval=0.3)
     mug73.start()
 
 
@@ -1028,6 +1045,17 @@ def api_mug73_sounds():
     sounds = mug73_presets.sound_list(factory, user)
     extra = [s['category'] for s in sounds if s['category'] not in cats]
     return jsonify(ok(sounds=sounds, categories=cats + sorted(set(extra), key=extra.index)))
+
+
+# Livello di Mug-73 rispetto a FluidSynth (Impostazioni): vale subito, senza riavvio (Mug73Link lo manda).
+@app.route('/api/mug73/level', methods=['POST'])
+def api_mug73_level():
+    data = request.get_json(silent=True)
+    db = data.get('db') if isinstance(data, dict) else None
+    if isinstance(db, bool) or not isinstance(db, (int, float)) or not -12 <= db <= 12:
+        return _respond(err('BAD_REQUEST', 'db: numero da -12 a 12', {'field': 'db'}))
+    save_state('mug73_level_db', db)
+    return jsonify(ok(mug73_level_db=db, out_gain=mug73_link.out_gain(get_last_state().get('gain', 1.0), db)))
 
 
 # Pannello di Mug-73: la pagina web del synth (web/ladder72.html del repo Mug-73) in modalita' remota

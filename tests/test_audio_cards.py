@@ -69,7 +69,9 @@ class EngineSettingsTest(unittest.TestCase):
         v = audio_cards.engine_view({'mug73': True, 'audio_rate': 44100, 'jack_period': 100,
                                      'mug73_outputs': '3,5', 'jack_periods': True})
         self.assertEqual(v, {'jack': True, 'mug73': True, 'audio_rate': 44100, 'jack_period': 128, 'jack_periods': 3,
-                             'mug73_outputs': '1,2'})
+                             'mug73_outputs': '1,2', 'mug73_level_db': 0})
+        self.assertEqual(audio_cards.engine_view({'mug73_level_db': -4})['mug73_level_db'], -4)
+        self.assertEqual(audio_cards.engine_view({'mug73_level_db': 40})['mug73_level_db'], 0)
         self.assertEqual(audio_cards.engine_view(None), audio_cards.ENGINE_DEFAULTS)
         self.assertFalse(audio_cards.engine_view({'mug73': 'true'})['mug73'])
         # JACK da solo (FluidSynth instradabile) o acceso comunque da Mug-73

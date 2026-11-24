@@ -24,6 +24,32 @@ def tempo_message(bpm):
     return {'t': 'tempo', 'bpm': round(max(20.0, min(300.0, float(bpm))), 3)}
 
 
+# Livello di Mug-73 rispetto a FluidSynth, misurato il 2026-11-24 (50 ms piu' forti, RMS, nota tenuta):
+# - Mug-73, 190 preset di fabbrica a volume 7: mediana -14,0 dBFS (render_check del repo Mug-73); al
+#   volume iniziale di una parte (CC7 100 -> volume 7,87, guadagno (v/10)^2) -11,9 dBFS;
+# - FluidSynth, MatSynth_Eq.sf2, 12 strumenti GM, CC7 100, velocity 100, guadagno 0,9: mediana -22,9 dBFS,
+#   cioe' -22,0 a guadagno 1,0.
+# Uscita di Mug-73 = 10^((TRIM_DB + livello scelto)/20) x guadagno master di FluidSynth: allo stesso fader
+# le due sorgenti suonano uguali, e il fader Master del Pi le muove insieme.
+TRIM_DB = -10.0
+
+
+def out_gain(fluid_gain, level_db=0.0):
+    """Guadagno d'uscita lineare per mug73d ({"t":"out"}), nei suoi limiti 0..4."""
+    try:
+        g = float(fluid_gain)
+    except (TypeError, ValueError):
+        g = 1.0
+    if g != g or g < 0:
+        g = 1.0
+    try:
+        lv = float(level_db)
+    except (TypeError, ValueError):
+        lv = 0.0
+    lv = max(-24.0, min(12.0, lv)) if lv == lv else 0.0
+    return round(min(4.0, 10 ** ((TRIM_DB + lv) / 20) * g), 4)
+
+
 def ensure_device(router):
     """Registra lo strumento "mug73" (uscita = porta MIDI "Mug-73") se manca. Non tocca un alias gia'
     presente: se l'utente lo ha cambiato, vale la sua scelta. -> True se creato."""
@@ -34,13 +60,14 @@ def ensure_device(router):
 
 
 class Mug73Link:
-    def __init__(self, get_bpm, connect=None, interval=1.0, retry=5.0, on_connect=None):
+    def __init__(self, get_bpm, connect=None, interval=1.0, retry=5.0, on_connect=None, get_out=None):
         self._get_bpm = get_bpm
+        self._get_out = get_out           # guadagno d'uscita voluto (out_gain), None = non gestito
         self._on_connect = on_connect     # a ogni (ri)connessione: MatSynth rimanda i suoni delle parti
         self._connect = connect or (lambda: socket.create_connection((HOST, PORT), timeout=1.0))
         self._interval, self._retry = interval, retry
         self._sock = None
-        self._sent = None            # ultimo messaggio di tempo inviato su questa connessione
+        self._sent = {}              # ultimo messaggio inviato per tipo su questa connessione
         self._stop = threading.Event()
         self._thread = None
         self.connected = False
@@ -59,17 +86,7 @@ class Mug73Link:
                 self._sock.close()
             except OSError:
                 pass
-        self._sock, self._sent, self.connected = None, None, False
-
-    def send(self, msg):
-        """Invio diretto (thread chiamante); False se mug73d non e' raggiungibile."""
-        try:
-            with socket.create_connection((HOST, PORT), timeout=1.0) as s:
-                s.sendall((json.dumps(msg) + '\n').encode())
-                s.recv(4096)
-            return True
-        except OSError:
-            return False
+        self._sock, self._sent, self.connected = None, {}, False
 
     def _send(self, msg):
         self._sock.sendall((json.dumps(msg) + '\n').encode())
@@ -90,7 +107,8 @@ class Mug73Link:
         return data != b''
 
     def step(self):
-        """Un giro: connette se serve, manda il tempo se e' cambiato (o se la connessione e' nuova).
+        """Un giro: connette se serve, manda tempo e guadagno d'uscita se sono cambiati (o se la connessione
+        e' nuova).
         -> secondi da attendere prima del prossimo giro."""
         if self._sock is None:
             try:
@@ -108,14 +126,17 @@ class Mug73Link:
         elif not self._alive():
             self._close()            # mug73d riavviato: al prossimo giro si riconnette e gli rimanda tutto
             return self._interval
-        msg = tempo_message(self._get_bpm())
-        if msg and msg != self._sent:
-            try:
-                self._send(msg)
-                self._sent = msg
-            except OSError:
-                self._close()
-                return self._retry
+        msgs = [tempo_message(self._get_bpm())]
+        if self._get_out is not None:
+            msgs.append({'t': 'out', 'gain': self._get_out()})
+        for msg in msgs:
+            if msg and msg != self._sent.get(msg['t']):
+                try:
+                    self._send(msg)
+                    self._sent[msg['t']] = msg
+                except OSError:
+                    self._close()
+                    return self._retry
         return self._interval
 
     def _loop(self):

@@ -137,3 +137,23 @@ class PanelConnTest(unittest.TestCase):
         def refuse():
             raise ConnectionRefusedError()
         self.assertRaises(OSError, ml.PanelConn(connect=refuse).request, [{'t': 'get'}])
+
+
+class OutGainTest(unittest.TestCase):
+    def test_trim_times_master_and_level(self):
+        self.assertAlmostEqual(ml.out_gain(1.0), 10 ** (ml.TRIM_DB / 20), places=4)
+        self.assertAlmostEqual(ml.out_gain(0.5) / ml.out_gain(1.0), 0.5, places=3)          # il Master muove Mug-73
+        self.assertAlmostEqual(ml.out_gain(1.0, 6) / ml.out_gain(1.0), 10 ** (6 / 20), places=2)
+        self.assertEqual(ml.out_gain('x'), ml.out_gain(1.0))
+        self.assertLessEqual(ml.out_gain(100, 12), 4.0)
+        self.assertEqual(ml.out_gain(1.0, 99), ml.out_gain(1.0, 12))
+
+    def test_link_sends_out_gain_when_it_changes(self):
+        out = [0.3]
+        sock = FakeSock()
+        link = ml.Mug73Link(lambda: 120, connect=lambda: sock, get_out=lambda: out[0])
+        link.step()
+        link.step()
+        out[0] = 0.1
+        link.step()
+        self.assertEqual([m for m in sock.sent if m['t'] == 'out'], [{'t': 'out', 'gain': 0.3}, {'t': 'out', 'gain': 0.1}])
