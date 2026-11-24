@@ -10,6 +10,7 @@ import threading
 import copy
 import functools
 import shutil
+import audio_cards
 import midi_router
 import project_store as ps
 from api_common import ok, err, ack_ok, ack_err, from_router_error
@@ -23,6 +24,7 @@ SF2_DIR = "/usr/share/sounds/sf2/"
 FLUID_HOST = "127.0.0.1"
 FLUID_PORT = 9800
 STATE_FILE = '/home/matteo/matsynth_web/last_state.json'
+MUG73_BIN = '/home/matteo/mug73/mug73d'   # synth Mug-73, avviato da startfluid.sh insieme a JACK
 PRESETS_DIR = '/home/matteo/matsynth_web/presets/'  # Directory per i preset salvati
 MIDI_DIR = '/home/matteo/matsynth_web/midi/'  # Directory per i file MIDI salvati
 DEVICES_FILE = '/home/matteo/matsynth_web/midi_devices.json'  # Registro alias dispositivi MIDI (ui-routing)
@@ -861,33 +863,30 @@ def api_network():
 @app.route('/api/audio_devices')
 def api_audio():
     """Scansiona le schede audio fisicamente collegate"""
-    devices = []
+    # Schede per NOME (plughw:CARD=<id>): con piu' dispositivi USB il numero cambia (audio_cards.py)
+    cards = []
     try:
-        # Lancia 'aplay -l' per vedere i dispositivi di riproduzione
-        out = subprocess.check_output(['aplay', '-l']).decode('utf-8')
-        for line in out.split('\n'):
-            if line.startswith('card'):
-                # Estrae il numero della scheda e il nome
-                # Esempio: "card 1: Fantom08 [Fantom-08], device 0: USB Audio [USB Audio]"
-                parts = line.split(':')
-                card_num = parts[0].replace('card', '').strip()
-                name = parts[1].split(',')[0].strip()
-                
-                # Formato compatibile con FluidSynth (es. plughw:1)
-                dev_id = f"plughw:{card_num}"
-                print(f"DEBUG: Device trovato: {dev_id} - {name}")
-                devices.append({"id": dev_id, "name": f"Scheda {card_num}: {name}"})
+        out = subprocess.check_output(['aplay', '-l'], stderr=subprocess.DEVNULL).decode('utf-8')
+        cards = audio_cards.parse_aplay(out)
     except Exception as e:
         print(f"[Audio] Device scan error: {e}")
+    devices = []
+    for c in cards:
+        try:
+            with open(f"/proc/asound/card{c['index']}/stream0") as f:
+                channels = audio_cards.playback_channels(f.read())
+        except OSError:
+            channels = 0   # scheda non USB: il numero di canali non si legge da qui
+        devices.append({"id": audio_cards.device_id(c), "name": f"{c['name']} ({c['id']})", "channels": channels})
 
     with STATE_LOCK:
         state = get_last_state()
-    # Se non c'è una scheda salvata, mettiamo un default vuoto
-    current = state.get('audio_device', '')
-    # Converti vecchi valori hw: in plughw: per compatibilità
-    if current and current.startswith('hw:'):
-        current = current.replace('hw:', 'plughw:', 1)
-    return jsonify({"devices": devices, "current": current})
+    # vecchi valori numerici (plughw:0) mostrati con il nome della scheda che oggi ha quel numero
+    current = audio_cards.by_name(state.get('audio_device', ''), cards)
+    # synth Mug-73 e JACK (startfluid.sh, sez. 8): disponibili solo se installati sul dispositivo
+    engine = audio_cards.engine_view(state)
+    engine['available'] = os.access(MUG73_BIN, os.X_OK) and shutil.which('jackd') is not None
+    return jsonify({"devices": devices, "current": current, "engine": engine})
 
 @app.route('/api/midi_devices')
 def api_midi():
@@ -918,11 +917,22 @@ def api_midi():
 def save_hardware():
     """Salva le impostazioni e riavvia il servizio MatSynth"""
     data = request.json
+    if not isinstance(data, dict):
+        return _respond(err('BAD_REQUEST', 'corpo JSON atteso', http=400))
+    # campi del motore audio (Mug-73, JACK): validati PRIMA di salvare qualsiasi cosa
+    engine, bad = audio_cards.engine_update(data)
+    if bad:
+        return _respond(err('BAD_REQUEST', f'{bad[0]}: {bad[1]}', {'field': bad[0]}, http=400))
+    for k, v in engine.items():
+        save_state(k, v)
     if 'audio' in data and data['audio']:
+        # plughw: invece di hw:, e per nome se arriva un numero (audio_cards.by_name)
         audio_device = data['audio']
-        # Forza sempre plughw: invece di hw:
-        if audio_device.startswith('hw:'):
-            audio_device = audio_device.replace('hw:', 'plughw:', 1)
+        try:
+            out = subprocess.check_output(['aplay', '-l'], stderr=subprocess.DEVNULL).decode('utf-8')
+            audio_device = audio_cards.by_name(audio_device, audio_cards.parse_aplay(out))
+        except Exception:
+            audio_device = audio_cards.by_name(audio_device, [])
         print(f"[Settings] Saving audio_device: {audio_device}")
         save_state('audio_device', audio_device)
     if 'midi' in data and data['midi']: 

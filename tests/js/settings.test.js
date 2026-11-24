@@ -177,3 +177,32 @@ test('settings.js: ogni richiesta passa da MatSynth.api e nessun riavvio parte d
     assert.equal((src.match(/save_hardware/g) || []).length, 1);
     assert.equal((src.match(/requestRestart\(/g) || []).length, 3);   // definizione + 2 usi, entrambi dentro onConfirm
 });
+
+test('engineView: predefiniti per campi assenti o non validi', () => {
+    assert.deepEqual(S.engineView({}), { available: false, mug73: false, audio_rate: 48000, jack_period: 128, jack_periods: 3, mug73_outputs: '1,2' });
+    const v = S.engineView({ engine: { available: true, mug73: true, audio_rate: 44100, jack_period: 100, jack_periods: 2, mug73_outputs: '3,4' } });
+    assert.deepEqual(v, { available: true, mug73: true, audio_rate: 44100, jack_period: 128, jack_periods: 2, mug73_outputs: '3,4' });
+    assert.equal(S.engineView({ engine: { mug73: 'true' } }).mug73, false);
+});
+
+test('latencyMs: periodo x periodi / frequenza', () => {
+    assert.equal(S.latencyMs(128, 3, 48000), 8);
+    assert.equal(S.latencyMs(256, 3, 44100), 17.4);
+    assert.equal(S.latencyMs(0, 3, 48000), 0);
+});
+
+test('outputPairs: coppie consecutive, valore salvato sempre presente', () => {
+    assert.deepEqual(S.outputPairs(2), ['1,2']);
+    assert.deepEqual(S.outputPairs(0), ['1,2']);
+    assert.deepEqual(S.outputPairs(18).slice(0, 3), ['1,2', '3,4', '5,6']);
+    assert.equal(S.outputPairs(18).length, 9);
+    assert.deepEqual(S.outputPairs(2, '3,4'), ['1,2', '3,4']);
+});
+
+test('engineChanges: solo i campi cambiati', () => {
+    const view = S.engineView({ engine: { available: true, mug73: true } });
+    assert.deepEqual(S.engineChanges(view, { mug73: true, audio_rate: 48000, jack_period: 256, jack_periods: 3, mug73_outputs: '3,4' }),
+        { jack_period: 256, mug73_outputs: '3,4' });
+    assert.deepEqual(S.engineChanges(view, {}), {});
+    assert.deepEqual(S.engineChanges(null, { mug73: false }), {});
+});

@@ -1,0 +1,81 @@
+"""Impostazioni audio: scheda per nome e synth Mug-73 / JACK (/api/audio_devices, /api/save_hardware).
+
+app.py importato con rete/disco neutralizzati (helpers.import_app); `aplay -l`, /proc e il riavvio del
+servizio sono sostituiti: nessun hardware e nessun systemctl reale.
+"""
+import json
+import os
+import shutil
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+import helpers
+
+APLAY = "card 0: F08 [FANTOM-06 07 08], device 0: USB Audio [USB Audio]\n"
+
+
+class AudioSettingsApiTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = helpers.import_app()
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='matsynth_audio_')
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        helpers.redirect_app_paths(self.app, self.tmp)
+        self.client = self.app.app.test_client()
+        p = mock.patch.object(self.app.subprocess, 'check_output', lambda *a, **k: APLAY.encode())
+        p.start()
+        self.addCleanup(p.stop)
+        self.run = mock.MagicMock()
+        p2 = mock.patch.object(self.app.subprocess, 'run', self.run)
+        p2.start()
+        self.addCleanup(p2.stop)
+
+    def _write_state(self, d):
+        with open(self.app.STATE_FILE, 'w', encoding='utf-8') as f:
+            json.dump(d, f)
+
+    def _state(self):
+        with open(self.app.STATE_FILE, encoding='utf-8') as f:
+            return json.load(f)
+
+    def test_devices_by_name_and_engine_view(self):
+        self._write_state({'audio_device': 'plughw:0', 'mug73': True, 'mug73_outputs': '3,4'})
+        body = self.client.get('/api/audio_devices').get_json()
+        self.assertEqual(body['current'], 'plughw:CARD=F08')
+        self.assertEqual(body['devices'][0]['id'], 'plughw:CARD=F08')
+        self.assertIn('channels', body['devices'][0])
+        e = body['engine']
+        self.assertTrue(e['mug73'])
+        self.assertEqual(e['mug73_outputs'], '3,4')
+        self.assertEqual(e['jack_period'], 128)
+        self.assertIsInstance(e['available'], bool)
+
+    def test_bad_engine_value_saves_nothing_and_does_not_restart(self):
+        self._write_state({'audio_device': 'plughw:CARD=F08'})
+        r = self.client.post('/api/save_hardware', json={'audio': 'plughw:0', 'jack_period': 100})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.get_json()['error']['details']['field'], 'jack_period')
+        self.assertEqual(self._state(), {'audio_device': 'plughw:CARD=F08'})
+        time.sleep(1.3)
+        self.run.assert_not_called()
+
+    def test_engine_values_are_saved_and_the_service_restarts(self):
+        self._write_state({})
+        r = self.client.post('/api/save_hardware', json={'mug73': True, 'audio_rate': 44100, 'mug73_outputs': '3,4',
+                                                          'audio': 'hw:0'})
+        self.assertEqual(r.status_code, 200)
+        s = self._state()
+        self.assertEqual((s['mug73'], s['audio_rate'], s['mug73_outputs'], s['audio_device']),
+                         (True, 44100, '3,4', 'plughw:CARD=F08'))
+        deadline = time.time() + 3
+        while not self.run.called and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(self.run.call_args[0][0], ['sudo', 'systemctl', 'restart', 'matsynth.service'])
+
+
+if __name__ == '__main__':
+    unittest.main()

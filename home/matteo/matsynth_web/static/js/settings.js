@@ -182,8 +182,52 @@
         return msg;
     }
 
+    // Synth Mug-73 e JACK (campo `engine` di /api/audio_devices; letti da startfluid.sh, sez. 8).
+    var ENGINE_RATES = [44100, 48000], ENGINE_PERIODS = [64, 128, 256, 512, 1024], ENGINE_NPERIODS = [2, 3, 4];
+    var ENGINE_DEFAULTS = { available: false, mug73: false, audio_rate: 48000, jack_period: 128, jack_periods: 3, mug73_outputs: '1,2' };
+
+    function engineView(body) {
+        var e = isObj(body) && isObj(body.engine) ? body.engine : {};
+        var v = {};
+        Object.keys(ENGINE_DEFAULTS).forEach(function (k) { v[k] = ENGINE_DEFAULTS[k]; });
+        v.available = e.available === true;
+        v.mug73 = e.mug73 === true;
+        if (ENGINE_RATES.indexOf(e.audio_rate) >= 0) v.audio_rate = e.audio_rate;
+        if (ENGINE_PERIODS.indexOf(e.jack_period) >= 0) v.jack_period = e.jack_period;
+        if (ENGINE_NPERIODS.indexOf(e.jack_periods) >= 0) v.jack_periods = e.jack_periods;
+        if (typeof e.mug73_outputs === 'string' && /^\d{1,2},\d{1,2}$/.test(e.mug73_outputs)) v.mug73_outputs = e.mug73_outputs;
+        return v;
+    }
+
+    // Latenza di uscita di JACK in ms (periodo x periodi / frequenza), un decimale.
+    function latencyMs(period, periods, rate) {
+        if (!(period > 0 && periods > 0 && rate > 0)) return 0;
+        return Math.round(period * periods / rate * 10000) / 10;
+    }
+
+    // Coppie di uscite consecutive di una scheda con `channels` canali ("1,2", "3,4", ...). Con canali
+    // sconosciuti (0) resta la sola 1-2; `keep` (il valore salvato) e' sempre tra le scelte.
+    function outputPairs(channels, keep) {
+        var pairs = [];
+        var n = channels >= 2 ? Math.min(channels, 64) : 2;
+        for (var a = 1; a + 1 <= n; a += 2) pairs.push(a + ',' + (a + 1));
+        if (keep && pairs.indexOf(keep) < 0) pairs.push(keep);
+        return pairs;
+    }
+
+    // Solo i campi cambiati, nella forma di POST /api/save_hardware.
+    function engineChanges(view, form) {
+        var body = {};
+        if (!view || !form) return body;
+        ['mug73', 'audio_rate', 'jack_period', 'jack_periods', 'mug73_outputs'].forEach(function (k) {
+            if (form[k] !== undefined && form[k] !== view[k]) body[k] = form[k];
+        });
+        return body;
+    }
+
     var api = {
         SECTIONS: SECTIONS, ALIAS_RE: ALIAS_RE, RESTART_DOWN_WAIT_MS: RESTART_DOWN_WAIT_MS, RESTART_TOTAL_MS: RESTART_TOTAL_MS,
+        engineView: engineView, latencyMs: latencyMs, outputPairs: outputPairs, engineChanges: engineChanges,
         validateAlias: validateAlias, portStatusInfo: portStatusInfo, descriptorLabel: descriptorLabel,
         portChoices: portChoices, deviceBody: deviceBody, modeView: modeView, networkView: networkView,
         deviceListView: deviceListView, restartGuard: restartGuard, evaluateRestart: evaluateRestart,
@@ -404,6 +448,42 @@
             host.appendChild(card('Uscita audio (ALSA)', [
                 note('Scheda su cui FluidSynth emette l\'audio. La scelta si applica solo riavviando il servizio.'),
                 field('Scheda audio', audioSel, 'st-audio')]));
+
+            // Synth Mug-73: con lui acceso FluidSynth e Mug-73 condividono la scheda tramite JACK.
+            var engState = null, channelsOf = {};
+            var engOn = h('input', { type: 'checkbox', id: 'st-mug73', disabled: true });
+            function numSelect(id, values, fmt) {
+                return h('select', { id: id, class: 'ms-select', disabled: true },
+                    values.map(function (v) { return h('option', { value: String(v), text: fmt(v) }); }));
+            }
+            var rateSel = numSelect('st-rate', ENGINE_RATES, function (v) { return (v / 1000).toLocaleString('it-IT') + ' kHz'; });
+            var periodSel = numSelect('st-period', ENGINE_PERIODS, function (v) { return v + ' campioni'; });
+            var nperSel = numSelect('st-nperiods', ENGINE_NPERIODS, String);
+            var outSel = h('select', { id: 'st-mug73-out', class: 'ms-select', disabled: true });
+            var latency = h('p', { class: 'ms-note' });
+            var engNote = note('Lettura in corso…');
+            function drawLatency() {
+                var ms = latencyMs(+periodSel.value, +nperSel.value, +rateSel.value);
+                latency.textContent = 'Latenza di uscita: ' + ms.toLocaleString('it-IT') + ' ms. Se senti crepitii, aumenta il periodo.';
+            }
+            function drawOutputs(keep) {
+                var pairs = outputPairs(channelsOf[audioSel.value] || 0, keep);
+                outSel.textContent = '';
+                pairs.forEach(function (p) { outSel.appendChild(h('option', { value: p, text: 'Uscite ' + p.replace(',', ' e ') })); });
+                outSel.value = keep && pairs.indexOf(keep) >= 0 ? keep : pairs[0];
+            }
+            [rateSel, periodSel, nperSel].forEach(function (s) { s.addEventListener('change', drawLatency); });
+            audioSel.addEventListener('change', function () { drawOutputs(outSel.value); });
+            host.appendChild(card('Synth Mug-73', [
+                engNote,
+                h('div', { class: 'ms-field' }, [engOn, h('label', { for: 'st-mug73', text: ' Attiva Mug-73 (FluidSynth e Mug-73 insieme tramite JACK)' })]),
+                field('Frequenza della scheda', rateSel, 'st-rate'),
+                note('Con un mixer (per esempio XR18) deve essere uguale a quella impostata sul mixer. Se la scheda non la accetta, all\'avvio si prova l\'altra.'),
+                field('Periodo', periodSel, 'st-period'),
+                field('Numero di periodi', nperSel, 'st-nperiods'),
+                latency,
+                field('Uscite di Mug-73', outSel, 'st-mug73-out'),
+                note('FluidSynth resta sulle uscite 1 e 2. Con una scheda multicanale puoi dare a Mug-73 un canale suo sul mixer. Se JACK non parte (scheda spenta) FluidSynth suona da solo come prima.')]));
             host.appendChild(card('Tastiera per il collegamento ALSA (modalità Legacy)', [
                 note('In modalità Legacy lo script di avvio collega questa tastiera a FluidSynth. Le associazioni per alias (scheda MIDI) valgono per il router di MatSynth e sono un\'altra cosa.'),
                 field('Tastiera USB', alsaSel, 'st-alsa-kb')]));
@@ -429,7 +509,21 @@
             Promise.all([http.request('GET', '/api/audio_devices'), http.request('GET', '/api/midi_devices')]).then(function (rs) {
                 if (gen !== loadGen) return;
                 var problems = [];
-                if (rs[0].ok) { audioState = deviceListView(rs[0].body); fill(audioSel, audioState, 'Nessuna scheda audio rilevata', null); }
+                if (rs[0].ok) {
+                    audioState = deviceListView(rs[0].body); fill(audioSel, audioState, 'Nessuna scheda audio rilevata', null);
+                    (rs[0].body.devices || []).forEach(function (d) { if (isObj(d)) channelsOf[String(d.id)] = +d.channels || 0; });
+                    engState = engineView(rs[0].body);
+                    engOn.checked = engState.mug73;
+                    rateSel.value = String(engState.audio_rate);
+                    periodSel.value = String(engState.jack_period);
+                    nperSel.value = String(engState.jack_periods);
+                    drawOutputs(engState.mug73_outputs);
+                    drawLatency();
+                    [engOn, rateSel, periodSel, nperSel, outSel].forEach(function (c) { c.disabled = !engState.available; });
+                    engNote.textContent = engState.available
+                        ? 'Il synth Mug-73 gira sul dispositivo accanto a FluidSynth. Le scelte valgono dal prossimo riavvio.'
+                        : 'Mug-73 o JACK non sono installati su questo dispositivo.';
+                }
                 else { audioSel.textContent = ''; audioSel.appendChild(h('option', { text: 'Non disponibile' })); problems.push('schede audio: ' + errorText(rs[0])); }
                 if (rs[1].ok) { alsaState = deviceListView(rs[1].body); fill(alsaSel, alsaState, 'Nessuna tastiera rilevata', 'Lascia invariata'); }
                 else { alsaSel.textContent = ''; alsaSel.appendChild(h('option', { text: 'Non disponibile' })); problems.push('tastiere: ' + errorText(rs[1])); }
@@ -441,6 +535,11 @@
                 var body = {};
                 if (audioState && audioSel.value && audioSel.value !== audioState.current) body.audio = audioSel.value;
                 if (alsaState && alsaSel.value && alsaSel.value !== alsaState.current) body.midi = alsaSel.value;
+                if (engState && engState.available) {
+                    var eb = engineChanges(engState, { mug73: engOn.checked, audio_rate: +rateSel.value, jack_period: +periodSel.value,
+                                                      jack_periods: +nperSel.value, mug73_outputs: outSel.value });
+                    Object.keys(eb).forEach(function (k) { body[k] = eb[k]; });
+                }
                 var changed = Object.keys(body).length > 0;
                 var g = snapshotGuard();
                 askConfirm(box, {

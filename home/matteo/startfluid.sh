@@ -17,6 +17,15 @@ AUDIO_DEVICE=$(jq -r '.audio_device // "plughw:0"' "$STATE_FILE" 2>/dev/null)
 if [ "$AUDIO_DEVICE" == "null" ] || [ -z "$AUDIO_DEVICE" ]; then
     AUDIO_DEVICE="plughw:0"
 fi
+# Scheda per NOME (plughw:CARD=<id>): con piu' dispositivi USB (hub con Fantom e XR18) il numero
+# dipende dall'ordine di accensione. Un vecchio valore numerico si converte solo se c'e' UNA sola
+# scheda (nessun dubbio su quale fosse); il nome si salva, cosi' vale anche ai riavvii successivi.
+if [[ "$AUDIO_DEVICE" =~ ^plughw:([0-9]+)$ ]] && [ "$(ls -d /proc/asound/card[0-9]* 2>/dev/null | wc -l)" = 1 ] \
+        && [ -r "/proc/asound/card${BASH_REMATCH[1]}/id" ]; then
+    AUDIO_DEVICE="plughw:CARD=$(cat "/proc/asound/card${BASH_REMATCH[1]}/id")"
+    jq --arg d "$AUDIO_DEVICE" '.audio_device = $d' "$STATE_FILE" > "$STATE_FILE.tmp" 2>/dev/null \
+        && mv "$STATE_FILE.tmp" "$STATE_FILE"
+fi
 
 # 3. Recupera il gain (volume master)
 GAIN=$(jq -r '.gain // "1.0"' "$STATE_FILE" 2>/dev/null)
@@ -49,11 +58,29 @@ if [ "$MIDI_MODE" = "managed" ]; then AUTOCONNECT=0; else AUTOCONNECT=1; fi
 export MATSYNTH_MIDI_MODE="$MIDI_MODE"
 
 # 8. Synth Mug-73 (mug73d): solo se attivato in last_state.json ("mug73": true).
-#    FluidSynth e Mug-73 condividono la scheda tramite JACK: il Fantom accetta solo float a 48 kHz,
-#    che dmix di ALSA non sa mixare. Se JACK non parte (per esempio scheda spenta) si torna al
-#    percorso di sempre, FluidSynth da solo su ALSA. Senza "mug73" non cambia nulla.
+#    FluidSynth e Mug-73 condividono la scheda tramite JACK, che funziona con qualsiasi scheda
+#    (dmix di ALSA no: per esempio il Fantom accetta solo float, che dmix non sa mixare).
+#    Se JACK non parte (scheda spenta, frequenza non supportata) si torna al percorso di sempre,
+#    FluidSynth da solo su ALSA. Senza "mug73" non cambia nulla.
+#    Chiavi facoltative (valori predefiniti tra parentesi):
+#      audio_rate (48000)   frequenza della scheda; se non la accetta si prova l'altra (44100/48000).
+#                           Con un mixer (XR18) va messa uguale a quella impostata sul mixer.
+#      jack_period (128), jack_periods (3)   latenza = periodo x periodi / frequenza (8 ms).
+#                           Se si sentono crepitii: jack_period 256.
+#      mug73_outputs ("1,2")   uscite della scheda per Mug-73 (FluidSynth resta su 1-2). Con un mixer
+#                           multicanale (XR18: ritorni USB 1-18) per esempio "3,4": canale suo sul mixer.
 MUG73=$(jq -r '.mug73 // false' "$STATE_FILE" 2>/dev/null)
 MUG73_BIN="/home/matteo/mug73/mug73d"
+num_key() {  # num_key chiave default minimo massimo
+    local v
+    v=$(jq -r ".$1 // empty" "$STATE_FILE" 2>/dev/null)
+    if [[ "$v" =~ ^[0-9]+$ ]] && [ "$v" -ge "$3" ] && [ "$v" -le "$4" ]; then echo "$v"; else echo "$2"; fi
+}
+JACK_RATE=$(num_key audio_rate 48000 8000 192000)
+JACK_PERIOD=$(num_key jack_period 128 16 2048)
+JACK_PERIODS=$(num_key jack_periods 3 2 8)
+MUG73_OUT=$(jq -r '.mug73_outputs // "1,2"' "$STATE_FILE" 2>/dev/null)
+[[ "$MUG73_OUT" =~ ^[0-9]+,[0-9]+$ ]] || MUG73_OUT="1,2"
 USE_JACK=0
 
 # Pulizia preventiva
@@ -63,30 +90,37 @@ killall -9 mug73d jackd 2>/dev/null
 
 if [ "$MUG73" = "true" ] && [ -x "$MUG73_BIN" ] && command -v jackd >/dev/null; then
     export JACK_NO_AUDIO_RESERVATION=1
-    JACK_DEV="${AUDIO_DEVICE#plug}"          # plughw:0 -> hw:0 (JACK converte da se')
+    JACK_DEV="${AUDIO_DEVICE#plug}"          # plughw:CARD=X -> hw:CARD=X (JACK converte il formato da se')
     JACK_SOCK="/dev/shm/jack_default_$(id -u)_0"
-    # -p 32 (prima di -d): poche porte, ~100 MB di memoria condivisa in meno rispetto al default.
-    # Dopo -d alsa: -p 128 -n 3 = 3 periodi da 128 campioni a 48 kHz (8 ms), -P solo uscita.
-    jackd -R -P 75 -p 32 -d alsa -d "$JACK_DEV" -r 48000 -p 128 -n 3 -P > /tmp/jackd.log 2>&1 &
-    JACK_PID=$!
-    for _ in $(seq 1 20); do
-        kill -0 "$JACK_PID" 2>/dev/null || break
-        if [ -S "$JACK_SOCK" ]; then
-            sleep 0.5
-            kill -0 "$JACK_PID" 2>/dev/null && USE_JACK=1
-            break
-        fi
-        sleep 0.25
+    if [ "$JACK_RATE" = 44100 ]; then OTHER_RATE=48000; else OTHER_RATE=44100; fi
+    for RATE in "$JACK_RATE" "$OTHER_RATE"; do
+        rm -f "$JACK_SOCK"                   # resto di un jackd terminato con kill -9
+        # -p 32 (prima di -d): poche porte, ~70 MB di memoria condivisa in meno rispetto al default.
+        # Dopo -d alsa: -p periodo, -n periodi, -P solo uscita (tutti i canali della scheda).
+        jackd -R -P 75 -p 32 -d alsa -d "$JACK_DEV" -r "$RATE" -p "$JACK_PERIOD" -n "$JACK_PERIODS" -P \
+            > /tmp/jackd.log 2>&1 &
+        JACK_PID=$!
+        for _ in $(seq 1 20); do
+            kill -0 "$JACK_PID" 2>/dev/null || break
+            if [ -S "$JACK_SOCK" ]; then
+                sleep 0.5
+                kill -0 "$JACK_PID" 2>/dev/null && USE_JACK=1
+                break
+            fi
+            sleep 0.25
+        done
+        if [ "$USE_JACK" = 1 ]; then JACK_RATE=$RATE; break; fi
+        kill -9 "$JACK_PID" 2>/dev/null
+        rm -f "$JACK_SOCK"
     done
     if [ "$USE_JACK" != 1 ]; then
         echo "JACK non partito su $JACK_DEV: FluidSynth da solo su ALSA, Mug-73 spento (vedi /tmp/jackd.log)"
-        kill -9 "$JACK_PID" 2>/dev/null
     fi
 fi
 
 if [ "$USE_JACK" = 1 ]; then
     AUDIO_OPTS=(-a jack -o audio.jack.autoconnect=1)
-    SAMPLE_RATE=48000
+    SAMPLE_RATE=$JACK_RATE
 else
     AUDIO_OPTS=(-a alsa -o audio.alsa.device="$AUDIO_DEVICE")
     SAMPLE_RATE=44100
@@ -107,7 +141,7 @@ else
     echo "MIDI Device:   Autoconnect"
 fi
 if [ "$USE_JACK" = 1 ]; then
-    echo "Audio:         JACK su $JACK_DEV (48 kHz, 128x3), Mug-73 attivo"
+    echo "Audio:         JACK su $JACK_DEV ($JACK_RATE Hz, ${JACK_PERIOD}x$JACK_PERIODS), Mug-73 su uscite $MUG73_OUT"
 fi
 echo "=========================================="
 
@@ -148,7 +182,7 @@ fi
 # Mug-73: porta MIDI "Mug-73" (destinazione per il router), uscita su JACK, controllo su 127.0.0.1:7373.
 # Non conserva lo stato: suono e tempo glieli rimanda MatSynth.
 if [ "$USE_JACK" = 1 ]; then
-    "$MUG73_BIN" --backend jack > /tmp/mug73d.log 2>&1 &
+    "$MUG73_BIN" --backend jack         --jack-connect "system:playback_${MUG73_OUT%,*},system:playback_${MUG73_OUT#*,}" > /tmp/mug73d.log 2>&1 &
     sleep 1
 fi
 
