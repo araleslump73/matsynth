@@ -61,7 +61,8 @@
 .st-check input { width: 22px; height: 22px; }
 
 /* ── Corpo: timeline + inspector ─────────────────────────────────── */
-.st-body { flex: 1 1 auto; display: flex; min-height: 0; min-width: 0; }
+/* area di lavoro di Studio (tracce + dettagli). Non "st-body": e' la classe del pannello Impostazioni. */
+.st-work { flex: 1 1 auto; display: flex; min-height: 0; min-width: 0; }
 .st-main { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .st-ruler-wrap { display: flex; flex: 0 0 auto; height: 32px; border-bottom: 1px solid var(--ms-border); background: #0f0f18; }
 .st-ruler-head { flex: 0 0 var(--st-head); display: flex; align-items: center; padding: 0 10px; font-size: 0.72rem; color: var(--ms-text-dim); text-transform: uppercase; letter-spacing: 0.8px; border-right: 1px solid var(--ms-border); }
@@ -296,7 +297,7 @@
 }
 
 /* S5 - inspector a scomparsa: cassetto a destra (sopra la timeline), foglio in basso su telefono/tablet verticale */
-.st-body { position: relative; }
+.st-work { position: relative; }
 .st-inspector {
     position: absolute; z-index: 35; top: 0; right: 0; bottom: 0; width: min(360px, 92vw);
     display: flex; flex-direction: column; min-height: 0;

@@ -265,3 +265,11 @@ test('engineView: JACK da solo; Mug-73 installato conta solo se c\'e\' JACK', ()
     assert.equal(S.engineView({ engine: { available: true, jack: true } }).jack, true);
     assert.equal(S.engineView({ engine: { available: false, mug73_available: true } }).mug73_available, false);
 });
+
+test('nessun foglio di stile di altre viste ridefinisce .st-body (contenuto del pannello Impostazioni)', () => {
+    const fs2 = require('node:fs'), path2 = require('node:path');
+    const dir = path2.join(__dirname, '..', '..', 'home', 'matteo', 'matsynth_web', 'static', 'css');
+    fs2.readdirSync(dir).filter(f => f.endsWith('.css') && f !== 'settings.css').forEach(f => {
+        assert.ok(!/(^|[\s,}])\.st-body/.test(fs2.readFileSync(path2.join(dir, f), 'utf8')), f);
+    });
+});
