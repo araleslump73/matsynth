@@ -529,7 +529,7 @@
         // Un tocco prepara il cambio (casella tratteggiata), "Applica" lo salva e, se JACK gira, lo esegue
         // subito senza riavviare. Le scelte si leggono sempre anche come testo (riepilogo), non solo dal colore.
         function routesCard(host, gen) {
-            var view = null, edited = null, cardChannels = 0;
+            var view = null, edited = null, cardChannels = 0, applying = false;
             var head = h('div', { class: 'st-line' }, [h('span', { class: 'st-key', text: 'JACK' }), h('span', { class: 'st-val', text: 'lettura…' })]);
             var grid = h('div', { class: 'st-matrix-wrap' });
             var summary = h('div', { class: 'st-matrix-sum', 'aria-live': 'polite' });
@@ -605,16 +605,21 @@
                 if (!j.running) summary.appendChild(note('JACK parte solo con Mug-73 attivo e la scheda accesa. Senza JACK FluidSynth esce sulle uscite 1–2; ' +
                     'i collegamenti salvati valgono dal prossimo avvio.'));
                 var pending = Object.keys(diff).length > 0;
-                applyB.disabled = undoB.disabled = !pending;
+                applyB.disabled = undoB.disabled = applying || !pending;
             }
 
+            // Niente busy(): riattiverebbe "Applica" dopo draw() anche senza modifiche in sospeso.
             applyB.addEventListener('click', function () {
-                busy(applyB, function () {
-                    var diff = routesDiff(view.routes, edited);
-                    if (!Object.keys(diff).length) return null;
-                    setStatus(out, 'busy', 'Applico i collegamenti…');
-                    return http.request('POST', '/api/audio_routes', { routes: diff }).then(function (r) {
+                if (applying || !view) return;
+                var diff = routesDiff(view.routes, edited);
+                if (!Object.keys(diff).length) return;
+                applying = true;
+                draw();
+                setStatus(out, 'busy', 'Applico i collegamenti…');
+                http.request('POST', '/api/audio_routes', { routes: diff }).then(function (r) {
+                        applying = false;
                         if (gen !== loadGen) return;
+                        if (!r.ok) draw();
                         if (!r.ok) { setStatus(out, 'error', 'Collegamenti non salvati: ' + errorText(r)); return; }
                         view = routesView(r.body);
                         edited = copyRoutes(view.routes);
@@ -626,7 +631,6 @@
                             return (ROUTE_SOURCES.filter(function (s) { return s.id === k; })[0] || { label: k }).label; }).join(', ') +
                             ' non è avviato: per lui valgono dal prossimo avvio.');
                         else setStatus(out, 'ok', 'Collegamenti applicati e salvati.');
-                    });
                 });
             });
             undoB.addEventListener('click', function () {

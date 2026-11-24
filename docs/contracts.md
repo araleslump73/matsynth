@@ -736,7 +736,8 @@ Legenda colonna "Cambia": **=** invariata; **+** estensione additiva (campi nuov
 | DELETE `/api/presets/delete/<file>` | = | — | |
 | POST `/api/presets/rename` | S | persistence | Nome file di destinazione esistente (diverso dall'origine) -> `409 NAME_EXISTS`, nessuna sovrascrittura (A10b). |
 | POST `/api/presets/apply` | S | persistence | Invia anche `pan` se presente; persiste lo stato effettivo; resto invariato (4.3). |
-| GET `/api/network`, `/api/audio_devices`, `/api/midi_devices`, POST `/api/save_hardware` | = | — | `/api/midi_devices` (`aconnect -i`) resta per `settings.html` legacy; il nuovo registro e' `/api/midi/*`. |
+| GET `/api/network`, `/api/midi_devices` | = | — | `/api/midi_devices` (`aconnect -i`) resta per `settings.html` legacy; il nuovo registro e' `/api/midi/*`. |
+| GET `/api/audio_devices`, POST `/api/save_hardware` | + | audio (Mug-73) | Schede per nome `plughw:CARD=<id>` (i numeri vengono convertiti), `devices[].channels`, campo `engine` (`mug73`, `audio_rate`, `jack_period`, `jack_periods`, `mug73_outputs`, `available`). `save_hardware` accetta gli stessi campi di `engine`: un valore non valido -> `400 BAD_REQUEST` con `details.field`, nulla salvato, nessun riavvio. |
 | GET `/api/daw/state` | + | persistence | `data.revision` (6.6). |
 | POST `/api/daw/record/start` | S | routing | Preflight input (3.7): `503 PORT_UNAVAILABLE`; Play attivo -> `409 TRANSPORT_ACTIVE`; "nessun canale armato" resta 400. Accetta `return_to_start` (bool, default `true`): vedi "Ritorno al punto di partenza dopo Record" (implementato da `ui-studio`). |
 | POST `/api/daw/record/stop` | S | routing | Chiude note/sustain aperti (3.7); risposta + `revision`. |
@@ -871,6 +872,13 @@ Il fast path degli slider resta `cc_update` (Socket.IO, `chan` = ID parte). Per 
 | POST `/api/daw/copy`, `/api/daw/cut` con `pairs` | `{channel, pairs: [{on_idx, off_idx}], expected_revision}` (`expected_revision` obbligatoria con `pairs`) | `{copied, removed, clipboard, revision}`: appunti `range` con origine = primo note-on; incolla con `paste_at` (regola ID di `add_note`). Taglia = un undo, i clip restano. `409 RECORDING_ACTIVE` in Record. |
 | PUT `/api/daw/track/<t>/events/batch` | `{expected_revision, edits: [{index, beat?, cc_num?, cc_value?, program?, pitch?, value?}]}` | `{modified, revision}`; indice di nota, ripetuto, fuori intervallo o campo non applicabile al tipo -> `422 VALIDATION_FAILED`, nessuna modifica. |
 | DELETE `/api/daw/track/<t>/events/batch` | `{expected_revision, indices: [..]}` | `{removed, revision}`; un evento di nota porta con se' il partner FIFO dello stesso clip. |
+
+**Collegamenti audio JACK** (owner audio, `jack_routes.py`)
+
+| Metodo, path | Richiesta | Risposta |
+| --- | --- | --- |
+| GET `/api/audio_routes` | — | `{routes: {fluidsynth: ["1,2"], mug73: ["3,4"]}, saved, sources: [{id, label}], mug73, jack: {running, rate, buffer, outputs, live: {<sorgente>: {present, pairs, irregular}}}}`. `routes` = salvati in `audio_routes`, con i predefiniti (FluidSynth 1-2, Mug-73 su `mug73_outputs`) per le sorgenti mancanti. |
+| POST `/api/audio_routes` | `{routes: {<sorgente>: ["a,a+1", ...]}}` (solo le sorgenti da cambiare; coppie con `a` dispari, massimo 8) | Come GET, piu' `applied: {running, applied, missing, errors}`. Salva e, se JACK gira, applica subito (Mug-73 solo se attivo). Nessun riavvio. Valore non valido -> `400 BAD_REQUEST`, nulla salvato. |
 
 Selezione esplicita: non serve una route; ogni operazione riceve l'oggetto nel body (6.8). Stato "dirty": `GET /api/projects/current`, `GET /api/scenes/current` + eventi 9.2. Modalita' managed/legacy: `GET /api/system/status`, `PUT /api/system/mode`.
 

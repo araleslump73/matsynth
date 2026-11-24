@@ -966,7 +966,7 @@ def api_audio_routes():
         state = get_last_state()
     with JACK_LOCK:
         jack = jack_routes.status()
-    return jsonify(_routes_body(state, jack))
+    return jsonify(ok(**_routes_body(state, jack)))
 
 @app.route('/api/audio_routes', methods=['POST'])
 def api_audio_routes_save():
@@ -987,9 +987,7 @@ def api_audio_routes_save():
     with JACK_LOCK:
         applied = jack_routes.apply(live)
         jack = jack_routes.status()
-    body = _routes_body(state, jack)
-    body["applied"] = applied
-    return jsonify(body)
+    return jsonify(ok(applied=applied, **_routes_body(state, jack)))
 
 
 # ==========================================

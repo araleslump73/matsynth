@@ -91,7 +91,8 @@
     position: sticky; left: 0; z-index: 1; background: var(--ms-surface); text-align: left;
     padding: 0 12px; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--ms-text); font-weight: 600;
 }
-.st-matrix tbody tr:nth-child(even) td, .st-matrix tbody tr:nth-child(even) th { background: rgba(255, 255, 255, 0.025); }
+.st-matrix tbody tr:nth-child(even) td { background: rgba(255, 255, 255, 0.025); }
+.st-matrix tbody tr:nth-child(even) th { background-image: linear-gradient(rgba(255, 255, 255, 0.025), rgba(255, 255, 255, 0.025)); }
 .st-matrix tbody tr[data-extra="true"] th span { color: var(--ms-text-dim); }
 .st-mx-cell {
     display: flex; align-items: center; justify-content: center; width: 100%; min-width: 64px;
