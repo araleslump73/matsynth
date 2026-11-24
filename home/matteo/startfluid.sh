@@ -57,11 +57,14 @@ MIDI_MODE=$(jq -r '.midi_mode // "legacy"' "$STATE_FILE" 2>/dev/null)
 if [ "$MIDI_MODE" = "managed" ]; then AUTOCONNECT=0; else AUTOCONNECT=1; fi
 export MATSYNTH_MIDI_MODE="$MIDI_MODE"
 
-# 8. Synth Mug-73 (mug73d): solo se attivato in last_state.json ("mug73": true).
-#    FluidSynth e Mug-73 condividono la scheda tramite JACK, che funziona con qualsiasi scheda
-#    (dmix di ALSA no: per esempio il Fantom accetta solo float, che dmix non sa mixare).
+# 8. JACK e synth Mug-73 (mug73d).
+#    "jack": true    FluidSynth esce tramite JACK: i collegamenti si scelgono nella matrice di
+#                    Impostazioni (audio_routes, applicati da jack_routes.py), per esempio uscite 3-4.
+#    "mug73": true   avvia anche Mug-73; richiede JACK, quindi lo accende anche senza "jack".
+#    JACK serve per condividere la scheda e funziona con qualsiasi scheda (dmix di ALSA no: per esempio
+#    il Fantom accetta solo float, che dmix non sa mixare).
 #    Se JACK non parte (scheda spenta, frequenza non supportata) si torna al percorso di sempre,
-#    FluidSynth da solo su ALSA. Senza "mug73" non cambia nulla.
+#    FluidSynth da solo su ALSA. Senza "jack" e "mug73" non cambia nulla.
 #    Chiavi facoltative (valori predefiniti tra parentesi):
 #      audio_rate (48000)   frequenza della scheda; se non la accetta si prova l'altra (44100/48000).
 #                           Con un mixer (XR18) va messa uguale a quella impostata sul mixer.
@@ -70,6 +73,7 @@ export MATSYNTH_MIDI_MODE="$MIDI_MODE"
 #      mug73_outputs ("1,2")   uscite della scheda per Mug-73 (FluidSynth resta su 1-2). Con un mixer
 #                           multicanale (XR18: ritorni USB 1-18) per esempio "3,4": canale suo sul mixer.
 MUG73=$(jq -r '.mug73 // false' "$STATE_FILE" 2>/dev/null)
+JACK_CFG=$(jq -r '.jack // false' "$STATE_FILE" 2>/dev/null)
 MUG73_BIN="/home/matteo/mug73/mug73d"
 num_key() {  # num_key chiave default minimo massimo
     local v
@@ -88,7 +92,8 @@ sudo killall -9 fluidsynth 2>/dev/null
 sudo killall -9 python3 2>/dev/null
 killall -9 mug73d jackd 2>/dev/null
 
-if [ "$MUG73" = "true" ] && [ -x "$MUG73_BIN" ] && command -v jackd >/dev/null; then
+[ -x "$MUG73_BIN" ] || MUG73=false
+if { [ "$JACK_CFG" = "true" ] || [ "$MUG73" = "true" ]; } && command -v jackd >/dev/null; then
     export JACK_NO_AUDIO_RESERVATION=1
     JACK_DEV="${AUDIO_DEVICE#plug}"          # plughw:CARD=X -> hw:CARD=X (JACK converte il formato da se')
     JACK_SOCK="/dev/shm/jack_default_$(id -u)_0"
@@ -141,7 +146,7 @@ else
     echo "MIDI Device:   Autoconnect"
 fi
 if [ "$USE_JACK" = 1 ]; then
-    echo "Audio:         JACK su $JACK_DEV ($JACK_RATE Hz, ${JACK_PERIOD}x$JACK_PERIODS), Mug-73 su uscite $MUG73_OUT"
+    echo "Audio:         JACK su $JACK_DEV ($JACK_RATE Hz, ${JACK_PERIOD}x$JACK_PERIODS), Mug-73: $MUG73"
 fi
 echo "=========================================="
 
@@ -181,9 +186,11 @@ fi
 
 # Mug-73: porta MIDI "Mug-73" (destinazione per il router), uscita su JACK, controllo su 127.0.0.1:7373.
 # Non conserva lo stato: suono e tempo glieli rimanda MatSynth.
-if [ "$USE_JACK" = 1 ]; then
+if [ "$USE_JACK" = 1 ] && [ "$MUG73" = "true" ]; then
     "$MUG73_BIN" --backend jack         --jack-connect "system:playback_${MUG73_OUT%,*},system:playback_${MUG73_OUT#*,}" > /tmp/mug73d.log 2>&1 &
     sleep 1
+fi
+if [ "$USE_JACK" = 1 ]; then
     # Collegamenti della matrice di Impostazioni (audio_routes). Se non riesce restano quelli qui sopra:
     # FluidSynth su 1-2 (autoconnect) e Mug-73 su MUG73_OUT.
     /usr/bin/python3 /home/matteo/matsynth_web/jack_routes.py apply "$STATE_FILE" --wait 8 \

@@ -68,10 +68,13 @@ class EngineSettingsTest(unittest.TestCase):
     def test_view_uses_defaults_for_missing_or_bad_values(self):
         v = audio_cards.engine_view({'mug73': True, 'audio_rate': 44100, 'jack_period': 100,
                                      'mug73_outputs': '3,5', 'jack_periods': True})
-        self.assertEqual(v, {'mug73': True, 'audio_rate': 44100, 'jack_period': 128, 'jack_periods': 3,
+        self.assertEqual(v, {'jack': True, 'mug73': True, 'audio_rate': 44100, 'jack_period': 128, 'jack_periods': 3,
                              'mug73_outputs': '1,2'})
         self.assertEqual(audio_cards.engine_view(None), audio_cards.ENGINE_DEFAULTS)
         self.assertFalse(audio_cards.engine_view({'mug73': 'true'})['mug73'])
+        # JACK da solo (FluidSynth instradabile) o acceso comunque da Mug-73
+        self.assertEqual([audio_cards.engine_view(s)['jack'] for s in ({'jack': True}, {'mug73': True}, {'jack': 1}, {})],
+                         [True, True, False, False])
 
     def test_update_accepts_valid_fields_only(self):
         ok, e = audio_cards.engine_update({'mug73': True, 'audio_rate': 48000, 'jack_period': 256,
@@ -80,7 +83,8 @@ class EngineSettingsTest(unittest.TestCase):
         self.assertEqual(ok, {'mug73': True, 'audio_rate': 48000, 'jack_period': 256, 'jack_periods': 2,
                               'mug73_outputs': '3,4'})
         self.assertEqual(audio_cards.engine_update({}), ({}, None))
-        for bad in ({'mug73': 1}, {'audio_rate': 32000}, {'jack_period': '128'}, {'jack_periods': True},
+        self.assertEqual(audio_cards.engine_update({'jack': False}), ({'jack': False}, None))
+        for bad in ({'jack': 'yes'}, {'mug73': 1}, {'audio_rate': 32000}, {'jack_period': '128'}, {'jack_periods': True},
                     {'mug73_outputs': '4,3'}, {'mug73_outputs': '0,1'}, {'mug73_outputs': 3}):
             out, e = audio_cards.engine_update(bad)
             self.assertIsNone(out, bad)

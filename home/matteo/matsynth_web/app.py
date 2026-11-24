@@ -886,7 +886,8 @@ def api_audio():
     current = audio_cards.by_name(state.get('audio_device', ''), cards)
     # synth Mug-73 e JACK (startfluid.sh, sez. 8): disponibili solo se installati sul dispositivo
     engine = audio_cards.engine_view(state)
-    engine['available'] = os.access(MUG73_BIN, os.X_OK) and shutil.which('jackd') is not None
+    engine['available'] = shutil.which('jackd') is not None           # JACK installato
+    engine['mug73_available'] = engine['available'] and os.access(MUG73_BIN, os.X_OK)
     return jsonify({"devices": devices, "current": current, "engine": engine})
 
 @app.route('/api/midi_devices')

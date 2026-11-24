@@ -184,14 +184,16 @@
 
     // Synth Mug-73 e JACK (campo `engine` di /api/audio_devices; letti da startfluid.sh, sez. 8).
     var ENGINE_RATES = [44100, 48000], ENGINE_PERIODS = [64, 128, 256, 512, 1024], ENGINE_NPERIODS = [2, 3, 4];
-    var ENGINE_DEFAULTS = { available: false, mug73: false, audio_rate: 48000, jack_period: 128, jack_periods: 3, mug73_outputs: '1,2' };
+    var ENGINE_DEFAULTS = { available: false, mug73_available: false, jack: false, mug73: false, audio_rate: 48000, jack_period: 128, jack_periods: 3, mug73_outputs: '1,2' };
 
     function engineView(body) {
         var e = isObj(body) && isObj(body.engine) ? body.engine : {};
         var v = {};
         Object.keys(ENGINE_DEFAULTS).forEach(function (k) { v[k] = ENGINE_DEFAULTS[k]; });
         v.available = e.available === true;
+        v.mug73_available = v.available && e.mug73_available === true;
         v.mug73 = e.mug73 === true;
+        v.jack = e.jack === true || v.mug73;
         if (ENGINE_RATES.indexOf(e.audio_rate) >= 0) v.audio_rate = e.audio_rate;
         if (ENGINE_PERIODS.indexOf(e.jack_period) >= 0) v.jack_period = e.jack_period;
         if (ENGINE_NPERIODS.indexOf(e.jack_periods) >= 0) v.jack_periods = e.jack_periods;
@@ -215,11 +217,18 @@
         return pairs;
     }
 
+    // Interruttori JACK e Mug-73: Mug-73 richiede JACK. `changed` = quale e' stato appena toccato.
+    function engineSwitches(jack, mug73, changed) {
+        if (changed === 'jack' && !jack) mug73 = false;
+        if (mug73) jack = true;
+        return { jack: !!jack, mug73: !!mug73 };
+    }
+
     // Solo i campi cambiati, nella forma di POST /api/save_hardware.
     function engineChanges(view, form) {
         var body = {};
         if (!view || !form) return body;
-        ['mug73', 'audio_rate', 'jack_period', 'jack_periods', 'mug73_outputs'].forEach(function (k) {
+        ['jack', 'mug73', 'audio_rate', 'jack_period', 'jack_periods', 'mug73_outputs'].forEach(function (k) {
             if (form[k] !== undefined && form[k] !== view[k]) body[k] = form[k];
         });
         return body;
@@ -315,7 +324,7 @@
 
     var api = {
         SECTIONS: SECTIONS, ALIAS_RE: ALIAS_RE, RESTART_DOWN_WAIT_MS: RESTART_DOWN_WAIT_MS, RESTART_TOTAL_MS: RESTART_TOTAL_MS,
-        engineView: engineView, latencyMs: latencyMs, outputPairs: outputPairs, engineChanges: engineChanges,
+        engineView: engineView, engineSwitches: engineSwitches, latencyMs: latencyMs, outputPairs: outputPairs, engineChanges: engineChanges,
         routesView: routesView, pairRows: pairRows, toggleRoute: toggleRoute, routesDiff: routesDiff,
         routesSummary: routesSummary, liveMismatch: liveMismatch, validPair: validPair,
         validateAlias: validateAlias, portStatusInfo: portStatusInfo, descriptorLabel: descriptorLabel,
@@ -602,7 +611,7 @@
                         h('span', { class: 'st-val', text: l.labels.join(' + ') })]));
                 });
                 sum.silent.forEach(function (lbl) { summary.appendChild(h('p', { class: 'st-warn', text: lbl + ' non esce da nessuna uscita: resta muto.' })); });
-                if (!j.running) summary.appendChild(note('JACK parte solo con Mug-73 attivo e la scheda accesa. Senza JACK FluidSynth esce sulle uscite 1–2; ' +
+                if (!j.running) summary.appendChild(note('JACK non è attivo: si accende nella scheda JACK qui sopra (o con Mug-73) e serve la scheda audio accesa. Senza JACK FluidSynth esce sulle uscite 1–2; ' +
                     'i collegamenti salvati valgono dal prossimo avvio.'));
                 var pending = Object.keys(diff).length > 0;
                 applyB.disabled = undoB.disabled = applying || !pending;
@@ -664,8 +673,9 @@
                 note('Scheda su cui FluidSynth emette l\'audio. La scelta si applica solo riavviando il servizio.'),
                 field('Scheda audio', audioSel, 'st-audio')]));
 
-            // Synth Mug-73: con lui acceso FluidSynth e Mug-73 condividono la scheda tramite JACK.
+            // JACK (FluidSynth instradabile sulle uscite della scheda) e, sopra JACK, il synth Mug-73.
             var engState = null, channelsOf = {};
+            var jackOn = h('input', { type: 'checkbox', id: 'st-jack', disabled: true });
             var engOn = h('input', { type: 'checkbox', id: 'st-mug73', disabled: true });
             function numSelect(id, values, fmt) {
                 return h('select', { id: id, class: 'ms-select', disabled: true },
@@ -675,22 +685,37 @@
             var periodSel = numSelect('st-period', ENGINE_PERIODS, function (v) { return v + ' campioni'; });
             var nperSel = numSelect('st-nperiods', ENGINE_NPERIODS, String);
             var latency = h('p', { class: 'ms-note' });
-            var engNote = note('Lettura in corso…');
+            var jackNote = note('Lettura in corso…');
+            var engNote = note('');
             function drawLatency() {
                 var ms = latencyMs(+periodSel.value, +nperSel.value, +rateSel.value);
                 latency.textContent = 'Latenza di uscita: ' + ms.toLocaleString('it-IT') + ' ms. Se senti crepitii, aumenta il periodo.';
             }
+            // Mug-73 vive sopra JACK: acceso lui si accende JACK, spento JACK si spegne lui.
+            function drawSwitches(changed) {
+                if (!engState) return;
+                var sw = engineSwitches(jackOn.checked, engOn.checked, changed);
+                jackOn.checked = sw.jack;
+                engOn.checked = sw.mug73;
+                [rateSel, periodSel, nperSel].forEach(function (c) { c.disabled = !engState.available || !sw.jack; });
+                engOn.disabled = !engState.mug73_available;
+            }
+            jackOn.addEventListener('change', function () { drawSwitches('jack'); });
+            engOn.addEventListener('change', function () { drawSwitches('mug73'); });
             [rateSel, periodSel, nperSel].forEach(function (s) { s.addEventListener('change', drawLatency); });
             audioSel.addEventListener('change', function () { matrix.setChannels(channelsOf[audioSel.value] || 0); });
-            host.appendChild(card('Synth Mug-73', [
-                engNote,
-                h('div', { class: 'ms-field' }, [engOn, h('label', { for: 'st-mug73', text: ' Attiva Mug-73 (FluidSynth e Mug-73 insieme tramite JACK)' })]),
+            host.appendChild(card('JACK', [
+                jackNote,
+                h('label', { class: 'st-check', for: 'st-jack' }, [jackOn, h('span', { text: 'Usa JACK: scegli tu da quali uscite della scheda escono i synth' })]),
                 field('Frequenza della scheda', rateSel, 'st-rate'),
                 note('Con un mixer (per esempio XR18) deve essere uguale a quella impostata sul mixer. Se la scheda non la accetta, all\'avvio si prova l\'altra.'),
                 field('Periodo', periodSel, 'st-period'),
                 field('Numero di periodi', nperSel, 'st-nperiods'),
                 latency,
                 note('Se JACK non parte (scheda spenta) FluidSynth suona da solo sulle uscite 1 e 2, come prima.')]));
+            host.appendChild(card('Synth Mug-73', [
+                engNote,
+                h('label', { class: 'st-check', for: 'st-mug73' }, [engOn, h('span', { text: 'Attiva Mug-73 (accende anche JACK)' })])]));
             var matrix = routesCard(host, gen);
             host.appendChild(card('Tastiera per il collegamento ALSA (modalità Legacy)', [
                 note('In modalità Legacy lo script di avvio collega questa tastiera a FluidSynth. Le associazioni per alias (scheda MIDI) valgono per il router di MatSynth e sono un\'altra cosa.'),
@@ -721,16 +746,21 @@
                     audioState = deviceListView(rs[0].body); fill(audioSel, audioState, 'Nessuna scheda audio rilevata', null);
                     (rs[0].body.devices || []).forEach(function (d) { if (isObj(d)) channelsOf[String(d.id)] = +d.channels || 0; });
                     engState = engineView(rs[0].body);
+                    jackOn.checked = engState.jack;
                     engOn.checked = engState.mug73;
                     rateSel.value = String(engState.audio_rate);
                     periodSel.value = String(engState.jack_period);
                     nperSel.value = String(engState.jack_periods);
                     matrix.setChannels(channelsOf[audioSel.value] || 0);
                     drawLatency();
-                    [engOn, rateSel, periodSel, nperSel].forEach(function (c) { c.disabled = !engState.available; });
-                    engNote.textContent = engState.available
-                        ? 'Il synth Mug-73 gira sul dispositivo accanto a FluidSynth. Le scelte valgono dal prossimo riavvio.'
-                        : 'Mug-73 o JACK non sono installati su questo dispositivo.';
+                    jackOn.disabled = !engState.available;
+                    drawSwitches(null);
+                    jackNote.textContent = engState.available
+                        ? 'JACK condivide la scheda tra i synth. Le scelte di questa scheda valgono dal prossimo riavvio.'
+                        : 'JACK non è installato su questo dispositivo.';
+                    engNote.textContent = engState.mug73_available
+                        ? 'Il synth Mug-73 gira sul dispositivo accanto a FluidSynth. Vale dal prossimo riavvio.'
+                        : 'Mug-73 non è installato su questo dispositivo.';
                 }
                 else { audioSel.textContent = ''; audioSel.appendChild(h('option', { text: 'Non disponibile' })); problems.push('schede audio: ' + errorText(rs[0])); }
                 if (rs[1].ok) { alsaState = deviceListView(rs[1].body); fill(alsaSel, alsaState, 'Nessuna tastiera rilevata', 'Lascia invariata'); }
@@ -744,7 +774,7 @@
                 if (audioState && audioSel.value && audioSel.value !== audioState.current) body.audio = audioSel.value;
                 if (alsaState && alsaSel.value && alsaSel.value !== alsaState.current) body.midi = alsaSel.value;
                 if (engState && engState.available) {
-                    var eb = engineChanges(engState, { mug73: engOn.checked, audio_rate: +rateSel.value, jack_period: +periodSel.value,
+                    var eb = engineChanges(engState, { jack: jackOn.checked, mug73: engOn.checked, audio_rate: +rateSel.value, jack_period: +periodSel.value,
                                                       jack_periods: +nperSel.value });
                     Object.keys(eb).forEach(function (k) { body[k] = eb[k]; });
                 }
