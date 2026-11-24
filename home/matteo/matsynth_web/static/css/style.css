@@ -308,5 +308,12 @@ body[data-view="studio"] .ms-globalbar .ms-viewtools { display: flex; }
 }
 @media (max-width: 600px) {
     .ms-viewnav .ms-nav-btn span, .ms-tbar .st-btn-label { display: none; }
+    .ms-viewnav .ms-nav-btn { padding: 0 12px; }
     .ms-tbar .st-btn-play, .ms-tbar .st-btn-rec { min-width: 56px; }
+    /* telefono: vista, strumenti, menu e PANIC su una riga; il trasporto sulla seconda */
+    .ms-panic span { display: none; }
+    .ms-panic { min-width: 52px; padding: 0 10px; }
+    .ms-panic i { font-size: 1.15rem; }
+    .ms-viewtools [data-st-cmd="inspector"] { display: none; }       /* "Dettagli" e' nei menu "tieni premuto" */
+    .ms-gb-end { gap: 6px; }
 }

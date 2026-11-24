@@ -538,3 +538,8 @@
 }
 /* Nel pannello dei suoni l'elenco prende lo spazio che resta: ricerca, gruppi e intestazione non si schiacciano. */
 .lv-browser-card.is-open .pp-browser > :not(.pp-instlist) { flex: 0 0 auto; }
+/* Telefono: "modificata" accanto al nome della scena diventa solo la matita (il nome deve restare leggibile). */
+@media (max-width: 767px) {
+    .lv-scenepick .lv-pill { font-size: 0; padding: 4px 8px; gap: 0; }
+    .lv-scenepick .lv-pill i { font-size: 0.8rem; }
+}
