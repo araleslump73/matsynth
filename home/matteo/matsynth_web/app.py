@@ -1049,7 +1049,11 @@ def mug73_panel_page():
             '<title>Mug-73 · MatSynth</title>'
             '<style>:root{color-scheme:dark}body{margin:0;font:14px system-ui,sans-serif;background:#100c09}'
             'img{max-width:100%}[hidden]{display:none!important}</style>'
-            '<script>window.L72_REMOTE={api:"/api/mug73/panel"}</script>'
+            '<script src="/static/vendor/socket.io/socket.io.min.js"></script>'
+            # avvisi `mug73_changed`: il pannello si riallinea quando il suono cambia altrove (altri tablet,
+            # scene, tastiera); senza Socket.IO resta valido, solo senza aggiornamenti
+            '<script>window.L72_REMOTE={api:"/api/mug73/panel",subscribe:function(fn){'
+            'if(window.io){io().on("mug73_changed",fn);}}}</script>'
             '<script src="/mug73/remote.js"></script></head><body>\n')
     resp = app.response_class(head + page + '\n</body></html>\n', mimetype='text/html')
     resp.headers['Cache-Control'] = 'no-cache'
@@ -1070,6 +1074,7 @@ def mug73_remote_js():
 def api_mug73_panel_send():
     data = request.get_json(silent=True)
     msgs = data.get('msgs') if isinstance(data, dict) else None
+    origin = data.get('origin') if isinstance(data, dict) and isinstance(data.get('origin'), str) else ''
     if not isinstance(msgs, list) or not 1 <= len(msgs) <= 64 or \
             not all(isinstance(m, dict) and m.get('t') in MUG73_PANEL_TYPES for m in msgs):
         return _respond(err('BAD_REQUEST', 'msgs: da 1 a 64 messaggi p/key/bend/wheel/panic', {'field': 'msgs'}))
@@ -1078,7 +1083,16 @@ def api_mug73_panel_send():
     except OSError as e:
         return _respond(err('SYNTH_UNAVAILABLE', str(e)))
     bad = [r.get('error') for r in replies if isinstance(r, dict) and r.get('ok') is False]
+    if any(m['t'] == 'p' for m in msgs):
+        # gli altri pannelli aperti si riallineano (al massimo ~3 volte al secondo)
+        _mug73_params_origin[0] = origin[:40]
+        router.call_later(0.3, _emit_mug73_params, key='mug73_params')
     return jsonify(ok(warnings=bad))
+
+_mug73_params_origin = ['']
+
+def _emit_mug73_params():
+    socketio.emit('mug73_changed', {'reason': 'params', 'origin': _mug73_params_origin[0]})
 
 @app.route('/api/mug73/panel/state')
 def api_mug73_panel_state():
@@ -2305,6 +2319,51 @@ def _flush_parts_update():
     socketio.emit('parts_update', {'parts': [parts[t] for t in ids],
                                    'runtime': [router.part_runtime(t, parts[t]) for t in ids],
                                    'conflicts': midi_router.compute_conflicts(parts)})
+    _mug73_watch(parts, ids)
+
+
+# Pannelli di Mug-73 aperti (anche su altri tablet): `mug73_changed` quando il suono di Mug-73 cambia
+# altrove. reason "sound" = il pannello rilegge lo stato; "volume" = solo la manopola del volume (dal fader
+# della parte, nessuna lettura); "params" = manopole girate in un altro pannello (`origin` = chi le ha girate).
+_mug73_last = {}
+
+def _mug73_watch(parts, ids):
+    for t in ids:
+        p = parts[t]
+        d = p['destination']
+        if d['kind'] != 'external' or d['device_alias'] != mug73_link.MUG73_ALIAS:
+            _mug73_last.pop(t, None)
+            continue
+        snd = (p['sound'].get('bank_msb'), p['sound'].get('bank_lsb'), p['sound'].get('program'))
+        vol = p['cc'].get('7')
+        old = _mug73_last.get(t)
+        _mug73_last[t] = (snd, vol)
+        if old is None or old[0] != snd:
+            socketio.emit('mug73_changed', {'reason': 'sound'})
+        elif old[1] != vol and vol is not None:
+            socketio.emit('mug73_changed', {'reason': 'volume', 'vol': round(vol / 127 * 10, 3)})
+
+
+def _on_input_state(changed, sound):
+    """Controlli girati sulla tastiera (router, 10 Hz): le parti si salvano e i client si aggiornano.
+    Un preset di Mug-73 scelto dalla tastiera prende il suo nome."""
+    for t in sound:
+        p = router.get_part(t)
+        if p['destination']['device_alias'] == mug73_link.MUG73_ALIAS:
+            s = p['sound']
+            try:
+                slots = {0: mug73_presets.read_slots(mug73_presets.FACTORY_FILE),
+                         1: mug73_presets.read_slots(mug73_presets.USER_FILE)}
+                e = mug73_presets.find(slots, s.get('bank_msb') or 0, s.get('bank_lsb'), s.get('program'))
+            except (OSError, ValueError):
+                e = None
+            if e:
+                router.set_sound_name(t, s, str(e.get('name') or '')[:64] or None)
+    for t in changed:
+        save_part_debounced(t)
+    notify_parts_changed(changed)
+
+router.set_input_state_listener(_on_input_state)
 
 
 def notify_parts_changed(part_ids, sound_change=True):
@@ -2350,6 +2409,7 @@ def api_part_patch(t):
         if 'path' in details:
             details['path'] = f"parts[{t}].{details['path']}" if details['path'] else f'parts[{t}]'
         return _respond(err(e.code, e.message, details))
+    midi_router.reset_sound_controls(current, new, data)   # nuovo strumento: attacco, filtro... iniziali
     if new['input'] != current['input'] and daw.is_recording:
         return _respond(err('RECORDING_ACTIVE', "Non si cambia l'ingresso durante la registrazione",
                             {'part_id': t}))

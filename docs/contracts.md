@@ -924,6 +924,9 @@ Un solo socket per pagina (`io()` una volta, owner `static/js/api.js`/`state.js`
 | `soundfont_status` | stato 4.6 | a ogni transizione | persistence |
 | `scene_state` | `{scene_id, name, dirty}` | quando un campo cambia | persistence |
 | `project_state` | `{id, name, dirty, file_stat}` | quando un campo cambia | persistence |
+| `mug73_changed` | `{reason: "sound"}` · `{reason: "volume", vol: 0..10}` · `{reason: "params", origin}` | suono o CC7 di una parte che suona con Mug-73 cambiati (nel flush di `parts_update`), oppure manopole girate in un pannello (max ~3 Hz, `origin` = id del pannello). Lo ascolta il pannello di Mug-73 | audio (Mug-73) |
+
+Controlli girati sulla tastiera (CC 7, 10, 71-75; per le parti esterne anche Bank Select + Program Change) aggiornano le parti che ricevono da quell'ingresso e canale, raccolti a 10 Hz: `parts_update` come per gli slider, parte salvata. Il Program Change di una parte interna non cambia il suono mostrato (il banco dipende dallo stile di Bank Select di FluidSynth). Una PATCH che cambia il suono di una parte interna senza `cc` riporta i controlli del suono (CC 71-75) a 64; volume e pan restano.
 
 Regole: nessun evento nuovo periodico in assenza di cambiamenti; il client NON DEVE chiamare `full_note_map`/`full_density_map` a ogni tick (solo dopo `daw_state_update` con `revision` cambiata, con debounce come `scheduleDensityRefresh` oggi, 150 ms).
 

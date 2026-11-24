@@ -63,6 +63,9 @@ import mido
 
 CC_KEYS = ('7', '10', '71', '72', '73', '74', '75')
 DEFAULT_CC = {'7': 100, '10': 64, '71': 64, '72': 64, '73': 64, '74': 64, '75': 64}
+# Controlli del suono (risonanza, rilascio, attacco, brillantezza, decay): tornano al valore iniziale quando
+# cambia il suono di una parte interna. Volume e pan sono del mixer e restano.
+SOUND_CC_KEYS = ('71', '72', '73', '74', '75')
 CC_NAMES = {7: 'volume', 10: 'pan', 71: 'resonance', 72: 'release',
             73: 'attack', 74: 'cutoff', 75: 'decay'}
 ALIAS_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
@@ -411,6 +414,37 @@ def parts_from_state(state):
     return parts, 'channels'
 
 
+def reset_sound_controls(current, new, patch):
+    """PATCH che cambia il suono di una parte interna senza dire nulla dei CC: i controlli del suono
+    (SOUND_CC_KEYS) tornano ai valori iniziali, cosi' il nuovo strumento non eredita attacco, rilascio,
+    filtro... regolati per il precedente. Se la PATCH porta anche `cc` (richiamo scena, progetto)
+    valgono quelli. Modifica `new` e ritorna le chiavi azzerate."""
+    if not isinstance(patch, dict) or 'sound' not in patch or 'cc' in patch:
+        return []
+    if new['destination']['kind'] != 'internal' or current['destination']['kind'] != 'internal':
+        return []
+    s0, s1 = current['sound'], new['sound']
+    if (s0.get('bank'), s0.get('program')) == (s1.get('bank'), s1.get('program')):
+        return []
+    changed = [k for k in SOUND_CC_KEYS if new['cc'].get(k) != DEFAULT_CC[k]]
+    for k in SOUND_CC_KEYS:
+        new['cc'][k] = DEFAULT_CC[k]
+    return changed
+
+
+def input_sound(sound, bank, program):
+    """Suono di una parte esterna dopo un Program Change arrivato dalla tastiera: Bank Select latched
+    (MSB, LSB; None = non arrivato, resta quello della parte), programma nuovo, nome da rileggere."""
+    out = dict(sound)
+    if bank[0] is not None:
+        out['bank_msb'] = bank[0]
+    if bank[1] is not None:
+        out['bank_lsb'] = bank[1]
+    out['program'] = program
+    out['name'] = None
+    return out
+
+
 def legacy_channel_entry(part):
     """Voce legacy `channels[part_id]` per una parte interna (sez. 3.3)."""
     entry = {'bank': part['sound']['bank'], 'program': part['sound']['program']}
@@ -731,6 +765,13 @@ class MidiRouter:
         self._recorder = None              # callable(parti, msg, t) della DAW
         self._live_gate = None             # udibilita' per parte (mute/solo DAW) applicata anche al monitor (D35)
         self._activity = bytearray(16)
+        # Controlli girati sulla tastiera (CC del mixer/suono, Bank Select + Program Change delle parti
+        # esterne): raccolti dal thread di rtmidi sotto un lock minimo, applicati alle parti a 10 Hz.
+        self._in_lock = threading.Lock()
+        self._in_cc = {}                    # (parte, 'cc') -> valore
+        self._in_bank = {}                  # parte -> [msb, lsb] latched
+        self._in_pc = {}                    # parte -> programma
+        self._on_input_state = None         # callable(parti cambiate, parti con suono cambiato)
         self._deferred = _Deferred()
         self._poll_stop = threading.Event()
         self._poll_thread = None
@@ -1553,9 +1594,77 @@ class MidiRouter:
                         activity[t] = 1
                     if self._emit_fn is not None:
                         self._deferred.call_later(ACTIVITY_INTERVAL_S, self._flush_activity, key='activity')
+                    typ = msg.type
+                    if typ == 'control_change' or typ == 'program_change':
+                        self._note_input_state(match, msg)
             except Exception as e:
                 print(f'[Router] Errore callback input: {e}')
         return _on_message
+
+    def set_input_state_listener(self, fn):
+        """fn(parti, parti_con_suono): chiamata a 10 Hz al massimo dopo controlli girati sulla tastiera."""
+        self._on_input_state = fn
+
+    def _note_input_state(self, match, msg):
+        # thread di rtmidi: solo dizionari piccoli sotto un lock dedicato (mai quello di configurazione)
+        with self._in_lock:
+            if msg.type == 'program_change':
+                for t in match:
+                    self._in_pc[t] = msg.program
+            elif msg.control == 0 or msg.control == 32:
+                for t in match:
+                    b = self._in_bank.setdefault(t, [None, None])
+                    b[0 if msg.control == 0 else 1] = msg.value
+                return
+            else:
+                key = str(msg.control)
+                if key not in CC_KEYS:
+                    return
+                for t in match:
+                    self._in_cc[(t, key)] = msg.value
+        self._deferred.call_later(ACTIVITY_INTERVAL_S, self._flush_input_state, key='input_state')
+
+    def _flush_input_state(self):
+        with self._in_lock:
+            ccs, pcs = self._in_cc, self._in_pc
+            self._in_cc, self._in_pc = {}, {}
+            banks = {t: list(b) for t, b in self._in_bank.items()}
+        if not ccs and not pcs:
+            return
+        changed, sound = set(), set()
+        with self._cfg_lock:
+            for (t, key), v in ccs.items():
+                part = self._parts[t]
+                if part['cc'].get(key) != v:
+                    part['cc'][key] = v
+                    changed.add(t)
+            for t, pc in pcs.items():
+                part = self._parts[t]
+                # parte interna: FluidSynth cambia programma da se', ma il banco dipende dal suo stile di
+                # Bank Select; non si indovina: il suono mostrato resta quello della parte
+                if part['destination']['kind'] != 'external':
+                    continue
+                new = input_sound(part['sound'], banks.get(t, [None, None]), pc)
+                if new != part['sound']:
+                    part['sound'] = new
+                    changed.add(t)
+                    sound.add(t)
+        fn = self._on_input_state
+        if changed and fn is not None:
+            try:
+                fn(sorted(changed), sorted(sound))
+            except Exception as e:
+                print(f'[Router] Aggiornamento dai controlli della tastiera: {e}')
+
+    def set_sound_name(self, t, sound, name):
+        """Nome del suono letto dopo (preset di Mug-73 scelto dalla tastiera): solo se nel frattempo il
+        suono della parte non e' cambiato."""
+        with self._cfg_lock:
+            part = self._parts[t]
+            if all(part['sound'].get(k) == sound.get(k) for k in ('bank_msb', 'bank_lsb', 'program')):
+                part['sound']['name'] = name
+                return True
+        return False
 
     def _flush_activity(self):
         parts = [t for t in range(16) if self._activity[t]]

@@ -153,6 +153,31 @@ class AudioSettingsApiTest(unittest.TestCase):
             self.assertEqual([p and p['name'] for p in json.load(f)['presets']], [None, 'B'])
         self.assertEqual(sent, [[{'t': 'reload'}], [{'t': 'reload'}]])
 
+    def test_new_fluidsynth_sound_resets_attack_decay_and_co(self):
+        self.client.get('/cc/0/73/10')
+        self.client.get('/cc/0/7/90')
+        r = self.client.patch('/api/parts/0', json={'sound': {'bank': 0, 'program': 7, 'name': 'Clav'}})
+        self.assertEqual(r.status_code, 200)
+        cc = r.get_json()['part']['cc']
+        self.assertEqual((cc['73'], cc['7']), (64, 90))
+
+    def test_mug73_panels_are_told_what_changed(self):
+        emitted = []
+        part = self.app.midi_router.default_part(3)
+        part['destination'] = {'kind': 'external', 'device_alias': 'mug73', 'channel': 3}
+        part['sound'] = {'bank_msb': 0, 'bank_lsb': 0, 'program': 1, 'name': None}
+        parts = {3: part}
+        with mock.patch.object(self.app.socketio, 'emit', lambda ev, data: emitted.append((ev, data))):
+            self.app._mug73_last.clear()
+            self.app._mug73_watch(parts, [3])
+            part['cc']['7'] = 127
+            self.app._mug73_watch(parts, [3])
+            part['sound']['program'] = 2
+            self.app._mug73_watch(parts, [3])
+            self.app._mug73_watch(parts, [3])                     # nulla di nuovo: nessun avviso
+        self.assertEqual(emitted, [('mug73_changed', {'reason': 'sound'}), ('mug73_changed', {'reason': 'volume', 'vol': 10.0}),
+                                   ('mug73_changed', {'reason': 'sound'})])
+
 
 if __name__ == '__main__':
     unittest.main()
