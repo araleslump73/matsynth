@@ -459,8 +459,11 @@
         var d = daw();
         var any = false;
         for (var t = 0; t < 16 && !any; t++) any = flag(d, 'has_data', t) || model.clipsOf(d, t).length > 0;
-        el.empty.hidden = any || !!transport().is_recording;
+        if (any) ui.emptyDismissed = false;          // il brano ha qualcosa: al prossimo brano vuoto l'avviso torna
+        el.empty.hidden = any || !!transport().is_recording || !!ui.emptyDismissed;
     }
+    // L'avviso "Il brano è vuoto" sparisce con un tocco fuori; torna con un nuovo progetto.
+    function showEmptyHint() { ui.emptyDismissed = false; if (el.root) renderEmpty(); }
 
     /* ── Popover (tempo, altre opzioni, quantizza): uno alla volta, chiusi da Esc o da un tocco fuori ── */
     var POPS = { tempo: 'st-tempo-btn', more: 'st-more-btn', quant: 'st-quant-btn' };
@@ -1861,6 +1864,7 @@
         // Popover: un tocco fuori li chiude (non i tocchi sul loro pulsante, che fa da interruttore).
         doc.addEventListener('pointerdown', function (e) {
             if (ui.ctxOpen && !el.selbar.contains(e.target)) closeCtx();
+            if (!el.empty.hidden && doc.body.dataset.view === 'studio' && !el.empty.contains(e.target)) { ui.emptyDismissed = true; el.empty.hidden = true; }
             Object.keys(POPS).forEach(function (n) {
                 if (el[n].hidden) return;
                 if (el[n].contains(e.target) || $(POPS[n]).contains(e.target)) return;
@@ -1877,6 +1881,7 @@
     MS.studio = {
         // Barra in alto (trasporto, "Rec P#"): Suona la ridisegna quando cambia la parte selezionata.
         renderTransport: function () { if (el.play) renderTransport(); },
+        showEmptyHint: showEmptyHint,
         // Diagnostica per i test in browser.
         debug: function () { return { ppb: ui.ppb, busy: ui.busy, cursorBeat: ui.cursorBeat, densityRev: ui.densityRev }; }
     };

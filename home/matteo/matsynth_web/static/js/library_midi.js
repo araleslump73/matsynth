@@ -246,6 +246,7 @@
                     if (!r.ok) { toast('Nuovo progetto non creato: ' + errText(r), 'error'); return r; }
                     setCurrent(null);
                     markSession();
+                    if (MS.studio && MS.studio.showEmptyHint) MS.studio.showEmptyHint();
                     toast(id === 'all' ? 'Nuovo progetto: tutto azzerato' : 'Nuovo progetto: tracce e tempo azzerati', 'ok');
                     refreshDaw();
                     return r;
