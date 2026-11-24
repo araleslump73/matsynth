@@ -11,6 +11,7 @@ import copy
 import functools
 import shutil
 import audio_cards
+import jack_routes
 import midi_router
 import project_store as ps
 from api_common import ok, err, ack_ok, ack_err, from_router_error
@@ -948,6 +949,47 @@ def save_hardware():
     restart_thread.start()
     
     return jsonify({"status": "ok"})
+
+
+# Collegamenti audio JACK (matrice in Impostazioni > Audio): valgono subito se JACK gira, altrimenti
+# al prossimo avvio (startfluid.sh chiama `jack_routes.py apply`). Nessun riavvio del servizio.
+JACK_LOCK = threading.Lock()
+
+def _routes_body(state, jack):
+    return {"routes": jack_routes.routes_view(state), "saved": isinstance(state.get('audio_routes'), dict),
+            "sources": [{"id": k, "label": v[0]} for k, v in jack_routes.SOURCES.items()],
+            "mug73": state.get('mug73') is True, "jack": jack}
+
+@app.route('/api/audio_routes', methods=['GET'])
+def api_audio_routes():
+    with STATE_LOCK:
+        state = get_last_state()
+    with JACK_LOCK:
+        jack = jack_routes.status()
+    return jsonify(_routes_body(state, jack))
+
+@app.route('/api/audio_routes', methods=['POST'])
+def api_audio_routes_save():
+    data = request.json
+    routes, bad = jack_routes.routes_update(data.get('routes') if isinstance(data, dict) else None)
+    if bad:
+        return _respond(err('BAD_REQUEST', bad, {'field': 'routes'}, http=400))
+    with STATE_LOCK:
+        state = get_last_state()
+        merged = jack_routes.routes_view(state)
+        merged.update(routes)
+        state['audio_routes'] = merged
+        # prima coppia di Mug-73 anche nella vecchia chiave: e' il collegamento di avvio di mug73d
+        if merged['mug73']:
+            state['mug73_outputs'] = merged['mug73'][0]
+        _write_state_atomic(state)
+    live = {k: v for k, v in merged.items() if k != 'mug73' or state.get('mug73') is True}
+    with JACK_LOCK:
+        applied = jack_routes.apply(live)
+        jack = jack_routes.status()
+    body = _routes_body(state, jack)
+    body["applied"] = applied
+    return jsonify(body)
 
 
 # ==========================================

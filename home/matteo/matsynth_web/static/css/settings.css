@@ -73,6 +73,41 @@
 .st-mode-btn span { font-size: 0.82rem; color: var(--ms-text-dim); line-height: 1.4; }
 .st-mode-btn[aria-pressed="true"] { border-color: var(--ms-accent); box-shadow: inset 0 -3px 0 var(--ms-accent); }
 
+/* Matrice dei collegamenti audio: righe = coppie di uscite, colonne = synth. Su 360 px scorre dentro il
+ * suo riquadro (colonna delle uscite ferma), la card non si allarga. Stato leggibile anche senza colore:
+ * pallino pieno = collegato, contorno tratteggiato = da applicare. */
+.st-matrix-wrap { max-width: 100%; overflow-x: auto; margin: 6px 0 10px; border: 1px solid var(--ms-border); border-radius: var(--ms-radius); }
+.st-matrix { border-collapse: collapse; width: 100%; font-size: 0.85rem; }
+.st-matrix th, .st-matrix td { padding: 0; text-align: center; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
+.st-matrix thead th {
+    padding: 8px 6px; background: var(--ms-surface-2); color: var(--ms-text); font-weight: 700;
+    border-bottom: 1px solid var(--ms-border); vertical-align: top; min-width: 64px;
+}
+.st-matrix thead th small, .st-matrix tbody th small { display: block; font-size: 0.7rem; font-weight: 600; color: var(--ms-warn); margin-top: 2px; }
+.st-matrix thead th[data-off="true"] span { color: var(--ms-text-dim); }
+.st-matrix thead th[data-off="true"] small { color: var(--ms-text-dim); }
+.st-matrix .st-mx-corner { text-align: left; color: var(--ms-text-dim); font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.5px; }
+.st-matrix tbody th {
+    position: sticky; left: 0; z-index: 1; background: var(--ms-surface); text-align: left;
+    padding: 0 12px; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--ms-text); font-weight: 600;
+}
+.st-matrix tbody tr:nth-child(even) td, .st-matrix tbody tr:nth-child(even) th { background: rgba(255, 255, 255, 0.025); }
+.st-matrix tbody tr[data-extra="true"] th span { color: var(--ms-text-dim); }
+.st-mx-cell {
+    display: flex; align-items: center; justify-content: center; width: 100%; min-width: 64px;
+    min-height: var(--ms-touch); padding: 0; background: transparent; border: 0; cursor: pointer; touch-action: manipulation;
+}
+.st-mx-dot {
+    width: 18px; height: 18px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.28); background: transparent;
+}
+.st-mx-cell:hover .st-mx-dot { border-color: var(--ms-accent); }
+.st-mx-cell[aria-pressed="true"] .st-mx-dot { background: var(--ms-accent); border-color: var(--ms-accent); box-shadow: 0 0 0 3px rgba(0, 212, 255, 0.18); }
+.st-mx-cell[data-pending="true"] { outline: 2px dashed var(--ms-warn); outline-offset: -5px; }
+.st-mx-cell:focus-visible { box-shadow: inset 0 0 0 2px var(--ms-accent); outline: none; }
+.st-mx-cell[data-pending="true"]:focus-visible { outline: 2px dashed var(--ms-warn); }
+.st-matrix-sum { margin: 0 0 4px; }
+.st-matrix-sum .st-line { margin-bottom: 4px; }
+
 /* Barra schede: 5 voci vanno a capo su 360 px (flex-wrap gia' in .ms-tabs). */
 #st-tabs .ms-tab { flex: 1 1 auto; padding: 0 8px; font-size: 0.85rem; }
 

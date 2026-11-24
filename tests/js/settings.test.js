@@ -206,3 +206,50 @@ test('engineChanges: solo i campi cambiati', () => {
     assert.deepEqual(S.engineChanges(view, {}), {});
     assert.deepEqual(S.engineChanges(null, { mug73: false }), {});
 });
+
+const ROUTES_BODY = {
+    routes: { fluidsynth: ['1,2'], mug73: ['5,6', '3,4', 'x'] }, mug73: true,
+    jack: { running: true, rate: 48000, buffer: 128, outputs: 18,
+            live: { fluidsynth: { present: true, pairs: ['1,2'], irregular: false }, mug73: { present: true, pairs: ['3,4'], irregular: false } } }
+};
+
+test('routesView: coppie valide e ordinate, stato JACK', () => {
+    const v = S.routesView(ROUTES_BODY);
+    assert.deepEqual(v.routes, { fluidsynth: ['1,2'], mug73: ['3,4', '5,6'] });
+    assert.equal(v.jack.outputs, 18);
+    assert.deepEqual(v.sources.map(s => s.label), ['FluidSynth', 'Mug-73']);
+    const empty = S.routesView({});
+    assert.deepEqual(empty.routes, { fluidsynth: [], mug73: [] });
+    assert.equal(empty.jack.running, false);
+});
+
+test('pairRows: coppie della scheda piu\' quelle salvate che la scheda non ha', () => {
+    assert.deepEqual(S.pairRows(2, { mug73: ['3,4'] }), [{ pair: '1,2', extra: false }, { pair: '3,4', extra: true }]);
+    assert.equal(S.pairRows(18, { mug73: ['3,4'] }).length, 9);
+    assert.equal(S.pairRows(18, {}).filter(r => r.extra).length, 0);
+});
+
+test('toggleRoute e routesDiff: copia, ordine, solo le sorgenti cambiate', () => {
+    const saved = { fluidsynth: ['1,2'], mug73: ['3,4'] };
+    let e = S.toggleRoute(saved, 'mug73', '1,2');
+    assert.deepEqual(e.mug73, ['1,2', '3,4']);
+    assert.deepEqual(saved.mug73, ['3,4']);                       // l'originale non cambia
+    assert.deepEqual(S.routesDiff(saved, e), { mug73: ['1,2', '3,4'] });
+    e = S.toggleRoute(e, 'mug73', '1,2');
+    assert.deepEqual(S.routesDiff(saved, e), {});
+    e = S.toggleRoute(saved, 'fluidsynth', '1,2');
+    assert.deepEqual(S.routesDiff(saved, e), { fluidsynth: [] });
+});
+
+test('routesSummary: cosa esce da ogni coppia e sorgenti mute', () => {
+    const v = S.routesView(ROUTES_BODY);
+    const s = S.routesSummary({ fluidsynth: ['1,2'], mug73: ['1,2', '5,6'] }, v.sources);
+    assert.deepEqual(s.lines, [{ pair: '1,2', labels: ['FluidSynth', 'Mug-73'] }, { pair: '5,6', labels: ['Mug-73'] }]);
+    assert.deepEqual(S.routesSummary({ fluidsynth: [], mug73: ['3,4'] }, v.sources).silent, ['FluidSynth']);
+});
+
+test('liveMismatch: collegamenti reali diversi dai salvati', () => {
+    assert.deepEqual(S.liveMismatch(S.routesView(ROUTES_BODY)), ['mug73']);   // salvato 3-4 + 5-6, reale 3-4
+    const off = S.routesView(Object.assign({}, ROUTES_BODY, { jack: { running: false } }));
+    assert.deepEqual(S.liveMismatch(off), []);
+});

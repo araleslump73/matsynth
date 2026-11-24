@@ -184,6 +184,10 @@ fi
 if [ "$USE_JACK" = 1 ]; then
     "$MUG73_BIN" --backend jack         --jack-connect "system:playback_${MUG73_OUT%,*},system:playback_${MUG73_OUT#*,}" > /tmp/mug73d.log 2>&1 &
     sleep 1
+    # Collegamenti della matrice di Impostazioni (audio_routes). Se non riesce restano quelli qui sopra:
+    # FluidSynth su 1-2 (autoconnect) e Mug-73 su MUG73_OUT.
+    /usr/bin/python3 /home/matteo/matsynth_web/jack_routes.py apply "$STATE_FILE" --wait 8 \
+        || echo "Collegamenti audio salvati non applicati del tutto (vedi riga [jack_routes] qui sopra)"
 fi
 
 #web server

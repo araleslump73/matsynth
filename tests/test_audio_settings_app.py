@@ -76,6 +76,43 @@ class AudioSettingsApiTest(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(self.run.call_args[0][0], ['sudo', 'systemctl', 'restart', 'matsynth.service'])
 
+    def test_routes_get_without_jack(self):
+        self._write_state({'mug73': True, 'mug73_outputs': '3,4'})
+        body = self.client.get('/api/audio_routes').get_json()
+        self.assertEqual(body['routes'], {'fluidsynth': ['1,2'], 'mug73': ['3,4']})
+        self.assertFalse(body['saved'])
+        self.assertFalse(body['jack']['running'])           # niente libjack qui
+        self.assertEqual([s['id'] for s in body['sources']], ['fluidsynth', 'mug73'])
+
+    def test_routes_post_saves_merges_and_applies_without_restart(self):
+        self._write_state({'mug73': True, 'audio_device': 'plughw:CARD=F08'})
+        calls = []
+        with mock.patch.object(self.app.jack_routes, 'apply', lambda r: calls.append(r) or {'running': True, 'applied': list(r),
+                                                                                           'missing': [], 'errors': []}):
+            r = self.client.post('/api/audio_routes', json={'routes': {'mug73': ['5,6', '3,4']}})
+        self.assertEqual(r.status_code, 200)
+        s = self._state()
+        self.assertEqual(s['audio_routes'], {'fluidsynth': ['1,2'], 'mug73': ['3,4', '5,6']})
+        self.assertEqual(s['mug73_outputs'], '3,4')
+        self.assertEqual(calls, [{'fluidsynth': ['1,2'], 'mug73': ['3,4', '5,6']}])
+        self.assertEqual(r.get_json()['applied']['applied'], ['fluidsynth', 'mug73'])
+        time.sleep(1.3)
+        self.run.assert_not_called()
+
+    def test_routes_post_mug73_off_is_saved_not_applied(self):
+        self._write_state({'mug73': False})
+        calls = []
+        with mock.patch.object(self.app.jack_routes, 'apply', lambda r: calls.append(r) or {'running': False}):
+            self.client.post('/api/audio_routes', json={'routes': {'mug73': ['3,4']}})
+        self.assertEqual(calls, [{'fluidsynth': ['1,2']}])
+        self.assertEqual(self._state()['audio_routes']['mug73'], ['3,4'])
+
+    def test_routes_post_bad_value_saves_nothing(self):
+        self._write_state({'mug73': True})
+        r = self.client.post('/api/audio_routes', json={'routes': {'mug73': ['2,3']}})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self._state(), {'mug73': True})
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,0 +1,305 @@
+"""Collegamenti audio JACK: sorgenti (FluidSynth, Mug-73) -> coppie di uscite della scheda.
+
+Formato salvato in last_state.json, chiave `audio_routes`:
+    {"fluidsynth": ["1,2"], "mug73": ["3,4", "5,6"]}
+Una sorgente stereo puo' andare su piu' coppie (JACK duplica il segnale) e piu' sorgenti sulla stessa
+coppia (JACK le somma). Lista vuota = sorgente muta.
+
+Parte pura (validazione, piano dei collegamenti) testata senza JACK. La parte JACK usa libjack via ctypes
+(libjack-jackd2-0, installata con jackd2: nessun pacchetto in piu') con un client breve che non si attiva,
+quindi non entra nel grafo audio e non puo' causare xrun.
+
+Riga di comando (startfluid.sh, dopo l'avvio di FluidSynth e mug73d):
+    python3 jack_routes.py apply /home/matteo/matsynth_web/last_state.json [--wait 8]
+"""
+
+import ctypes
+import json
+import re
+import sys
+import threading
+import time
+
+# Sorgenti note: chiave salvata -> (etichetta, prefisso del client JACK).
+SOURCES = {
+    'fluidsynth': ('FluidSynth', 'fluidsynth'),
+    'mug73': ('Mug-73', 'Mug-73'),
+}
+MAX_OUTPUTS = 64
+MAX_PAIRS_PER_SOURCE = 8
+_PAIR = re.compile(r'^(\d{1,2}),(\d{1,2})$')
+
+
+# ══════════════════ Parte pura ══════════════════
+
+def valid_pair(p):
+    """"a,a+1" con a dispari (1,2  3,4  ...), a <= 63."""
+    m = _PAIR.match(p) if isinstance(p, str) else None
+    if not m:
+        return False
+    a, b = int(m.group(1)), int(m.group(2))
+    return a % 2 == 1 and 1 <= a < MAX_OUTPUTS and b == a + 1
+
+
+def _sorted_pairs(pairs):
+    return sorted(set(pairs), key=lambda p: int(p.split(',')[0]))
+
+
+def default_routes(state):
+    """Collegamenti quando non ne e' stato salvato nessuno: quelli che startfluid.sh fa da sempre
+    (FluidSynth su 1-2 con l'autoconnect, Mug-73 sulla coppia `mug73_outputs`)."""
+    state = state if isinstance(state, dict) else {}
+    m = state.get('mug73_outputs')
+    return {'fluidsynth': ['1,2'], 'mug73': [m if valid_pair(m) else '1,2']}
+
+
+def routes_view(state):
+    """Collegamenti salvati, con i predefiniti per le sorgenti mancanti o non valide."""
+    state = state if isinstance(state, dict) else {}
+    out = default_routes(state)
+    saved = state.get('audio_routes')
+    if isinstance(saved, dict):
+        for k in SOURCES:
+            v = saved.get(k)
+            if isinstance(v, list) and len(v) <= MAX_PAIRS_PER_SOURCE and all(valid_pair(p) for p in v):
+                out[k] = _sorted_pairs(v)
+    return out
+
+
+def routes_update(data):
+    """Corpo di POST /api/audio_routes -> (collegamenti, None) oppure (None, messaggio)."""
+    if not isinstance(data, dict) or not data:
+        return None, 'atteso un oggetto {sorgente: ["1,2", ...]}'
+    out = {}
+    for k, v in data.items():
+        if k not in SOURCES:
+            return None, f'sorgente sconosciuta: {k}'
+        if not isinstance(v, list) or len(v) > MAX_PAIRS_PER_SOURCE:
+            return None, f'{k}: attesa una lista di al massimo {MAX_PAIRS_PER_SOURCE} coppie'
+        for p in v:
+            if not valid_pair(p):
+                return None, f'{k}: coppia non valida {p!r} (esempi: "1,2", "3,4")'
+        out[k] = _sorted_pairs(v)
+    return out, None
+
+
+def wanted_channels(pairs):
+    """["1,2", "5,6"] -> ({1, 5}, {2, 6}): uscite del canale sinistro e del destro."""
+    left, right = set(), set()
+    for p in pairs:
+        a, b = p.split(',')
+        left.add(int(a))
+        right.add(int(b))
+    return left, right
+
+
+def plan(current, wanted):
+    """Per un canale: uscite collegate ora e volute -> (da collegare, da scollegare), ordinate."""
+    return sorted(wanted - current), sorted(current - wanted)
+
+
+def live_pairs(left, right):
+    """Collegamenti letti da JACK -> (coppie, irregolare). Irregolare = qualcosa che la matrice non
+    rappresenta (un canale solo, canali incrociati, coppie pari): va mostrato, non nascosto."""
+    pairs = []
+    for a in sorted(left):
+        if a % 2 == 1 and a + 1 in right:
+            pairs.append(f'{a},{a + 1}')
+    covered_l, covered_r = wanted_channels(pairs)
+    return pairs, (set(left) != covered_l or set(right) != covered_r)
+
+
+def playback_index(port_name):
+    """"system:playback_7" -> 7; None per altri nomi."""
+    m = re.match(r'^system:playback_(\d+)$', port_name or '')
+    return int(m.group(1)) if m else None
+
+
+# ══════════════════ JACK (ctypes) ══════════════════
+
+_JackNoStartServer = 0x01
+_JackPortIsInput, _JackPortIsOutput, _JackPortIsPhysical = 0x1, 0x2, 0x4
+_AUDIO = b'32 bit float mono audio'
+_EEXIST = 17
+_lib = None
+_lib_lock = threading.Lock()
+_ERR_CB = ctypes.CFUNCTYPE(None, ctypes.c_char_p)
+_silent = _ERR_CB(lambda msg: None)   # libjack scrive su stderr se il server non c'e': normale qui
+
+
+class JackUnavailable(Exception):
+    pass
+
+
+def _load():
+    global _lib
+    with _lib_lock:
+        if _lib is None:
+            try:
+                lib = ctypes.CDLL('libjack.so.0')
+            except OSError as e:
+                raise JackUnavailable(f'libjack non trovata ({e})')
+            lib.jack_client_open.restype = ctypes.c_void_p
+            lib.jack_client_close.argtypes = [ctypes.c_void_p]
+            lib.jack_get_ports.restype = ctypes.c_void_p
+            lib.jack_get_ports.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong]
+            lib.jack_port_by_name.restype = ctypes.c_void_p
+            lib.jack_port_by_name.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+            lib.jack_port_get_all_connections.restype = ctypes.c_void_p
+            lib.jack_port_get_all_connections.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            lib.jack_connect.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
+            lib.jack_disconnect.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
+            lib.jack_get_sample_rate.restype = ctypes.c_uint32
+            lib.jack_get_sample_rate.argtypes = [ctypes.c_void_p]
+            lib.jack_get_buffer_size.restype = ctypes.c_uint32
+            lib.jack_get_buffer_size.argtypes = [ctypes.c_void_p]
+            lib.jack_free.argtypes = [ctypes.c_void_p]
+            lib.jack_set_error_function(_silent)
+            lib.jack_set_info_function(_silent)
+            _lib = lib
+        return _lib
+
+
+class Jack:
+    """Client JACK breve (with Jack() as j: ...). Non si attiva: legge e cambia solo i collegamenti."""
+
+    def __enter__(self):
+        self.lib = _load()
+        status = ctypes.c_int(0)
+        self.c = self.lib.jack_client_open(b'matsynth-routes', ctypes.c_int(_JackNoStartServer), ctypes.byref(status))
+        if not self.c:
+            raise JackUnavailable('JACK non attivo')
+        return self
+
+    def __exit__(self, *exc):
+        self.lib.jack_client_close(self.c)
+        return False
+
+    def _names(self, ptr):
+        if not ptr:
+            return []
+        arr = ctypes.cast(ptr, ctypes.POINTER(ctypes.c_char_p))
+        out, i = [], 0
+        while arr[i]:
+            out.append(arr[i].decode('utf-8', 'replace'))
+            i += 1
+        self.lib.jack_free(ptr)
+        return out
+
+    def rate(self):
+        return int(self.lib.jack_get_sample_rate(self.c))
+
+    def buffer(self):
+        return int(self.lib.jack_get_buffer_size(self.c))
+
+    def outputs(self):
+        """Numero di uscite fisiche (system:playback_N)."""
+        idx = [playback_index(n) for n in
+               self._names(self.lib.jack_get_ports(self.c, None, _AUDIO, _JackPortIsInput | _JackPortIsPhysical))]
+        return max([i for i in idx if i] or [0])
+
+    def source_ports(self, client):
+        """Prime due uscite audio del client (sinistra, destra), o None se il client non c'e'."""
+        names = self._names(self.lib.jack_get_ports(self.c, ('^' + re.escape(client) + ':').encode(), _AUDIO,
+                                                    _JackPortIsOutput))
+        return (names[0], names[1]) if len(names) >= 2 else None
+
+    def connections(self, port):
+        """Uscite fisiche a cui e' collegata la porta: {1, 2, ...}."""
+        p = self.lib.jack_port_by_name(self.c, port.encode())
+        if not p:
+            return set()
+        idx = (playback_index(n) for n in self._names(self.lib.jack_port_get_all_connections(self.c, p)))
+        return {i for i in idx if i}
+
+    def connect(self, port, n):
+        r = self.lib.jack_connect(self.c, port.encode(), f'system:playback_{n}'.encode())
+        return r == 0 or r == _EEXIST
+
+    def disconnect(self, port, n):
+        return self.lib.jack_disconnect(self.c, port.encode(), f'system:playback_{n}'.encode()) == 0
+
+
+def status(jack_factory=Jack):
+    """Stato reale: {'running', 'rate', 'buffer', 'outputs', 'live': {sorgente: {...}}}."""
+    try:
+        with jack_factory() as j:
+            live = {}
+            for k, (_, client) in SOURCES.items():
+                ports = j.source_ports(client)
+                if not ports:
+                    live[k] = {'present': False, 'pairs': [], 'irregular': False}
+                    continue
+                pairs, irregular = live_pairs(j.connections(ports[0]), j.connections(ports[1]))
+                live[k] = {'present': True, 'pairs': pairs, 'irregular': irregular}
+            return {'running': True, 'rate': j.rate(), 'buffer': j.buffer(), 'outputs': j.outputs(), 'live': live}
+    except JackUnavailable as e:
+        return {'running': False, 'reason': str(e)}
+
+
+def apply(routes, jack_factory=Jack):
+    """Porta i collegamenti delle sorgenti presenti a quelli voluti (solo verso le uscite fisiche; altri
+    collegamenti restano). -> {'running', 'applied': [sorgenti], 'missing': [...], 'errors': [...]}."""
+    res = {'running': False, 'applied': [], 'missing': [], 'errors': []}
+    try:
+        with jack_factory() as j:
+            res['running'] = True
+            n_out = j.outputs()
+            for k, pairs in routes.items():
+                if k not in SOURCES:
+                    continue
+                ports = j.source_ports(SOURCES[k][1])
+                if not ports:
+                    res['missing'].append(k)
+                    continue
+                ok = True
+                for port, want in zip(ports, wanted_channels(pairs)):
+                    too_high = sorted(n for n in want if n > n_out)
+                    if too_high:
+                        res['errors'].append(f'{SOURCES[k][0]}: la scheda ha {n_out} uscite, '
+                                             f'uscita {too_high[0]} assente')
+                        want = want - set(too_high)
+                    add, remove = plan(j.connections(port), want)
+                    for n in remove:
+                        ok &= j.disconnect(port, n)
+                    for n in add:
+                        ok &= j.connect(port, n)
+                if ok:
+                    res['applied'].append(k)
+                else:
+                    res['errors'].append(f'{SOURCES[k][0]}: collegamento rifiutato da JACK')
+    except JackUnavailable as e:
+        res['reason'] = str(e)
+    return res
+
+
+def _main(argv):
+    if len(argv) < 3 or argv[1] != 'apply':
+        print('uso: jack_routes.py apply <last_state.json> [--wait secondi]', file=sys.stderr)
+        return 2
+    wait = float(argv[argv.index('--wait') + 1]) if '--wait' in argv else 0.0
+    try:
+        with open(argv[2], encoding='utf-8') as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        state = {}
+    if not isinstance(state.get('audio_routes'), dict):
+        print('[jack_routes] nessun collegamento salvato: restano quelli di avvio')
+        return 0
+    routes = routes_view(state)
+    wanted = [k for k in routes if k != 'mug73' or state.get('mug73') is True]
+    routes = {k: routes[k] for k in wanted}
+    deadline = time.time() + wait
+    while True:
+        res = apply(routes)
+        if not res['missing'] or time.time() >= deadline:
+            break
+        time.sleep(0.5)                  # mug73d o FluidSynth non hanno ancora registrato le porte
+    time.sleep(1)                        # un autoconnect in ritardo non deve vincere sui collegamenti salvati
+    res = apply(routes)
+    print('[jack_routes] ' + json.dumps(res, ensure_ascii=False))
+    return 0 if res['running'] and not res['errors'] and not res['missing'] else 1
+
+
+if __name__ == '__main__':
+    sys.exit(_main(sys.argv))
