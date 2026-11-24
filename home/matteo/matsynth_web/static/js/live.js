@@ -343,7 +343,7 @@
          * aggiornamenti (parts_update fino a 10 Hz, daw_state_update) cambiano solo testi, attributi e una variabile CSS. */
         var stripList = $('lv-strips');
         var mixStatus = $('lv-mix-status');
-        var recBtn = $('lv-rec'), playBtn = $('lv-play'), tstopBtn = $('lv-tstop'), recLabel = $('lv-rec-label');
+        // Rec / Play / Stop stanno nella barra in alto (index.html, pilotati da studio.js) per Suona e Studio.
         var modeNote = $('lv-mode-note');
         var midiMode = null;                      // modalita' MIDI effettiva da /get_state (legacy | managed)
         var strips = [];
@@ -432,22 +432,7 @@
                 setPressed(r.arm, dawFlag(daw, 'armed', k));
                 if (r.li.classList.contains('is-muted') !== muted) r.li.classList.toggle('is-muted', muted);
             }
-            var tr = state.get('transport') || {};
-            setPressed(recBtn, !!tr.is_recording);
-            setPressed(playBtn, !!tr.is_playing);
-            drawRecLabel();
-        }
-
-        // "Rec P2": la parte (o le parti) che il prossimo Rec registrera', cosi' non ci sono sorprese.
-        function drawRecLabel() {
-            var tr = state.get('transport') || {};
-            var plan = recordPlan(state.get('daw'), selected);
-            var dw = state.get('daw') || {};
-            var txt = dw.is_counting_in ? 'Preconteggio…' : tr.is_recording ? 'Stop Rec' :
-                'Rec P' + plan.tracks.map(function (x) { return x + 1; }).join(',') + (countIn() ? ' · ' + countIn() : '');
-            recBtn.classList.toggle('is-counting', !!dw.is_counting_in);
-            setText(recLabel, txt);
-            recBtn.setAttribute('aria-label', tr.is_recording ? 'Ferma la registrazione' : 'Registra ' + (plan.tracks.length === 1 ? 'la parte ' : 'le parti ') + plan.tracks.map(function (x) { return x + 1; }).join(', '));
+            if (MS.studio && MS.studio.renderTransport) MS.studio.renderTransport();   // "Rec P#" della barra in alto
         }
 
         /* Volume dalle strip: stesso invio coalescato del pannello (max 1 ogni 40 ms + valore finale). */
@@ -562,48 +547,6 @@
             if (!pp.devices.loaded) pp.devices.load(false).then(go); else go();
         }
 
-        /* Trasporto essenziale in Suona: Rec (arma la parte selezionata se nessuna traccia e' armata), Play, Stop. */
-        function transportCmd(cmd, extra) {
-            var payload = Object.assign({ cmd: cmd }, extra || {});
-            var url = { play_start: '/api/daw/play/start', play_stop: '/api/daw/play/stop', record_start: '/api/daw/record/start',
-                record_stop: '/api/daw/record/stop', stop_all: '/api/daw/stop_all' }[cmd];
-            return api.command('transport_cmd', payload, { method: 'POST', url: url, body: extra || {} }).then(function (r) {
-                if (!r.ok) mixSay(pp.errorText(r), 'error');
-                return r;
-            });
-        }
-        // La parte armata da Rec (non dall'utente) si disarma allo stop: la presa successiva va sulla parte selezionata
-        // allora, non di nuovo su questa (flusso "una traccia con la tastiera, un'altra con il Pi").
-        var autoArmed = null;
-        var wasRecording = false;
-        state.subscribe('transport', function (tr) {
-            var rec = !!(tr && tr.is_recording);
-            if (wasRecording && !rec && autoArmed !== null) {
-                var t = autoArmed;
-                autoArmed = null;
-                if (dawFlag(state.get('daw'), 'armed', t)) sendFlag(t, 'arm', false);
-            }
-            wasRecording = rec;
-        });
-        // Preconteggio (D38): stessa preferenza di Studio (menu Altre opzioni › Registrazione).
-        function countIn() { var n = Number(state.getPref('rec.countIn', 0)); return [0, 2, 4, 8].indexOf(n) >= 0 ? n : 0; }
-        recBtn.addEventListener('click', function () {
-            var tr = state.get('transport') || {};
-            var dw = state.get('daw') || {};
-            if (dw.is_counting_in) { transportCmd('stop_all'); return; }           // secondo tocco: annulla il preconteggio
-            if (tr.is_recording) { transportCmd('record_stop'); return; }
-            var plan = recordPlan(state.get('daw'), selected);
-            var ready = plan.arm === null ? Promise.resolve({ ok: true }) : sendFlag(plan.arm, 'arm', true);
-            ready.then(function (r) {
-                if (!r || !r.ok) return;
-                if (plan.arm !== null) autoArmed = plan.arm;
-                transportCmd('record_start', countIn() ? { count_in_beats: countIn() } : null).then(function (res) {
-                    if (res.ok) mixSay('Registrazione su ' + (plan.tracks.length === 1 ? 'parte ' + (plan.tracks[0] + 1) : 'parti ' + plan.tracks.map(function (x) { return x + 1; }).join(', ')) + '.', 'ok');
-                });
-            });
-        });
-        playBtn.addEventListener('click', function () { var tr = state.get('transport') || {}; transportCmd(tr.is_playing ? 'play_stop' : 'play_start'); });
-        tstopBtn.addEventListener('click', function () { transportCmd('stop_all'); });
 
         /* Spia d'ingresso: `input_activity` (router, max ~10 Hz) accende la spia per 150 ms. Niente animazioni. */
         if (api.on) api.on('input_activity', function (d) {
@@ -639,7 +582,6 @@
                 sendFlag(t, act, b.getAttribute('aria-pressed') !== 'true');
             }
         });
-        state.subscribe('transport', function () { if (visible()) { var tr = state.get('transport') || {}; setPressed(recBtn, !!tr.is_recording); setPressed(playBtn, !!tr.is_playing); drawRecLabel(); } });
 
         /* ── Master interno (F5): strip con tre fader verticali (Volume, Reverb, Chorus) ──
          * Stesso componente fader delle parti, con scala propria (MASTER[].min/max/step); invio coalescato invariato. */

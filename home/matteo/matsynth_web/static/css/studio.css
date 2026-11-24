@@ -205,10 +205,11 @@
 .st-row.is-drag-src .st-lane { z-index: 4; }               /* il clip trascinato resta sopra le altre righe */
 .st-clip.is-dragging { box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55); }
 
-/* Popover (Tempo, Altre opzioni, Quantizza): posizionati da studio.js sotto il loro pulsante. */
+/* Popover (Tempo, Altre opzioni, Quantizza): posizionati da studio.js sotto il loro pulsante, in coordinate dello
+   schermo (il Tempo sta nella barra in alto), sempre dentro i bordi. */
 .st-root { position: relative; }
 .st-pop {
-    position: absolute; z-index: 40; left: 10px; top: 64px; width: min(340px, calc(100vw - 24px)); padding: 12px;
+    position: fixed; z-index: 3200; left: 10px; top: 64px; width: min(340px, calc(100vw - 24px)); padding: 12px;
     background: #14141f; border: 2px solid var(--ms-accent); border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
 }
 .st-pop[hidden] { display: none; }

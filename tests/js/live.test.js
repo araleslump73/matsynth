@@ -427,7 +427,7 @@ test('cambio vista: live.js non invia richieste dal gestore viewchange', () => {
 
 test('live.html: id unici attesi, script nell\'ordine giusto; /presets sonda library_scenes.js', () => {
     const html = read('templates/partials/live.html').replace(/\{#[\s\S]*?#\}/g, '');
-    ['lv-root', 'lv-scene-name', 'lv-scene-dirty', 'lv-save', 'lv-saveas', 'lv-prev', 'lv-next', 'lv-scene-search', 'lv-strips', 'lv-rec', 'lv-play', 'lv-tstop', 'lv-part-panel', 'lv-master-rows', 'lv-master-status', 'lv-scene-pick', 'lv-scenepop'].forEach(id => assert.ok(html.includes('id="' + id + '"'), id));
+    ['lv-root', 'lv-scene-name', 'lv-scene-dirty', 'lv-save', 'lv-saveas', 'lv-prev', 'lv-next', 'lv-scene-search', 'lv-strips', 'lv-part-panel', 'lv-master-rows', 'lv-master-status', 'lv-scene-pick', 'lv-scenepop'].forEach(id => assert.ok(html.includes('id="' + id + '"'), id));
     assert.ok(html.indexOf('library_scenes.js') < html.indexOf('live.js'));
     assert.match(html, /library_scenes\.js" defer/);
     assert.ok(fs.existsSync(path.join(WEB, 'static/js/library_scenes.js')));
@@ -435,6 +435,10 @@ test('live.html: id unici attesi, script nell\'ordine giusto; /presets sonda lib
     // gli ID del vecchio segnaposto non esistono piu' (la shell non monta due pannelli sonori)
     assert.ok(!/live-part-panel|live-part-select/.test(html));
     assert.ok(!/initLive|live-part-panel/.test(code('static/js/shell.js')));
+    // Rec/Play/Stop di Suona: nella barra in alto (index.html), comune a Suona e Studio (redesign fase 1)
+    assert.ok(!/id="lv-(rec|play|tstop)"/.test(html));
+    const index = read('templates/index.html');
+    ['st-play', 'st-record', 'st-stop', 'st-bbt', 'st-tempo-btn', 'st-click', 'st-loop', 'st-undo', 'st-redo', 'ms-menu-btn'].forEach(id => assert.ok(index.includes('id="' + id + '"'), id));
 });
 
 test('scheda SoundFont rimossa dalle Impostazioni, rimando a Libreria > SoundFont', () => {
@@ -585,11 +589,14 @@ test('mixer: avviso modalita\' legacy, etichetta Rec con le parti, disarmo autom
     const html = read('templates/partials/live.html');
     assert.match(html, /id="lv-mode-note"[^>]*hidden/);
     assert.match(html, /data-section="modalita"/);
-    assert.match(html, /id="lv-rec-label"/);
     const js = code('static/js/live.js');
     assert.match(js, /midi_mode/);
-    assert.match(js, /autoArmed/);
-    assert.match(js, /'Rec P'/);
+    // Rec unico nella barra in alto (studio.js): etichetta "Rec P#" e disarmo automatico della parte armata dal Rec
+    const st = code('static/js/studio.js');
+    assert.match(st, /autoArmed/);
+    assert.match(st, /'Rec P'/);
+    assert.match(st, /function recTarget\(/);
+    assert.match(js, /MS\.studio\.renderTransport/);
 });
 
 test('master (F5): frazione <-> valore sulla scala dell\'effetto, tasti a passo dell\'effetto', () => {

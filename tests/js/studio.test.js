@@ -268,7 +268,10 @@ test('Studio: Quantizza e Brani MIDI al posto della vista classica', () => {
 test('Studio (S1/S2/S3/S5/S7): barra unica, barra flottante per tipo di selezione, inspector a scomparsa, niente Mixer', () => {
     const html = fs.readFileSync(path.join(WEB_DIR_S4, 'templates/partials/studio.html'), 'utf8');
     assert.equal((html.match(/class="st-bar /g) || []).length, 1);                 // una sola barra
-    assert.match(html, /id="st-tempo"[^>]*hidden/);
+    const index = fs.readFileSync(path.join(WEB_DIR_S4, 'templates/index.html'), 'utf8');
+    assert.match(index, /id="st-tempo"[^>]*hidden/);                        // il tempo sta nella barra in alto
+    assert.equal((index.match(/id="ms-tbar"/g) || []).length, 1);
+    assert.ok(!/data-st-cmd="(play|record|stop|rewind|undo|redo|metronome|loop|tempo)"/.test(html), 'trasporto fuori da Studio');
     assert.match(html, /id="st-more"[^>]*hidden/);
     assert.match(html, /id="st-selbar"[^>]*hidden/);
     assert.match(html, /id="st-inspector"[^>]*hidden/);
@@ -299,9 +302,9 @@ test('D38 preconteggio: preferenza condivisa, inviata con record_start, annullab
     const lv = fs.readFileSync(path.join(WEB_DIR_S4, 'static/js/live.js'), 'utf8');
     const html = fs.readFileSync(path.join(WEB_DIR_S4, 'templates/partials/studio.html'), 'utf8');
     assert.match(html, /id="st-countin"/);
-    for (const src of [st, lv]) {
-        assert.match(src, /getPref\('rec\.countIn', 0\)/);
-        assert.match(src, /count_in_beats/);
-        assert.match(src, /is_counting_in/);
-    }
+    // un solo Rec (barra in alto, studio.js) anche per Suona: live.js non avvia piu' registrazioni
+    assert.match(st, /getPref\('rec\.countIn', 0\)/);
+    assert.match(st, /count_in_beats/);
+    assert.match(st, /is_counting_in/);
+    assert.ok(!/record_start/.test(lv));
 });

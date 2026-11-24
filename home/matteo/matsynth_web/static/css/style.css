@@ -245,3 +245,51 @@ body.ms-panel-open { overflow: hidden; }
 }
 .pp-range { grid-area: range; width: 100%; height: var(--ms-touch); margin: 0; accent-color: var(--ms-accent); touch-action: pan-y; }
 .pp-status { min-height: 1.2em; margin: 6px 0 0; font-size: 0.8rem; color: var(--ms-warn); }
+
+/* ══ Redesign fase 1: schermo bloccato e barra unica ═══════════════════════════════════════════════════════════
+ * L'app occupa esattamente lo schermo (100dvh: su Android/iPad 100vh conta anche la barra del browser, che
+ * fa scorrere la pagina e porta via il trasporto). Scorrono solo le zone interne; niente "tira giu' per
+ * ricaricare" di Chrome (overscroll-behavior). */
+html:has(body.daw-app), body.daw-app { height: 100%; overflow: hidden; overscroll-behavior: none; }
+body.daw-app { height: 100vh; height: 100dvh; min-height: 0; }
+.ms-globalbar { position: relative; flex: 0 0 auto; }
+.ms-main { overflow: hidden; }
+.ms-view-live { overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+
+/* Barra unica: vista | trasporto e tempo | stato, menu, PANIC. Pulsanti da 48 px. */
+.ms-gb-row { flex-wrap: wrap; gap: 6px 10px; padding: 6px 8px; min-height: 0; }
+.ms-viewnav { display: flex; gap: 4px; flex: 0 0 auto; }
+.ms-viewnav .ms-nav-btn { flex: 0 0 auto; flex-direction: row; gap: 8px; min-height: 48px; padding: 0 14px; font-size: 0.92rem; }
+.ms-viewnav .ms-nav-btn i { font-size: 1.05rem; }
+.ms-globalbar .ms-tbar {
+    flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: nowrap; align-items: center; gap: 8px;
+    overflow-x: auto; scrollbar-width: none; padding: 0; background: transparent; border: 0;
+}
+.ms-tbar::-webkit-scrollbar { display: none; }
+.ms-tbar .st-btn { min-height: 48px; min-width: 48px; }
+.ms-tbar .st-btn i { font-size: 1.1rem; }
+.ms-tbar .st-btn-play, .ms-tbar .st-btn-rec { min-width: 84px; font-size: 0.95rem; }
+.ms-tbar .st-chip { min-height: 48px; }
+.ms-gb-end { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; margin-left: auto; }
+.ms-conn[data-state="online"] #ms-conn-text { display: none; }          /* collegato: basta il pallino verde */
+.ms-conn[data-state="online"] { padding: 2px 8px; min-height: 28px; }
+.ms-menu { position: relative; }
+.ms-menu-pop {
+    position: absolute; right: 0; top: calc(100% + 6px); z-index: 3100; min-width: 220px; padding: 6px;
+    background: #14141f; border: 1px solid var(--ms-border); border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+}
+.ms-menu-pop[hidden] { display: none; }
+.ms-menu-item {
+    display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 0 14px;
+    background: transparent; border: 0; border-radius: 8px; color: var(--ms-text); font-size: 0.95rem; text-align: left; cursor: pointer;
+}
+.ms-menu-item i { width: 1.2em; font-size: 1.05rem; color: var(--ms-accent); }
+.ms-menu-item:hover, .ms-menu-item:focus-visible { background: #20203a; }
+/* Schermo non abbastanza largo per una riga: il trasporto va sulla seconda riga, intera. */
+@media (max-width: 1100px) {
+    .ms-tbar { order: 3; flex-basis: 100%; }
+}
+@media (max-width: 600px) {
+    .ms-viewnav .ms-nav-btn span, .ms-tbar .st-btn-label { display: none; }
+    .ms-tbar .st-btn-play, .ms-tbar .st-btn-rec { min-width: 56px; }
+}

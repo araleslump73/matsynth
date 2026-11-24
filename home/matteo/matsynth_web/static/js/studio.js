@@ -386,7 +386,8 @@
         var counting = !!d.is_counting_in;
         el.record.classList.toggle('is-counting', counting);
         el.record.setAttribute('aria-label', counting ? 'Annulla il preconteggio' : rec ? 'Ferma la registrazione' : 'Record' + (countIn() ? ' con preconteggio di ' + countIn() + ' battiti' : ''));
-        setText(el.record.querySelector('.st-btn-label'), counting ? 'Preconteggio…' : 'Rec');
+        var tgt = rec || counting ? null : recTarget();
+        setText(el.record.querySelector('.st-btn-label'), counting ? 'Preconteggio…' : tgt === null ? 'Rec' : 'Rec P' + (tgt + 1));
         var ci = $('st-rec-ci');
         ci.hidden = !countIn() || counting || rec;
         setText(ci, String(countIn()));
@@ -465,10 +466,11 @@
         pop.hidden = !open;
         btn.setAttribute('aria-expanded', String(open));
         if (open) {
-            // Sotto il pulsante, senza uscire dalla vista.
-            var rw = el.root.clientWidth, bw = pop.offsetWidth;
-            pop.style.left = Math.max(8, Math.min(btn.offsetLeft, rw - bw - 8)) + 'px';
-            pop.style.top = (btn.offsetTop + btn.offsetHeight + 6) + 'px';
+            // Sotto il pulsante, sempre dentro lo schermo (position: fixed; il tempo vive nella barra in alto).
+            var r = btn.getBoundingClientRect(), bw = pop.offsetWidth, bh = pop.offsetHeight;
+            var vw = root.innerWidth || doc.documentElement.clientWidth, vh = root.innerHeight || doc.documentElement.clientHeight;
+            pop.style.left = Math.max(8, Math.min(r.left, vw - bw - 8)) + 'px';
+            pop.style.top = Math.max(8, Math.min(r.bottom + 6, vh - bh - 8)) + 'px';
             var f = pop.querySelector('input, select, button');
             if (f && !(root.matchMedia && root.matchMedia('(pointer: coarse)').matches)) f.focus();
         }
@@ -1222,10 +1224,20 @@
                 ui.cursorBeat = null;
                 return transportCmd('rewind', null, btn);
             case 'play': return transportCmd(t.is_playing ? 'play_stop' : 'play_start', null, btn);
-            case 'record':
+            case 'record': {
                 if (daw().is_counting_in) return transportCmd('stop_all', null, btn);    // secondo tocco: annulla il preconteggio
                 if (t.is_recording) return transportCmd('record_stop', null, btn);
-                return transportCmd('record_start', recordOpts(), btn);
+                // Rec unico (barra in alto, Suona e Studio): le tracce armate; se nessuna lo e', la parte selezionata,
+                // armata ora e disarmata allo stop.
+                var target = recTarget();
+                if (target === null) return transportCmd('record_start', recordOpts(), btn);
+                return simple(btn, api.request('POST', '/api/daw/track/' + target + '/arm', { armed: true }), function (r) {
+                    if (r && r.ok === false) return;
+                    ui.autoArmed = target;
+                    refreshIfNoUpdate();
+                    transportCmd('record_start', recordOpts(), btn);
+                });
+            }
             case 'stop': return transportCmd('stop_all', null, btn);
             case 'undo': return edit({ method: 'POST', url: '/api/daw/undo', body: {} }, 'Annullato');
             case 'redo': return edit({ method: 'POST', url: '/api/daw/redo', body: {} }, 'Ripetuto');
@@ -1271,6 +1283,16 @@
 
     // Opzioni del Record: ritorno al punto di partenza (D6) e preconteggio (D38, preferenza condivisa con Suona).
     function countIn() { var n = Number(state.getPref('rec.countIn', 0)); return [0, 2, 4, 8].indexOf(n) >= 0 ? n : 0; }
+    // Traccia da armare per il Rec se nessuna e' armata (null = ce n'e' gia' almeno una): in Studio la traccia
+    // selezionata, altrimenti la parte selezionata in Suona.
+    function recTarget() {
+        for (var a = 0; a < 16; a++) if (flag(daw(), 'armed', a)) return null;
+        var s = sel();
+        if (doc.body.getAttribute('data-view') === 'studio' && s && s.kind !== 'none' && Number.isInteger(s.track)) return s.track;
+        var p = state.getPref('livePart', 0);
+        return Number.isInteger(p) && p >= 0 && p <= 15 ? p : 0;
+    }
+
     function recordOpts() {
         var o = { return_to_start: ui.returnToStart };
         if (countIn()) o.count_in_beats = countIn();
@@ -1404,6 +1426,11 @@
 
     /* ── Cablaggio ───────────────────────────────────────────────────── */
     function wire() {
+        var tbar = $('ms-tbar');
+        if (tbar) tbar.addEventListener('click', function (e) {
+            var b = e.target.closest('button[data-st-cmd]');
+            if (b && tbar.contains(b)) onTransport(b.getAttribute('data-st-cmd'), b);
+        });
         el.root.addEventListener('click', function (e) {
             var b = e.target.closest('button');
             if (!b || !el.root.contains(b)) return;
@@ -1517,18 +1544,24 @@
 
         state.subscribe('daw', function () {
             ui.lastDawSeq++;
-            if (!visible()) return;
+            if (!visible()) { renderTransport(); return; }        // la barra in alto (trasporto, annulla) vale in ogni vista
             renderAll();
             scheduleDensity();
         });
         var wasRec = false;
         state.subscribe('transport', function (_v, _d, meta) {
             var rec = !!transport().is_recording;
-            if (wasRec && !rec) { ui.recNotes = {}; renderRecGrow(); }        // allo Stop arriva lo stato vero
+            if (wasRec && !rec) {
+                ui.recNotes = {}; renderRecGrow();                              // allo Stop arriva lo stato vero
+                if (ui.autoArmed !== null && ui.autoArmed !== undefined) {      // armata dal Rec: si disarma
+                    var aa = ui.autoArmed; ui.autoArmed = null;
+                    if (flag(daw(), 'armed', aa)) api.request('POST', '/api/daw/track/' + aa + '/arm', { armed: false });
+                }
+            }
             if (!wasRec && rec) ui.recNotes = {};
             wasRec = rec;
+            renderTransport();                                                  // barra in alto: in ogni vista
             if (!visible()) return;
-            renderTransport();
             if (!(meta && meta.tick)) renderCommands();
         });
         api.on('daw_tick', function (t) { if (t && t.rec && transport().is_recording) ingestRecNotes(t.rec); });
@@ -1536,11 +1569,9 @@
         // battuta e tempo 10 volte al secondo; la registrazione che cresce.
         var lastText = 0;
         if (state.onFrame) state.onFrame(function () {
-            if (!visible()) return;
-            renderPlayhead();
-            renderRecGrow();
+            if (visible()) { renderPlayhead(); renderRecGrow(); }
             var now = Date.now();
-            if (now - lastText >= 100) {
+            if (now - lastText >= 100) {                                        // battuta e tempo: barra in alto
                 lastText = now;
                 setText(el.bbt, units.beatsToBBT(posBeat(), transport().beats_per_measure || daw().beats_per_measure || 4).text);
                 setText(el.time, units.formatTime(posSec()));
@@ -1617,6 +1648,8 @@
     }
 
     MS.studio = {
+        // Barra in alto (trasporto, "Rec P#"): Suona la ridisegna quando cambia la parte selezionata.
+        renderTransport: function () { if (el.play) renderTransport(); },
         // Diagnostica per i test in browser.
         debug: function () { return { ppb: ui.ppb, busy: ui.busy, cursorBeat: ui.cursorBeat, densityRev: ui.densityRev }; }
     };

@@ -1,34 +1,14 @@
-{# Studio (redesign 2026-11): una sola barra (trasporto, tempo, strumenti, azioni), timeline con clip, barra flottante
+{# Studio (redesign 2026-11): barra degli strumenti e delle azioni (il trasporto, il tempo, metronomo, loop e
+   annulla/ripeti stanno nella barra in alto della pagina, index.html, comuni a Suona e Studio), timeline con clip, barra flottante
    sulla selezione (solo i comandi che servono), inspector a scomparsa Clip | Traccia | Suono.
    Pilotato da static/js/studio.js (logica pura in studio_model.js). Nessun handler inline: un listener delegato per area. #}
 <div id="st-root" class="st-root" hidden>
     <div class="st-bar st-mainbar" role="toolbar" aria-label="Trasporto e strumenti">
-        <div class="st-group st-group-transport">
-            <button type="button" class="st-btn st-icon" data-st-cmd="rewind" title="Torna all'inizio (Home)" aria-label="Torna all'inizio"><i class="fas fa-step-backward" aria-hidden="true"></i></button>
-            <button type="button" class="st-btn st-btn-play" data-st-cmd="play" id="st-play" aria-label="Play"><i class="fas fa-play" aria-hidden="true"></i><span class="st-btn-label">Play</span></button>
-            <button type="button" class="st-btn st-btn-rec" data-st-cmd="record" id="st-record" aria-label="Record"><i class="fas fa-circle" aria-hidden="true"></i><span class="st-btn-label">Rec</span><span class="st-rec-ci" id="st-rec-ci" title="Battiti di preconteggio" hidden></span></button>
-            <button type="button" class="st-btn st-icon" data-st-cmd="stop" id="st-stop" aria-label="Stop"><i class="fas fa-stop" aria-hidden="true"></i></button>
-        </div>
-        <div class="st-pos" aria-live="off">
-            <span id="st-bbt" class="st-bbt">1.1.1</span>
-            <span id="st-time" class="st-time">00:00.0</span>
-        </div>
-        <button type="button" class="st-chip" data-st-cmd="tempo" id="st-tempo-btn" aria-expanded="false" aria-controls="st-tempo" title="Tempo e metro">
-            <strong id="st-tempo-bpm">120</strong> BPM · <span id="st-tempo-meter">4/4</span> <i class="fas fa-caret-down" aria-hidden="true"></i>
-        </button>
-        <div class="st-group">
-            <button type="button" class="st-btn st-toggle" data-st-cmd="metronome" id="st-click" aria-pressed="false" title="Metronomo"><i class="fas fa-drum" aria-hidden="true"></i><span class="st-btn-label">Click</span></button>
-            <button type="button" class="st-btn st-toggle" data-st-cmd="loop" id="st-loop" aria-pressed="false" title="Loop (L)"><i class="fas fa-retweet" aria-hidden="true"></i><span class="st-btn-label">Loop</span></button>
-        </div>
         <div class="st-group st-tools" role="radiogroup" aria-label="Strumento">
             <button type="button" class="st-btn st-toggle st-icon" data-st-tool="select" aria-pressed="true" title="Seleziona e sposta (V)" aria-label="Seleziona"><i class="fas fa-mouse-pointer" aria-hidden="true"></i></button>
             <button type="button" class="st-btn st-toggle st-icon" data-st-tool="split" aria-pressed="false" title="Forbici: tocca un clip per dividerlo in quel punto (B)" aria-label="Forbici"><i class="fas fa-cut" aria-hidden="true"></i></button>
             <button type="button" class="st-btn st-toggle st-icon" data-st-tool="pan" aria-pressed="false" title="Scorri la timeline (H)" aria-label="Scorri"><i class="fas fa-hand-paper" aria-hidden="true"></i></button>
             <button type="button" class="st-btn st-toggle st-icon" data-st-cmd="multi" id="st-multi" aria-pressed="false" title="Selezione multipla: tocca piu' clip (per Unisci)" aria-label="Selezione multipla"><i class="fas fa-layer-group" aria-hidden="true"></i></button>
-        </div>
-        <div class="st-group">
-            <button type="button" class="st-btn st-icon" data-st-cmd="undo" id="st-undo" aria-label="Annulla" title="Annulla (Ctrl+Z)"><i class="fas fa-undo" aria-hidden="true"></i></button>
-            <button type="button" class="st-btn st-icon" data-st-cmd="redo" id="st-redo" aria-label="Ripeti" title="Ripeti (Ctrl+Y)"><i class="fas fa-redo" aria-hidden="true"></i></button>
         </div>
         <div class="st-group st-group-end">
             <button type="button" class="st-btn" data-st-cmd="editor" title="Editor note ed eventi della traccia o del clip selezionato"><i class="fas fa-edit" aria-hidden="true"></i><span class="st-btn-label">Note</span></button>
@@ -36,15 +16,6 @@
             <button type="button" class="st-btn" data-open-panel="library" data-section="progetti" title="Brani MIDI: nuovo, salva, apri, importa (Ctrl+S salva)"><i class="fas fa-folder-open" aria-hidden="true"></i><span class="st-btn-label">Brani</span></button>
             <button type="button" class="st-btn st-toggle st-icon" data-st-cmd="inspector" id="st-insp-btn" aria-pressed="false" title="Dettagli: clip, traccia, suono (I)" aria-label="Dettagli"><i class="fas fa-info-circle" aria-hidden="true"></i></button>
             <button type="button" class="st-btn st-icon" data-st-cmd="more" id="st-more-btn" aria-expanded="false" aria-controls="st-more" title="Altre opzioni" aria-label="Altre opzioni"><i class="fas fa-ellipsis-h" aria-hidden="true"></i></button>
-        </div>
-    </div>
-
-    {# Popover: tempo e metro #}
-    <div id="st-tempo" class="st-pop st-pop-tempo" role="dialog" aria-label="Tempo e metro" hidden>
-        <h3 class="st-pop-title">Tempo</h3>
-        <div class="st-pop-row">
-            <label class="ms-field"><span>BPM</span><input type="number" id="st-bpm" class="ms-select" min="20" max="300" step="1" inputmode="numeric" value="120"></label>
-            <label class="ms-field"><span>Metro</span><select id="st-meter" class="ms-select"><option value="4">4/4</option><option value="3">3/4</option></select></label>
         </div>
     </div>
 

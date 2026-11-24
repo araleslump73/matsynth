@@ -280,16 +280,25 @@
         var panic_ = $('ms-panic');
         if (panic_) panic_.addEventListener('click', panic);
 
+        // Menu della barra in alto (Libreria, Brani, Impostazioni): si chiude scegliendo, con un tocco fuori o con Esc.
+        var menuBtn = $('ms-menu-btn'), menu = $('ms-menu');
+        function setMenu(open) {
+            if (!menu || !menuBtn) return;
+            menu.hidden = !open;
+            menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+            if (open) { var first = menu.querySelector('button'); if (first) first.focus(); }
+        }
+        if (menuBtn && menu) {
+            menuBtn.addEventListener('click', function () { setMenu(menu.hidden); });
+            menu.addEventListener('click', function (e) { if (e.target.closest('button')) setMenu(false); });
+            doc.addEventListener('pointerdown', function (e) {
+                if (!menu.hidden && !menu.contains(e.target) && !menuBtn.contains(e.target)) setMenu(false);
+            }, true);
+            menu.addEventListener('keydown', function (e) { if (e.key === 'Escape') { setMenu(false); menuBtn.focus(); } });
+        }
+
         state.subscribe('connection', renderConnection);
         state.subscribe('transport', renderTransport);
-        // tempo trascorso nella barra in alto: 10 volte al secondo mentre il trasporto gira
-        var lastTime = 0;
-        if (state.onFrame) state.onFrame(function (sec) {
-            var now = Date.now();
-            if (now - lastTime < 100) return;
-            lastTime = now;
-            setText($('ms-time'), units.formatTime(sec));
-        });
         state.subscribe('scene', renderDirty);
         state.subscribe('project', renderDirty);
     }
