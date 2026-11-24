@@ -9,6 +9,7 @@ Le note NON passano da qui: arrivano a mug73d dal router, sulla porta MIDI "Mug-
 import json
 import socket
 import threading
+import time
 
 HOST, PORT = '127.0.0.1', 7373
 MUG73_ALIAS = 'mug73'
@@ -25,13 +26,14 @@ def tempo_message(bpm):
 
 
 # Livello di Mug-73 rispetto a FluidSynth, misurato il 2026-11-24 (50 ms piu' forti, RMS, nota tenuta):
-# - Mug-73, 190 preset di fabbrica a volume 7: mediana -14,0 dBFS (render_check del repo Mug-73); al
-#   volume iniziale di una parte (CC7 100 -> volume 7,87, guadagno (v/10)^2) -11,9 dBFS;
+# - Mug-73, 190 preset di fabbrica a volume 7: mediana -14,0 dBFS (render_check del repo Mug-73). Il
+#   volume iniziale di una parte (CC7 100) e' proprio 7 in mug73d (il livello per cui sono fatti i preset:
+#   di piu' spingerebbe il limitatore d'uscita, che a -3,5 dBFS ferma i picchi);
 # - FluidSynth, MatSynth_Eq.sf2, 12 strumenti GM, CC7 100, velocity 100, guadagno 0,9: mediana -22,9 dBFS,
 #   cioe' -22,0 a guadagno 1,0.
 # Uscita di Mug-73 = 10^((TRIM_DB + livello scelto)/20) x guadagno master di FluidSynth: allo stesso fader
 # le due sorgenti suonano uguali, e il fader Master del Pi le muove insieme.
-TRIM_DB = -10.0
+TRIM_DB = -8.0
 
 
 def out_gain(fluid_gain, level_db=0.0):
@@ -60,8 +62,16 @@ def ensure_device(router):
 
 
 class Mug73Link:
-    def __init__(self, get_bpm, connect=None, interval=1.0, retry=5.0, on_connect=None, get_out=None):
+    # Riallineamento della griglia dei passi mentre il trasporto gira: all'avvio subito, poi ogni BEAT_RESYNC_S
+    # (l'orologio audio di mug73d e quello del sistema divergono di pochi millisecondi al minuto).
+    BEAT_RESYNC_S = 8.0
+
+    def __init__(self, get_bpm, connect=None, interval=1.0, retry=5.0, on_connect=None, get_out=None,
+                 get_beat=None, clock=time.monotonic):
         self._get_bpm = get_bpm
+        self._get_beat = get_beat         # posizione del trasporto in battiti, None se fermo
+        self._clock = clock
+        self._beat_sent = None            # quando e' stata mandata l'ultima posizione (None = trasporto fermo)
         self._get_out = get_out           # guadagno d'uscita voluto (out_gain), None = non gestito
         self._on_connect = on_connect     # a ogni (ri)connessione: MatSynth rimanda i suoni delle parti
         self._connect = connect or (lambda: socket.create_connection((HOST, PORT), timeout=1.0))
@@ -69,8 +79,16 @@ class Mug73Link:
         self._sock = None
         self._sent = {}              # ultimo messaggio inviato per tipo su questa connessione
         self._stop = threading.Event()
+        self._wake = threading.Event()
         self._thread = None
         self.connected = False
+
+    def kick(self, resync_beat=False):
+        """Giro subito invece di aspettare l'intervallo (Play, Rec, salto del trasporto): la griglia dei passi
+        di Mug-73 si allinea dal primo battito. `resync_beat` forza il rinvio della posizione."""
+        if resync_beat:
+            self._beat_sent = None        # il prossimo invio e' una partenza ("start": un passo appena passato suona)
+        self._wake.set()
 
     def start(self):
         self._thread = threading.Thread(target=self._loop, name='mug73-link', daemon=True)
@@ -78,6 +96,7 @@ class Mug73Link:
 
     def stop(self):
         self._stop.set()
+        self._wake.set()
         self._close()
 
     def _close(self):
@@ -86,7 +105,7 @@ class Mug73Link:
                 self._sock.close()
             except OSError:
                 pass
-        self._sock, self._sent, self.connected = None, {}, False
+        self._sock, self._sent, self.connected, self._beat_sent = None, {}, False, None
 
     def _send(self, msg):
         self._sock.sendall((json.dumps(msg) + '\n').encode())
@@ -129,6 +148,21 @@ class Mug73Link:
         msgs = [tempo_message(self._get_bpm())]
         if self._get_out is not None:
             msgs.append({'t': 'out', 'gain': self._get_out()})
+        if self._get_beat is not None:
+            b = self._get_beat()
+            now = self._clock()
+            if b is None:
+                self._beat_sent = None
+            elif self._beat_sent is None or now - self._beat_sent >= self.BEAT_RESYNC_S:
+                msg = {'t': 'beat', 'pos': round(float(b), 6)}
+                if self._beat_sent is None:
+                    msg['start'] = True           # trasporto appena partito o spostato
+                try:
+                    self._send(msg)
+                    self._beat_sent = now
+                except (OSError, TypeError, ValueError):
+                    self._close()
+                    return self._retry
         for msg in msgs:
             if msg and msg != self._sent.get(msg['t']):
                 try:
@@ -141,7 +175,8 @@ class Mug73Link:
 
     def _loop(self):
         while not self._stop.is_set():
-            self._stop.wait(self.step())
+            self._wake.wait(self.step())
+            self._wake.clear()
 
 
 class PanelConn:

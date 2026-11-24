@@ -157,3 +157,45 @@ class OutGainTest(unittest.TestCase):
         out[0] = 0.1
         link.step()
         self.assertEqual([m for m in sock.sent if m['t'] == 'out'], [{'t': 'out', 'gain': 0.3}, {'t': 'out', 'gain': 0.1}])
+
+
+class BeatSyncTest(unittest.TestCase):
+    def test_beat_sent_at_start_then_every_few_seconds_and_reset_when_stopped(self):
+        pos, now = [None], [100.0]
+        sock = FakeSock()
+        link = ml.Mug73Link(lambda: 120, connect=lambda: sock, get_beat=lambda: pos[0], clock=lambda: now[0])
+        beats = lambda: [m['pos'] for m in sock.sent if m['t'] == 'beat']
+        link.step()
+        self.assertEqual(beats(), [])                       # fermo: niente
+        pos[0] = 0.25
+        link.step()
+        self.assertEqual(beats(), [0.25])                   # partito: subito
+        now[0] += 3; pos[0] = 6.25
+        link.step()
+        self.assertEqual(beats(), [0.25])                   # entro 8 s: nessun ripasso
+        now[0] += ml.Mug73Link.BEAT_RESYNC_S; pos[0] = 22.25
+        link.step()
+        self.assertEqual(beats(), [0.25, 22.25])
+        pos[0] = None
+        link.step()
+        pos[0] = 0.0
+        link.step()                                         # ripartito: subito, anche se < 8 s
+        self.assertEqual(beats(), [0.25, 22.25, 0.0])
+        self.assertEqual([m.get('start') for m in sock.sent if m['t'] == 'beat'], [True, None, True])   # il ripasso no
+
+    def test_calibration_is_eight_db(self):
+        self.assertEqual(ml.TRIM_DB, -8.0)
+
+
+class KickTest(unittest.TestCase):
+    def test_kick_forces_the_beat_again_and_wakes_the_loop(self):
+        pos, now = [1.0], [0.0]
+        sock = FakeSock()
+        link = ml.Mug73Link(lambda: 120, connect=lambda: sock, get_beat=lambda: pos[0], clock=lambda: now[0])
+        link.step()
+        pos[0] = 0.0                       # salto del trasporto entro gli 8 s
+        link.kick(resync_beat=True)
+        self.assertTrue(link._wake.is_set())
+        link.step()
+        self.assertEqual([m['pos'] for m in sock.sent if m['t'] == 'beat'], [1.0, 0.0])
+        self.assertEqual([m.get('start') for m in sock.sent if m['t'] == 'beat'], [True, True])

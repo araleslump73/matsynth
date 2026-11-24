@@ -91,6 +91,8 @@ USE_JACK=0
 sudo killall -9 fluidsynth 2>/dev/null
 sudo killall -9 python3 2>/dev/null
 killall -9 mug73d jackd 2>/dev/null
+# i log della sessione precedente restano leggibili (xrun, limitatore di Mug-73) dopo un riavvio
+for LOG in /tmp/jackd.log /tmp/mug73d.log; do [ -s "$LOG" ] && mv -f "$LOG" "${LOG%.log}.prev.log"; done
 
 [ -x "$MUG73_BIN" ] || MUG73=false
 if { [ "$JACK_CFG" = "true" ] || [ "$MUG73" = "true" ]; } && command -v jackd >/dev/null; then

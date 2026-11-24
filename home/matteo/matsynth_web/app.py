@@ -257,7 +257,14 @@ if get_last_state().get('mug73') is True:
             if p['destination']['kind'] == 'external' and p['destination']['device_alias'] == mug73_link.MUG73_ALIAS:
                 router.apply_part(p, send='all')
     # ogni 0,3 s: il fader Master trascinato muove anche Mug-73 senza ritardo percepibile (costo: una stat)
-    mug73 = mug73_link.Mug73Link(lambda: daw.bpm, on_connect=_mug73_resend, get_out=_mug73_out, interval=0.3)
+    def _mug73_beat():
+        # posizione del trasporto in battiti (anche nel preconteggio): arpeggiatore e sequencer di Mug-73
+        # mettono i passi sulla stessa griglia del metronomo
+        if daw.is_playing or daw.is_recording or daw.is_counting_in:
+            return daw.timeline_position / daw.beat_duration
+        return None
+    mug73 = mug73_link.Mug73Link(lambda: daw.bpm, on_connect=_mug73_resend, get_out=_mug73_out, interval=0.3,
+                                 get_beat=_mug73_beat)
     mug73.start()
 
 
@@ -1286,6 +1293,7 @@ def _transport_start_record(channel, return_to_start=None, count_in_beats=None):
     else:
         success = daw.start_recording(return_to_start=return_to_start, count_in_beats=count_in_beats)
     if success:
+        _mug73_kick()
         if count_in_beats:
             return ok(f"Preconteggio di {count_in_beats} battiti, poi registrazione su canali {armed_channels}",
                       count_in_beats=count_in_beats), 200
@@ -1295,8 +1303,15 @@ def _transport_start_record(channel, return_to_start=None, count_in_beats=None):
     return _daw_refusal('INTERNAL', 'Impossibile avviare registrazione')
 
 
+def _mug73_kick():
+    """Trasporto partito o spostato: Mug-73 riceve subito la posizione (primo battito gia' a tempo)."""
+    if mug73 is not None:
+        mug73.kick(resync_beat=True)
+
+
 def _transport_start_play():
     if daw.start_playback():
+        _mug73_kick()
         return ok("Riproduzione avviata", warnings=daw.last_warnings), 200
     return _daw_refusal('NOTHING_TO_PLAY', "Nessuna traccia da riprodurre o già in riproduzione")
 
@@ -3557,6 +3572,7 @@ def handle_transport_cmd(data):
                 return ack_err('BAD_REQUEST', 'Missing or invalid beat', {'field': 'beat'})
             if not daw.seek_to_beat(float(beat)):
                 return ack_err('RECORDING_ACTIVE', 'Cannot seek during recording')
+            _mug73_kick()
             return ack_ok()
         if cmd in ('undo', 'redo'):
             if (daw.undo() if cmd == 'undo' else daw.redo()):
