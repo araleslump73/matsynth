@@ -109,6 +109,17 @@ class JackTest(unittest.TestCase):
         self.assertEqual(j.conn['fluidsynth:left'], {1})
         self.assertTrue(any('2 uscite' in e for e in res['errors']))
 
+    def test_pairs_missing_on_this_card_fall_back_to_1_2(self):
+        # misurato sul Pi: Fantom con 4 uscite, Mug-73 chiesto su 5-6 restava muto
+        j = FakeJack(outputs=4)
+        j.conn['Mug-73:out_l'] = {3}
+        res = jr.apply({'mug73': ['5,6']}, jack_factory=j)
+        self.assertEqual((j.conn['Mug-73:out_l'], j.conn['Mug-73:out_r']), ({1}, {2}))
+        self.assertEqual(len(res['errors']), 1)
+        self.assertIn('resta su 1-2', res['errors'][0])
+        self.assertEqual(jr.usable_pairs(['3,4', '17,18'], 4), (['3,4'], ['17,18']))
+        self.assertEqual(jr.usable_pairs([], 4), ([], []))            # muto voluto resta muto
+
     def test_apply_refused_and_jack_down(self):
         res = jr.apply({'mug73': ['1,2']}, jack_factory=FakeJack(refuse=True))
         self.assertEqual(res['applied'], [])

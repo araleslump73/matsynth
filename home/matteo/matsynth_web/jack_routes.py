@@ -98,6 +98,17 @@ def plan(current, wanted):
     return sorted(wanted - current), sorted(current - wanted)
 
 
+def usable_pairs(pairs, n_out):
+    """Coppie che la scheda ha davvero -> (utilizzabili, assenti). Se le volute ci sono ma nessuna esiste
+    (per esempio collegamenti preparati per l'XR18 e avvio con il Fantom) si ripiega su 1-2: un synth muto
+    per una scheda diversa sarebbe peggio. Lista vuota voluta (synth muto) resta vuota."""
+    usable = [p for p in pairs if int(p.split(',')[1]) <= n_out]
+    absent = [p for p in pairs if p not in usable]
+    if pairs and not usable and n_out >= 2:
+        usable = ['1,2']
+    return usable, absent
+
+
 def live_pairs(left, right):
     """Collegamenti letti da JACK -> (coppie, irregolare). Irregolare = qualcosa che la matrice non
     rappresenta (un canale solo, canali incrociati, coppie pari): va mostrato, non nascosto."""
@@ -253,12 +264,14 @@ def apply(routes, jack_factory=Jack):
                     res['missing'].append(k)
                     continue
                 ok = True
-                for port, want in zip(ports, wanted_channels(pairs)):
-                    too_high = sorted(n for n in want if n > n_out)
-                    if too_high:
-                        res['errors'].append(f'{SOURCES[k][0]}: la scheda ha {n_out} uscite, '
-                                             f'uscita {too_high[0]} assente')
-                        want = want - set(too_high)
+                usable, absent = usable_pairs(pairs, n_out)
+                if absent:
+                    msg = (f'{SOURCES[k][0]}: uscite {", ".join(p.replace(",", "-") for p in absent)} '
+                           f'assenti su questa scheda ({n_out} uscite)')
+                    if not any(p in pairs for p in usable):
+                        msg += ': resta su 1-2'
+                    res['errors'].append(msg)
+                for port, want in zip(ports, wanted_channels(usable)):
                     add, remove = plan(j.connections(port), want)
                     for n in remove:
                         ok &= j.disconnect(port, n)
