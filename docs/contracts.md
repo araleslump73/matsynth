@@ -653,7 +653,7 @@ Contratto:
 - `revision` compare in `daw_state_update`/`GET /api/daw/state`, in `GET /api/daw/full_note_map`, `GET /api/daw/track/<t>/events`, `GET /api/daw/track/<t>/clips` e in ogni risposta di mutazione DAW (valore **dopo** la mutazione).
 - Le richieste che usano indici (`events/<index>` PUT/DELETE, `edit_note_pair`, `delete_note_pair`, `notes/batch`) e tutte le nuove operazioni di editing accettano `expected_revision`. Se presente e diverso dalla revisione corrente -> `409 REVISION_CONFLICT` con `details.expected_revision`, `details.current_revision`, **nessuna modifica**.
 - Se `expected_revision` e' **assente** il controllo e' saltato (compatibilita' con `index.html` attuale). I client nuovi (`ui-studio`, `ui-editor`) DEVONO sempre inviarlo per le operazioni indicizzate e per le nuove route batch/cut/paste; le route nuove `notes/batch` lo rendono **obbligatorio** (`400 BAD_REQUEST` se manca).
-- `midi_event_new.idx` (durante il Record) e' provvisorio, solo per visualizzazione: non DEVE essere usato per modifiche.
+- Le note del campo `rec` di `daw_tick` (durante il Record) sono solo per visualizzazione: non portano indici e non DEVONO essere usate per modifiche (l'ex `midi_event_new.idx` e' stato rimosso).
 - Comportamento del client al `409 REVISION_CONFLICT`: rileggere note map/eventi, **invalidare** la selezione di note/eventi (mai riapplicarla per indice), mostrare "Le note sono cambiate: selezione annullata", non ripetere in automatico. Selezioni di clip (ID) e di intervallo (beat) restano se gli ID esistono ancora.
 - Gli ID clip sono stabili per le operazioni che non eliminano il clip (sposta, ridimensiona, trasponi, rinomina; dividi conserva l'ID a sinistra); per le route clip `expected_revision` e' facoltativo ma i client nuovi DEVONO inviarlo.
 
@@ -908,10 +908,10 @@ Un solo socket per pagina (`io()` una volta, owner `static/js/api.js`/`state.js`
 | c->s | `effect_update` | `{type in gain/reverb.level/chorus.level, val}` | come sopra | + ack busta |
 | c->s | `transport_cmd` | `{cmd, ...}`: `play_start`, `play_stop`, `record_start` (`channel?`, `return_to_start?` bool default `true`, vedi "Ritorno al punto di partenza dopo Record"), `record_stop`, `stop_all`, `panic`, `rewind`, `seek` (`position` s, solo da fermo), `seek_beat` (`beat`), `undo`, `redo`, `toggle_loop` | su azione | + ack busta con gli stessi `code` delle route HTTP equivalenti |
 | s->c | `daw_state_update` | stato completo come `GET /api/daw/state` `data`: `is_recording, is_playing, timeline_position (s), bpm, metronome_enabled, beats_per_measure, armed, muted, solo, any_solo, has_data, track_counts, track_durations, max_duration, loop_enabled, loop_start, loop_end, can_undo, can_redo, track_names, track_colors, clips` (mappe con chiavi `"0".."15"`) + **`revision`** | a ogni cambio di stato DAW, mai periodico | + `revision` |
-| s->c | `daw_tick` | `{t, is_playing, is_recording, bpm, beats_per_measure[, track_counts, track_durations, max_duration]}` | 20 Hz in Record, 10 Hz in Play; contatori al massimo ogni 0.25 s (`_update_loop`) | = (nessuna revisione nei tick) |
-| s->c | `record_activity` | `{channels: [{channel, count}]}` (`channel` = ID traccia) | solo in Record, solo con note attive, con il tick | = |
-| s->c | `midi_event_new` | `{ch, beat, type, idx[, note, note_num, vel][, cc_num, cc_val]}` | per evento registrato | = (`idx` provvisorio, 6.6) |
-| s->c | `midi_playback_beat` | `{beat}` | ~10 Hz in Play | = |
+| s->c | `daw_tick` | `{t, is_playing, is_recording, bpm, beats_per_measure[, track_counts, track_durations, max_duration][, rec]}`; `rec` = note registrate da mostrare `[[traccia, beat, nota, velocity (0 = rilascio)]...]` (solo note, max 256 per tick) | 4 Hz in Play e Record (`TICK_S`): i client stimano la posizione tra i tick (`state.clockNow`); contatori al massimo ogni 0.25 s | S (prima 10/20 Hz; `rec` nuovo) |
+| s->c | `record_activity` | — | rimosso (2026-11-24): nessun client lo ascoltava | S |
+| s->c | `midi_event_new` | — | rimosso (2026-11-24): nessun client lo ascoltava; le note in arrivo durante il Record viaggiano nel campo `rec` di `daw_tick` | S |
+| s->c | `midi_playback_beat` | — | rimosso (2026-11-24): nessun client lo ascoltava (10 Hz in Play) | S |
 
 ### 9.2 Nuovi
 
@@ -1003,7 +1003,7 @@ ui-contracts
 - Interfaccia esposta (globale `window.MatSynth`, unica):
   - `api.request(method, url, body?, {timeout?}) -> Promise<{ok, http, body, error, warnings, unknown_outcome}>`: non rigetta mai per errori HTTP; timeout/rete -> `ok: false`, `error.code` client `CLIENT_TIMEOUT`/`NETWORK_ERROR`, `unknown_outcome: true` (2.6).
   - `api.emit(event, payload, {timeout?})` (stessa forma, ack 3 s); `api.on(event, fn) -> unsubscribe`; un solo `io()`.
-  - `state.get(domain)`, `state.subscribe(domain, fn) -> unsubscribe`, domini `connection`, `transport`, `daw`, `parts`, `scene`, `project`, `soundfont`, `ports`, `selection`, `prefs`; `state.setSelection(sel)` (forma 6.8); `prefs` in `localStorage` `matsynth.prefs.v1` con try/catch.
+  - `state.get(domain)`, `state.subscribe(domain, fn) -> unsubscribe`, domini `connection`, `transport`, `daw`, `parts`, `scene`, `project`, `soundfont`, `ports`, `selection`, `prefs`, `clock`; `transport` notifica solo i cambi veri (flag, tempo, posizione da snapshot), la posizione che avanza in Play/Rec e' `clock`: `state.clockNow()` (secondi, stimata tra i tick, mai all'indietro salvo salti) e `state.onFrame(fn) -> unsubscribe` (un solo ciclo di fotogrammi per pagina, acceso solo col trasporto in moto); `state.setSelection(sel)` (forma 6.8); `prefs` in `localStorage` `matsynth.prefs.v1` con try/catch.
   - `shell.showView('live'|'studio'|'editor')`, `shell.openPanel('library'|'settings', section?)`: nessun comando musicale inviato.
   - `partPanel.mount(container, {partId}) -> {setPart(id), destroy()}`.
   - `library.registerSection(id, {title, render(container), onShow?})`.

@@ -147,7 +147,7 @@
         var st = t.is_recording ? 'rec' : (t.is_playing ? 'play' : 'stop');
         if (el.getAttribute('data-state') !== st) el.setAttribute('data-state', st);
         setText($('ms-transport-text'), st === 'rec' ? 'REC' : st === 'play' ? 'PLAY' : 'STOP');
-        setText($('ms-time'), units.formatTime(t.position));
+        setText($('ms-time'), units.formatTime(state.clockNow ? state.clockNow() : t.position));
     }
 
     function renderDirty() {
@@ -282,6 +282,14 @@
 
         state.subscribe('connection', renderConnection);
         state.subscribe('transport', renderTransport);
+        // tempo trascorso nella barra in alto: 10 volte al secondo mentre il trasporto gira
+        var lastTime = 0;
+        if (state.onFrame) state.onFrame(function (sec) {
+            var now = Date.now();
+            if (now - lastTime < 100) return;
+            lastTime = now;
+            setText($('ms-time'), units.formatTime(sec));
+        });
         state.subscribe('scene', renderDirty);
         state.subscribe('project', renderDirty);
     }

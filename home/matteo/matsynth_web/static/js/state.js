@@ -1,7 +1,10 @@
 /* MatSynth - state.js
  * Stato condiviso lato client (UNA sola sorgente per pagina) e selezione esplicita (contracts.md 6.8, 9).
  * Il backend resta autoritativo: qui si tiene solo la copia dell'ultimo snapshot/evento ricevuto.
- * Domini: connection, transport, daw, parts, scene, project, soundfont, ports, selection, prefs.
+ * Domini: connection, transport, daw, parts, scene, project, soundfont, ports, selection, prefs, clock.
+ * `transport` notifica solo i cambi veri (Play, Stop, Rec, BPM, posizione da uno snapshot); la posizione che
+ * avanza durante Play/Rec e' l'orologio (`clock`): i tick del server (pochi al secondo) lo correggono e le viste
+ * la leggono a ogni fotogramma con clockNow()/onFrame(), senza ridisegnare altro.
  * Modulo puro (nessun DOM, storage iniettabile) per testarlo sotto Node. */
 (function (root, factory) {
     'use strict';
@@ -19,7 +22,12 @@
 
     var PREFS_KEY = 'matsynth.prefs.v1';
     var SELECTION_KINDS = ['none', 'track', 'clip', 'range', 'notes', 'events'];
-    var DOMAINS = ['connection', 'transport', 'daw', 'parts', 'scene', 'project', 'soundfont', 'ports', 'selection', 'prefs'];
+    var DOMAINS = ['connection', 'transport', 'daw', 'parts', 'scene', 'project', 'soundfont', 'ports', 'selection', 'prefs', 'clock'];
+    // Orologio del trasporto: posizione stimata tra un tick e l'altro. Scarto piccolo = correzione dolce (niente
+    // saltelli a ogni tick), grande = salto (stop, spostamento, giro del loop). Senza tick la stima si ferma
+    // dopo CLOCK_MAX_AHEAD_S (socket bloccato: la barra non scappa avanti).
+    var CLOCK_SNAP_S = 0.03, CLOCK_MAX_AHEAD_S = 0.6;
+    function nowMs() { return env.now ? env.now() : (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()); }
 
     function emptySelection() {
         return { kind: 'none', track: null, clip_ids: [], start_beat: null, end_beat: null,
@@ -36,8 +44,10 @@
         soundfont: null,
         ports: null,
         selection: emptySelection(),
-        prefs: {}
+        prefs: {},
+        clock: { pos: 0, at: 0, playing: false }
     };
+    var lastShown = 0;              // ultima posizione data alle viste: in avanti soltanto, tranne nei salti
 
     var subs = {};   // dominio -> array di funzioni
     DOMAINS.forEach(function (d) { subs[d] = []; });
@@ -123,10 +133,60 @@
         if (changed) notify('selection', { reason: 'revision' });
     }
 
+    // Puri (provati sotto Node): posizione dell'orologio a `t` ms, e prossimo stato dopo un tick.
+    function clockAt(c, t) {
+        if (!c || !c.playing) return c ? c.pos : 0;
+        return c.pos + Math.min(CLOCK_MAX_AHEAD_S, Math.max(0, (t - c.at) / 1000));
+    }
+    function nextClock(prev, pos, playing, t) {
+        if (!playing || !prev || !prev.playing) return { pos: pos, at: t, playing: !!playing, jump: true };
+        var pred = clockAt(prev, t), err = pos - pred;
+        if (Math.abs(err) > CLOCK_SNAP_S) return { pos: pos, at: t, playing: true, jump: true };
+        return { pos: pred + err * 0.5, at: t, playing: true, jump: false };
+    }
+    function setClock(c) {
+        data.clock = c;
+        if (c.jump) lastShown = c.pos;
+        notify('clock');
+        startFrames();
+    }
+    // Posizione da mostrare adesso (secondi).
+    function clockNow() {
+        var p = clockAt(data.clock, nowMs());
+        if (data.clock.playing && p < lastShown) p = lastShown;      // la correzione dolce non torna indietro
+        lastShown = p;
+        return p;
+    }
+
+    // Un solo ciclo di fotogrammi per tutta la pagina, acceso solo mentre il trasporto gira.
+    var frameFns = [], framesOn = false;
+    function onFrame(fn) {
+        frameFns.push(fn);
+        startFrames();
+        return function () { var i = frameFns.indexOf(fn); if (i >= 0) frameFns.splice(i, 1); };
+    }
+    function startFrames() {
+        var raf = env.raf || (typeof requestAnimationFrame !== 'undefined' ? requestAnimationFrame : null);
+        if (framesOn || !data.clock.playing || !raf || !frameFns.length) return;
+        framesOn = true;
+        raf(function frame() {
+            if (!data.clock.playing) { framesOn = false; return; }
+            var p = clockNow();
+            var list = frameFns.slice();
+            for (var i = 0; i < list.length; i++) {
+                try { list[i](p); } catch (e) { if (typeof console !== 'undefined') console.error('[state] frame', e); }
+            }
+            raf(frame);
+        });
+    }
+
     function ingestDawState(daw) {
         if (!daw || typeof daw !== 'object') return;
         data.daw = daw;
         notify('daw');
+        if (typeof daw.timeline_position === 'number') {
+            setClock({ pos: daw.timeline_position, at: nowMs(), playing: !!(daw.is_playing || daw.is_recording), jump: true });
+        }
         patch('transport', {
             is_playing: !!daw.is_playing,
             is_recording: !!daw.is_recording,
@@ -140,12 +200,18 @@
     function ingestTick(tick) {
         if (!tick || typeof tick !== 'object') return;
         // Il tick porta solo la posizione e i flag: non tocca `daw` (nessuna revisione nei tick, 9.1).
+        // La posizione va all'orologio (e resta leggibile in transport.position) senza svegliare chi ascolta
+        // `transport`: quelli si ridisegnano solo quando cambiano i flag o il tempo.
+        var playing = !!(tick.is_playing || tick.is_recording);
+        if (typeof tick.t === 'number') {
+            data.transport.position = tick.t;
+            setClock(nextClock(data.clock, tick.t, playing, nowMs()));
+        }
         patch('transport', {
             is_playing: !!tick.is_playing,
             is_recording: !!tick.is_recording,
             bpm: tick.bpm || data.transport.bpm,
-            beats_per_measure: tick.beats_per_measure || data.transport.beats_per_measure,
-            position: typeof tick.t === 'number' ? tick.t : data.transport.position
+            beats_per_measure: tick.beats_per_measure || data.transport.beats_per_measure
         }, { tick: true });
     }
 
@@ -260,6 +326,10 @@
         clearSelection: clearSelection,
         ingestDawState: ingestDawState,
         ingestTick: ingestTick,
+        clockNow: clockNow,
+        onFrame: onFrame,
+        clockAt: clockAt,
+        nextClock: nextClock,
         getPart: getPart,
         updatePartCC: updatePartCC,
         mergePartsUpdate: mergePartsUpdate,

@@ -94,7 +94,8 @@ test('l\'interfaccia window.MatSynth espone esattamente cio\' che dice contracts
     ['get', 'subscribe', 'setSelection'].forEach(k => assert.equal(typeof MS.state[k], 'function', 'state.' + k));
     assert.equal(typeof MS.partPanel.mount, 'function');
     assert.equal(typeof MS.library.registerSection, 'function');
-    assert.deepEqual(Array.from(MS.state.DOMAINS), ['connection', 'transport', 'daw', 'parts', 'scene', 'project', 'soundfont', 'ports', 'selection', 'prefs']);
+    assert.deepEqual(Array.from(MS.state.DOMAINS), ['connection', 'transport', 'daw', 'parts', 'scene', 'project', 'soundfont', 'ports', 'selection', 'prefs', 'clock']);
+    ['clockNow', 'onFrame'].forEach(k => assert.equal(typeof MS.state[k], 'function', 'state.' + k));
     assert.equal(MS.state.PREFS_KEY, 'matsynth.prefs.v1');
 });
 

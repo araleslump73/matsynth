@@ -64,7 +64,8 @@
     function fmtBeat(b) { return units.beatsToBBT(b, ui.bpmeas || daw().beats_per_measure || 4).text; }
     function posBeat() {
         var d = daw(), bpm = d.bpm > 0 ? d.bpm : 120;
-        return Math.max(0, Number(transport().position || 0) * bpm / 60);
+        var sec = state.clockNow ? state.clockNow() : transport().position;    // orologio: avanza tra i tick
+        return Math.max(0, Number(sec || 0) * bpm / 60);
     }
     function view() { return { ppb: ui.ppb, rowH: ui.rowH, scrollX: el.scroll.scrollLeft, scrollY: el.scroll.scrollTop }; }
     function trackColor(t) {
@@ -1072,6 +1073,7 @@
             if (ui.tab === 'notes') renderPlayhead();
             if (!(meta && meta.tick)) renderCommands();
         });
+        if (state.onFrame) state.onFrame(function () { if (visible() && ui.tab === 'notes') renderPlayhead(); });
         doc.addEventListener('matsynth:viewchange', function (e) {
             if (!(e.detail && e.detail.view === 'editor')) { ui.drag = null; ui.pointers = {}; return; }
             if (!ui.loaded) ui.fitPending = true;

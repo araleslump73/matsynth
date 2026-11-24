@@ -353,3 +353,10 @@
 .st-btn-rec.is-counting { background: #6b5200; border-color: var(--ms-warn); color: #fff; }
 .st-btn-rec.is-counting i { color: var(--ms-warn); }
 .st-btn-rec.is-counting .st-btn-label { display: inline; }
+
+/* Registrazione che si compone (studio.js renderRecGrow): larga 1000 px e scalata con transform a ogni fotogramma,
+ * cosi' crescere non ricalcola la pagina. Sotto la barra di riproduzione, sopra il fondo delle corsie. */
+.st-recgrow {
+    position: absolute; width: 1000px; transform-origin: 0 0; will-change: transform; pointer-events: none;
+    z-index: 2; border-left: 2px solid; border-radius: 2px;
+}

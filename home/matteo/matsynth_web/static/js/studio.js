@@ -110,7 +110,9 @@
         renderAll();
     }
     function toast(msg, kind) { if (shell && shell.toast) shell.toast(msg, kind); }
-    function posBeat() { return model.positionBeats(daw(), transport().position); }
+    // Posizione dall'orologio di state.js: avanza a ogni fotogramma tra i tick del server.
+    function posSec() { return state.clockNow ? state.clockNow() : transport().position; }
+    function posBeat() { return model.positionBeats(daw(), posSec()); }
     function cursorOrPlayhead() { return ui.cursorBeat !== null ? ui.cursorBeat : posBeat(); }
     function fmtBeat(b) { return units.beatsToBBT(b, daw().beats_per_measure || 4).text; }
     function trackLayout() { return model.trackGeometry(ui.rowSizes, ui.hiddenTracks); }
@@ -371,7 +373,7 @@
         var t = transport(), d = daw();
         var b = posBeat();
         setText(el.bbt, units.beatsToBBT(b, t.beats_per_measure || d.beats_per_measure || 4).text);
-        setText(el.time, units.formatTime(t.position));
+        setText(el.time, units.formatTime(posSec()));
         var playing = !!t.is_playing, rec = !!t.is_recording;
         el.play.classList.toggle('is-on', playing && !rec);
         el.record.classList.toggle('is-on', rec);
@@ -609,7 +611,8 @@
         var dc = el.density;
         var geometry = trackLayout();
         var h = Math.max(1, geometry.totalHeight);
-        dc.style.left = (HEAD_W + sl) + 'px';
+        // spostato con transform: cambiare `left` a ogni passo di scorrimento ricalcolava la pagina
+        dc.style.transform = 'translateX(' + (HEAD_W + sl) + 'px)';
         if (dc.width !== Math.round(w * dpr) || dc.height !== Math.round(h * dpr)) {
             dc.width = Math.round(w * dpr); dc.height = Math.round(h * dpr);
             dc.style.width = w + 'px'; dc.style.height = h + 'px';
@@ -666,8 +669,83 @@
             }
             c.globalAlpha = 1;
         }
+        drawRecNotes(c, d, geometry, from, to, sl);
         renderPlayhead();
         renderNav();
+    }
+
+    /* ── Registrazione che si compone ───────────────────────────────────
+     * Barra che cresce sulle tracce armate (un div per traccia scalato con transform a ogni fotogramma: nessun
+     * ridisegno) e note in arrivo (dal campo `rec` dei tick, pochi al secondo) disegnate sul canvas. Allo Stop
+     * arriva lo stato vero e tutto questo sparisce. Costo per il Pi: nessuno in piu' (le note viaggiano nel tick). */
+    var REC_BASE = 1000;
+    function recArmed(d, t) { var a = d.armed || {}; return !!(a[t] || a[String(t)]); }
+    function renderRecGrow() {
+        var d = daw(), start = d.record_start_beat;
+        var on = !!transport().is_recording && typeof start === 'number';
+        ui.recEls = ui.recEls || {};
+        var geo = on ? trackLayout() : null;
+        var x0 = on ? model.beatToX(start, ui.ppb) : 0;
+        var w = on ? Math.max(0, model.beatToX(posBeat(), ui.ppb) - x0) : 0;
+        for (var t = 0; t < 16; t++) {
+            var show = on && recArmed(d, t) && !ui.hiddenTracks[t];
+            var e = ui.recEls[t];
+            if (!show) { if (e && !e.hidden) e.hidden = true; continue; }
+            if (!e) {
+                e = ui.recEls[t] = doc.createElement('div');
+                e.className = 'st-recgrow';
+                e.setAttribute('aria-hidden', 'true');
+                el.content.appendChild(e);
+            }
+            e.hidden = false;
+            var key = [x0, geo.tops[t], geo.heights[t], HEAD_W].join(',');
+            if (e._key !== key) {                     // posizione e altezza: solo quando cambiano
+                e._key = key;
+                e.style.left = (HEAD_W + x0) + 'px';
+                e.style.top = (geo.tops[t] + 3) + 'px';
+                e.style.height = Math.max(4, geo.heights[t] - 6) + 'px';
+                e.style.background = hexA(trackColor(d, t), 0.22);
+                e.style.borderColor = trackColor(d, t);
+            }
+            e.style.transform = 'scaleX(' + (w / REC_BASE) + ')';
+        }
+    }
+    function hexA(color, a) {
+        var m = /^#([0-9a-f]{6})$/i.exec(color || '');
+        if (!m) return 'rgba(255,82,82,' + a + ')';
+        var n = parseInt(m[1], 16);
+        return 'rgba(' + (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
+    }
+    // Note registrate in arrivo: ui.recNotes[traccia] = [[inizio, fine o null, nota]]
+    function ingestRecNotes(list) {
+        if (!Array.isArray(list) || !list.length) return;
+        ui.recNotes = ui.recNotes || {};
+        list.forEach(function (r) {
+            if (!Array.isArray(r) || r.length < 4) return;
+            var t = r[0], beat = r[1], note = r[2], vel = r[3];
+            var arr = ui.recNotes[t] = ui.recNotes[t] || [];
+            if (vel > 0) arr.push([beat, null, note]);
+            else for (var i = arr.length - 1; i >= 0; i--) if (arr[i][2] === note && arr[i][1] === null) { arr[i][1] = beat; break; }
+        });
+        scheduleCanvas();
+    }
+    function drawRecNotes(c, d, geometry, from, to, sl) {
+        if (!ui.recNotes || !transport().is_recording) return;
+        var now = posBeat();
+        for (var t = 0; t < 16; t++) {
+            var arr = ui.recNotes[t];
+            if (!arr || !arr.length || ui.hiddenTracks[t]) continue;
+            var y0 = geometry.tops[t] + 6, hh = Math.max(6, geometry.heights[t] - 12);
+            c.fillStyle = trackColor(d, t);
+            c.globalAlpha = 0.95;
+            for (var i = 0; i < arr.length; i++) {
+                var a = arr[i][0], b = arr[i][1] === null ? now : arr[i][1];
+                if (b < from || a > to) continue;
+                var y = y0 + hh - (Math.max(24, Math.min(96, arr[i][2])) - 24) / 72 * hh;
+                c.fillRect(model.beatToX(a, ui.ppb) - sl, y - 1.5, Math.max(2, model.beatToX(b - a, ui.ppb)), 3);
+            }
+        }
+        c.globalAlpha = 1;
     }
 
     /* ── Navigatore orizzontale (al posto della scrollbar nativa) ──────
@@ -1443,10 +1521,30 @@
             renderAll();
             scheduleDensity();
         });
+        var wasRec = false;
         state.subscribe('transport', function (_v, _d, meta) {
+            var rec = !!transport().is_recording;
+            if (wasRec && !rec) { ui.recNotes = {}; renderRecGrow(); }        // allo Stop arriva lo stato vero
+            if (!wasRec && rec) ui.recNotes = {};
+            wasRec = rec;
             if (!visible()) return;
             renderTransport();
             if (!(meta && meta.tick)) renderCommands();
+        });
+        api.on('daw_tick', function (t) { if (t && t.rec && transport().is_recording) ingestRecNotes(t.rec); });
+        // Trasporto in moto: a ogni fotogramma si spostano solo le barre (transform, nessun ricalcolo della pagina);
+        // battuta e tempo 10 volte al secondo; la registrazione che cresce.
+        var lastText = 0;
+        if (state.onFrame) state.onFrame(function () {
+            if (!visible()) return;
+            renderPlayhead();
+            renderRecGrow();
+            var now = Date.now();
+            if (now - lastText >= 100) {
+                lastText = now;
+                setText(el.bbt, units.beatsToBBT(posBeat(), transport().beats_per_measure || daw().beats_per_measure || 4).text);
+                setText(el.time, units.formatTime(posSec()));
+            }
         });
         state.subscribe('selection', function () { if (visible()) { renderTracks(); renderCommands(); renderInspector(); } });
         state.subscribe('parts', function () {

@@ -53,14 +53,51 @@ test('ingestDawState aggiorna daw e transport; ingestTick non tocca daw', () => 
     assert.equal(s.get('daw'), daw);
 });
 
-test('tick identico non notifica, posizione diversa si', () => {
-    const s = createState({});
-    let n = 0; s.subscribe('transport', () => n++);
+test('tick: la posizione va all orologio, transport notifica solo i cambi veri', () => {
+    const s = createState({ now: () => 0 });
+    let n = 0, c = 0; s.subscribe('transport', () => n++); s.subscribe('clock', () => c++);
     const t = { t: 1, is_playing: true, is_recording: false, bpm: 120, beats_per_measure: 4 };
     s.ingestTick(t); s.ingestTick(Object.assign({}, t));
-    assert.equal(n, 1);
+    assert.equal(n, 1);                                   // Play
     s.ingestTick(Object.assign({}, t, { t: 1.1 }));
-    assert.equal(n, 2);
+    assert.equal(n, 1);                                   // solo la posizione: nessun ridisegno di chi ascolta transport
+    assert.equal(c, 3);
+    assert.equal(s.get('transport').position, 1.1);      // ma resta leggibile
+    s.ingestTick(Object.assign({}, t, { t: 1.2, is_playing: false }));
+    assert.equal(n, 2);                                   // Stop
+});
+
+test('orologio: stima tra i tick, correzione dolce, salto, mai all indietro, si ferma senza tick', () => {
+    let now = 0;
+    const s = createState({ now: () => now });
+    s.ingestTick({ t: 10, is_playing: true });
+    now = 100; assert.ok(Math.abs(s.clockNow() - 10.1) < 1e-9);
+    now = 250; s.ingestTick({ t: 10.24, is_playing: true });          // 10 ms indietro: correzione dolce
+    const p = s.clockNow();
+    assert.ok(p >= 10.245 - 1e-9 && p < 10.25, 'non torna indietro: ' + p);
+    now = 300; s.ingestTick({ t: 4, is_playing: true });               // salto (loop, spostamento)
+    assert.equal(s.clockNow(), 4);
+    now = 5000; assert.ok(s.clockNow() <= 4.6 + 1e-9, 'senza tick si ferma');
+    s.ingestTick({ t: 4.7, is_playing: false });
+    now = 9000; assert.equal(s.clockNow(), 4.7);
+    assert.equal(s.nextClock({ pos: 1, at: 0, playing: true }, 1.05, true, 0).jump, true);
+    assert.equal(s.clockAt({ pos: 2, at: 0, playing: false }, 99999), 2);
+});
+
+test('onFrame: un ciclo solo mentre il trasporto gira', () => {
+    const frames = [];
+    const s = createState({ now: () => 0, raf: fn => frames.push(fn) });
+    const got = [];
+    s.onFrame(p => got.push(p));
+    assert.equal(frames.length, 0);                       // fermo: nessun ciclo
+    s.ingestTick({ t: 1, is_playing: true });
+    s.ingestTick({ t: 1.01, is_playing: true });
+    assert.equal(frames.length, 1);                       // uno solo, anche con piu' tick
+    frames.shift()();
+    assert.equal(got.length, 1);
+    s.ingestTick({ t: 1.2, is_playing: false });
+    frames.shift()();                                     // al fotogramma dopo lo stop il ciclo si spegne
+    assert.equal(frames.length, 0);
 });
 
 test('setSelection: forma 6.8, tipo non valido rifiutato', () => {

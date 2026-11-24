@@ -15,6 +15,8 @@ from contextlib import contextmanager
 import midi_router
 import project_store
 
+TICK_S = 0.25           # daw_tick in Play/Rec: correzione dell'orologio dei client (state.js)
+REC_VIEW_MAX = 256      # note registrate mostrate per tick (vista in Studio durante il Record)
 RECORD_GRACE_S = 0.01   # ignora i primi 10 ms di Record (eventi residui)
 
 
@@ -137,6 +139,10 @@ class MultiTrackDAW:
         # Conteggi attivi e densità
         self.active_notes = {i: 0 for i in range(16)}
         self._last_tick_counts = {i: 0 for i in range(16)}
+        # Note registrate da mostrare mentre il Record e' in corso: [traccia, beat, nota, velocity (0 = rilascio)],
+        # spedite insieme al tick (TICK_S) invece di un evento per nota; al massimo REC_VIEW_MAX per tick.
+        self._rec_view = []
+        self._rec_view_lock = threading.Lock()
         self._last_counts_emit_ts = 0.0
 
         # Density / note map cache (P2-7)
@@ -432,21 +438,18 @@ class MultiTrackDAW:
                         tick_payload['max_duration'] = max_duration
                         self._last_counts_emit_ts = now
 
+                    with self._rec_view_lock:
+                        if self._rec_view:
+                            tick_payload['rec'] = self._rec_view
+                            self._rec_view = []
                     try:
                         self.socketio.emit('daw_tick', tick_payload, namespace='/')
                     except Exception as e:
                         print(f"[DAW] Errore emit daw_tick: {e}")
 
-                    # Eventi di attività note solo durante la registrazione
-                    if self.is_recording:
-                        snapshot = [{'channel': ch, 'count': cnt} for ch, cnt in self.active_notes.items() if cnt > 0]
-                        try:
-                            if snapshot:
-                                self.socketio.emit('record_activity', {'channels': snapshot}, namespace='/')
-                        except Exception as e:
-                            print(f"[DAW] Errore emit record_activity: {e}")
-
-                    time.sleep(0.05 if self.is_recording else 0.1)
+                    # I client stimano la posizione tra un tick e l'altro (state.js, orologio): il tick serve a
+                    # correggerla, non a muovere la barra. Pochi al secondo bastano e costano poco al Pi.
+                    time.sleep(TICK_S)
                 else:
                     time.sleep(0.5)
             except Exception as e:
@@ -3173,18 +3176,13 @@ class MultiTrackDAW:
                     self.active_notes[ch] += 1
                 elif msg.type == 'note_off' or (msg.type == 'note_on' and msg.velocity == 0):
                     self.active_notes[ch] = max(0, self.active_notes[ch] - 1)
-        if not self.socketio:
+        if not self.socketio or msg.type not in ('note_on', 'note_off'):
             return
-        for ch, idx in emitted:
-            ev_data = {'ch': ch, 'beat': round(beat_position, 4), 'type': msg.type, 'idx': idx}
-            if msg.type in ('note_on', 'note_off'):
-                ev_data['note'] = self._midi_note_name(msg.note)
-                ev_data['note_num'] = msg.note
-                ev_data['vel'] = msg.velocity
-            elif msg.type == 'control_change':
-                ev_data['cc_num'] = msg.control
-                ev_data['cc_val'] = msg.value
-            self.socketio.emit('midi_event_new', ev_data)
+        vel = msg.velocity if msg.type == 'note_on' else 0
+        with self._rec_view_lock:
+            if len(self._rec_view) < REC_VIEW_MAX:          # solo per vedere: oltre il tetto si perde la vista, non la nota
+                for ch, _idx in emitted:
+                    self._rec_view.append([ch, round(beat_position, 4), msg.note, vel])
 
     def _collect_playback_events(self):
         """Collect events from tracks with data within the loop range.
@@ -3225,19 +3223,10 @@ class MultiTrackDAW:
                 loop_end_sec = (self.loop_end * self.beat_duration) if (self.loop_enabled and self.loop_end > self.loop_start) else float('inf')
                 
                 print(f"[DAW] Riproduzione di {len(all_events) - event_index} eventi da {initial_position:.1f}s")
-                _last_beat_emit = 0.0
                 
                 while not self.stop_event.is_set() and event_index < len(all_events):
                     current_time = initial_position + (time.time() - start_time)
                     self.timeline_position = current_time
-                    
-                    # Emit playback beat position at ~10Hz for Event Viewer highlight
-                    now_mono = time.time()
-                    if self.socketio and now_mono - _last_beat_emit >= 0.1:
-                        _last_beat_emit = now_mono
-                        self.socketio.emit('midi_playback_beat', {
-                            'beat': round(current_time / self.beat_duration, 4)
-                        })
                     
                     if current_time >= loop_end_sec:
                         break
