@@ -41,12 +41,16 @@ def sound_of(bank, index, entry):
 
 def sound_list(factory_slots, user_slots):
     """[voci] di fabbrica poi tue, senza le posizioni vuote. Le categorie dei tuoi preset si prefissano
-    con "I miei" cosi' non si mescolano a quelle di fabbrica."""
+    con "I miei" cosi' non si mescolano a quelle di fabbrica (gruppo "I miei" nell'elenco di Suona)."""
     out = [sound_of(FACTORY_BANK, i, e) for i, e in enumerate(factory_slots) if e]
     for i, e in enumerate(user_slots):
         if e:
             s = sound_of(USER_BANK, i, e)
-            s['category'] = 'I miei' + ('/' + s['category'] if s['category'] else '')
+            c = s['category']
+            # la pagina di Mug-73 mette i tuoi in "Miei preset": un solo gruppo "I miei", con la sottocategoria se c'e'
+            if c in ('', 'Miei preset', 'My presets', 'I miei'):
+                c = ''
+            s['category'] = 'I miei' + ('/' + c if c else '')
             out.append(s)
     return out
 
@@ -56,3 +60,59 @@ def find(slots_by_bank, bank_msb, bank_lsb, program):
     slots = slots_by_bank.get(bank_msb, [])
     i = (bank_lsb or 0) * 128 + (program or 0)
     return slots[i] if 0 <= i < len(slots) else None
+
+
+# ---- I tuoi preset (salvati dal pannello, pagina di Mug-73 in modalita' remota) ----
+MAX_USER_SLOTS = 512
+
+
+def clean_entry(e):
+    """Voce di preset dal pannello -> voce da salvare, o None se non valida (stessi campi del file)."""
+    if not isinstance(e, dict) or not isinstance(e.get('name'), str) or not e['name'].strip():
+        return None
+    vals = e.get('values')
+    if not isinstance(vals, dict) or not vals:
+        return None
+    clean = {}
+    for k, v in vals.items():
+        if not isinstance(k, str) or len(k) > 32 or isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
+            return None
+        clean[k] = v
+    out = {'name': e['name'].strip()[:60], 'category': str(e.get('category') or '')[:60], 'values': clean}
+    w = e.get('wheel')
+    if isinstance(w, (int, float)) and not isinstance(w, bool) and 0 <= w <= 1:
+        out['wheel'] = w
+    p = e.get('pattern')
+    if isinstance(p, list) and len(p) <= 64 and all(isinstance(r, list) and len(r) <= 4 and
+                                                    all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in r) for r in p):
+        out['pattern'] = p
+    return out
+
+
+def merge_user_slots(old_slots, entries):
+    """Nuovo elenco dal pannello (senza posizioni) -> posizioni fisse: un nome gia' presente resta nella sua
+    posizione, uno nuovo va in fondo, uno sparito lascia la posizione vuota (None). Cosi' una scena che
+    punta a un tuo preset non si ritrova con un suono diverso. -> (posizioni, errore)."""
+    if not isinstance(entries, list):
+        return None, 'atteso un elenco di preset'
+    clean = []
+    for e in entries:
+        c = clean_entry(e)
+        if c is None:
+            return None, 'preset non valido: ' + str(e.get('name') if isinstance(e, dict) else e)[:60]
+        clean.append(c)
+    by_name = {}
+    for c in clean:
+        by_name[c['name']] = c                      # nome ripetuto: vale l'ultimo
+    slots = [None if (s is None or s.get('name') not in by_name) else by_name.pop(s['name']) for s in old_slots]
+    for c in clean:
+        if c['name'] in by_name:
+            slots.append(by_name.pop(c['name']))
+    # le posizioni vuote restano anche in fondo: un nuovo preset non prende il numero di uno cancellato
+    if len(slots) > MAX_USER_SLOTS:
+        return None, f'troppi preset (massimo {MAX_USER_SLOTS})'
+    return slots, None
+
+
+def user_document(slots):
+    return {'format': 'mug73-presets', 'version': 1, 'presets': slots}

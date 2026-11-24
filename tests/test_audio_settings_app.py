@@ -124,6 +124,35 @@ class AudioSettingsApiTest(unittest.TestCase):
         with mock.patch.object(self.app.mug73_presets, 'FACTORY_FILE', os.path.join(self.tmp, 'nope.json')):
             self.assertEqual(self.client.get('/api/mug73/sounds').status_code, 503)
 
+    def test_mug73_panel_send_validates_and_forwards(self):
+        sent = []
+        with mock.patch.object(self.app.mug73_panel, 'request', lambda msgs: sent.append(msgs) or [{'ok': True}] * len(msgs)):
+            r = self.client.post('/api/mug73/panel/send', json={'msgs': [{'t': 'p', 'v': {'cutoff': 0.3}}, {'t': 'key', 'n': 60}]})
+            self.assertEqual(r.status_code, 200)
+            for bad in ({'msgs': []}, {'msgs': [{'t': 'reload'}]}, {'msgs': 'x'}, {'msgs': [{'t': 'p'}] * 65}):
+                self.assertEqual(self.client.post('/api/mug73/panel/send', json=bad).status_code, 400, bad)
+        self.assertEqual(sent, [[{'t': 'p', 'v': {'cutoff': 0.3}}, {'t': 'key', 'n': 60}]])
+
+    def test_mug73_panel_down_is_503(self):
+        def down(msgs):
+            raise OSError('Mug-73 non raggiungibile')
+        with mock.patch.object(self.app.mug73_panel, 'request', down):
+            self.assertEqual(self.client.get('/api/mug73/panel/state').status_code, 503)
+
+    def test_mug73_user_presets_saved_in_slots_and_reloaded(self):
+        user = os.path.join(self.tmp, 'user.json')
+        sent = []
+        E = lambda n: {'name': n, 'category': 'I miei', 'values': {'cutoff': 0.5}}
+        with mock.patch.object(self.app.mug73_presets, 'USER_FILE', user),                 mock.patch.object(self.app.mug73_panel, 'request', lambda msgs: sent.append(msgs) or [{'ok': True}]):
+            self.assertEqual(self.client.get('/api/mug73/panel/user').get_json()['presets'], [])
+            self.client.put('/api/mug73/panel/user', json={'presets': [E('A'), E('B')]})
+            r = self.client.put('/api/mug73/panel/user', json={'presets': [E('B')]})
+            self.assertEqual([p['name'] for p in r.get_json()['presets']], ['B'])
+            self.assertEqual(self.client.put('/api/mug73/panel/user', json={'presets': [{'name': 'x'}]}).status_code, 400)
+        with open(user, encoding='utf-8') as f:
+            self.assertEqual([p and p['name'] for p in json.load(f)['presets']], [None, 'B'])
+        self.assertEqual(sent, [[{'t': 'reload'}], [{'t': 'reload'}]])
+
 
 if __name__ == '__main__':
     unittest.main()

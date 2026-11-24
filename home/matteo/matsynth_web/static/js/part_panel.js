@@ -411,6 +411,47 @@
         }
     };
 
+    // Pannello di Mug-73 (la sua pagina web in modalita' remota, servita da MatSynth su /mug73/panel) a tutto
+    // schermo sopra la vista. Alla chiusura l'elenco dei suoni si rilegge: i tuoi preset salvati compaiono subito.
+    function openMug73Panel(onClose) {
+        var doc = root.document;
+        if (!doc || doc.getElementById('pp-m73')) return;
+        var back = doc.activeElement;
+        var box = doc.createElement('div');
+        box.id = 'pp-m73';
+        box.className = 'pp-m73';
+        box.setAttribute('role', 'dialog');
+        box.setAttribute('aria-modal', 'true');
+        box.setAttribute('aria-label', 'Pannello di Mug-73');
+        var head = doc.createElement('div');
+        head.className = 'pp-m73-head';
+        var title = doc.createElement('strong');
+        title.textContent = 'Mug-73 · modifica il suono';
+        var close = doc.createElement('button');
+        close.type = 'button';
+        close.className = 'pp-btn pp-btn-primary';
+        close.textContent = 'Chiudi';
+        head.appendChild(title);
+        head.appendChild(close);
+        var frame = doc.createElement('iframe');
+        frame.className = 'pp-m73-frame';
+        frame.title = 'Pannello di Mug-73';
+        frame.src = '/mug73/panel';
+        box.appendChild(head);
+        box.appendChild(frame);
+        doc.body.appendChild(box);
+        function done() {
+            doc.removeEventListener('keydown', onKey, true);
+            box.remove();
+            mug73Store.load(true).then(function () { if (onClose) onClose(); });
+            if (back && back.focus) back.focus();
+        }
+        function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); done(); } }
+        close.addEventListener('click', done);
+        doc.addEventListener('keydown', onKey, true);
+        close.focus();
+    }
+
     var sfLoadSeq = 0;               // cresce a ogni stato 'loading' del SoundFont visto dal client
     var instrumentsStore = {
         list: [], loaded: false, loading: false, error: null, forFile: null, promise: null,
@@ -680,6 +721,7 @@
             if (!part) { host.appendChild(note('Parti non ancora lette dal server.')); return; }
             if (isMug73(part)) {
                 host.appendChild(note('I suoni di Mug-73 si scelgono dall\'elenco o con le frecce accanto al nome. Mug-73 è un solo synth: le parti che suonano con lui condividono lo stesso suono.'));
+                host.appendChild(el('div', { class: 'pp-actions' }, [editMug73Button()]));
                 return;
             }
             if (isExternal(part)) {
@@ -1238,6 +1280,16 @@
             if (!docked) focusSearchIfFine(search);
         }
 
+        // "Modifica il suono": apre il pannello di Mug-73; alla chiusura l'elenco si ridisegna con i tuoi preset.
+        function editMug73Button() {
+            var b = el('button', { type: 'button', class: 'pp-btn pp-btn-primary pp-m73-edit' }, [
+                el('i', { class: 'fas fa-sliders-h', 'aria-hidden': 'true' }), ' Modifica il suono']);
+            b.addEventListener('click', function () {
+                openMug73Panel(function () { if (!dead && browserOpen && browserDraw) browserDraw(true); });
+            });
+            return b;
+        }
+
         /* Elenco dei preset di Mug-73: stesso aspetto e stessi comandi del browser FluidSynth (ricerca, gruppi,
          * elenco centrato sul suono in uso, scelta senza chiudere), dati da mug73Store. */
         function openMug73Browser(pid, search, cats, info, list, closeB) {
@@ -1246,6 +1298,7 @@
             cats.setAttribute('aria-label', 'Gruppi di suoni di Mug-73');
             list.setAttribute('aria-label', 'Suoni di Mug-73');
             browserEl.appendChild(note('Mug-73 è un solo synth: le parti che suonano con lui condividono lo stesso suono.', 'pp-browserinfo'));
+            browserEl.appendChild(el('div', { class: 'pp-actions' }, [editMug73Button()]));
             browserEl.appendChild(search);
             browserEl.appendChild(cats);
             browserEl.appendChild(info);
@@ -1488,7 +1541,7 @@
         soundKeyOf: soundKeyOf, toggleKey: toggleKey, pushRecent: pushRecent, pickByKeys: pickByKeys, RECENT_MAX: RECENT_MAX,
         parseMidiField: parseMidiField, allowedControls: allowedControls, destinationLabel: destinationLabel,
         soundTitle: soundTitle, describeNotes: describeNotes, isMug73: isMug73, mug73Key: mug73Key, mug73Index: mug73Index,
-        mug73Groups: mug73Groups, filterMug73: filterMug73, mug73Body: mug73Body, mug73: mug73Store, buildRoutingPatch: buildRoutingPatch,
+        mug73Groups: mug73Groups, filterMug73: filterMug73, mug73Body: mug73Body, mug73: mug73Store, openMug73Panel: openMug73Panel, buildRoutingPatch: buildRoutingPatch,
         draftFromPart: draftFromPart, errorText: errorText, createCoalescer: createCoalescer, statusText: statusText,
         isExternal: isExternal,
         instruments: instrumentsStore, devices: devicesStore, onStore: onStore,

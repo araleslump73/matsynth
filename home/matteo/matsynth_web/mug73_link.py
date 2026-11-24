@@ -121,3 +121,45 @@ class Mug73Link:
     def _loop(self):
         while not self._stop.is_set():
             self._stop.wait(self.step())
+
+
+class PanelConn:
+    """Connessione fissa a mug73d per il pannello (molti messaggi di fila mentre si gira una manopola).
+    Una richiesta alla volta (lock); se mug73d si e' riavviato si riconnette una volta e riprova."""
+
+    def __init__(self, connect=None):
+        self._connect = connect or (lambda: socket.create_connection((HOST, PORT), timeout=2.0))
+        self._sock = None
+        self._buf = b''
+        self._lock = threading.Lock()
+
+    def _line(self):
+        while b'\n' not in self._buf:
+            chunk = self._sock.recv(65536)
+            if not chunk:
+                raise ConnectionError('mug73d ha chiuso la connessione')
+            self._buf += chunk
+        line, self._buf = self._buf.split(b'\n', 1)
+        return json.loads(line.decode())
+
+    def _drop(self):
+        if self._sock:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+        self._sock, self._buf = None, b''
+
+    def request(self, msgs):
+        """Manda i messaggi e ritorna le risposte; OSError se mug73d non c'e'."""
+        with self._lock:
+            for attempt in (0, 1):
+                try:
+                    if self._sock is None:
+                        self._sock = self._connect()
+                    self._sock.sendall(''.join(json.dumps(m) + '\n' for m in msgs).encode())
+                    return [self._line() for _ in msgs]
+                except (OSError, ValueError):
+                    self._drop()
+                    if attempt:
+                        raise OSError('Mug-73 non raggiungibile')

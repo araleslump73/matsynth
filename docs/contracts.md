@@ -880,6 +880,16 @@ Il fast path degli slider resta `cc_update` (Socket.IO, `chan` = ID parte). Per 
 | GET `/api/audio_routes` | — | `{routes: {fluidsynth: ["1,2"], mug73: ["3,4"]}, saved, sources: [{id, label}], mug73, jack: {running, rate, buffer, outputs, live: {<sorgente>: {present, pairs, irregular}}}}`. `routes` = salvati in `audio_routes`, con i predefiniti (FluidSynth 1-2, Mug-73 su `mug73_outputs`) per le sorgenti mancanti. |
 | POST `/api/audio_routes` | `{routes: {<sorgente>: ["a,a+1", ...]}}` (solo le sorgenti da cambiare; coppie con `a` dispari, massimo 8) | Come GET, piu' `applied: {running, applied, missing, errors}`. Salva e, se JACK gira, applica subito (Mug-73 solo se attivo). Nessun riavvio. Valore non valido -> `400 BAD_REQUEST`, nulla salvato. |
 
+**Synth Mug-73** (`mug73_presets.py`, `mug73_link.py`; numerazione dei suoni = mug73d `crates/headless/src/library.rs`)
+
+| Metodo, path | Richiesta | Risposta |
+| --- | --- | --- |
+| GET `/api/mug73/sounds` | — | `{sounds: [{bank_msb, bank_lsb, program, name, category}], categories}`: MSB 0 = fabbrica (indice = LSB*128 + PC), MSB 1 = i tuoi a posizioni fisse. File di fabbrica illeggibile -> `503 SYNTH_UNAVAILABLE`. Il suono di una parte con destinazione `mug73` usa questi tre numeri. |
+| GET `/mug73/panel`, `/mug73/remote.js` | — | Pannello: la pagina `web/ladder72.html` del repo Mug-73 in modalità remota (`web/remote.js`). 404 se non installata. |
+| POST `/api/mug73/panel/send` | `{msgs: [1..64 messaggi del protocollo di mug73d con t = p, key, bend, wheel, panic]}` | `{warnings}` (errori riportati da mug73d). Altro -> 400; mug73d spento -> `503 SYNTH_UNAVAILABLE`. |
+| GET `/api/mug73/panel/state` | — | `{values, name, wheel, pattern}`: il suono che mug73d sta suonando. |
+| GET/PUT `/api/mug73/panel/user` | PUT `{presets: [voci del formato preset]}` | `{presets}` (senza posizioni vuote). Un nome già presente resta nella sua posizione, uno nuovo va in fondo, uno sparito lascia la posizione vuota (`null` nel file). Poi `{"t":"reload"}` a mug73d. Voce non valida -> 400. |
+
 Selezione esplicita: non serve una route; ogni operazione riceve l'oggetto nel body (6.8). Stato "dirty": `GET /api/projects/current`, `GET /api/scenes/current` + eventi 9.2. Modalita' managed/legacy: `GET /api/system/status`, `PUT /api/system/mode`.
 
 Esempi di richieste/risposte: `docs/schemas/api_examples.json` (verificati dal test per forma della busta e codici).

@@ -102,3 +102,38 @@ class DeviceTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class LineSock:
+    """mug73d finto: una risposta per riga ricevuta; `die` chiude dopo il primo invio."""
+    def __init__(self, die=False):
+        self.out, self.die, self.got = b'', die, []
+
+    def sendall(self, data):
+        if self.die:
+            raise BrokenPipeError()
+        for line in data.decode().splitlines():
+            m = json.loads(line)
+            self.got.append(m)
+            self.out += (json.dumps({'t': 'state', 'values': {'cutoff': 0.2}}) if m['t'] == 'get' else '{"ok":true}').encode() + b'\n'
+
+    def recv(self, n):
+        d, self.out = self.out[:n], self.out[n:]
+        return d
+
+    def close(self):
+        pass
+
+
+class PanelConnTest(unittest.TestCase):
+    def test_replies_in_order_and_reconnect_once(self):
+        socks = [LineSock(die=True), LineSock()]
+        c = ml.PanelConn(connect=lambda: socks.pop(0))
+        r = c.request([{'t': 'p', 'v': {'cutoff': 0.2}}, {'t': 'get'}])
+        self.assertEqual(r[0], {'ok': True})
+        self.assertEqual(r[1]['values'], {'cutoff': 0.2})
+
+    def test_unreachable(self):
+        def refuse():
+            raise ConnectionRefusedError()
+        self.assertRaises(OSError, ml.PanelConn(connect=refuse).request, [{'t': 'get'}])

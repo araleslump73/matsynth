@@ -31,6 +31,8 @@ class PresetsTest(unittest.TestCase):
         lst = mp.sound_list(slots + big[:0], slots)
         self.assertEqual([(s['bank_msb'], s['program'], s['name'], s['category']) for s in lst],
                          [(0, 0, 'A', 'X/Y'), (0, 2, 'C', 'X'), (1, 0, 'A', 'I miei/X/Y'), (1, 2, 'C', 'I miei/X')])
+        mine = mp.sound_list([], [{'name': 'M', 'category': 'Miei preset', 'values': {}}, {'name': 'N', 'category': 'Bassi', 'values': {}}])
+        self.assertEqual([m['category'] for m in mine], ['I miei', 'I miei/Bassi'])
         z = mp.sound_list(big, [])[0]
         self.assertEqual((z['bank_lsb'], z['program']), (1, 2))        # indice 130 = LSB 1, PC 2
 
@@ -46,3 +48,28 @@ class PresetsTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def E(name, cut=0.5):
+    return {'name': name, 'category': 'I miei', 'values': {'cutoff': cut}}
+
+
+class UserSlotsTest(unittest.TestCase):
+    def test_names_keep_their_slot_deleted_leave_a_hole_new_go_last(self):
+        old = mp._slots({'presets': [E('A'), E('B'), E('C')]})
+        slots, e = mp.merge_user_slots(old, [E('C', 0.9), E('A'), E('D')])
+        self.assertIsNone(e)
+        self.assertEqual([s and s['name'] for s in slots], ['A', None, 'C', 'D'])
+        self.assertEqual(slots[2]['values']['cutoff'], 0.9)
+        # il buco resta anche in fondo: un preset nuovo non prende il numero di uno cancellato
+        slots2, _ = mp.merge_user_slots(slots, [E('A'), E('C')])
+        self.assertEqual([s and s['name'] for s in slots2], ['A', None, 'C', None])
+        slots3, _ = mp.merge_user_slots(slots2, [E('A'), E('C'), E('Z')])
+        self.assertEqual([s and s['name'] for s in slots3], ['A', None, 'C', None, 'Z'])
+
+    def test_bad_entries_refused(self):
+        for bad in (None, [{'name': ''}], [{'name': 'x', 'values': {'a': 'y'}}], [{'name': 'x', 'values': {}}],
+                    [{'name': 'x', 'values': {'a': True}}]):
+            self.assertIsNone(mp.merge_user_slots([], bad)[0], bad)
+        c = mp.clean_entry({'name': ' Mio ', 'values': {'a': 1}, 'wheel': 2, 'pattern': [[60, 1, 0, 0]], 'x': 1})
+        self.assertEqual(c, {'name': 'Mio', 'category': '', 'values': {'a': 1}, 'pattern': [[60, 1, 0, 0]]})

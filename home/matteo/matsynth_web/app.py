@@ -1030,6 +1030,95 @@ def api_mug73_sounds():
     return jsonify(ok(sounds=sounds, categories=cats + sorted(set(extra), key=extra.index)))
 
 
+# Pannello di Mug-73: la pagina web del synth (web/ladder72.html del repo Mug-73) in modalita' remota
+# (web/remote.js): le manopole comandano mug73d tramite queste route, i tuoi preset si salvano qui.
+MUG73_DIR = '/home/matteo/mug73'
+MUG73_PANEL_TYPES = frozenset(('p', 'key', 'bend', 'wheel', 'panic'))
+mug73_panel = mug73_link.PanelConn()
+MUG73_USER_LOCK = threading.Lock()
+
+@app.route('/mug73/panel')
+def mug73_panel_page():
+    try:
+        with open(os.path.join(MUG73_DIR, 'ladder72.html'), encoding='utf-8') as f:
+            page = f.read()
+    except OSError:
+        return 'Pannello di Mug-73 non installato su questo dispositivo.', 404
+    head = ('<!doctype html>\n<html lang="it"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
+            '<title>Mug-73 · MatSynth</title>'
+            '<style>:root{color-scheme:dark}body{margin:0;font:14px system-ui,sans-serif;background:#100c09}'
+            'img{max-width:100%}[hidden]{display:none!important}</style>'
+            '<script>window.L72_REMOTE={api:"/api/mug73/panel"}</script>'
+            '<script src="/mug73/remote.js"></script></head><body>\n')
+    resp = app.response_class(head + page + '\n</body></html>\n', mimetype='text/html')
+    resp.headers['Cache-Control'] = 'no-cache'
+    return resp
+
+@app.route('/mug73/remote.js')
+def mug73_remote_js():
+    try:
+        with open(os.path.join(MUG73_DIR, 'remote.js'), encoding='utf-8') as f:
+            src = f.read()
+    except OSError:
+        return '', 404
+    resp = app.response_class(src, mimetype='application/javascript')
+    resp.headers['Cache-Control'] = 'no-cache'
+    return resp
+
+@app.route('/api/mug73/panel/send', methods=['POST'])
+def api_mug73_panel_send():
+    data = request.get_json(silent=True)
+    msgs = data.get('msgs') if isinstance(data, dict) else None
+    if not isinstance(msgs, list) or not 1 <= len(msgs) <= 64 or \
+            not all(isinstance(m, dict) and m.get('t') in MUG73_PANEL_TYPES for m in msgs):
+        return _respond(err('BAD_REQUEST', 'msgs: da 1 a 64 messaggi p/key/bend/wheel/panic', {'field': 'msgs'}))
+    try:
+        replies = mug73_panel.request(msgs)
+    except OSError as e:
+        return _respond(err('SYNTH_UNAVAILABLE', str(e)))
+    bad = [r.get('error') for r in replies if isinstance(r, dict) and r.get('ok') is False]
+    return jsonify(ok(warnings=bad))
+
+@app.route('/api/mug73/panel/state')
+def api_mug73_panel_state():
+    try:
+        st = mug73_panel.request([{'t': 'get'}])[0]
+    except OSError as e:
+        return _respond(err('SYNTH_UNAVAILABLE', str(e)))
+    return jsonify(ok(values=st.get('values'), name=st.get('name'), wheel=st.get('wheel'), pattern=st.get('pattern')))
+
+@app.route('/api/mug73/panel/user', methods=['GET'])
+def api_mug73_user_get():
+    try:
+        slots = mug73_presets.read_slots(mug73_presets.USER_FILE)
+    except (OSError, ValueError) as e:
+        return _respond(err('INTERNAL', f'File dei tuoi preset non leggibile: {e}'))
+    return jsonify(ok(presets=[s for s in slots if s]))
+
+@app.route('/api/mug73/panel/user', methods=['PUT'])
+def api_mug73_user_put():
+    data = request.get_json(silent=True)
+    with MUG73_USER_LOCK:
+        try:
+            old = mug73_presets.read_slots(mug73_presets.USER_FILE)
+        except (OSError, ValueError) as e:
+            return _respond(err('INTERNAL', f'File dei tuoi preset non leggibile: {e}'))
+        slots, bad = mug73_presets.merge_user_slots(old, data.get('presets') if isinstance(data, dict) else None)
+        if bad:
+            return _respond(err('BAD_REQUEST', bad, {'field': 'presets'}))
+        try:
+            midi_router.atomic_write_json(mug73_presets.USER_FILE, mug73_presets.user_document(slots))
+        except OSError as e:
+            return _respond(err('DISK_ERROR', f'Preset non salvati: {e}'))
+    warnings = []
+    try:
+        mug73_panel.request([{'t': 'reload'}])     # mug73d rilegge le posizioni per il Program Change
+    except OSError:
+        warnings.append('Mug-73 non raggiungibile: i preset valgono dal suo prossimo avvio.')
+    return jsonify(ok(presets=[s for s in slots if s], warnings=warnings))
+
+
 # ==========================================
 # DAW MULTI-TRACK RECORDER API
 # ==========================================
