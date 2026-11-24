@@ -79,11 +79,14 @@
     }
 
     // Sorgente del suono di una parte: 'pi' (FluidSynth), 'keyboard' (la stessa tastiera da cui suona: destinazione =
-    // alias d'ingresso), 'external' (altro strumento esterno). `label` e' il testo breve della strip.
+    // alias d'ingresso), 'mug73' (il synth Mug-73 sul Pi, alias MUG73_ALIAS), 'external' (altro strumento esterno).
+    // `label` e' il testo breve della strip.
+    var MUG73_ALIAS = 'mug73';
     function sourceOf(part) {
         if (!part || !part.destination) return { kind: 'pi', label: 'Pi' };
         var d = part.destination;
         if (d.kind !== 'external') return { kind: 'pi', label: 'Pi' };
+        if (d.device_alias === MUG73_ALIAS) return { kind: 'mug73', label: 'Mug-73' };
         var inAlias = part.input ? part.input.device_alias : null;
         if (inAlias && d.device_alias === inAlias) return { kind: 'keyboard', label: 'Tastiera' };
         return { kind: 'external', label: d.device_alias || 'Esterno' };
@@ -96,9 +99,11 @@
     //  - Pi: destinazione interna, monitor acceso; `memory` ({sound, cc}) riporta l'ultimo suono interno usato,
     //    altrimenti il backend rimette il suono predefinito del canale (sez. 3.2).
     // `device` = voce del registro dispositivi per l'alias d'ingresso (serve sapere se ha un'uscita).
+    //  - mug73: destinazione = il synth Mug-73, monitor acceso (la tastiera non suona da se': il router le passa le note).
     function sourcePatch(part, target, device, memory) {
         if (!part || !part.destination) return { error: 'Parte non ancora letta dal server.' };
         var ch = part.destination.channel | 0;
+        if (target === 'mug73') return { patch: { destination: { kind: 'external', device_alias: MUG73_ALIAS, channel: ch }, monitor: true } };
         if (target === 'keyboard') {
             var alias = part.input ? part.input.device_alias : null;
             if (!alias) return { error: 'La parte ' + (part.part_id + 1) + ' non ha uno strumento d\'ingresso: sceglilo in Avanzate › Routing.' };
@@ -113,6 +118,25 @@
             if (memory.cc && typeof memory.cc === 'object') patch.cc = memory.cc;
         }
         return { patch: patch };
+    }
+
+    // Prossima sorgente al tocco: Pi -> Tastiera -> Mug-73 -> Pi, saltando quelle non disponibili. Se oltre al Pi non
+    // c'e' nulla si propone la tastiera, cosi' sourcePatch spiega cosa manca.
+    function nextSource(cur, ok) {
+        var order = ['pi', 'keyboard', 'mug73'];
+        var i = order.indexOf(cur);
+        if (i < 0) i = order.length - 1;       // da un altro strumento esterno si torna al Pi
+        for (var k = 1; k <= order.length; k++) {
+            var cand = order[(i + k) % order.length];
+            if (cand === cur) break;
+            if (cand === 'pi' || (ok && ok[cand])) return cand;
+        }
+        return cur === 'pi' ? 'keyboard' : 'pi';
+    }
+
+    // Lo strumento c'e' e la sua uscita MIDI e' presente adesso? (voce di /api/midi/devices)
+    function deviceReady(dev) {
+        return !!(dev && dev.output && (!dev.status || dev.status.output === 'available'));
     }
 
     // Frazione 0-1 di un fader verticale da una posizione: in alto = 1. `rect` = {top, height}.
@@ -395,8 +419,8 @@
                     r.srcKey = sk;
                     r.src.textContent = so.label;
                     r.src.setAttribute('data-src', so.kind);
-                    r.src.setAttribute('aria-label', 'Parte ' + (k + 1) + ', suona con: ' + so.label + '. Tocca per passare a ' + (so.kind === 'pi' ? 'la tastiera' : 'il Pi'));
-                    r.src.title = so.kind === 'pi' ? 'Suona con il Pi: tocca per usare il suono della tastiera' : 'Suona con ' + so.label + ': tocca per tornare al Pi';
+                    r.src.setAttribute('aria-label', 'Parte ' + (k + 1) + ', suona con: ' + so.label + '. Tocca per cambiare sorgente');
+                    r.src.title = 'Suona con ' + (so.kind === 'pi' ? 'il Pi (FluidSynth)' : so.label) + ': tocca per cambiare (Pi, Tastiera, Mug-73)';
                 }
                 r.src.disabled = !part || !!srcBusy[k];
                 var dev = pp.isExternal(part) ? pp.devices.get(part.destination.device_alias) : null;
@@ -506,11 +530,13 @@
             var part = state.getPart(t);
             if (!part || srcBusy[t]) return;
             var cur = sourceOf(part).kind;
-            var target = cur === 'pi' ? 'keyboard' : 'pi';
             var mem = state.getPref('livePiSound', {}) || {};
             var inAlias = part.input ? part.input.device_alias : null;
+            var target;
             function go() {
-                var plan = sourcePatch(part, target, inAlias && pp.devices.loaded ? pp.devices.get(inAlias) : undefined, mem[t]);
+                var kbDev = inAlias ? pp.devices.get(inAlias) : null;
+                target = nextSource(cur, { keyboard: deviceReady(kbDev), mug73: deviceReady(pp.devices.get(MUG73_ALIAS)) });
+                var plan = sourcePatch(part, target, inAlias && pp.devices.loaded ? kbDev : undefined, mem[t]);
                 if (plan.error) { mixSay(plan.error, 'warn'); return; }
                 if (cur === 'pi' && part.sound) {
                     var next = Object.assign({}, mem);
@@ -525,12 +551,15 @@
                     if (!r.ok) { mixSay('Parte ' + (t + 1) + ': ' + pp.errorText(r), 'error'); return; }
                     if (r.body && r.body.part) state.mergePartsUpdate({ parts: [r.body.part], runtime: r.body.runtime ? [r.body.runtime] : undefined, conflicts: r.body.conflicts });
                     var dch = plan.patch.destination.channel + 1;
+                    var legacy = midiMode === 'legacy' && target !== 'pi';
                     mixSay(target === 'keyboard' ? 'Parte ' + (t + 1) + ': suona con la tastiera (canale ' + dch + '). Il Pi registra e in riproduzione le rimanda le note.' +
-                        (midiMode === 'legacy' ? ' In modalità legacy, dal vivo suona anche FluidSynth.' : '')
-                        : 'Parte ' + (t + 1) + ': suona con il Pi.', midiMode === 'legacy' && target === 'keyboard' ? 'warn' : 'ok');
+                        (legacy ? ' In modalità legacy, dal vivo suona anche FluidSynth.' : '')
+                        : target === 'mug73' ? 'Parte ' + (t + 1) + ': suona con Mug-73 (canale ' + dch + ').' +
+                        (legacy ? ' In modalità legacy dal vivo suona solo FluidSynth: Mug-73 suona in riproduzione.' : '')
+                        : 'Parte ' + (t + 1) + ': suona con il Pi.', legacy ? 'warn' : 'ok');
                 });
             }
-            if (target === 'keyboard' && inAlias && !pp.devices.loaded) pp.devices.load(false).then(go); else go();
+            if (!pp.devices.loaded) pp.devices.load(false).then(go); else go();
         }
 
         /* Trasporto essenziale in Suona: Rec (arma la parte selezionata se nessuna traccia e' armata), Play, Stop. */
@@ -772,7 +801,7 @@
     return {
         init: init, MASTER: MASTER, clampStep: clampStep, formatMaster: formatMaster, masterFromState: masterFromState,
         partRowInfo: partRowInfo, nextPartId: nextPartId, sceneKey: sceneKey,
-        dawFlag: dawFlag, sourceOf: sourceOf, sourcePatch: sourcePatch, faderValue: faderValue, faderFraction: faderFraction,
+        dawFlag: dawFlag, sourceOf: sourceOf, sourcePatch: sourcePatch, nextSource: nextSource, deviceReady: deviceReady, faderValue: faderValue, faderFraction: faderFraction,
         masterFraction: masterFraction, masterFromFraction: masterFromFraction, masterKey: masterKey, shortcutAction: shortcutAction, faderKey: faderKey, recordPlan: recordPlan
     };
 });

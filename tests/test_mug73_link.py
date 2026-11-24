@@ -1,0 +1,104 @@
+"""mug73_link.py: tempo rimandato a mug73d a ogni cambio e a ogni (ri)connessione; registrazione dello strumento."""
+import json
+import os
+import socket
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'home', 'matteo', 'matsynth_web'))
+
+import mug73_link as ml  # noqa: E402
+
+
+class FakeSock:
+    def __init__(self):
+        self.sent, self.closed_by_peer, self.blocking = [], False, True
+
+    def settimeout(self, t):
+        self.blocking = True
+
+    def setblocking(self, b):
+        self.blocking = b
+
+    def sendall(self, data):
+        if self.closed_by_peer:
+            raise BrokenPipeError()
+        self.sent.append(json.loads(data.decode()))
+
+    def recv(self, n):
+        if self.closed_by_peer:
+            return b''
+        if not self.blocking:
+            raise BlockingIOError()
+        return b'{"ok":true}\n'
+
+    def close(self):
+        pass
+
+
+class LinkTest(unittest.TestCase):
+    def setUp(self):
+        self.bpm = 120
+        self.socks = []
+        self.up = True
+
+        def connect():
+            if not self.up:
+                raise ConnectionRefusedError()
+            s = FakeSock()
+            self.socks.append(s)
+            return s
+        self.link = ml.Mug73Link(lambda: self.bpm, connect=connect)
+
+    def test_tempo_sent_on_connect_and_on_change_only(self):
+        self.link.step()
+        self.link.step()
+        self.bpm = 96
+        self.link.step()
+        self.assertEqual(self.socks[0].sent, [{'t': 'tempo', 'bpm': 120.0}, {'t': 'tempo', 'bpm': 96.0}])
+
+    def test_resent_after_mug73d_restart(self):
+        self.link.step()
+        self.socks[0].closed_by_peer = True
+        self.link.step()                     # si accorge della chiusura
+        self.assertFalse(self.link.connected)
+        self.link.step()                     # nuova connessione: tempo di nuovo
+        self.assertEqual(len(self.socks), 2)
+        self.assertEqual(self.socks[1].sent, [{'t': 'tempo', 'bpm': 120.0}])
+
+    def test_mug73d_down_retries_slowly(self):
+        self.up = False
+        self.assertEqual(self.link.step(), self.link._retry)
+        self.assertFalse(self.link.connected)
+
+    def test_tempo_message_limits(self):
+        self.assertEqual(ml.tempo_message(500), {'t': 'tempo', 'bpm': 300.0})
+        self.assertIsNone(ml.tempo_message(float('nan')))
+        self.assertIsNone(ml.tempo_message(True))
+
+
+class FakeRouter:
+    def __init__(self, aliases):
+        self.devs = [{'alias': a} for a in aliases]
+        self.calls = []
+
+    def devices_list(self):
+        return self.devs
+
+    def set_device(self, alias, body):
+        self.calls.append((alias, body))
+
+
+class DeviceTest(unittest.TestCase):
+    def test_registered_once_and_user_choice_kept(self):
+        r = FakeRouter(['keyboard-main'])
+        self.assertTrue(ml.ensure_device(r))
+        self.assertEqual(r.calls[0][0], 'mug73')
+        self.assertEqual(r.calls[0][1]['output'], {'descriptor': {'client': 'Mug-73', 'port': 'Mug-73'}})
+        r = FakeRouter(['mug73'])
+        self.assertFalse(ml.ensure_device(r))
+        self.assertEqual(r.calls, [])
+
+
+if __name__ == '__main__':
+    unittest.main()

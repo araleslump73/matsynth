@@ -396,6 +396,7 @@
 .lv-strip-src::before { content: "\266A  "; }                          /* nota: e' la sorgente del suono */
 .lv-strip-src[data-src="keyboard"] { background: #2d1f3d; color: #fff; border: 2px solid #b388ff; }
 .lv-strip-src[data-src="external"] { background: #2d2a1a; color: #fff; border: 2px solid #c9a227; }
+.lv-strip-src[data-src="mug73"] { background: #10302c; color: #fff; border: 2px solid #26d0b0; }
 .lv-strip-src:disabled { opacity: 0.5; border-style: dashed; cursor: not-allowed; }
 
 .lv-fader-wrap { display: flex; flex-direction: column; align-items: center; gap: 2px; }

@@ -12,6 +12,7 @@ import functools
 import shutil
 import audio_cards
 import jack_routes
+import mug73_link
 import midi_router
 import project_store as ps
 from api_common import ok, err, ack_ok, ack_err, from_router_error
@@ -223,6 +224,18 @@ del _boot_state
 
 # Inizializza il sistema DAW Multi-Track
 daw = MultiTrackDAW(bpm=120, socketio=socketio, router=router)
+
+# Synth Mug-73 (startfluid.sh, sez. 8): strumento "mug73" nel registro (destinazione delle parti) e tempo
+# del DAW rimandato a mug73d, che non conserva nulla, a ogni (ri)connessione e a ogni cambio.
+mug73 = None
+if get_last_state().get('mug73') is True:
+    try:
+        if mug73_link.ensure_device(router):
+            print("[Mug-73] Strumento 'mug73' aggiunto ai dispositivi MIDI")
+    except Exception as e:
+        print(f"[Mug-73] Registrazione dello strumento non riuscita: {e}")
+    mug73 = mug73_link.Mug73Link(lambda: daw.bpm)
+    mug73.start()
 
 
 # ==========================================

@@ -632,3 +632,28 @@ test('scorciatoie (F6): parti, scene, suono, mute, ricerca; nessuna con Ctrl/Alt
     const js = code('static/js/live.js');
     assert.match(js, /doc\.addEventListener\('keydown', function \(e\) \{\s*if \(!visible\(\)/);   // in cattura, solo con Suona visibile
 });
+
+test('Mug-73 come sorgente: riconosciuto, PATCH con monitor acceso', () => {
+    const m = kbPart({ destination: { kind: 'external', device_alias: 'mug73', channel: 3 } });
+    assert.deepEqual(live.sourceOf(m), { kind: 'mug73', label: 'Mug-73' });
+    assert.deepEqual(live.sourcePatch(kbPart(), 'mug73', null).patch,
+        { destination: { kind: 'external', device_alias: 'mug73', channel: kbPart().destination.channel | 0 }, monitor: true });
+});
+
+test('nextSource: Pi -> Tastiera -> Mug-73 -> Pi, saltando quelle non pronte', () => {
+    const all = { keyboard: true, mug73: true };
+    assert.equal(live.nextSource('pi', all), 'keyboard');
+    assert.equal(live.nextSource('keyboard', all), 'mug73');
+    assert.equal(live.nextSource('mug73', all), 'pi');
+    assert.equal(live.nextSource('pi', { keyboard: false, mug73: true }), 'mug73');
+    assert.equal(live.nextSource('keyboard', { keyboard: true, mug73: false }), 'pi');
+    assert.equal(live.nextSource('pi', {}), 'keyboard');            // nulla di pronto: sourcePatch spiega cosa manca
+    assert.equal(live.nextSource('external', all), 'pi');
+});
+
+test('deviceReady: uscita registrata e presente', () => {
+    assert.equal(live.deviceReady({ output: { client: 'Mug-73', port: 'Mug-73' }, status: { output: 'available' } }), true);
+    assert.equal(live.deviceReady({ output: { client: 'Mug-73', port: 'Mug-73' }, status: { output: 'missing' } }), false);
+    assert.equal(live.deviceReady({ output: null }), false);
+    assert.equal(live.deviceReady(null), false);
+});
