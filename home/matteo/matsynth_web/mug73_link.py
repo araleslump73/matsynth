@@ -1,7 +1,7 @@
 """Collegamento di MatSynth al synth Mug-73 (mug73d, controllo JSON lines su 127.0.0.1:7373).
 
-mug73d non conserva nulla: a ogni (ri)connessione gli si rimanda lo stato che deve avere (oggi il tempo
-del DAW; poi il suono scelto). Un thread leggero controlla una volta al secondo se il tempo e' cambiato
+mug73d non conserva nulla: a ogni (ri)connessione gli si rimanda lo stato che deve avere: il tempo del DAW
+e (tramite `on_connect`) il suono delle parti che suonano con Mug-73, che il router manda come Program Change. Un thread leggero controlla una volta al secondo se il tempo e' cambiato
 (il BPM cambia da piu' punti: impostazione, import MIDI, apertura progetto) e se la connessione c'e'.
 Le note NON passano da qui: arrivano a mug73d dal router, sulla porta MIDI "Mug-73".
 """
@@ -34,8 +34,9 @@ def ensure_device(router):
 
 
 class Mug73Link:
-    def __init__(self, get_bpm, connect=None, interval=1.0, retry=5.0):
+    def __init__(self, get_bpm, connect=None, interval=1.0, retry=5.0, on_connect=None):
         self._get_bpm = get_bpm
+        self._on_connect = on_connect     # a ogni (ri)connessione: MatSynth rimanda i suoni delle parti
         self._connect = connect or (lambda: socket.create_connection((HOST, PORT), timeout=1.0))
         self._interval, self._retry = interval, retry
         self._sock = None
@@ -59,6 +60,16 @@ class Mug73Link:
             except OSError:
                 pass
         self._sock, self._sent, self.connected = None, None, False
+
+    def send(self, msg):
+        """Invio diretto (thread chiamante); False se mug73d non e' raggiungibile."""
+        try:
+            with socket.create_connection((HOST, PORT), timeout=1.0) as s:
+                s.sendall((json.dumps(msg) + '\n').encode())
+                s.recv(4096)
+            return True
+        except OSError:
+            return False
 
     def _send(self, msg):
         self._sock.sendall((json.dumps(msg) + '\n').encode())
@@ -89,6 +100,11 @@ class Mug73Link:
             except OSError:
                 self._close()
                 return self._retry   # mug73d spento o non ancora partito
+            if self._on_connect:
+                try:
+                    self._on_connect()
+                except Exception as e:
+                    print(f"[Mug-73] Invio dei suoni alla riconnessione non riuscito: {e}")
         elif not self._alive():
             self._close()            # mug73d riavviato: al prossimo giro si riconnette e gli rimanda tutto
             return self._interval

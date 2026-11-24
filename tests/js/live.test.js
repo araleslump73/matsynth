@@ -657,3 +657,28 @@ test('deviceReady: uscita registrata e presente', () => {
     assert.equal(live.deviceReady({ output: null }), false);
     assert.equal(live.deviceReady(null), false);
 });
+
+const M73 = [
+    { bank_msb: 0, bank_lsb: 0, program: 0, name: 'Sub oceano', category: 'Bassi/Profondi' },
+    { bank_msb: 0, bank_lsb: 1, program: 2, name: 'Vetro', category: 'Pad/Vetro e cristallo' },
+    { bank_msb: 1, bank_lsb: 0, program: 3, name: 'Mio lead', category: 'I miei/Lead' }];
+const m73part = (sound) => ({ part_id: 0, input: { device_alias: 'keyboard-main', channel: 0 },
+    destination: { kind: 'external', device_alias: 'mug73', channel: 0 }, monitor: true,
+    sound: Object.assign({ bank_msb: null, bank_lsb: null, program: null, name: null }, sound || {}), cc: {} });
+
+test('Mug-73: titolo del suono, indice e gruppi', () => {
+    assert.equal(pp.isMug73(m73part()), true);
+    assert.equal(pp.soundTitle(m73part()).name, 'Nessun preset scelto');
+    assert.deepEqual(pp.soundTitle(m73part({ bank_msb: 0, bank_lsb: 1, program: 2, name: 'Vetro' })), { name: 'Vetro', detail: 'Mug-73 · Fabbrica 131' });
+    assert.equal(pp.soundTitle(m73part({ bank_msb: 1, bank_lsb: 0, program: 3, name: 'Mio lead' })).detail, 'Mug-73 · I miei 4');
+    assert.equal(pp.mug73Index(M73, { bank_msb: 1, bank_lsb: 0, program: 3 }), 2);
+    assert.equal(pp.mug73Index(M73, { bank_msb: null, bank_lsb: null, program: null }), -1);
+    assert.deepEqual(pp.mug73Groups(M73).map(g => g.id + g.count), ['Bassi1', 'Pad1', 'I miei1']);
+});
+
+test('Mug-73: ricerca su nome e categoria, corpo della PATCH', () => {
+    assert.deepEqual(pp.filterMug73(M73, 'vetro', '').map(x => x.name), ['Vetro']);
+    assert.deepEqual(pp.filterMug73(M73, 'cristallo', '').map(x => x.name), ['Vetro']);
+    assert.deepEqual(pp.filterMug73(M73, '', 'I miei').map(x => x.name), ['Mio lead']);
+    assert.deepEqual(pp.mug73Body(M73[1]), { bank_msb: 0, bank_lsb: 1, program: 2, name: 'Vetro' });
+});

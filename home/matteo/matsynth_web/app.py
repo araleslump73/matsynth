@@ -13,6 +13,7 @@ import shutil
 import audio_cards
 import jack_routes
 import mug73_link
+import mug73_presets
 import midi_router
 import project_store as ps
 from api_common import ok, err, ack_ok, ack_err, from_router_error
@@ -234,7 +235,12 @@ if get_last_state().get('mug73') is True:
             print("[Mug-73] Strumento 'mug73' aggiunto ai dispositivi MIDI")
     except Exception as e:
         print(f"[Mug-73] Registrazione dello strumento non riuscita: {e}")
-    mug73 = mug73_link.Mug73Link(lambda: daw.bpm)
+    def _mug73_resend():
+        # mug73d appena (ri)partito non sa che suono suonare: il router rimanda suono e CC delle sue parti
+        for p in router.get_parts():
+            if p['destination']['kind'] == 'external' and p['destination']['device_alias'] == mug73_link.MUG73_ALIAS:
+                router.apply_part(p, send='all')
+    mug73 = mug73_link.Mug73Link(lambda: daw.bpm, on_connect=_mug73_resend)
     mug73.start()
 
 
@@ -1002,6 +1008,26 @@ def api_audio_routes_save():
         applied = jack_routes.apply(live)
         jack = jack_routes.status()
     return jsonify(ok(applied=applied, **_routes_body(state, jack)))
+
+
+# Suoni di Mug-73 per Suona: stessa numerazione di mug73d (Bank Select + Program Change, mug73_presets.py).
+@app.route('/api/mug73/sounds')
+def api_mug73_sounds():
+    try:
+        with open(mug73_presets.FACTORY_FILE, encoding='utf-8') as f:
+            doc = json.load(f)
+        factory = mug73_presets._slots(doc)
+        cats = [c for c in doc.get('categories', []) if isinstance(c, str)]
+    except (OSError, ValueError) as e:
+        return _respond(err('SYNTH_UNAVAILABLE', f'Preset di Mug-73 non leggibili: {e}'))
+    try:
+        user = mug73_presets.read_slots(mug73_presets.USER_FILE)
+    except (OSError, ValueError) as e:
+        print(f"[Mug-73] File dei tuoi preset non leggibile: {e}")
+        user = []
+    sounds = mug73_presets.sound_list(factory, user)
+    extra = [s['category'] for s in sounds if s['category'] not in cats]
+    return jsonify(ok(sounds=sounds, categories=cats + sorted(set(extra), key=extra.index)))
 
 
 # ==========================================

@@ -113,6 +113,17 @@ class AudioSettingsApiTest(unittest.TestCase):
         self.assertEqual(r.status_code, 400)
         self.assertEqual(self._state(), {'mug73': True})
 
+    def test_mug73_sounds_list(self):
+        fac = os.path.join(self.tmp, 'f.json')
+        with open(fac, 'w', encoding='utf-8') as f:
+            json.dump({'categories': ['Bassi/Profondi'], 'presets': [{'name': 'Sub', 'category': 'Bassi/Profondi', 'values': {}}]}, f)
+        with mock.patch.object(self.app.mug73_presets, 'FACTORY_FILE', fac),                 mock.patch.object(self.app.mug73_presets, 'USER_FILE', os.path.join(self.tmp, 'nope.json')):
+            body = self.client.get('/api/mug73/sounds').get_json()
+        self.assertEqual(body['sounds'], [{'bank_msb': 0, 'bank_lsb': 0, 'program': 0, 'name': 'Sub', 'category': 'Bassi/Profondi'}])
+        self.assertEqual(body['categories'], ['Bassi/Profondi'])
+        with mock.patch.object(self.app.mug73_presets, 'FACTORY_FILE', os.path.join(self.tmp, 'nope.json')):
+            self.assertEqual(self.client.get('/api/mug73/sounds').status_code, 503)
+
 
 if __name__ == '__main__':
     unittest.main()

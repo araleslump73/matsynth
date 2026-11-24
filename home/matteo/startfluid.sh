@@ -187,7 +187,8 @@ fi
 # Mug-73: porta MIDI "Mug-73" (destinazione per il router), uscita su JACK, controllo su 127.0.0.1:7373.
 # Non conserva lo stato: suono e tempo glieli rimanda MatSynth.
 if [ "$USE_JACK" = 1 ] && [ "$MUG73" = "true" ]; then
-    "$MUG73_BIN" --backend jack         --jack-connect "system:playback_${MUG73_OUT%,*},system:playback_${MUG73_OUT#*,}" > /tmp/mug73d.log 2>&1 &
+    # preset: Bank Select + Program Change (0 = fabbrica, 1 = i tuoi, mug73_presets.py)
+    "$MUG73_BIN" --backend jack --jack-connect "system:playback_${MUG73_OUT%,*},system:playback_${MUG73_OUT#*,}"         --presets /home/matteo/mug73/mug73-presets.json --user-presets /home/matteo/mug73/mug73-user.json         > /tmp/mug73d.log 2>&1 &
     sleep 1
 fi
 if [ "$USE_JACK" = 1 ]; then
