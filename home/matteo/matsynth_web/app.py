@@ -3224,11 +3224,40 @@ def api_project_new():
     if error:
         return _respond(error)
     try:
+        reset_parts = _bool_field(data, 'reset_parts')
+    except ValueError:
+        return _respond(err('BAD_REQUEST', 'reset_parts: bool atteso', {'field': 'reset_parts'}))
+    try:
         daw.load_session(daw.empty_session())
     except DawError as e:
         return _respond(_store_error(e))
+    for ch in range(16):                       # nuovo progetto: nessuna traccia resta armata
+        if daw.armed.get(ch):
+            daw.arm_track(ch, False)
+    if reset_parts:
+        _reset_internal_parts()
     project_state.set(None, ps.UNTITLED_PROJECT, False)
     return jsonify(_project_payload(revision=daw.last_revision))
+
+
+def _reset_internal_parts():
+    """Nuovo progetto "azzera tutto": le parti che suonano con FluidSynth tornano al suono e ai controlli
+    iniziali (canale 10 = batteria). Ingresso, destinazione e monitor restano: sono la configurazione dello
+    strumento (Mug-73, tastiera), non del brano."""
+    changed = []
+    for t in range(16):
+        part = router.get_part(t)
+        if part['destination']['kind'] != 'internal':
+            continue
+        new = copy.deepcopy(part)
+        new['sound'] = midi_router.default_internal_sound(part['destination']['channel'])
+        new['cc'] = dict(midi_router.DEFAULT_CC)
+        if new != part:
+            router.apply_part(new, send='all')
+            save_part(new)
+            changed.append(t)
+    if changed:
+        notify_parts_changed(changed)
 
 
 @app.route('/api/projects/open', methods=['POST'])

@@ -229,6 +229,30 @@
             });
         }
 
+        // Nuovo progetto dal menu in alto: azzera tracce, clip, tempo, loop e (se scelto) i suoni delle parti
+        // FluidSynth. I collegamenti delle parti (Mug-73, tastiera) restano. Modifiche non salvate: lo dice e le scarta.
+        function newProject() {
+            var st = MS.state, dirty = st && st.get('project') && st.get('project').dirty;
+            var body = 'Si svuotano tracce e clip, il tempo torna a 120 · 4/4, loop, mute e solo si spengono.' +
+                (dirty ? ' Le modifiche non salvate andranno perse.' : '') +
+                ' «Azzera tutto» riporta anche i suoni delle parti al pianoforte iniziale; i collegamenti (Mug-73, tastiera) restano.';
+            var d = dlg();
+            var ask = d ? d.choice({ title: 'Nuovo progetto?', body: body, dismissId: 'no', actions: [
+                    { id: 'all', label: 'Azzera tutto', kind: 'danger' }, { id: 'tracks', label: 'Solo tracce e tempo' }, { id: 'no', label: 'Annulla' }] })
+                : Promise.resolve(root.confirm('Nuovo progetto?\n' + body) ? 'all' : 'no');
+            return ask.then(function (id) {
+                if (id !== 'all' && id !== 'tracks') return null;
+                return api.request('POST', '/api/projects/new', { discard_changes: true, reset_parts: id === 'all' }).then(function (r) {
+                    if (!r.ok) { toast('Nuovo progetto non creato: ' + errText(r), 'error'); return r; }
+                    setCurrent(null);
+                    markSession();
+                    toast(id === 'all' ? 'Nuovo progetto: tutto azzerato' : 'Nuovo progetto: tracce e tempo azzerati', 'ok');
+                    refreshDaw();
+                    return r;
+                });
+            });
+        }
+
         /* ── Sezione Libreria "Brani" ── */
         function render(host) {
             host.textContent = '';
@@ -285,7 +309,7 @@
         if (library && library.registerSection) library.registerSection('progetti', { title: 'Brani MIDI', render: render });
 
         MS.songs = {
-            save: save, saveAs: saveAs, newSong: newSong, importFromPc: pickAndImport, reload: load,
+            save: save, saveAs: saveAs, newSong: newSong, newProject: newProject, importFromPc: pickAndImport, reload: load,
             current: function () { return current; }, subscribe: function (fn) { listeners.push(fn); return function () { var i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); }; }
         };
     }

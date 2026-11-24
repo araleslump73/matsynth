@@ -190,6 +190,22 @@ class AudioSettingsApiTest(unittest.TestCase):
         time.sleep(1.3)
         self.run.assert_not_called()
 
+    def test_new_project_resets_tracks_and_optionally_internal_sounds(self):
+        self.client.patch('/api/parts/0', json={'sound': {'bank': 0, 'program': 5, 'name': 'X'}, 'cc': {'73': 10, '7': 90}})
+        self.client.patch('/api/parts/2', json={'destination': {'kind': 'external', 'device_alias': 'mug73', 'channel': 2}})
+        self.client.post('/api/daw/track/3/arm', json={'armed': True})
+        r = self.client.post('/api/projects/new', json={'discard_changes': True})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.app.router.get_part(0)['sound']['program'], 5)          # senza reset_parts: suoni invariati
+        self.assertFalse(self.app.daw.armed.get(3))                                     # tracce disarmate
+        r = self.client.post('/api/projects/new', json={'discard_changes': True, 'reset_parts': True})
+        self.assertEqual(r.status_code, 200)
+        p0 = self.app.router.get_part(0)
+        self.assertEqual((p0['sound']['program'], p0['cc']['73'], p0['cc']['7']), (0, 64, 100))
+        self.assertEqual(self.app.router.get_part(9)['sound']['bank'], 128)            # canale 10: batteria
+        self.assertEqual(self.app.router.get_part(2)['destination']['device_alias'], 'mug73')   # collegamenti invariati
+        self.assertEqual(self.client.post('/api/projects/new', json={'discard_changes': True, 'reset_parts': 'si'}).status_code, 400)
+
 
 if __name__ == '__main__':
     unittest.main()

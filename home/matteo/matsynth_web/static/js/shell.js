@@ -290,7 +290,12 @@
         }
         if (menuBtn && menu) {
             menuBtn.addEventListener('click', function () { setMenu(menu.hidden); });
-            menu.addEventListener('click', function (e) { if (e.target.closest('button')) setMenu(false); });
+            menu.addEventListener('click', function (e) {
+                var b = e.target.closest('button');
+                if (!b) return;
+                setMenu(false);
+                if (b.id === 'ms-new-project' && MS.songs && MS.songs.newProject) MS.songs.newProject();
+            });
             doc.addEventListener('pointerdown', function (e) {
                 if (!menu.hidden && !menu.contains(e.target) && !menuBtn.contains(e.target)) setMenu(false);
             }, true);
