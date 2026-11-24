@@ -503,3 +503,38 @@
 .pp-m73-head .pp-btn { min-height: var(--ms-touch); }
 .pp-m73-frame { flex: 1 1 auto; width: 100%; border: 0; }
 .pp-m73-edit { margin-top: 6px; }
+
+
+/* ══ Redesign fase 3: Suona compatto ══════════════════════════════════════════════════════════════════════════
+ * L'elenco dei suoni non e' piu' una colonna fissa: si apre toccando il nome del suono (o la matita), su tablet
+ * come pannello a destra, sul telefono a tutto schermo; si chiude scelto un suono o con un tocco fuori. Per provare
+ * suoni di fila restano le frecce accanto al nome. La parte selezionata prende tutta la larghezza. */
+@media (min-width: 1180px) {
+    .lv-root { grid-template-columns: minmax(0, 1fr); grid-template-areas: "scenes" "mixer" "detail"; }
+    .lv-browser-card:not(.is-open) { display: none; }
+    .lv-browser-card.is-open {
+        position: fixed; top: 0; right: 0; bottom: 0; left: auto; z-index: 4500; margin: 0; width: min(480px, 92vw);
+        display: flex; flex-direction: column; overflow: hidden; border-radius: 0; border: 0;
+        border-left: 2px solid var(--ms-accent); box-shadow: -8px 0 24px rgba(0, 0, 0, 0.55);
+        padding: max(12px, env(safe-area-inset-top)) 12px 12px 12px;
+    }
+    .lv-browser-card.is-open .pp-browser { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+    .lv-browser-card.is-open .pp-instlist { flex: 1 1 auto; min-height: 0; max-height: none; }
+    .lv-browser-card .pp-browserclose { display: inline-flex; min-width: 96px; }
+    .lv-detail .pp-soundcaret.fa-chevron-down { visibility: visible; }
+}
+
+/* Barra scena: una riga anche sul tablet in verticale. Le preferite occupano spazio solo se ci sono. */
+.lv-favbar:has(> .lv-favchips[hidden]) { display: none; }
+.lv-scenenav { flex: 1 1 320px; }
+@media (max-width: 1179px) {
+    .lv-sceneacts .lv-btn-label { display: none; }
+    .lv-sceneacts .lv-btn { min-width: var(--ms-touch-primary); padding: 0 12px; }
+    .lv-sceneacts .lv-btn i { font-size: 1.1rem; }
+}
+@media (max-width: 767px) {
+    .lv-sceneacts { flex: 0 0 auto; margin-left: auto; }
+    .lv-scenenav { flex: 1 1 0; }
+}
+/* Nel pannello dei suoni l'elenco prende lo spazio che resta: ricerca, gruppi e intestazione non si schiacciano. */
+.lv-browser-card.is-open .pp-browser > :not(.pp-instlist) { flex: 0 0 auto; }

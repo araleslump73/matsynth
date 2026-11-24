@@ -814,11 +814,12 @@
         }
 
         function updateChangeButton(part) {
-            var ext = isExternal(part);
+            // Mug-73 ha il suo elenco di suoni: come FluidSynth (frecce ed elenco), non come uno strumento esterno.
+            var ext = isExternal(part) && !isMug73(part);
             soundIcon.className = 'fas pp-soundcaret ' + (ext ? 'fa-pen' : 'fa-chevron-down');
             changeBtn.setAttribute('aria-label', ext ? 'Modifica il suono della parte' : 'Scegli il suono della parte');
             changeBtn.disabled = !part;
-            // Le frecce scorrono l'elenco degli strumenti FluidSynth: per uno strumento esterno non esiste un elenco.
+            // Le frecce scorrono l'elenco dei suoni (FluidSynth o Mug-73): per un altro strumento esterno non c'e' un elenco.
             prevBtn.hidden = nextBtn.hidden = ext;
             prevBtn.disabled = nextBtn.disabled = !part;
             container.classList.toggle('pp-ext', ext);
@@ -1085,6 +1086,14 @@
 
         /* ── browser strumenti (solo interni) ── */
         // Vista agganciata: "chiudere" = chiudere il foglio (schermo stretto); il contenuto resta montato.
+        // Agganciato (Suona): un tocco fuori dal pannello dei suoni lo chiude.
+        if (docked) root.document.addEventListener('pointerdown', function (e) {
+            if (!dockHost.classList.contains('is-open')) return;
+            if (dockHost.contains(e.target) || changeBtn.contains(e.target) || prevBtn.contains(e.target) || nextBtn.contains(e.target)) return;
+            if (e.target.closest && e.target.closest('.pp-m73')) return;          // pannello di Mug-73 aperto sopra
+            closeBrowser();
+        }, true);
+
         function closeBrowser() {
             if (docked) {
                 dockHost.classList.remove('is-open');
@@ -1268,7 +1277,7 @@
                     if (!(r && r.ok)) browserSoundKey = prevKey;
                     if (r && r.ok) {
                         setKeys('soundRecents', pushRecent(getKeys('soundRecents'), soundKeyOf(bank, prog)));
-                        if (!docked) { closeBrowser(); return; }
+                        closeBrowser(); return;                  // scelto: l'elenco si chiude (fase 3)
                         draw(true);     // resta aperto: si provano altri suoni di fila
                         var cur = list.querySelector('.is-selected');
                         if (cur) cur.focus();
@@ -1376,7 +1385,7 @@
                 patchPart({ sound: mug73Body(it) }, 'Suono di Mug-73 cambiato').then(function (r) {
                     pickBusy = false;
                     if (!(r && r.ok)) { browserSoundKey = prevKey; b.disabled = false; return; }
-                    if (!docked) { closeBrowser(); return; }
+                    closeBrowser(); return;                  // scelto: l'elenco si chiude (fase 3)
                     draw(true);
                     var cur = list.querySelector('.is-selected');
                     if (cur) cur.focus();
