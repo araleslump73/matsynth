@@ -32,6 +32,16 @@ class StudioRouteTests(_AppCase):
         self.assertEqual(r.status_code, 201, r.get_json())
         return r.get_json()['clip']['id']
 
+    def test_resize_end_and_start_routes(self):
+        cid = self._clip(2.0, 6.0)
+        r = self.post('/api/daw/clip/resize', channel=0, clip_id=cid, new_end_beat=8.0, expected_revision=self.rev())
+        self.assertEqual((r.status_code, r.get_json()['end_beat']), (200, 8.0))
+        r = self.post('/api/daw/clip/resize_start', channel=0, clip_id=cid, new_start_beat=1.0, expected_revision=self.rev())
+        self.assertEqual((r.status_code, r.get_json()['start_beat']), (200, 1.0))
+        self.assertEqual([(c['start_beat'], c['end_beat']) for c in self.daw.get_clips(0) if c['id'] == cid], [(1.0, 8.0)])
+        r = self.post('/api/daw/clip/resize_start', channel=0, clip_id=cid, new_start_beat=-1, expected_revision=self.rev())
+        self.assertEqual((r.status_code, self._code(r)), (400, 'BAD_REQUEST'))
+
     def test_create_move_envelope_revision_and_conflict(self):
         cid = self._clip()
         rev = self.rev()
@@ -157,6 +167,7 @@ class StudioRouteTests(_AppCase):
         self.assertEqual((r.status_code, r.get_json()['removed']), (200, 2))
 
     def test_record_return_to_start_and_clear_refused(self):
+        self.daw.track_active[5] = True         # una traccia si arma solo se e' in uso
         self.daw.arm_track(5, True)
         r = self.post('/api/daw/record/start', return_to_start='no')
         self.assertEqual(r.status_code, 400)

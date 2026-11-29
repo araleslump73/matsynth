@@ -15,6 +15,7 @@ import jack_routes
 import mug73_link
 import mug73_presets
 import midi_router
+import ui_lang
 import project_store as ps
 from api_common import ok, err, ack_ok, ack_err, from_router_error
 from daw_recorder import MultiTrackDAW, DawError
@@ -225,6 +226,7 @@ del _boot_state
 
 # Inizializza il sistema DAW Multi-Track
 daw = MultiTrackDAW(bpm=120, socketio=socketio, router=router)
+daw.reset_active_tracks()      # si parte con una sola traccia: le altre si aggiungono (aggiungi/togli traccia)
 
 # Synth Mug-73 (startfluid.sh, sez. 8): strumento "mug73" nel registro (destinazione delle parti); tempo del
 # DAW e livello d'uscita rimandati a mug73d, che non conserva nulla, a ogni (ri)connessione e a ogni cambio.
@@ -419,10 +421,51 @@ def startup_init_once():
     sf_id = get_active_sf_id()
     print(f"[Init] Active soundfont ID: {sf_id}")
 
+def _ui_lang():
+    return ui_lang.normalize(get_last_state().get('ui_lang'))
+
+@app.context_processor
+def _inject_lang():
+    """Nei template: `lang` (it/en), `lang_version` (per la cache di /lang.js) e `t('chiave', nome=valore)`."""
+    lang = _ui_lang()
+    return {'lang': lang, 'lang_version': ui_lang.version(),
+            't': lambda key, **params: ui_lang.translate(lang, key, **params)}
+
 @app.route('/')
 def index():
     files = [f for f in os.listdir(SF2_DIR) if f.endswith(('.sf2', '.sf3'))] if os.path.exists(SF2_DIR) else []
     return render_template('index.html', files=files)
+
+# Lingua dell'interfaccia: una per tutto il dispositivo (vale anche per il pannello di Mug-73). Il cambio
+# ricarica la pagina nel browser: i testi si leggono una sola volta, all'avvio, da /lang.js.
+@app.route('/api/ui_lang', methods=['GET'])
+def api_ui_lang_get():
+    return jsonify(ok(lang=_ui_lang(), langs=[{'id': l, 'label': ui_lang.LANG_NAMES[l]} for l in ui_lang.LANGS]))
+
+@app.route('/api/ui_lang', methods=['POST'])
+def api_ui_lang_set():
+    data = request.get_json(silent=True)
+    lang = data.get('lang') if isinstance(data, dict) else None
+    if lang not in ui_lang.LANGS:
+        return _respond(err('BAD_REQUEST', 'lang: ' + ' o '.join(ui_lang.LANGS), {'field': 'lang'}))
+    save_state('ui_lang', lang)
+    return jsonify(ok(lang=lang))
+
+@app.route('/lang.js')
+def lang_js():
+    """I testi della lingua scelta, come script (window.MS_LANG / MS_STRINGS). Il contenuto dipende dalla lingua
+    nell'indirizzo (`?l=`; senza, da quella salvata) e `?v=` e' la versione dei file dei testi: un indirizzo con la
+    versione giusta non cambia mai, quindi il browser lo tiene in cache (sul Pi Zero sono ~70 KB a ogni caricamento)."""
+    wanted = request.args.get('l')
+    lang = wanted if wanted in ui_lang.LANGS else _ui_lang()
+    body = 'window.MS_LANG=' + json.dumps(lang) + ';window.MS_STRINGS=' + json.dumps(ui_lang.strings(lang), ensure_ascii=False) + ';'
+    names = ui_lang.mug73_names(lang)           # nomi dei preset di Mug-73 (solo se non italiano): sola visualizzazione
+    if names:
+        body += 'window.MS_MUG73=' + json.dumps(names, ensure_ascii=False) + ';'
+    resp = app.response_class(body, mimetype='application/javascript')
+    versioned = request.args.get('v') == ui_lang.version()
+    resp.headers['Cache-Control'] = 'public, max-age=31536000, immutable' if versioned else 'no-cache'
+    return resp
 
 @app.route('/settings')
 def settings():
@@ -493,6 +536,8 @@ def set_effect(type, val):
 def _send_part_cc(chan, cc, val):
     """CC di una parte verso la sua destinazione + persistenza debounced."""
     delivery = router.send_part_cc(chan, cc, val)
+    # Una manopola girata a mano mentre si registra entra nel take come quelle della tastiera.
+    daw.record_cc(chan, cc, val)
     if str(cc) in midi_router.CC_KEYS:
         save_part_debounced(chan)
         notify_parts_changed([chan])
@@ -1070,6 +1115,19 @@ def api_mug73_level():
 MUG73_DIR = '/home/matteo/mug73'
 MUG73_PANEL_TYPES = frozenset(('p', 'key', 'bend', 'wheel', 'panic'))
 mug73_panel = mug73_link.PanelConn()
+# Riproduzione delle manopole registrate: i parametri vanno a mug73d da un thread a parte (il playback non aspetta la rete)
+# e i pannelli aperti si riallineano (al massimo ~3 volte al secondo).
+mug73_params_sender = mug73_link.ParamSender(mug73_panel.request)
+
+def _play_mug73_params(values):
+    mug73_params_sender.submit(values)
+    # Il pannello che si sta usando (ultimo invio da meno di 2 s) non si riallinea sotto il dito: la sua origine resta.
+    if time.time() - _mug73_params_origin_ts[0] > 2.0:
+        _mug73_params_origin[0] = ''
+    router.call_later(0.3, _emit_mug73_params, key='mug73_params')
+
+if mug73 is not None:
+    daw.mug73_sink = _play_mug73_params
 MUG73_USER_LOCK = threading.Lock()
 
 @app.route('/mug73/panel')
@@ -1079,7 +1137,8 @@ def mug73_panel_page():
             page = f.read()
     except OSError:
         return 'Pannello di Mug-73 non installato su questo dispositivo.', 404
-    head = ('<!doctype html>\n<html lang="it"><head><meta charset="utf-8">'
+    lang = _ui_lang()
+    head = ('<!doctype html>\n<html lang="' + lang + '"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
             '<title>Mug-73 · MatSynth</title>'
             '<style>:root{color-scheme:dark}body{margin:0;font:14px system-ui,sans-serif;background:#100c09}'
@@ -1089,6 +1148,8 @@ def mug73_panel_page():
             # scene, tastiera); senza Socket.IO resta valido, solo senza aggiornamenti
             '<script>window.L72_REMOTE={api:"/api/mug73/panel",subscribe:function(fn){'
             'if(window.io){io().on("mug73_changed",fn);}}}</script>'
+            # la lingua scelta in MatSynth vale anche qui: la pagina la legge da localStorage prima di partire
+            + ui_lang.mug73_panel_script(lang) +
             '<script src="/mug73/remote.js"></script></head><body>\n')
     resp = app.response_class(head + page + '\n</body></html>\n', mimetype='text/html')
     resp.headers['Cache-Control'] = 'no-cache'
@@ -1118,13 +1179,18 @@ def api_mug73_panel_send():
     except OSError as e:
         return _respond(err('SYNTH_UNAVAILABLE', str(e)))
     bad = [r.get('error') for r in replies if isinstance(r, dict) and r.get('ok') is False]
+    for m in msgs:
+        if m['t'] == 'p':
+            daw.record_mug73_params(m.get('v'))      # una manopola girata durante il Record entra nel take
     if any(m['t'] == 'p' for m in msgs):
         # gli altri pannelli aperti si riallineano (al massimo ~3 volte al secondo)
         _mug73_params_origin[0] = origin[:40]
+        _mug73_params_origin_ts[0] = time.time()
         router.call_later(0.3, _emit_mug73_params, key='mug73_params')
     return jsonify(ok(warnings=bad))
 
 _mug73_params_origin = ['']
+_mug73_params_origin_ts = [0.0]
 
 def _emit_mug73_params():
     socketio.emit('mug73_changed', {'reason': 'params', 'origin': _mug73_params_origin[0]})
@@ -1412,6 +1478,8 @@ def daw_arm_track(channel):
         armed = data.get('armed', True)
         
         success = daw.arm_track(channel, armed)
+        if not success and armed:                      # traccia non presente (slot non attivo)
+            return _studio_result(None, 'Arma fallito')
         
         print(f"[DAW API] Track {channel} {'armed' if armed else 'disarmed'} - success={success}")
         
@@ -1847,6 +1915,20 @@ def daw_resize_clip():
         return _respond(err('INTERNAL', str(e)))
 
 
+@app.route('/api/daw/clip/resize_start', methods=['POST'])
+def daw_resize_clip_start():
+    """Ridimensiona l'inizio del clip (D4): 409 CLIP_RESIZE_WOULD_EXCLUDE con max_start_beat."""
+    try:
+        data = _studio_json()
+        channel, clip_id, rev, bad = _studio_common(data)
+        if bad:
+            return _respond(bad)
+        return _studio_result(daw.resize_clip_start(channel, clip_id, data.get('new_start_beat'),
+                                                    expected_revision=rev), 'Ridimensiona clip fallito')
+    except Exception as e:
+        return _respond(err('INTERNAL', str(e)))
+
+
 @app.route('/api/daw/clip/split', methods=['POST'])
 def daw_split_clip():
     """Dividi clip (6.4): punto fuori dal clip -> BAD_REQUEST con HTTP 404 (override 8.1)."""
@@ -1938,6 +2020,58 @@ def _copy_part_config(src, dest):
     _persist_sound(parts=[new])
     notify_parts_changed([dest])
     return None
+
+
+@app.route('/api/daw/track/add', methods=['POST'])
+def daw_add_track():
+    """Aggiungi traccia (come GarageBand): attiva il primo slot libero (annullabile, max 16) e le da' ingresso e
+    destinazione dell'ultima traccia con canali MIDI incrementali. Risposta: {channel, part, conflicts}."""
+    try:
+        data = _studio_json()
+        rev, bad = _expected_revision(data)
+        if bad:
+            return _respond(bad)
+        if daw.is_recording:
+            return _respond(err('RECORDING_ACTIVE', 'Non si aggiungono tracce durante la registrazione', {}))
+        res = daw.add_track(expected_revision=rev)
+        if res is None:
+            return _studio_result(None, 'Aggiungi traccia fallito')
+        revision, ch = daw.last_revision, res['channel']
+        warnings = []
+        try:
+            parts = router.get_parts()
+            new = midi_router.new_track_part(parts, set(daw.active_tracks()), ch)
+            router.apply_part(new, send='all')
+            save_part(new)
+        except (midi_router.RouterError, OSError) as e:
+            warnings.append({'code': 'PART_NOT_APPLIED', 'message': str(e), 'details': {'part_id': ch}})
+        notify_parts_changed([ch])
+        parts = router.get_parts()
+        return _studio_result(res, '', revision=revision, warnings=warnings or None, part=parts[ch],
+                              conflicts=midi_router.compute_conflicts(parts, set(daw.active_tracks())))
+    except Exception as e:
+        return _respond(err('INTERNAL', str(e)))
+
+
+@app.route('/api/daw/track/<int:channel>/remove', methods=['POST'])
+def daw_remove_track(channel):
+    """Togli traccia: disattiva lo slot e cancella note, clip, nome e colore (annullabile con Annulla).
+    Rifiutata per l'ultima traccia rimasta. La parte (suono, ingresso, uscita) non viene toccata: e' inerte."""
+    try:
+        data = _studio_json()
+        rev, bad = _expected_revision(data)
+        if bad:
+            return _respond(bad)
+        if not 0 <= channel <= 15:
+            return _respond(err('BAD_REQUEST', 'Traccia non valida (0-15)', {'field': 'channel'}))
+        res = daw.remove_track(channel, expected_revision=rev)
+        if res is None:
+            return _studio_result(None, 'Elimina traccia fallito')
+        revision = daw.last_revision
+        notify_parts_changed([channel], sound_change=False)     # i conflitti cambiano (solo le tracce attive contano)
+        return _studio_result(res, '', revision=revision)
+    except Exception as e:
+        return _respond(err('INTERNAL', str(e)))
 
 
 @app.route('/api/daw/track/<int:channel>/duplicate', methods=['POST'])
@@ -2094,9 +2228,17 @@ def daw_full_density_map():
 
 @app.route('/api/daw/full_note_map')
 def daw_full_note_map():
-    """Return note-level data for piano-roll rendering."""
+    """Return note-level data for piano-roll rendering.
+    `?lean=1`: solo [nota, inizio, fine] per nota (la timeline di Studio disegna il contenuto dei clip e non
+    serve altro: meno della meta' dei byte, stessa cache)."""
     try:
         note_map, rev = daw.get_full_note_map_with_revision()
+        if request.args.get('lean') in ('1', 'true'):
+            note_map = dict(note_map)
+            note_map['tracks'] = {
+                ch: {'notes': [[n[0], n[2], n[3]] for n in tr['notes']],
+                     'min_note': tr['min_note'], 'max_note': tr['max_note']}
+                for ch, tr in note_map['tracks'].items()}
         return jsonify(ok(map=note_map, revision=rev))
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
@@ -2361,7 +2503,7 @@ def _flush_parts_update():
     parts = router.get_parts()
     socketio.emit('parts_update', {'parts': [parts[t] for t in ids],
                                    'runtime': [router.part_runtime(t, parts[t]) for t in ids],
-                                   'conflicts': midi_router.compute_conflicts(parts)})
+                                   'conflicts': midi_router.compute_conflicts(parts, set(daw.active_tracks()))})
     _mug73_watch(parts, ids)
 
 
@@ -2425,7 +2567,7 @@ def api_parts_list():
     parts = router.get_parts()
     return jsonify(ok(parts=parts,
                       runtime=[router.part_runtime(t, parts[t]) for t in range(16)],
-                      conflicts=midi_router.compute_conflicts(parts),
+                      conflicts=midi_router.compute_conflicts(parts, set(daw.active_tracks())),
                       midi_mode=midi_mode_info()))
 
 
@@ -2469,7 +2611,7 @@ def api_part_patch(t):
     runtime = router.part_runtime(t, parts[t])
     notify_parts_changed([t])
     return jsonify(ok(part=parts[t], runtime=runtime,
-                      conflicts=midi_router.compute_conflicts(parts), applied=applied))
+                      conflicts=midi_router.compute_conflicts(parts, set(daw.active_tracks())), applied=applied))
 
 
 # ==========================================

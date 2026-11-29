@@ -13,6 +13,7 @@
  *    nessun timer periodico. Durante il Record l'editor e' in sola lettura. */
 (function (root) {
     'use strict';
+    var tx = (typeof module === 'object' && module.exports ? require('./i18n.js') : window.MatSynth.i18n).t;    // testi: cartella static/lang
     var MS = root.MatSynth = root.MatSynth || {};
     var doc = root.document;
     var api = MS.api, state = MS.state, units = MS.units, M = MS.editorModel, SM = MS.studioModel, shell = MS.shell;
@@ -92,15 +93,15 @@
 
     /* ── Rete ────────────────────────────────────────────────────────── */
     function errorText(r) {
-        if (r.unknown_outcome) return 'Esito non confermato: controlla lo stato prima di ripetere';
+        if (r.unknown_outcome) return tx('midi_editor.esito_non_confermato_controlla_lo');
         var e = r.error || {}, d = e.details || {};
-        if (e.code === 'REVISION_CONFLICT') return 'Il progetto e\' cambiato: dati riletti, ripeti il comando';
-        if (e.code === 'TRANSPORT_ACTIVE') return 'Ferma Play/Record prima di questa operazione';
-        if (e.code === 'RECORDING_ACTIVE') return 'Non disponibile durante il Record';
-        if (e.code === 'EMPTY_CLIPBOARD') return 'Appunti vuoti';
-        if (d.reason === 'pairing') return 'Modifica rifiutata: due note uguali si scambierebbero (sovrapposizione)';
-        if (d.reason === 'max_events') return 'Troppi eventi nel progetto';
-        return e.message || 'Operazione non riuscita';
+        if (e.code === 'REVISION_CONFLICT') return tx('midi_editor.il_progetto_e_cambiato_dati');
+        if (e.code === 'TRANSPORT_ACTIVE') return tx('midi_editor.ferma_play_record_prima_di');
+        if (e.code === 'RECORDING_ACTIVE') return tx('midi_editor.non_disponibile_durante_il_record');
+        if (e.code === 'EMPTY_CLIPBOARD') return tx('midi_editor.appunti_vuoti');
+        if (d.reason === 'pairing') return tx('midi_editor.modifica_rifiutata_due_note_uguali');
+        if (d.reason === 'max_events') return tx('midi_editor.troppi_eventi_nel_progetto');
+        return e.message || tx('midi_editor.operazione_non_riuscita');
     }
 
     function refreshState() {
@@ -111,9 +112,9 @@
 
     // `keys`: chiavi (M.noteKey) da riselezionare se la revisione dopo la modifica e' quella attesa.
     function edit(req, label, keys) {
-        if (ui.busy) { showReason('Attendi la risposta del comando precedente'); return Promise.resolve(null); }
-        if (!req || req.error) { showReason(req ? req.error : 'Nessuna modifica'); return Promise.resolve(null); }
-        if (recording() && req.method !== 'GET') { showReason('Editor in sola lettura durante il Record'); return Promise.resolve(null); }
+        if (ui.busy) { showReason(tx('midi_editor.attendi_la_risposta_del_comando')); return Promise.resolve(null); }
+        if (!req || req.error) { showReason(req ? req.error : tx('midi_editor.nessuna_modifica')); return Promise.resolve(null); }
+        if (recording() && req.method !== 'GET') { showReason(tx('midi_editor.editor_in_sola_lettura_durante')); return Promise.resolve(null); }
         ui.busy = true;
         var seq = ui.lastDawSeq;
         var expected = req.body && req.body.expected_revision;
@@ -439,31 +440,31 @@
                 if (off && why) bs[i].title = why; else bs[i].removeAttribute('title');
             }
         }
-        var needSel = n ? null : 'Seleziona almeno una nota';
-        var why = rec ? 'Non disponibile durante il Record' : (busy ? 'Attendi la risposta' : null);
-        dis('select_all', !any, 'Nessuna nota');
-        dis('select_none', !n, 'Nessuna nota selezionata');
+        var needSel = n ? null : tx('midi_editor.seleziona_almeno_una_nota');
+        var why = rec ? tx('midi_editor.non_disponibile_durante_il_record') : (busy ? tx('midi_editor.attendi_la_risposta') : null);
+        dis('select_all', !any, tx('midi_editor.nessuna_nota'));
+        dis('select_none', !n, tx('midi_editor.nessuna_nota_selezionata'));
         dis('copy', rec || busy || !n, why || needSel);
         ['cut', 'delete', 'velocity'].forEach(function (op) { dis(op, ro || !n, why || needSel); });
         dis('transpose', ro || !n, why || needSel);
-        dis('paste', ro || !!t.is_playing, why || (t.is_playing ? 'Ferma Play prima di incollare' : null));
-        dis('quantize_open', ro || !any, why || 'Nessuna nota');
+        dis('paste', ro || !!t.is_playing, why || (t.is_playing ? tx('midi_editor.ferma_play_prima_di_incollare') : null));
+        dis('quantize_open', ro || !any, why || tx('midi_editor.nessuna_nota'));
         dis('quantize', ro || !any, why);
         el.undo.disabled = ro || !!t.is_playing || !d.can_undo;
         el.redo.disabled = ro || !!t.is_playing || !d.can_redo;
         var playOn = !!t.is_playing;
         el.play.classList.toggle('is-on', playOn);
-        el.play.setAttribute('aria-label', playOn ? 'Ferma la riproduzione' : 'Play');
+        el.play.setAttribute('aria-label', playOn ? tx('midi_editor.ferma_la_riproduzione') : 'Play');
         el.play.querySelector('i').className = playOn ? 'fas fa-pause' : 'fas fa-play';
         if (n) {
             var b = M.selectionBounds(ui.notes, ui.sel);
-            setText(el.selText, n + (n === 1 ? ' nota' : ' note') + ' · ' + fmtBeat(b.start) +
-                (n === 1 ? ' · ' + M.noteName(ui.notes[ui.sel[0]].note) + ' vel ' + ui.notes[ui.sel[0]].vel : ''));
+            setText(el.selText, n + (n === 1 ? tx('midi_editor.nota') : tx('midi_editor.note')) + ' · ' + fmtBeat(b.start) +
+                (n === 1 ? ' · ' + M.noteName(ui.notes[ui.sel[0]].note) + tx('midi_editor.vel') + ui.notes[ui.sel[0]].vel : ''));
         } else {
-            setText(el.selText, rec ? 'Record in corso: editor in sola lettura' :
-                (ui.notes.length + ' note' + (ui.cursorBeat !== null ? ' · incolla a ' + fmtBeat(ui.cursorBeat) : '')));
+            setText(el.selText, rec ? tx('midi_editor.record_in_corso_editor_in') :
+                (ui.notes.length + tx('midi_editor.note') + (ui.cursorBeat !== null ? tx('midi_editor.incolla_a') + fmtBeat(ui.cursorBeat) : '')));
         }
-        if (n && ui.cursorBeat !== null) setText(el.selText, el.selText.textContent + ' · incolla a ' + fmtBeat(ui.cursorBeat));
+        if (n && ui.cursorBeat !== null) setText(el.selText, el.selText.textContent + tx('midi_editor.incolla_a') + fmtBeat(ui.cursorBeat));
         el.root.classList.toggle('is-readonly', rec);
     }
 
@@ -474,12 +475,17 @@
             for (var t = 0; t < 16; t++) html += '<option value="' + t + '"></option>';
             el.track.innerHTML = html;
         }
-        for (var i = 0; i < 16; i++) setText(el.track.options[i], trackName(i));
+        var act = d.track_active;            // tracce in uso: le altre non si propongono (server vecchio: tutte)
+        for (var i = 0; i < 16; i++) {
+            setText(el.track.options[i], trackName(i));
+            var inUse = !act || act[i] === undefined || !!act[i] || i === ui.track;
+            if (el.track.options[i].hidden === inUse) { el.track.options[i].hidden = !inUse; el.track.options[i].disabled = !inUse; }
+        }
         el.track.value = String(ui.track);
         var c = ui.clipId !== null ? findClip(ui.clipId) : null;
         if (ui.clipId !== null && ui.loaded && !c) ui.clipId = null;
         setText(el.title, c ? 'Clip ' + (c.name || ('#' + c.id)) + ' · ' + fmtBeat(c.start_beat) + ' – ' + fmtBeat(c.end_beat)
-            : 'Tutta la traccia');
+            : tx('midi_editor.tutta_la_traccia'));
         if (d.bpm) ui.bpmeas = d.beats_per_measure || ui.bpmeas;
     }
 
@@ -537,8 +543,8 @@
         return { x: e.clientX - r.left, y: e.clientY - r.top };
     }
     function canEdit() {
-        if (recording()) { showReason('Editor in sola lettura durante il Record'); return false; }
-        if (ui.busy) { showReason('Attendi la risposta del comando precedente'); return false; }
+        if (recording()) { showReason(tx('midi_editor.editor_in_sola_lettura_durante')); return false; }
+        if (ui.busy) { showReason(tx('midi_editor.attendi_la_risposta_del_comando')); return false; }
         return true;
     }
     function hit(p, touch) {
@@ -687,7 +693,7 @@
         if (d.kind === 'draw') {
             if (!canEdit()) { scheduleDraw(); return; }
             var len = M.drawLength(ui.notes, d.pitch, d.start, d.len);
-            if (len === null) { showReason('C\'e\' gia\' una nota ' + M.noteName(d.pitch) + ' in quel punto'); scheduleDraw(); return; }
+            if (len === null) { showReason(tx('midi_editor.c_e_gia_una_nota') + M.noteName(d.pitch) + tx('midi_editor.in_quel_punto')); scheduleDraw(); return; }
             var key = M.noteKey({ note: d.pitch, start: d.start, end: d.start + len });
             edit(M.addRequest(ui.track, ui.rev, d.pitch, ui.vel, d.start, len), null, [key]);
             ui.drag = { kind: 'draw', pitch: d.pitch, start: d.start, len: len, ghost: true };
@@ -700,7 +706,7 @@
             scheduleDraw();
             if (!list.length || !canEdit()) return;
             var keep = ui.sel.filter(function (i) { return !d.hits[i]; }).map(function (i) { return M.noteKey(ui.notes[i]); });
-            edit(M.deleteRequest(ui.track, ui.rev, ui.notes, list), list.length + (list.length === 1 ? ' nota eliminata' : ' note eliminate'), keep);
+            edit(M.deleteRequest(ui.track, ui.rev, ui.notes, list), list.length + (list.length === 1 ? tx('midi_editor.nota_eliminata') : tx('midi_editor.note_eliminate')), keep);
             return;
         }
         if (d.kind === 'rect') {
@@ -752,7 +758,7 @@
 
     /* ── Operazioni della barra ─────────────────────────────────────── */
     function targetsOrAll() { return ui.sel.length ? ui.sel.slice() : ui.notes.map(function (_n, i) { return i; }); }
-    function count(n) { return n + (n === 1 ? ' nota' : ' note'); }
+    function count(n) { return n + (n === 1 ? tx('midi_editor.nota') : tx('midi_editor.note')); }
 
     function runOp(op, btn) {
         if (btn && btn.disabled) return;
@@ -761,35 +767,35 @@
             case 'select_all': return setSel(ui.notes.map(function (_n, i) { return i; }));
             case 'select_none': return setSel([]);
             case 'copy':
-                if (!n) return showReason('Seleziona almeno una nota');
-                return edit(M.clipboardRequest('copy', ui.track, ui.rev, ui.notes, ui.sel), count(n) + ' copiate', ui.sel.map(function (i) { return M.noteKey(ui.notes[i]); }));
+                if (!n) return showReason(tx('midi_editor.seleziona_almeno_una_nota'));
+                return edit(M.clipboardRequest('copy', ui.track, ui.rev, ui.notes, ui.sel), count(n) + tx('midi_editor.copiate'), ui.sel.map(function (i) { return M.noteKey(ui.notes[i]); }));
             case 'cut':
-                if (!n || !canEdit()) return n ? null : showReason('Seleziona almeno una nota');
-                return edit(M.clipboardRequest('cut', ui.track, ui.rev, ui.notes, ui.sel), count(n) + ' tagliate', []);
+                if (!n || !canEdit()) return n ? null : showReason(tx('midi_editor.seleziona_almeno_una_nota'));
+                return edit(M.clipboardRequest('cut', ui.track, ui.rev, ui.notes, ui.sel), count(n) + tx('midi_editor.tagliate'), []);
             case 'paste': {
                 if (!canEdit()) return;
                 var at = ui.cursorBeat !== null ? ui.cursorBeat : M.snapBeat(posBeat(), ui.snap);
-                return edit(M.pasteRequest(ui.track, ui.rev, at), 'Incollato a ' + fmtBeat(at), []);
+                return edit(M.pasteRequest(ui.track, ui.rev, at), tx('midi_editor.incollato_a') + fmtBeat(at), []);
             }
             case 'delete':
-                if (!n) return showReason('Seleziona almeno una nota');
+                if (!n) return showReason(tx('midi_editor.seleziona_almeno_una_nota'));
                 if (!canEdit()) return;
-                return edit(M.deleteRequest(ui.track, ui.rev, ui.notes, ui.sel), count(n) + ' eliminate', []);
+                return edit(M.deleteRequest(ui.track, ui.rev, ui.notes, ui.sel), count(n) + tx('midi_editor.eliminate'), []);
             case 'transpose': {
-                if (!n) return showReason('Seleziona almeno una nota');
+                if (!n) return showReason(tx('midi_editor.seleziona_almeno_una_nota'));
                 if (!canEdit()) return;
                 var s = Number(btn ? btn.getAttribute('data-semitones') : 0);
                 res = M.transposeEdits(ui.notes, ui.sel, s);
                 if (res.error) return showReason(res.error);
-                return edit(M.editRequest(ui.track, ui.rev, res.edits), 'Trasposte di ' + (s > 0 ? '+' : '') + s, res.keys);
+                return edit(M.editRequest(ui.track, ui.rev, res.edits), tx('midi_editor.trasposte_di') + (s > 0 ? '+' : '') + s, res.keys);
             }
             case 'velocity': {
-                if (!n) return showReason('Seleziona almeno una nota');
+                if (!n) return showReason(tx('midi_editor.seleziona_almeno_una_nota'));
                 if (!canEdit()) return;
                 var vv = Math.round(Number(el.vel.value));
                 if (!(vv >= 1 && vv <= 127)) return showReason('Velocity: 1..127');
                 res = M.velocityEdits(ui.notes, ui.sel, vv, 'set');
-                if (!res.edits.length) return showReason('Velocity gia\' ' + vv);
+                if (!res.edits.length) return showReason(tx('midi_editor.velocity_gia') + vv);
                 return edit(M.editRequest(ui.track, ui.rev, res.edits), 'Velocity ' + vv, res.keys);
             }
             case 'quantize_open':
@@ -802,8 +808,8 @@
                 var targets = targetsOrAll();
                 res = M.quantizeEdits(ui.notes, targets, Number(el.qGrid.value), Number(el.qStrength.value) / 100, Number(el.qSwing.value) / 100);
                 el.quant.hidden = true;
-                if (!res.edits.length) return showReason('Note gia\' sulla griglia');
-                return edit(M.editRequest(ui.track, ui.rev, res.edits), count(res.edits.length) + ' quantizzate', ui.sel.length ? res.keys : null);
+                if (!res.edits.length) return showReason(tx('midi_editor.note_gia_sulla_griglia'));
+                return edit(M.editRequest(ui.track, ui.rev, res.edits), count(res.edits.length) + tx('midi_editor.quantizzate'), ui.sel.length ? res.keys : null);
             }
         }
     }
@@ -821,8 +827,8 @@
             case 'back': return shell && shell.showView ? shell.showView('studio') : null;
             case 'play': return transportCmd(t.is_playing ? 'play_stop' : 'play_start', btn);
             case 'stop': return transportCmd('stop_all', btn);
-            case 'undo': return edit({ method: 'POST', url: '/api/daw/undo', body: {} }, 'Annullato');
-            case 'redo': return edit({ method: 'POST', url: '/api/daw/redo', body: {} }, 'Ripetuto');
+            case 'undo': return edit({ method: 'POST', url: '/api/daw/undo', body: {} }, tx('midi_editor.annullato'));
+            case 'redo': return edit({ method: 'POST', url: '/api/daw/redo', body: {} }, tx('midi_editor.ripetuto'));
             case 'multi':
                 ui.multi = !ui.multi;
                 btn.setAttribute('aria-pressed', String(ui.multi));
@@ -883,18 +889,18 @@
         var top = el.evList.scrollTop, hgt = el.evList.clientHeight || 400;
         var first = Math.max(0, Math.floor(top / EV_ROW) - 2), last = Math.min(rows.length, Math.ceil((top + hgt) / EV_ROW) + 2);
         var html = '';
-        if (!rows.length) html = '<div class="ed-ev-empty">' + (ui.events.length ? 'Nessun evento con questo filtro.' : 'Nessun evento su questa traccia.') + '</div>';
+        if (!rows.length) html = '<div class="ed-ev-empty">' + (ui.events.length ? tx('midi_editor.nessun_evento_con_questo_filtro') : tx('midi_editor.nessun_evento_su_questa_traccia')) + '</div>';
         for (var i = first; i < last; i++) {
             var e = rows[i], k = M.eventKind(e), f = M.valueField(e), isNote = k === 'note';
             var dis = (ro || isNote) ? ' disabled' : '';
             var val = isNote ? (e.vel !== undefined ? e.vel : '') : M.eventValue(e);
             html += '<div class="ed-ev-row' + (ui.evSel[e.idx] ? ' is-sel' : '') + (isNote ? ' is-note' : '') + '" style="top:' + (i * EV_ROW) + 'px" data-idx="' + e.idx + '">' +
-                '<label class="ed-ev-check"><input type="checkbox" data-ev-sel="' + e.idx + '"' + (ui.evSel[e.idx] ? ' checked' : '') + ' aria-label="Seleziona evento ' + (i + 1) + '"></label>' +
+                '<label class="ed-ev-check"><input type="checkbox" data-ev-sel="' + e.idx + '"' + (ui.evSel[e.idx] ? ' checked' : '') + ' aria-label="' + tx('midi_editor.seleziona_evento_n', { n: i + 1 }) + '"></label>' +
                 '<span>' + esc(fmtBeat(e.beat)) + '</span>' +
-                '<input type="number" step="0.25" min="0" max="' + M.MAX_BEAT + '" value="' + esc(Math.round(e.beat * 1e4) / 1e4) + '" data-ev-f="beat" aria-label="Beat"' + dis + '>' +
+                '<input type="number" step="0.25" min="0" max="' + M.MAX_BEAT + '" value="' + esc(Math.round(e.beat * 1e4) / 1e4) + '" data-ev-f="beat" aria-label="' + tx('midi_editor.beat') + '"' + dis + '>' +
                 '<span>' + esc(M.describeEvent(e)) + '</span>' +
-                (k === 'cc' ? '<input type="number" min="0" max="127" step="1" value="' + esc(e.cc_num) + '" data-ev-f="cc_num" aria-label="Numero CC"' + dis + '>' : '<span></span>') +
-                (f || isNote ? '<input type="number" step="1" min="' + (f ? f.lo : 0) + '" max="' + (f ? f.hi : 127) + '" value="' + esc(val) + '" data-ev-f="value" aria-label="Valore"' + (f ? dis : ' disabled') + '>' : '<span></span>') +
+                (k === 'cc' ? '<input type="number" min="0" max="127" step="1" value="' + esc(e.cc_num) + '" data-ev-f="cc_num" aria-label="' + tx('midi_editor.numero_cc') + '"' + dis + '>' : '<span></span>') +
+                (f || isNote ? '<input type="number" step="1" min="' + (f ? f.lo : 0) + '" max="' + (f ? f.hi : 127) + '" value="' + esc(val) + '" data-ev-f="value" aria-label="' + tx('midi_editor.valore') + '"' + (f ? dis : ' disabled') + '>' : '<span></span>') +
                 '<span class="ed-ev-clip">' + (e.clip ? '#' + esc(e.clip) : '–') + '</span>' +
                 '</div>';
         }
@@ -907,7 +913,7 @@
             el.evSpacer.insertAdjacentHTML('afterend', html);
         }
         var nsel = Object.keys(ui.evSel).length;
-        setText(el.evSelText, nsel ? nsel + (nsel === 1 ? ' evento selezionato' : ' eventi selezionati') : rows.length + ' eventi mostrati');
+        setText(el.evSelText, nsel ? nsel + (nsel === 1 ? tx('midi_editor.evento_selezionato') : tx('midi_editor.eventi_selezionati')) : rows.length + tx('midi_editor.eventi_mostrati'));
         el.evAll.checked = rows.length > 0 && rows.every(function (r) { return ui.evSel[r.idx]; });
         var bs = el.eventsPane.querySelectorAll('[data-ed-ev]');
         for (var b = 0; b < bs.length; b++) bs[b].disabled = ro || !nsel;
@@ -918,7 +924,7 @@
         return null;
     }
     function evEdit(req, label) {
-        if (ui.busy) { showReason('Attendi la risposta del comando precedente', el.evReason); return; }
+        if (ui.busy) { showReason(tx('midi_editor.attendi_la_risposta_del_comando'), el.evReason); return; }
         if (req.error) { showReason(req.error, el.evReason); return; }
         ui.evSel = {};
         edit(req, label).then(function () { loadEvents(); });
@@ -939,23 +945,23 @@
         var r = M.eventEdit(ev, patch);
         if (!r) return;
         if (r.error) { showReason(r.error, el.evReason); renderEvents(true); return; }
-        evEdit(M.eventsEditRequest(ui.track, ui.evRev, [r]), 'Evento modificato');
+        evEdit(M.eventsEditRequest(ui.track, ui.evRev, [r]), tx('midi_editor.evento_modificato'));
     }
     function onEvAction(act) {
         var sel = ui.events.filter(function (e) { return ui.evSel[e.idx]; });
-        if (!sel.length) return showReason('Seleziona almeno un evento', el.evReason);
+        if (!sel.length) return showReason(tx('midi_editor.seleziona_almeno_un_evento'), el.evReason);
         if (act === 'delete') {
             return evEdit(M.eventsDeleteRequest(ui.track, ui.evRev, sel.map(function (e) { return e.idx; })),
-                sel.length + (sel.length === 1 ? ' evento eliminato' : ' eventi eliminati'));
+                sel.length + (sel.length === 1 ? tx('midi_editor.evento_eliminato') : tx('midi_editor.eventi_eliminati')));
         }
         var dBeat = Number(el.evShift.value) || 0;
         var value = el.evValue.value;
         var editable = sel.filter(function (e) { return M.eventKind(e) !== 'note'; });
-        if (!editable.length) return showReason('Le note si modificano nel piano roll', el.evReason);
+        if (!editable.length) return showReason(tx('midi_editor.le_note_si_modificano_nel'), el.evReason);
         var res = M.eventsBatchEdits(editable, { dBeat: dBeat, value: value === '' ? undefined : Number(value), mode: el.evMode.value });
         if (res.error) return showReason(res.error, el.evReason);
-        if (!res.edits.length) return showReason('Nessuna modifica: imposta uno spostamento o un valore', el.evReason);
-        evEdit(M.eventsEditRequest(ui.track, ui.evRev, res.edits), res.edits.length + ' eventi modificati');
+        if (!res.edits.length) return showReason(tx('midi_editor.nessuna_modifica_imposta_uno_spost'), el.evReason);
+        evEdit(M.eventsEditRequest(ui.track, ui.evRev, res.edits), res.edits.length + tx('midi_editor.eventi_modificati'));
     }
 
     /* ── Tastiera (solo con l'editor visibile) ──────────────────────── */

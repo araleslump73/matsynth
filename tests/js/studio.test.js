@@ -23,6 +23,17 @@ test('snapBeat: griglia, libero e arrotondamento', () => {
     assert.equal(m.snapBeat('x', 1), 0);
 });
 
+test('firstNoteFrom: prima nota che inizia a beat o dopo (ricerca binaria)', () => {
+    const notes = [[60, 0, 1], [62, 1, 2], [64, 1, 3], [65, 4, 5]];
+    assert.equal(m.firstNoteFrom(notes, -1), 0);
+    assert.equal(m.firstNoteFrom(notes, 0), 0);
+    assert.equal(m.firstNoteFrom(notes, 1), 1);          // piu' note allo stesso beat: la prima
+    assert.equal(m.firstNoteFrom(notes, 1.5), 3);
+    assert.equal(m.firstNoteFrom(notes, 4), 3);
+    assert.equal(m.firstNoteFrom(notes, 4.1), 4);        // oltre l'ultima: lunghezza dell'elenco
+    assert.equal(m.firstNoteFrom([], 3), 0);
+});
+
 test('zoomStep resta nei livelli e aggancia valori fuori tabella', () => {
     const L = m.ZOOM_LEVELS;
     assert.equal(m.zoomStep(L[L.length - 1], 1), L[L.length - 1]);
@@ -86,6 +97,17 @@ test('dragMove/dragResize: snap, niente beat negativi, durata minima', () => {
     assert.equal(m.dragResize(c, 2.2, 0.5), 10);
     assert.equal(m.dragResize(c, -9, 1), 4 + m.MIN_CLIP_BEATS);
     assert.deepEqual(m.normalizeRange(6, 2), { start_beat: 2, end_beat: 6 });
+});
+
+test('dragResizeStart: snap, mai sotto 0 ne\' oltre fine - durata minima', () => {
+    const c = { start_beat: 4, end_beat: 8 };
+    assert.equal(m.dragResizeStart(c, -1.3, 1), 3);
+    assert.equal(m.dragResizeStart(c, -10, 1), 0);
+    assert.equal(m.dragResizeStart(c, 9, 1), 8 - m.MIN_CLIP_BEATS);
+    const req = m.buildRequest('resize_start', { revision: 3, clips: { 0: [{ id: 1, start_beat: 4, end_beat: 8 }] } },
+        { kind: 'clip', track: 0, clip_ids: [1] }, { target: 2 });
+    assert.equal(req.url, '/api/daw/clip/resize_start');
+    assert.equal(req.body.new_start_beat, 2);
 });
 
 test('commandStates: motivazioni con selezione vuota, clip singolo e multipli', () => {

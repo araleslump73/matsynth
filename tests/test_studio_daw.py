@@ -319,18 +319,46 @@ class ClipOpTests(_Base):
         self.assertEqual([c['id'] for c in self.daw.get_clips(0)], [2])
         self.ok()
 
-    def test_resize_d4(self):
-        self._overlap()
-        self.assertEqual(self.daw.resize_clip(0, 1, 16.0)['end_beat'], 16.0)      # estensione
-        self.assertEqual(by_id(self.daw, 0)[0], [(6.0, CC, 1)])                    # nessun evento adottato
-        res = self.daw.resize_clip(0, 1, 5.0)          # ultimo posseduto: note-on a 5
-        self.assertIsNone(res)
-        self.assertEqual(self.code(), 'CLIP_RESIZE_WOULD_EXCLUDE')
-        self.assertEqual(self.daw.last_error['details']['min_end_beat'], 5.0)
-        self.assertEqual(self.daw.resize_clip(0, 1, 5.25)['end_beat'], 5.25)       # note-off a 9 fuori: ok
-        self.assertIsNone(self.daw.resize_clip(0, 2, 0.0))   # minimo 4.125 <= note-on a 4.5
-        self.assertEqual(self.daw.last_error['details']['min_end_beat'], 4.5)
+    def test_resize_shrink_deletes_excluded_events(self):
+        self._overlap()   # clip 1 [0,8): on 1, off 2, on 5, off 9 ; clip 2 [4,12): on 4.5, off 5.5 ; CC libero a 6
+        self.assertEqual(self.daw.resize_clip(0, 1, 16.0)['end_beat'], 16.0)      # estensione: nessun evento adottato
+        self.assertEqual(by_id(self.daw, 0)[0], [(6.0, CC, 1)])
+        res = self.daw.resize_clip(0, 1, 5.0)          # la nota a 5 (con il suo off a 9) resta fuori: cancellata
+        self.assertEqual((res['end_beat'], res['removed']), (5.0, 2))
+        self.assertEqual(by_id(self.daw, 0)[1], [(1.0, NOTE_ON, 60), (2.0, NOTE_OFF, 60)])
+        self.assertEqual(by_id(self.daw, 0)[2], [(4.5, NOTE_ON, 70), (5.5, NOTE_OFF, 70)])   # altro clip intatto
+        self.assertEqual(self.daw.resize_clip(0, 1, 16.0)['end_beat'], 16.0)      # riallungando non tornano
+        self.assertEqual(by_id(self.daw, 0)[1], [(1.0, NOTE_ON, 60), (2.0, NOTE_OFF, 60)])
+        self.daw.undo()
+        self.daw.undo()                                 # annullare riporta le note
+        self.assertEqual(len(by_id(self.daw, 0)[1]), 4)
         self.ok()
+
+    def test_resize_keeps_noteoff_outside(self):
+        self._overlap()
+        res = self.daw.resize_clip(0, 1, 5.25)         # note-on a 5 dentro, note-off a 9 fuori: resta
+        self.assertEqual(res['removed'], 0)
+        self.assertEqual(len(by_id(self.daw, 0)[1]), 4)
+
+    def test_resize_start(self):
+        self._overlap()
+        before = list(self.daw.tracks[0])
+        self.assertEqual(self.daw.resize_clip_start(0, 2, 1.0)['start_beat'], 1.0)    # estensione a sinistra
+        self.assertEqual(by_id(self.daw, 0)[0], [(6.0, CC, 1)])                        # nessun evento adottato
+        self.assertEqual(self.daw.tracks[0], before)                                   # nessun evento spostato
+        self.assertIsNone(self.daw.resize_clip_start(0, 1, -5.0))                      # negativo: rifiutato
+        self.assertEqual(self.code(), 'BAD_REQUEST')
+        res = self.daw.resize_clip_start(0, 1, 3.0)    # la nota a 1 (off a 2) resta fuori: cancellata
+        self.assertEqual((res['start_beat'], res['removed']), (3.0, 2))
+        self.assertEqual(by_id(self.daw, 0)[1], [(5.0, NOTE_ON, 62), (9.0, NOTE_OFF, 62)])
+        self.assertEqual(self.daw.resize_clip_start(0, 1, 0.0)['start_beat'], 0.0)     # riallungando non tornano
+        self.assertEqual(len(by_id(self.daw, 0)[1]), 2)
+        self.assertEqual(self.daw.resize_clip_start(0, 1, 99.0)['start_beat'], 7.875)  # limite end - 0.125
+        self.ok()
+
+    def test_resize_start_empty_clip_keeps_min_length(self):
+        load(self.daw, 0, [], [clip(1, 2, 6)])
+        self.assertEqual(self.daw.resize_clip_start(0, 1, 50.0)['start_beat'], 5.875)
 
     def test_resize_min_length_and_empty_clip(self):
         load(self.daw, 0, [], [clip(1, 2, 6)])
@@ -405,6 +433,7 @@ class ClipOpTests(_Base):
         self._overlap()
         calls = [lambda **k: self.daw.move_clip(0, 1, 3.0, **k),
                  lambda **k: self.daw.resize_clip(0, 1, 20.0, **k),
+                 lambda **k: self.daw.resize_clip_start(0, 1, 0.5, **k),
                  lambda **k: self.daw.split_clip(0, 1, 3.0, **k),
                  lambda **k: self.daw.merge_clips(0, [1, 2], **k),
                  lambda **k: self.daw.delete_clip(0, 1, **k),
@@ -619,6 +648,28 @@ class ReturnToStartTests(unittest.TestCase):
         self.assertAlmostEqual(daw.timeline_position, 4.0 * daw.beat_duration)
         self.assertIsNone(daw.get_state()['record_start_beat'])
         self.assertEqual(len(daw.get_clips(0)), 1)              # dati e clip invariati
+
+    def test_record_take_is_undoable_with_label(self):
+        daw, fi, _ = make_daw()
+        daw.arm_track(0, True)
+        self.assertIsNone(daw.get_state()['undo_label'])
+        self._record(daw, fi, 0.0)
+        daw.stop_recording()
+        st = daw.get_state()
+        self.assertEqual((st['can_undo'], st['undo_label']), (True, 'Registrazione'))
+        self.assertTrue(daw.undo())
+        self.assertEqual(len(daw.tracks[0]), 0)
+        self.assertEqual(daw.get_clips(0), [])
+        st = daw.get_state()
+        self.assertEqual(st['redo_label'], 'Registrazione')
+        self.assertTrue(daw.redo())
+        self.assertEqual(len(daw.get_clips(0)), 1)
+        self.assertEqual(daw.get_state()['undo_label'], 'Registrazione')
+
+    def test_edit_labels(self):
+        daw, _, _ = make_daw()
+        daw.add_note(0, 60, 100, 0.0, 1.0)
+        self.assertEqual(daw.get_state()['undo_label'], 'Aggiungi nota')
 
     def test_option_off_keeps_stop_position(self):
         daw, fi, _ = make_daw()

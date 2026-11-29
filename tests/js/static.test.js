@@ -84,7 +84,7 @@ test('l\'interfaccia window.MatSynth espone esattamente cio\' che dice contracts
     };
     window.window = window;
     const ctx = vm.createContext(window);
-    for (const f of ['units.js', 'state.js', 'api.js', 'part_panel.js', 'library.js']) {
+    for (const f of ['i18n.js', 'units.js', 'state.js', 'api.js', 'part_panel.js', 'library.js']) {
         vm.runInContext(read('static/js/' + f), ctx, { filename: f });
     }
     const MS = window.MatSynth;

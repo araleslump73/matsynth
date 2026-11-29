@@ -14,6 +14,7 @@
  *  - Trascinamento: anteprima locale (transform), UNA richiesta al rilascio (un livello di undo). */
 (function (root) {
     'use strict';
+    var tx = (typeof module === 'object' && module.exports ? require('./i18n.js') : window.MatSynth.i18n).t;    // testi: cartella static/lang
     var MS = root.MatSynth = root.MatSynth || {};
     var doc = root.document;
     var api = MS.api, state = MS.state, units = MS.units, model = MS.studioModel, shell = MS.shell;
@@ -42,10 +43,10 @@
         rowSig: [],
         drag: null,
         rafPending: false,
-        density: null,
-        densityRev: null,
-        densityTimer: null,
-        densityInFlight: false,
+        noteMap: null,
+        noteMapRev: null,
+        noteMapTimer: null,
+        noteMapInFlight: false,
         lastDawSeq: 0,
         partPanel: null,
         partPanelTrack: null,
@@ -66,9 +67,22 @@
         return !!(v && !v.hidden);
     }
 
+    // Tracce in uso (aggiungi/togli traccia): uno slot non attivo non si vede mai. Senza il campo (server vecchio) tutte.
+    function trackActive(t) {
+        var a = daw().track_active;
+        if (!a) return true;
+        var v = a[t];
+        return v === undefined ? true : !!v;
+    }
+    function activeCount() { var n = 0; for (var t = 0; t < 16; t++) if (trackActive(t)) n++; return n; }
+    function firstActive() { for (var t = 0; t < 16; t++) if (trackActive(t)) return t; return 0; }
+    // Nascosta alla vista: dall'utente ("Nascondi traccia") o perche' non e' in uso.
+    function isHidden(t) { return !!ui.hiddenTracks[t] || !trackActive(t); }
+    function hiddenNow() { var h = []; for (var t = 0; t < 16; t++) h[t] = isHidden(t); return h; }
+
     function renderHiddenTracks() {
         var hidden = [];
-        for (var t = 0; t < 16; t++) if (ui.hiddenTracks[t]) hidden.push(t);
+        for (var t = 0; t < 16; t++) if (ui.hiddenTracks[t] && trackActive(t)) hidden.push(t);
         el.hiddenBar.hidden = hidden.length === 0;
         el.hiddenTracks.innerHTML = '';
         hidden.forEach(function (t) {
@@ -76,7 +90,7 @@
             button.type = 'button';
             button.className = 'st-btn st-hidden-track';
             button.setAttribute('data-st-show-track', String(t));
-            button.setAttribute('aria-label', 'Mostra traccia ' + (t + 1) + ', ' + model.trackLabel(daw(), t));
+            button.setAttribute('aria-label', tx('studio.mostra_traccia') + (t + 1) + ', ' + model.trackLabel(daw(), t));
             button.textContent = String(t + 1);
             el.hiddenTracks.appendChild(button);
         });
@@ -91,7 +105,7 @@
     function hideTrack(t) {
         var layout = trackLayout();
         if (layout.totalHeight <= layout.heights[t]) {
-            showReason('Deve restare visibile almeno una traccia');
+            showReason(tx('studio.deve_restare_visibile_almeno_una'));
             return;
         }
         ui.hiddenTracks[t] = true;
@@ -115,7 +129,7 @@
     function posBeat() { return model.positionBeats(daw(), posSec()); }
     function cursorOrPlayhead() { return ui.cursorBeat !== null ? ui.cursorBeat : posBeat(); }
     function fmtBeat(b) { return units.beatsToBBT(b, daw().beats_per_measure || 4).text; }
-    function trackLayout() { return model.trackGeometry(ui.rowSizes, ui.hiddenTracks); }
+    function trackLayout() { return model.trackGeometry(ui.rowSizes, hiddenNow()); }
 
     // Sorgente e suono nell'intestazione (stessi dati del mixer di Suona): "Pi · Grand Piano", "Tastiera", alias.
     function headSound(t) {
@@ -125,7 +139,7 @@
         var d = part.destination || {};
         var inAlias = part.input ? part.input.device_alias : null;
         var kind = d.kind !== 'external' ? 'pi' : (inAlias && d.device_alias === inAlias ? 'keyboard' : 'external');
-        var src = kind === 'pi' ? 'Pi' : kind === 'keyboard' ? 'Tastiera' : (d.device_alias || 'Esterno');
+        var src = kind === 'pi' ? 'Pi' : kind === 'keyboard' ? tx('studio.tastiera_2') : (d.device_alias || tx('studio.esterno'));
         var snd = pp.soundTitle(part, pp.instruments && pp.instruments.loaded ? pp.instruments.list : null).name;
         return { src: src, snd: snd, kind: kind };
     }
@@ -153,13 +167,15 @@
 
     /* ── Rete: comandi serializzati ─────────────────────────────────── */
     function errorText(r) {
-        if (r.unknown_outcome) return 'Esito non confermato: controlla lo stato prima di ripetere';
+        if (r.unknown_outcome) return tx('studio.esito_non_confermato_controlla_lo');
         var e = r.error || {};
-        if (e.code === 'REVISION_CONFLICT') return 'Il progetto e\' cambiato: stato riletto, ripeti il comando';
-        if (e.code === 'TRANSPORT_ACTIVE') return 'Ferma Play/Record prima di modificare';
-        if (e.code === 'RECORDING_ACTIVE') return 'Non disponibile durante il Record';
-        if (e.code === 'EMPTY_CLIPBOARD') return 'Appunti vuoti';
-        return e.message || 'Operazione non riuscita';
+        if (e.code === 'REVISION_CONFLICT') return tx('studio.il_progetto_e_cambiato_stato');
+        if (e.code === 'TRANSPORT_ACTIVE') return tx('studio.ferma_play_record_prima_di');
+        if (e.code === 'RECORDING_ACTIVE') return tx('studio.non_disponibile_durante_il_record');
+        if (e.code === 'EMPTY_CLIPBOARD') return tx('studio.appunti_vuoti');
+        if (e.code === 'TRACK_LIMIT') return tx('studio.al_massimo_16_tracce');
+        if (e.code === 'LAST_TRACK') return tx('studio.deve_restare_almeno_una_traccia');
+        return e.message || tx('studio.operazione_non_riuscita');
     }
 
     function refreshState() {
@@ -170,7 +186,7 @@
 
     // Una sola modifica alla volta. `after(body)` riceve il corpo della risposta riuscita.
     function edit(req, label, after) {
-        if (ui.busy) { showReason('Attendi la risposta del comando precedente'); return Promise.resolve(null); }
+        if (ui.busy) { showReason(tx('studio.attendi_la_risposta_del_comando')); return Promise.resolve(null); }
         if (req.error) { showReason(req.error); return Promise.resolve(null); }
         ui.busy = true;
         var seq = ui.lastDawSeq;
@@ -229,13 +245,13 @@
                 '<span class="st-head-color"></span>' +
                 '<div class="st-head-main">' +
                 '<button type="button" class="st-head-name" data-st-select-track="' + t + '"><span class="st-head-num">' + (t + 1) + '</span><span class="st-led" aria-hidden="true"></span><span class="st-head-label"></span></button>' +
-                '<button type="button" class="st-head-sound" data-st-sound-track="' + t + '" title="Suono della traccia: tocca per cambiarlo"><span class="st-head-src"></span><span class="st-head-snd"></span></button>' +
-                '<input type="range" class="st-head-vol pp-range" min="0" max="127" value="100" data-st-vol="' + t + '" aria-label="Volume traccia ' + (t + 1) + '">' +
+                '<button type="button" class="st-head-sound" data-st-sound-track="' + t + '" title="' + tx('studio.suono_traccia_tocca') + '"><span class="st-head-src"></span><span class="st-head-snd"></span></button>' +
+                '<input type="range" class="st-head-vol pp-range" min="0" max="127" value="100" data-st-vol="' + t + '" aria-label="' + tx('studio.volume_traccia_n', { n: t + 1 }) + '">' +
                 '</div>' +
                 '<div class="st-head-btns">' +
-                '<button type="button" class="st-mini st-arm" data-st-flag="arm" data-t="' + t + '" aria-pressed="false" aria-label="Arma traccia ' + (t + 1) + '">R</button>' +
-                '<button type="button" class="st-mini st-mute" data-st-flag="mute" data-t="' + t + '" aria-pressed="false" aria-label="Muto traccia ' + (t + 1) + '">M</button>' +
-                '<button type="button" class="st-mini st-solo" data-st-flag="solo" data-t="' + t + '" aria-pressed="false" aria-label="Solo traccia ' + (t + 1) + '">S</button>' +
+                '<button type="button" class="st-mini st-arm" data-st-flag="arm" data-t="' + t + '" aria-pressed="false" aria-label="' + tx('studio.arma_traccia_n', { n: t + 1 }) + '">R</button>' +
+                '<button type="button" class="st-mini st-mute" data-st-flag="mute" data-t="' + t + '" aria-pressed="false" aria-label="' + tx('studio.muto_traccia_n', { n: t + 1 }) + '">M</button>' +
+                '<button type="button" class="st-mini st-solo" data-st-flag="solo" data-t="' + t + '" aria-pressed="false" aria-label="' + tx('studio.solo_traccia_n', { n: t + 1 }) + '">S</button>' +
                 '</div></div>' +
                 '<div class="st-lane" data-st-lane="' + t + '"><div class="st-range" hidden></div></div>';
             frag.appendChild(row);
@@ -247,7 +263,7 @@
     function buildSwatches() {
         var html = '';
         model.TRACK_PALETTE.forEach(function (c, i) {
-            html += '<button type="button" class="st-swatch" data-st-color="' + i + '" style="background:' + c + '" aria-label="Colore ' + (i + 1) + '" aria-pressed="false"></button>';
+            html += '<button type="button" class="st-swatch" data-st-color="' + i + '" style="background:' + c + '" aria-label="' + tx('studio.colore_n', { n: i + 1 }) + '" aria-pressed="false"></button>';
         });
         el.swatches.innerHTML = html;
     }
@@ -269,7 +285,7 @@
         for (var t = 0; t < 16; t++) {
             var row = el.rowEls[t];
             var rowHeight = geometry.heights[t];
-            row.hidden = ui.hiddenTracks[t];
+            row.hidden = isHidden(t);
             row.style.height = rowHeight + 'px';
             if (row.getAttribute('data-size') !== ui.rowSizes[t]) row.setAttribute('data-size', ui.rowSizes[t]);   // CSS: suono/volume per altezza
             var color = trackColor(d, t);
@@ -309,6 +325,8 @@
             }
         }
         renderHiddenTracks();
+        // "+ Traccia" sotto l'ultima intestazione (come GarageBand); sparisce a 16 tracce, spento durante il Record.
+        el.addRow.hidden = activeCount() >= 16;
     }
 
     // Rettangolo di un clip dentro la sua corsia: lo usano sia i <div> sia il disegno della densita',
@@ -337,7 +355,7 @@
             div.setAttribute('role', 'button');
             div.setAttribute('tabindex', '0');
             div.setAttribute('aria-pressed', 'false');
-            div.setAttribute('aria-label', (c.name || 'Clip ' + c.id) + ', da ' + fmtBeat(c.start_beat) + ' a ' + fmtBeat(c.end_beat));
+            div.setAttribute('aria-label', (c.name || 'Clip ' + c.id) + tx('studio.da') + fmtBeat(c.start_beat) + ' a ' + fmtBeat(c.end_beat));
             var g = clipRect(it, rowHeight);
             div.style.left = g.x + 'px';
             div.style.width = g.w + 'px';
@@ -345,8 +363,8 @@
             div.style.height = g.h + 'px';
             div.style.borderColor = color;
             div.style.setProperty('--st-clip-color', color);
-            div.innerHTML = '<span class="st-clip-name"></span><span class="st-clip-handle" data-st-handle="1" aria-hidden="true"></span>';
-            div.firstChild.textContent = c.name || ('Clip ' + c.id);
+            div.innerHTML = '<span class="st-clip-handle st-clip-handle-l" data-st-handle="start" aria-hidden="true"></span><span class="st-clip-name"></span><span class="st-clip-handle" data-st-handle="end" aria-hidden="true"></span>';
+            div.querySelector('.st-clip-name').textContent = c.name || ('Clip ' + c.id);
             frag.appendChild(div);
         });
         lane.appendChild(frag);
@@ -363,10 +381,14 @@
             el.cursor.style.transform = 'translateX(' + (HEAD_W + model.beatToX(ui.cursorBeat, ui.ppb)) + 'px)';
         } else el.cursor.hidden = true;
         var t = transport();
-        if (ui.follow && t.is_playing && !ui.drag) {
+        var active = !!(t.is_playing || t.is_recording);
+        // Segue il cursore in Play/Record e, appena si ferma (es. ritorno al punto di
+        // partenza del Rec), riporta in vista la posizione.
+        if (ui.follow && (active || ui.wasActive) && !ui.drag) {
             var viewW = el.scroll.clientWidth - HEAD_W;
             if (x < sl || x > sl + viewW - 24) el.scroll.scrollLeft = Math.max(0, x - 24);
         }
+        ui.wasActive = active;
     }
 
     function renderTransport() {
@@ -377,23 +399,22 @@
         var playing = !!t.is_playing, rec = !!t.is_recording;
         el.play.classList.toggle('is-on', playing && !rec);
         el.record.classList.toggle('is-on', rec);
-        setText(el.play.querySelector('.st-btn-label'), playing && !rec ? 'Pausa' : 'Play');
+        setText(el.play.querySelector('.st-btn-label'), playing && !rec ? tx('studio.pausa') : 'Play');
         var icon = el.play.querySelector('i');
         if (icon) icon.className = playing && !rec ? 'fas fa-pause' : 'fas fa-play';
-        el.play.setAttribute('aria-label', playing && !rec ? 'Pausa' : 'Play');
+        el.play.setAttribute('aria-label', playing && !rec ? tx('studio.pausa') : 'Play');
         el.play.disabled = rec;                                   // in Record c'e' solo Stop (piano: niente pausa)
         el.record.disabled = playing && !rec;
         var counting = !!d.is_counting_in;
         el.record.classList.toggle('is-counting', counting);
-        el.record.setAttribute('aria-label', counting ? 'Annulla il preconteggio' : rec ? 'Ferma la registrazione' : 'Record' + (countIn() ? ' con preconteggio di ' + countIn() + ' battiti' : ''));
+        el.record.setAttribute('aria-label', counting ? tx('studio.annulla_il_preconteggio') : rec ? tx('studio.ferma_la_registrazione') : 'Record' + (countIn() ? tx('studio.con_preconteggio_di') + countIn() + ' battiti' : ''));
         var tgt = rec || counting ? null : recTarget();
-        setText(el.record.querySelector('.st-btn-label'), counting ? 'Preconteggio…' : tgt === null ? 'Rec' : 'Rec P' + (tgt + 1));
+        setText(el.record.querySelector('.st-btn-label'), counting ? tx('studio.preconteggio') : tgt === null ? tx('studio.rec') : tx('studio.rec_p') + (tgt + 1));
         var ci = $('st-rec-ci');
         ci.hidden = !countIn() || counting || rec;
         setText(ci, String(countIn()));
         if (counting) el.play.disabled = true;
-        el.undo.disabled = playing || rec || !d.can_undo || ui.busy;
-        el.redo.disabled = playing || rec || !d.can_redo || ui.busy;
+        renderHistory(playing || rec);
         el.bpm.disabled = playing || rec;
         el.meter.disabled = playing || rec;
         el.click.setAttribute('aria-pressed', String(!!d.metronome_enabled));
@@ -406,6 +427,20 @@
         renderPlayhead();
     }
 
+    // Annulla/Ripeti in evidenza: il nome dell'ultima azione (es. "Registrazione") compare sotto il pulsante.
+    function renderHistory(active) {
+        var d = daw();
+        var u = d.can_undo ? (d.undo_label || tx('studio.modifica')) : '', r = d.can_redo ? (d.redo_label || tx('studio.modifica')) : '';
+        el.undo.disabled = active || !d.can_undo || ui.busy;
+        el.redo.disabled = active || !d.can_redo || ui.busy;
+        setText($('st-undo-what'), u);
+        setText($('st-redo-what'), r);
+        el.undo.title = u ? tx('studio.annulla') + u + tx('studio.ctrl_z') : tx('studio.niente_da_annullare');
+        el.redo.title = r ? tx('studio.ripeti') + r + tx('studio.ctrl_y') : tx('studio.niente_da_ripetere');
+        el.undo.classList.toggle('has-action', !!u);
+        el.redo.classList.toggle('has-action', !!r);
+    }
+
     function renderCommands() {
         var states = model.commandStates({ daw: daw(), sel: sel(), transport: transport(), busy: ui.busy, cursorBeat: cursorOrPlayhead() });
         var btns = el.root.querySelectorAll('[data-st-op]');
@@ -413,13 +448,18 @@
             var op = btns[i].getAttribute('data-st-op');
             var st = states[op];
             if (!st) {
-                if (op === 'clear_all') st = { enabled: !ui.busy && !transport().is_recording, reason: transport().is_recording ? 'Non disponibile durante il Record' : 'Attendi' };
-                else st = { enabled: !ui.busy, reason: 'Attendi la risposta del comando precedente' };
+                if (op === 'remove_track') {
+                    var rec = !!transport().is_recording;
+                    st = { enabled: !ui.busy && !rec && activeCount() > 1,
+                           reason: rec ? tx('studio.non_disponibile_durante_il_record') : activeCount() <= 1 ? tx('studio.deve_restare_almeno_una_traccia') : tx('studio.attendi') };
+                } else if (op === 'clear_all') st = { enabled: !ui.busy && !transport().is_recording, reason: transport().is_recording ? tx('studio.non_disponibile_durante_il_record') : tx('studio.attendi') };
+                else st = { enabled: !ui.busy, reason: tx('studio.attendi_la_risposta_del_comando') };
             }
             btns[i].setAttribute('aria-disabled', String(!st.enabled));
             btns[i].title = st.enabled ? '' : st.reason;
             btns[i].setAttribute('data-reason', st.reason);
         }
+        el.addBtn.disabled = !!transport().is_recording || ui.busy;
         var s = sel();
         var kind = selKind(s);
         if (kind === null) ui.ctxOpen = false;
@@ -442,9 +482,8 @@
             }
         }
         setText(el.selText, model.describeSelection(daw(), s, daw().beats_per_measure || 4, units.beatsToBBT));
-        setText(el.cursorText, 'Cursore ' + fmtBeat(cursorOrPlayhead()) + (ui.cursorBeat === null ? ' (posizione)' : ''));
-        el.undo.disabled = isActive() || !daw().can_undo || ui.busy;
-        el.redo.disabled = isActive() || !daw().can_redo || ui.busy;
+        setText(el.cursorText, tx('studio.cursore') + fmtBeat(cursorOrPlayhead()) + (ui.cursorBeat === null ? tx('studio.posizione_2') : ''));
+        renderHistory(isActive());
     }
 
     // Tipo di selezione per la barra flottante: one | many | range | track | null (niente selezione).
@@ -508,8 +547,8 @@
         var one = clips.length === 1 ? clips[0] : null;
         el.clipEmpty.hidden = !!one;
         el.clipForm.hidden = !one;
-        if (clips.length > 1) setText(el.clipEmpty, clips.length + ' clip selezionati: puoi unirli con Unisci.');
-        else setText(el.clipEmpty, 'Tocca un clip per selezionarlo. Trascina un clip selezionato per spostarlo, la maniglia a destra per cambiarne la fine.');
+        if (clips.length > 1) setText(el.clipEmpty, clips.length + tx('studio.clip_selezionati_puoi_unirli_con'));
+        else setText(el.clipEmpty, tx('studio.tocca_un_clip_per_selezionarlo_2'));
         if (one) {
             setText(el.clipName, one.name || ('Clip ' + one.id));
             setText(el.clipId, String(one.id));
@@ -525,16 +564,16 @@
         el.soundEmpty.hidden = hasTrack;
         if (hasTrack) {
             var size = ui.rowSizes[s.track];
-            var sizeName = { compact: 'Compatta', medium: 'Media', large: 'Grande' }[size] || 'Media';
-            setText(el.trackSize, 'Altezza: ' + sizeName);
-            el.trackSize.setAttribute('aria-label', 'Cambia altezza traccia: ' + sizeName);
+            var sizeName = { compact: tx('studio.compatta'), medium: tx('studio.media'), large: tx('studio.grande') }[size] || tx('studio.media');
+            setText(el.trackSize, tx('studio.altezza') + sizeName);
+            el.trackSize.setAttribute('aria-label', tx('studio.cambia_altezza_traccia') + sizeName);
             if (doc.activeElement !== el.trackName) el.trackName.value = (d.track_names && d.track_names[s.track]) || '';
             var ci = d.track_colors && d.track_colors[s.track] !== undefined ? d.track_colors[s.track] : s.track;
             var sw = el.swatches.children;
             for (var i = 0; i < sw.length; i++) sw[i].setAttribute('aria-pressed', String(i === ci));
-            var opts = '';
+            var opts = activeCount() < 16 ? '<option value="new">' + escapeHtml(tx('studio.nuova_traccia')) + '</option>' : '';
             for (var t = 0; t < 16; t++) {
-                if (t === s.track) continue;
+                if (t === s.track || !trackActive(t)) continue;
                 opts += '<option value="' + t + '">' + (t + 1) + ' · ' + escapeHtml(model.trackLabel(d, t)) + (flag(d, 'has_data', t) ? ' (con dati)' : '') + '</option>';
             }
             var keep = el.dupDest.value;
@@ -571,6 +610,8 @@
 
     function renderAll() {
         if (!el.root) return;
+        var sl = sel();
+        if (sl.kind !== 'none' && Number.isInteger(sl.track) && !trackActive(sl.track)) state.clearSelection();   // traccia tolta (anche da Annulla/altro tablet)
         ui.totalBeats = model.timelineBeats(daw(), ui.cursorBeat || 0);
         renderTracks();
         renderTransport();
@@ -632,50 +673,49 @@
         var c = dc.getContext('2d');
         c.setTransform(dpr, 0, 0, dpr, 0, 0);
         c.clearRect(0, 0, w, h);
-        var dm = ui.density;
-        if (dm && dm.tracks) {
-            var slot = dm.slot_beats || 0.125;
-            var first = Math.max(0, Math.floor(from / slot)), last = Math.ceil(to / slot);
+        var nm = ui.noteMap && ui.noteMap.tracks;
+        if (nm) {
             var recording = !!transport().is_recording;
             for (var t = 0; t < 16; t++) {
-                if (ui.hiddenTracks[t]) continue;
-                var arr = dm.tracks[t] || dm.tracks[String(t)];
-                if (!arr) continue;
-                c.fillStyle = trackColor(d, t);
+                if (isHidden(t)) continue;
+                var tr = nm[t] || nm[String(t)];
                 var rowHeight = geometry.heights[t];
                 var y0 = geometry.tops[t];
                 var clips = model.clipsOf(d, t);
-                // Ogni barra e' ritagliata sul rettangolo del proprio clip (bordo escluso) e alta in proporzione:
-                // nessuna nota esce dal clip, nemmeno sul primo/ultimo slot o con clip sovrapposti su piu' corsie.
-                model.layoutClips(clips).forEach(function (it) {
-                    var cl = it.clip;
-                    if (cl.end_beat < from || cl.start_beat > to) return;
-                    var r = clipRect(it, rowHeight);
-                    var rx = r.x - sl + 2, ry = y0 + r.y + 2, rw = r.w - 4, rh = r.h - 4;
-                    if (rw <= 0 || rh <= 0) return;
-                    var room = rh > 30 ? rh - 17 : rh * 0.6;      // sopra le barre resta il nome del clip
-                    c.save();
-                    c.beginPath(); c.rect(rx, ry, rw, rh); c.clip();
-                    c.globalAlpha = 0.9;
-                    var a = Math.max(first, Math.floor(cl.start_beat / slot)), b = Math.min(last, Math.ceil(cl.end_beat / slot), arr.length);
-                    for (var i = a; i < b; i++) {
-                        var n = arr[i];
-                        if (!n) continue;
-                        var bh = Math.min(room, 3 + n * 3);
-                        c.fillRect(model.beatToX(i * slot, ui.ppb) - sl, ry + rh - bh, Math.max(1, slot * ui.ppb - 0.5), bh);
-                    }
-                    c.restore();
-                });
-                if (recording) {
+                var notes = tr && tr.notes;
+                if (notes && notes.length) {
+                    c.fillStyle = trackColor(d, t);
+                    // Ogni nota e' ritagliata sul rettangolo del proprio clip (bordo escluso), alla sua altezza (come nel
+                    // Record): nessuna nota esce dal clip, nemmeno con clip sovrapposti su piu' corsie.
+                    model.layoutClips(clips).forEach(function (it) {
+                        var cl = it.clip;
+                        if (cl.end_beat < from || cl.start_beat > to) return;
+                        var r = clipRect(it, rowHeight);
+                        var rx = r.x - sl + 2, ry = y0 + r.y + 2, rw = r.w - 4, rh = r.h - 4;
+                        if (rw <= 0 || rh <= 0) return;
+                        var top = rh > 30 ? ry + 16 : ry + 3;        // sopra le note resta il nome del clip
+                        var hh = Math.max(4, ry + rh - 3 - top);
+                        c.save();
+                        c.beginPath(); c.rect(rx, ry, rw, rh); c.clip();
+                        c.globalAlpha = 0.95;
+                        var lo = Math.max(cl.start_beat, from - tr.maxLen), hi = Math.min(cl.end_beat, to);
+                        for (var i = model.firstNoteFrom(notes, lo); i < notes.length && notes[i][1] <= hi; i++) {
+                            var nt = notes[i];
+                            if (nt[2] < from || nt[1] >= cl.end_beat) continue;
+                            drawNoteBar(c, nt[1], nt[2], nt[0], top, hh, sl);
+                        }
+                        c.restore();
+                    });
+                }
+                if (recording && notes) {
                     // Take in corso: ancora senza clip (nasce allo Stop). Barre tenui sul fondo della corsia.
+                    c.fillStyle = trackColor(d, t);
                     c.globalAlpha = 0.4;
-                    for (var j = first; j < Math.min(last, arr.length); j++) {
-                        if (!arr[j]) continue;
-                        var mid = (j + 0.5) * slot, covered = false;
-                        for (var k = 0; k < clips.length; k++) if (mid >= clips[k].start_beat && mid < clips[k].end_beat) { covered = true; break; }
-                        if (covered) continue;
-                        var fh = Math.min(rowHeight - 14, 3 + arr[j] * 3);
-                        c.fillRect(model.beatToX(j * slot, ui.ppb) - sl, y0 + rowHeight - 5 - fh, Math.max(1, slot * ui.ppb - 0.5), fh);
+                    for (var j = model.firstNoteFrom(notes, from - tr.maxLen); j < notes.length && notes[j][1] <= to; j++) {
+                        var nn = notes[j], covered = false;
+                        for (var k = 0; k < clips.length; k++) if (nn[1] >= clips[k].start_beat && nn[1] < clips[k].end_beat) { covered = true; break; }
+                        if (covered || nn[2] < from) continue;
+                        drawNoteBar(c, nn[1], nn[2], nn[0], y0 + 6, Math.max(6, rowHeight - 12), sl);
                     }
                 }
             }
@@ -700,7 +740,7 @@
         var x0 = on ? model.beatToX(start, ui.ppb) : 0;
         var w = on ? Math.max(0, model.beatToX(posBeat(), ui.ppb) - x0) : 0;
         for (var t = 0; t < 16; t++) {
-            var show = on && recArmed(d, t) && !ui.hiddenTracks[t];
+            var show = on && recArmed(d, t) && !isHidden(t);
             var e = ui.recEls[t];
             if (!show) { if (e && !e.hidden) e.hidden = true; continue; }
             if (!e) {
@@ -728,6 +768,12 @@
         var n = parseInt(m[1], 16);
         return 'rgba(' + (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
     }
+    // Una nota come trattino all'altezza della sua nota (24-96): la stessa per il Record in corso e per i clip, cosi'
+    // allo Stop il take non cambia aspetto.
+    function drawNoteBar(c, a, b, note, top, h, sl) {
+        var y = top + h - (Math.max(24, Math.min(96, note)) - 24) / 72 * h;
+        c.fillRect(model.beatToX(a, ui.ppb) - sl, y - 1.5, Math.max(2, model.beatToX(b - a, ui.ppb)), 3);
+    }
     // Note registrate in arrivo: ui.recNotes[traccia] = [[inizio, fine o null, nota]]
     function ingestRecNotes(list) {
         if (!Array.isArray(list) || !list.length) return;
@@ -742,19 +788,18 @@
         scheduleCanvas();
     }
     function drawRecNotes(c, d, geometry, from, to, sl) {
-        if (!ui.recNotes || !transport().is_recording) return;
-        var now = posBeat();
+        if (!ui.recNotes) return;
+        var live = !!transport().is_recording, now = posBeat();
         for (var t = 0; t < 16; t++) {
             var arr = ui.recNotes[t];
-            if (!arr || !arr.length || ui.hiddenTracks[t]) continue;
+            if (!arr || !arr.length || isHidden(t)) continue;
             var y0 = geometry.tops[t] + 6, hh = Math.max(6, geometry.heights[t] - 12);
             c.fillStyle = trackColor(d, t);
             c.globalAlpha = 0.95;
             for (var i = 0; i < arr.length; i++) {
-                var a = arr[i][0], b = arr[i][1] === null ? now : arr[i][1];
+                var a = arr[i][0], b = arr[i][1] === null ? (live ? now : a) : arr[i][1];
                 if (b < from || a > to) continue;
-                var y = y0 + hh - (Math.max(24, Math.min(96, arr[i][2])) - 24) / 72 * hh;
-                c.fillRect(model.beatToX(a, ui.ppb) - sl, y - 1.5, Math.max(2, model.beatToX(b - a, ui.ppb)), 3);
+                drawNoteBar(c, a, b, arr[i][2], y0, hh, sl);
             }
         }
         c.globalAlpha = 1;
@@ -788,7 +833,7 @@
         navPlayhead();
         // Miniatura: ridisegnata solo se cambiano clip, colori, zoom o larghezza (non a ogni scorrimento).
         var d = daw(), parts = [m.navW, m.total, ui.ppb];
-        for (var t = 0; t < 16; t++) parts.push(ui.hiddenTracks[t] ? 'h' : JSON.stringify(model.clipsOf(d, t)) + trackColor(d, t));
+        for (var t = 0; t < 16; t++) parts.push(isHidden(t) ? 'h' : JSON.stringify(model.clipsOf(d, t)) + trackColor(d, t));
         var sig = parts.join('|');
         if (sig === NAV.sig) return;
         NAV.sig = sig;
@@ -800,7 +845,7 @@
         g.setTransform(dpr, 0, 0, dpr, 0, 0);
         g.clearRect(0, 0, m.navW, h);
         var shown = [];
-        for (var k = 0; k < 16; k++) if (!ui.hiddenTracks[k]) shown.push(k);
+        for (var k = 0; k < 16; k++) if (!isHidden(k)) shown.push(k);
         var lineH = Math.max(1.5, Math.min(3, (h - 8) / Math.max(1, shown.length)));
         var pitch = shown.length > 1 ? (h - 8 - lineH) / (shown.length - 1) : 0;
         shown.forEach(function (tr, i) {
@@ -872,25 +917,33 @@
         node.addEventListener('st:overflow', upd);
     }
 
-    function scheduleDensity() {
+    // Mappa delle note (versione `lean`: [nota, inizio, fine]) che disegna il contenuto dei clip.
+    function scheduleNoteMap() {
         if (!visible()) return;
         var rev = daw().revision;
-        if (ui.densityRev === rev && ui.density && !transport().is_recording) return;
-        clearTimeout(ui.densityTimer);
-        ui.densityTimer = setTimeout(loadDensity, DENSITY_DEBOUNCE);
+        if (ui.noteMapRev === rev && ui.noteMap && !transport().is_recording) return;
+        clearTimeout(ui.noteMapTimer);
+        ui.noteMapTimer = setTimeout(loadNoteMap, DENSITY_DEBOUNCE);
     }
 
-    function loadDensity() {
-        ui.densityTimer = null;
-        if (ui.densityInFlight || !visible()) return;
-        ui.densityInFlight = true;
-        api.request('GET', '/api/daw/full_density_map').then(function (r) {
-            ui.densityInFlight = false;
+    function loadNoteMap() {
+        ui.noteMapTimer = null;
+        if (ui.noteMapInFlight || !visible()) return;
+        ui.noteMapInFlight = true;
+        api.request('GET', '/api/daw/full_note_map?lean=1').then(function (r) {
+            ui.noteMapInFlight = false;
             if (r.ok && r.body && r.body.map) {
-                ui.density = r.body.map;
-                ui.densityRev = r.body.revision;
+                var tracks = r.body.map.tracks || {};
+                Object.keys(tracks).forEach(function (k) {          // durata massima: serve a trovare le note in vista
+                    var tr = tracks[k], m = 0;
+                    for (var i = 0; i < tr.notes.length; i++) m = Math.max(m, tr.notes[i][2] - tr.notes[i][1]);
+                    tr.maxLen = m;
+                });
+                ui.noteMap = r.body.map;
+                ui.noteMapRev = r.body.revision;
+                if (!transport().is_recording && ui.noteMapRev === daw().revision) ui.recNotes = {};   // la mappa vera prende il posto delle note in arrivo
                 scheduleCanvas();
-                if (ui.densityRev !== daw().revision) scheduleDensity();
+                if (ui.noteMapRev !== daw().revision) scheduleNoteMap();
             }
         });
     }
@@ -956,7 +1009,9 @@
             d0.clipId = id;
             d0.wasSelected = s.kind === 'clip' && s.track === t && s.clip_ids.indexOf(id) >= 0;
             if (!isActive() && !ui.multi) {
-                d0.mode = d0.wasSelected && e.target.hasAttribute('data-st-handle') ? 'resize' : 'move';
+                // Maniglie (solo su una clip gia' selezionata): sinistra = inizio, destra = fine.
+                var hk = d0.wasSelected && e.target.getAttribute ? e.target.getAttribute('data-st-handle') : null;
+                d0.mode = hk === 'start' ? 'resize_start' : hk ? 'resize' : 'move';
                 d0.clip = model.findClip(daw(), t, id);
                 e.preventDefault();
             } else d0.mode = 'tap-clip';
@@ -1066,12 +1121,20 @@
             d.clipEl.classList.add('is-dragging');
             var srcRow = el.rowEls[d.t];
             if (srcRow && !srcRow.classList.contains('is-drag-src')) srcRow.classList.add('is-drag-src');
-            showReason('Sposta a ' + fmtBeat(d.target) + (d.targetTrack !== d.t ? ' · traccia ' + (d.targetTrack + 1) + ' (' + model.trackLabel(daw(), d.targetTrack) + ')' : ''));
+            showReason(tx('studio.sposta_a') + fmtBeat(d.target) + (d.targetTrack !== d.t ? tx('studio.traccia_2') + (d.targetTrack + 1) + ' (' + model.trackLabel(daw(), d.targetTrack) + ')' : ''));
         } else if (d.mode === 'resize' && d.clip) {
             d.target = model.dragResize(d.clip, delta, ui.snap);
             d.clipEl.style.width = Math.max(6, model.beatToX(d.target - d.clip.start_beat, ui.ppb)) + 'px';
             d.clipEl.classList.add('is-dragging');
-            showReason('Fine a ' + fmtBeat(d.target));
+            showReason(tx('studio.fine_a') + fmtBeat(d.target));
+        } else if (d.mode === 'resize_start' && d.clip) {
+            d.target = model.dragResizeStart(d.clip, delta, ui.snap);
+            var shift = model.beatToX(d.target - d.clip.start_beat, ui.ppb);
+            if (d.left0 === undefined) { d.left0 = parseFloat(d.clipEl.style.left) || 0; d.width0 = parseFloat(d.clipEl.style.width) || 0; }
+            d.clipEl.style.left = (d.left0 + shift) + 'px';
+            d.clipEl.style.width = Math.max(6, d.width0 - shift) + 'px';
+            d.clipEl.classList.add('is-dragging');
+            showReason(tx('studio.inizio_a') + fmtBeat(d.target));
         } else if (d.mode === 'range' && d.lane) {
             var r = model.normalizeRange(model.snapBeat(d.startBeat, ui.snap), model.snapBeat(laneBeat(d.lane, e.clientX), ui.snap));
             d.range = r;
@@ -1141,6 +1204,8 @@
             } else {
                 if (ui.multi) { ui.multi = false; showReason(''); }
                 ui.cursorBeat = model.snapBeat(d.startBeat, ui.snap);
+                // Fermo: la posizione di partenza di Play/Rec e' il punto toccato (come toccare il righello).
+                if (!transport().is_playing && !transport().is_recording && !daw().is_counting_in) transportCmd('seek_beat', { beat: ui.cursorBeat });
                 state.setSelection({ kind: 'track', track: d.t });
                 closeCtx();
             }
@@ -1157,20 +1222,22 @@
             renderAll();
             return;
         }
-        if ((d.mode === 'move' || d.mode === 'resize') && d.clip && d.target !== undefined) {
+        if ((d.mode === 'move' || d.mode === 'resize' || d.mode === 'resize_start') && d.clip && d.target !== undefined) {
             var across = d.mode === 'move' && d.targetTrack !== undefined && d.targetTrack !== d.t;
-            var unchanged = d.mode === 'move' ? d.target === d.clip.start_beat && !across : d.target === d.clip.end_beat;
+            var unchanged = d.mode === 'resize' ? d.target === d.clip.end_beat : d.target === d.clip.start_beat && !across;
             if (unchanged) { ui.rowSig[d.t] = null; renderAll(); return; }
             showReason('');
             var req = model.buildRequest(d.mode, daw(), sel(), { target: d.target, targetTrack: d.targetTrack });
-            edit(req, d.mode === 'move' ? (across ? 'Clip spostato sulla traccia ' + (d.targetTrack + 1) : 'Clip spostato') : 'Clip ridimensionato', function () {
+            edit(req, d.mode === 'move' ? (across ? tx('studio.clip_spostato_sulla_traccia') + (d.targetTrack + 1) : tx('studio.clip_spostato')) : tx('studio.clip_ridimensionato'), function () {
                 if (across) state.setSelection({ kind: 'clip', track: d.targetTrack, clip_ids: [d.clipId] });
             }).then(function (r) {
                 if (r && r.ok) return;
                 ui.rowSig[d.t] = null;          // annulla l'anteprima locale
                 renderAll();
                 if (r && r.error && r.error.code === 'CLIP_RESIZE_WOULD_EXCLUDE' && r.error.details) {
-                    showReason('Fine minima: ' + fmtBeat(r.error.details.min_end_beat));
+                    showReason(r.error.details.max_start_beat !== undefined
+                        ? tx('studio.inizio_massimo') + fmtBeat(r.error.details.max_start_beat)
+                        : tx('studio.fine_minima') + fmtBeat(r.error.details.min_end_beat));
                 }
             });
         }
@@ -1234,14 +1301,14 @@
     function cutAt(t, id, beat) {
         var c = model.findClip(daw(), t, id);
         if (!c) return;
-        if (!model.splitPointOk(c, beat)) { showReason('Tocca dentro il clip, lontano dai bordi'); return; }
+        if (!model.splitPointOk(c, beat)) { showReason(tx('studio.tocca_dentro_il_clip_lontano')); return; }
         var s = { kind: 'clip', track: t, clip_ids: [id] };
         state.setSelection(s);
         var req = model.buildRequest('split', daw(), s, { cursorBeat: beat });
         edit(req, null, function (b) {
             var next = model.selectionAfter('split', s, b);
             if (next) state.setSelection(next);
-            toast('Clip diviso a ' + fmtBeat(beat), 'ok');
+            toast(tx('studio.clip_diviso_a') + fmtBeat(beat), 'ok');
         });
     }
 
@@ -1299,7 +1366,7 @@
         if (ui.rulerDragged) { ui.rulerDragged = false; return; }   // il click dopo un trascinamento non sposta la posizione
         var rect = el.ruler.getBoundingClientRect();
         var beat = model.snapBeat(model.xToBeat(e.clientX - rect.left + el.scroll.scrollLeft, ui.ppb), ui.snap);
-        if (transport().is_recording) { showReason('Spostare la posizione durante il Record non e\' consentito'); return; }
+        if (transport().is_recording) { showReason(tx('studio.spostare_la_posizione_durante_il')); return; }
         ui.cursorBeat = beat;
         transportCmd('seek_beat', { beat: beat });
         renderAll();
@@ -1314,50 +1381,51 @@
         switch (op) {
             case 'copy':
                 req = model.buildRequest('copy', d, s);
-                label = 'Copiato negli appunti';
-                after = function (b) { label = (b.copied || 0) + ' eventi copiati'; };
+                label = tx('studio.copiato_negli_appunti');
+                after = function (b) { label = (b.copied || 0) + tx('studio.eventi_copiati'); };
                 break;
-            case 'cut': req = model.buildRequest('cut', d, s); label = 'Tagliato'; break;
-            case 'paste': req = model.buildRequest('paste', d, s, { cursorBeat: cursor }); label = 'Incollato a ' + fmtBeat(cursor); break;
-            case 'duplicate': req = model.buildRequest('duplicate', d, s); label = 'Clip duplicato'; break;
-            case 'split': req = model.buildRequest('split', d, s, { cursorBeat: cursor }); label = 'Clip diviso a ' + fmtBeat(cursor); break;
-            case 'merge': req = model.buildRequest('merge', d, s); label = 'Clip uniti'; break;
-            case 'delete': req = model.buildRequest('delete', d, s); label = 'Clip eliminato'; break;
+            case 'cut': req = model.buildRequest('cut', d, s); label = tx('studio.tagliato'); break;
+            case 'paste': req = model.buildRequest('paste', d, s, { cursorBeat: cursor }); label = tx('studio.incollato_a') + fmtBeat(cursor); break;
+            case 'duplicate': req = model.buildRequest('duplicate', d, s); label = tx('studio.clip_duplicato'); break;
+            case 'split': req = model.buildRequest('split', d, s, { cursorBeat: cursor }); label = tx('studio.clip_diviso_a') + fmtBeat(cursor); break;
+            case 'merge': req = model.buildRequest('merge', d, s); label = tx('studio.clip_uniti'); break;
+            case 'delete': req = model.buildRequest('delete', d, s); label = tx('studio.clip_eliminato'); break;
             case 'transpose': {
                 var st = Number(btn.getAttribute('data-semitones'));
                 req = model.buildRequest('transpose', d, s, { semitones: st });
-                label = 'Trasposto ' + (st > 0 ? '+' : '') + st;
+                label = tx('studio.trasposto') + (st > 0 ? '+' : '') + st;
                 break;
             }
-            case 'create': req = model.buildRequest('create', d, s); label = 'Clip creato'; break;
+            case 'create': req = model.buildRequest('create', d, s); label = tx('studio.clip_creato'); break;
             case 'clear_range':
-                if (!root.confirm('Cancellare gli eventi dell\'intervallo selezionato?')) return;
-                req = model.buildRequest('clear_range', d, s); label = 'Intervallo cancellato';
+                if (!root.confirm(tx('studio.cancellare_gli_eventi_dell_interva'))) return;
+                req = model.buildRequest('clear_range', d, s); label = tx('studio.intervallo_cancellato');
                 break;
-            case 'loop_from_sel': req = model.buildRequest('loop_from_sel', d, s); label = 'Punti di loop impostati'; break;
+            case 'loop_from_sel': req = model.buildRequest('loop_from_sel', d, s); label = tx('studio.punti_di_loop_impostati'); break;
             case 'move':
             case 'resize': {
                 var v = Number(op === 'move' ? el.clipStart.value : el.clipEnd.value);
-                if (!isFinite(v) || v < 0) { showReason('Valore non valido'); return; }
+                if (!isFinite(v) || v < 0) { showReason(tx('studio.valore_non_valido')); return; }
                 req = model.buildRequest(op, d, s, { target: v });
-                label = op === 'move' ? 'Clip spostato' : 'Clip ridimensionato';
+                label = op === 'move' ? tx('studio.clip_spostato') : tx('studio.clip_ridimensionato');
                 break;
             }
             case 'rename': {
                 var name = el.trackName.value.trim();
-                if (!name) { showReason('Scrivi un nome'); return; }
+                if (!name) { showReason(tx('studio.scrivi_un_nome')); return; }
                 req = { method: 'POST', url: '/api/daw/track/' + s.track + '/rename', body: { name: name } };
-                label = 'Traccia rinominata';
+                label = tx('studio.traccia_rinominata');
                 break;
             }
             case 'duplicate_track': return duplicateTrack(false);
+            case 'remove_track': return removeTrack(s.track);
             case 'clear_track':
-                if (!root.confirm('Svuotare la traccia ' + (s.track + 1) + ' (' + model.trackLabel(d, s.track) + ')? Si puo\' annullare con Annulla.')) return;
-                req = model.buildRequest('clear_track', d, s); label = 'Traccia svuotata';
+                if (!root.confirm(tx('studio.svuotare_la_traccia') + (s.track + 1) + ' (' + model.trackLabel(d, s.track) + tx('studio.si_puo_annullare_con_annulla'))) return;
+                req = model.buildRequest('clear_track', d, s); label = tx('studio.traccia_svuotata');
                 break;
             case 'clear_all':
-                if (!root.confirm('Svuotare TUTTE le tracce? Si puo\' annullare con Annulla.')) return;
-                req = { method: 'POST', url: '/api/daw/clear_all', body: {} }; label = 'Tutte le tracce svuotate';
+                if (!root.confirm(tx('studio.svuotare_tutte_le_tracce_si'))) return;
+                req = { method: 'POST', url: '/api/daw/clear_all', body: {} }; label = tx('studio.tutte_le_tracce_svuotate');
                 break;
             default: return;
         }
@@ -1368,23 +1436,61 @@
             toast(label, 'ok');
         }).then(function (r) {
             if (r && !r.ok && r.error && r.error.code === 'CLIP_RESIZE_WOULD_EXCLUDE' && r.error.details) {
-                showReason('Fine minima: ' + fmtBeat(r.error.details.min_end_beat));
+                showReason(tx('studio.fine_minima') + fmtBeat(r.error.details.min_end_beat));
             }
+        });
+    }
+
+    // Aggiungi traccia: il primo slot libero, con ingresso/uscita dell'ultima traccia e canali incrementali (decide il
+    // server, una sola operazione annullabile). Poi la traccia nuova si seleziona e si apre la scelta del suono,
+    // come GarageBand dopo "+".
+    function addTrack(done) {
+        return edit({ method: 'POST', url: '/api/daw/track/add', body: {} }, null, function (b) {
+            var p = b.part || {};
+            var ch = b.channel;
+            ui.hiddenTracks[ch] = false;
+            state.setSelection({ kind: 'track', track: ch });
+            var inCh = p.input && Number.isInteger(p.input.channel) ? String(p.input.channel + 1) : tx('studio.tutti');
+            var outCh = p.destination ? String((p.destination.channel | 0) + 1) : '?';
+            toast(tx('studio.traccia_aggiunta_canali', { n: ch + 1, i: inCh, o: outCh }), 'ok');
+            if (done) { done(ch); return; }
+            setInspector(true);
+            setTab('sound');
+            root.setTimeout(function () { el.scroll.scrollTop = el.scroll.scrollHeight; }, 60);
+        });
+    }
+
+    function removeTrack(t) {
+        if (!Number.isInteger(t) || t < 0 || t > 15) return;
+        var d = daw();
+        if (activeCount() <= 1) { showReason(tx('studio.deve_restare_almeno_una_traccia')); return; }
+        if (flag(d, 'has_data', t) && !root.confirm(tx('studio.eliminare_la_traccia_n_e_le_sue', { n: t + 1, name: model.trackLabel(d, t) }))) return;
+        return edit({ method: 'POST', url: '/api/daw/track/' + t + '/remove', body: {} }, null, function () {
+            state.clearSelection();
+            ui.hiddenTracks[t] = false;
+            toast(tx('studio.traccia_eliminata_annullabile'), 'ok');
         });
     }
 
     function duplicateTrack(confirmOverwrite) {
         var d = daw(), s = sel();
+        if (el.dupDest.value === 'new') {
+            // Destinazione "Nuova traccia": prima la si aggiunge (canali incrementali), poi ci si copia sopra.
+            return addTrack(function (ch) {
+                el.dupDest.value = String(ch);
+                refreshState().then(function () { duplicateTrack(true); });
+            });
+        }
         var dest = Number(el.dupDest.value);
-        if (!(dest >= 0 && dest <= 15)) { showReason('Scegli la traccia di destinazione'); return; }
+        if (!(dest >= 0 && dest <= 15)) { showReason(tx('studio.scegli_la_traccia_di_destinazione')); return; }
         var req = model.buildRequest('duplicate_track', d, s, { dest: dest, includeConfig: el.dupConfig.checked, confirmOverwrite: confirmOverwrite });
         edit(req, null, function (b) {
-            var msg = 'Traccia duplicata su ' + (dest + 1);
-            if (el.dupConfig.checked && b.config_copied === false) msg += ' (configurazione non copiata)';
+            var msg = tx('studio.traccia_duplicata_su') + (dest + 1);
+            if (el.dupConfig.checked && b.config_copied === false) msg += tx('studio.configurazione_non_copiata');
             toast(msg, b.config_copied === false && el.dupConfig.checked ? 'error' : 'ok');
         }).then(function (r) {
             if (r && !r.ok && r.error && r.error.code === 'DEST_NOT_EMPTY' && !confirmOverwrite) {
-                if (root.confirm('La traccia ' + (dest + 1) + ' contiene gia\' dati: sostituirli?')) duplicateTrack(true);
+                if (root.confirm(tx('studio.la_traccia') + (dest + 1) + tx('studio.contiene_gia_dati_sostituirli'))) duplicateTrack(true);
             }
         });
     }
@@ -1396,7 +1502,7 @@
         var key = { arm: 'armed', mute: 'muted', solo: 'solo' }[f];
         var body = {};
         body[key] = on;
-        if (f === 'arm' && transport().is_recording) { showReason('Cambia l\'arm prima del Record'); }
+        if (f === 'arm' && transport().is_recording) { showReason(tx('studio.cambia_l_arm_prima_del')); }
         simple(btn, api.request('POST', '/api/daw/track/' + t + '/' + f, body), function () { refreshIfNoUpdate(); });
     }
 
@@ -1426,7 +1532,7 @@
         var t = transport();
         switch (cmd) {
             case 'rewind':
-                if (t.is_recording) { showReason('Ferma il Record prima di tornare all\'inizio'); return; }
+                if (t.is_recording) { showReason(tx('studio.ferma_il_record_prima_di')); return; }
                 ui.cursorBeat = null;
                 return transportCmd('rewind', null, btn);
             case 'play': return transportCmd(t.is_playing ? 'play_stop' : 'play_start', null, btn);
@@ -1445,20 +1551,20 @@
                 });
             }
             case 'stop': return transportCmd('stop_all', null, btn);
-            case 'undo': return edit({ method: 'POST', url: '/api/daw/undo', body: {} }, 'Annullato');
-            case 'redo': return edit({ method: 'POST', url: '/api/daw/redo', body: {} }, 'Ripetuto');
+            case 'undo': return edit({ method: 'POST', url: '/api/daw/undo', body: {} }, tx('studio.annullato'));
+            case 'redo': return edit({ method: 'POST', url: '/api/daw/redo', body: {} }, tx('studio.ripetuto'));
             case 'metronome': return simple(btn, api.request('POST', '/api/daw/metronome/toggle', {}), refreshIfNoUpdate);
             case 'loop': return transportCmd('toggle_loop', null, btn);
             case 'multi':
                 // dal menu: i prossimi tocchi su altre clip le aggiungono alla selezione; un tocco sul vuoto finisce
                 ui.multi = true;
-                showReason('Tocca le altre clip da unire, poi tienine premuta una per Unisci');
+                showReason(tx('studio.tocca_le_altre_clip_da'));
                 return;
             case 'track-flag': {
                 var tf = sel().track;
                 if (!Number.isInteger(tf)) return;
                 var fl = btn.getAttribute('data-flag'), key = { arm: 'armed', mute: 'muted', solo: 'solo' }[fl];
-                if (fl === 'arm' && transport().is_recording) { showReason('Cambia l\'arm prima del Record'); return; }
+                if (fl === 'arm' && transport().is_recording) { showReason(tx('studio.cambia_l_arm_prima_del')); return; }
                 var body = {};
                 body[key] = !flag(daw(), key, tf);
                 return simple(btn, api.request('POST', '/api/daw/track/' + tf + '/' + fl, body), function () { refreshIfNoUpdate(); });
@@ -1487,6 +1593,8 @@
                 return;
             }
             case 'show-all-tracks': return showAllTracks();
+            case 'add-track': return addTrack();
+            case 'remove-track': return removeTrack(sel().track);
             case 'quantize': return toggleQuant();
             case 'tempo': return openPop('tempo');
             case 'more': $('st-countin').value = String(countIn()); return openPop('more');   // preferenza condivisa: riallinea
@@ -1495,10 +1603,10 @@
             case 'quick-rec':
                 // Stato vuoto: arma la traccia 1 (se nessuna e' armata) e avvia il Record.
                 var armed = false;
-                for (var a = 0; a < 16; a++) armed = armed || flag(daw(), 'armed', a);
+                for (var a = 0; a < 16; a++) armed = armed || (trackActive(a) && flag(daw(), 'armed', a));
                 var go = function () { transportCmd('record_start', recordOpts(), btn); };
                 if (armed) return go();
-                return simple(btn, api.request('POST', '/api/daw/track/0/arm', { armed: true }), function () { refreshIfNoUpdate(); go(); });
+                return simple(btn, api.request('POST', '/api/daw/track/' + firstActive() + '/arm', { armed: true }), function () { refreshIfNoUpdate(); go(); });
             case 'editor': return openEditor();
         }
     }
@@ -1565,19 +1673,19 @@
         var hasTrack = s.kind !== 'none' && s.track >= 0;
         if (!hasTrack) quantAll = true;
         $('st-q-one').disabled = !hasTrack;
-        $('st-q-one').textContent = hasTrack ? 'Traccia ' + (s.track + 1) + ' (' + model.trackLabel(daw(), s.track) + ')' : 'Nessuna traccia selezionata';
+        $('st-q-one').textContent = hasTrack ? tx('studio.traccia_3') + (s.track + 1) + ' (' + model.trackLabel(daw(), s.track) + ')' : tx('studio.nessuna_traccia_selezionata');
         $('st-q-one').setAttribute('aria-pressed', String(!quantAll));
         $('st-q-all').setAttribute('aria-pressed', String(quantAll));
         $('st-q-str-v').textContent = $('st-q-str').value + '%';
         var sw = Number($('st-q-sw').value);
-        $('st-q-sw-v').textContent = sw + '%' + (sw === 50 ? ' (dritto)' : '');
+        $('st-q-sw-v').textContent = sw + '%' + (sw === 50 ? tx('studio.dritto') : '');
     }
     function applyQuant() {
         var s = sel();
         var body = { grid: Number($('st-q-grid').value), strength: Number($('st-q-str').value), swing: Number($('st-q-sw').value),
             channels: quantAll || s.kind === 'none' ? [] : [s.track] };
         edit({ method: 'POST', url: '/api/daw/quantize', body: body }, null, function (b) {
-            toast(b.events_modified ? b.events_modified + ' note quantizzate' : 'Nessuna nota da quantizzare', 'ok');
+            toast(b.events_modified ? b.events_modified + tx('studio.note_quantizzate') : tx('studio.nessuna_nota_da_quantizzare'), 'ok');
         });
     }
     function wireQuant() {
@@ -1681,7 +1789,7 @@
             if (b.hasAttribute('data-st-color')) {
                 var s = sel();
                 if (s.kind === 'none') return;
-                edit({ method: 'POST', url: '/api/daw/track/' + s.track + '/color', body: { color_index: Number(b.getAttribute('data-st-color')) } }, 'Colore impostato');
+                edit({ method: 'POST', url: '/api/daw/track/' + s.track + '/color', body: { color_index: Number(b.getAttribute('data-st-color')) } }, tx('studio.colore_impostato'));
             }
         });
         el.rows.addEventListener('pointerdown', onPointerDown);
@@ -1722,7 +1830,7 @@
         root.addEventListener('resize', scheduleCanvas);
         el.bpm.addEventListener('change', function () {
             var v = Number(el.bpm.value);
-            if (!(v >= 20 && v <= 300)) { showReason('BPM tra 20 e 300'); renderTransport(); return; }
+            if (!(v >= 20 && v <= 300)) { showReason(tx('studio.bpm_tra_20_e_300')); renderTransport(); return; }
             simple(null, api.request('POST', '/api/daw/bpm', { bpm: v }), refreshIfNoUpdate);
         });
         el.meter.addEventListener('change', function () {
@@ -1775,22 +1883,25 @@
             ui.lastDawSeq++;
             if (!visible()) { renderTransport(); return; }        // la barra in alto (trasporto, annulla) vale in ogni vista
             renderAll();
-            scheduleDensity();
+            scheduleNoteMap();
         });
         var wasRec = false;
         state.subscribe('transport', function (_v, _d, meta) {
             var rec = !!transport().is_recording;
             if (wasRec && !rec) {
-                ui.recNotes = {}; renderRecGrow();                              // allo Stop arriva lo stato vero
+                renderRecGrow();                                                // le note in arrivo restano finche' non arriva la mappa vera
+                scheduleNoteMap(); scheduleCanvas();
                 if (ui.autoArmed !== null && ui.autoArmed !== undefined) {      // armata dal Rec: si disarma
                     var aa = ui.autoArmed; ui.autoArmed = null;
                     if (flag(daw(), 'armed', aa)) api.request('POST', '/api/daw/track/' + aa + '/arm', { armed: false });
                 }
             }
             if (!wasRec && rec) ui.recNotes = {};
+            var recChanged = wasRec !== rec;
             wasRec = rec;
             renderTransport();                                                  // barra in alto: in ogni vista
             if (!visible()) return;
+            if (recChanged) renderEmpty();      // "Il brano è vuoto" si nasconde mentre si registra (lo stato daw arriva prima del trasporto)
             if (!(meta && meta.tick)) renderCommands();
         });
         api.on('daw_tick', function (t) { if (t && t.rec && transport().is_recording) ingestRecNotes(t.rec); });
@@ -1814,7 +1925,7 @@
         doc.addEventListener('matsynth:viewchange', function (e) {
             if (e.detail && e.detail.view === 'studio') {
                 root.requestAnimationFrame(function () {
-                    renderAll(); scheduleDensity();
+                    renderAll(); scheduleNoteMap();
                     // Con la vista nascosta le misure erano 0: alla prima apparizione si ricalcolano le sfumature.
                     watched.forEach(function (n) { n.dispatchEvent(new root.Event('st:overflow')); });
                 });
@@ -1837,6 +1948,7 @@
         el.clipName = $('st-clip-name'); el.clipId = $('st-clip-id'); el.clipSpan = $('st-clip-span');
         el.clipStart = $('st-clip-start'); el.clipEnd = $('st-clip-end');
         el.trackEmpty = $('st-track-empty'); el.trackForm = $('st-track-form'); el.trackName = $('st-track-name');
+        el.addRow = $('st-add-row'); el.addBtn = $('st-add-btn');
         el.trackSize = $('st-track-size'); el.hiddenBar = $('st-hidden-bar'); el.hiddenTracks = $('st-hidden-tracks');
         el.dupDest = $('st-dup-dest'); el.dupConfig = $('st-dup-config');
         el.tempoBtn = $('st-tempo-btn'); el.tempoBpm = $('st-tempo-bpm'); el.tempoMeter = $('st-tempo-meter');
@@ -1883,7 +1995,7 @@
         renderTransport: function () { if (el.play) renderTransport(); },
         showEmptyHint: showEmptyHint,
         // Diagnostica per i test in browser.
-        debug: function () { return { ppb: ui.ppb, busy: ui.busy, cursorBeat: ui.cursorBeat, densityRev: ui.densityRev }; }
+        debug: function () { return { ppb: ui.ppb, busy: ui.busy, cursorBeat: ui.cursorBeat, noteMapRev: ui.noteMapRev }; }
     };
 
     init();

@@ -133,6 +133,8 @@ Regole di compatibilita':
 | `NOTHING_TO_PLAY` | 400 | Play senza dati o gia' in Play (HTTP 400 conservato da `app.py:daw_start_playback`). |
 | `NOT_FOUND` | 404 | `details.kind` in `scene`, `project`, `clip`, `midi_file`, `soundfont`, `device`. |
 | `NAME_EXISTS` | 409 | Nome scena/progetto gia' usato (confronto case-insensitive). `details.existing_id`. |
+| `TRACK_LIMIT` | 409 | Aggiungi traccia con tutte le 16 gia' in uso (6.9). |
+| `LAST_TRACK` | 409 | Togli traccia sull'ultima rimasta (6.9). |
 | `TRANSPORT_ACTIVE` | 409 | Serve trasporto fermo (Play o Record attivi). `details.is_playing`, `details.is_recording`. |
 | `RECORDING_ACTIVE` | 409 | Operazione vietata solo durante Record (editing indicizzato, cambio input, seek). |
 | `REVISION_CONFLICT` | 409 | `expected_revision` diversa dalla corrente (sez. 6.6). |
@@ -212,9 +214,9 @@ Una parte e' un oggetto con **esattamente** queste chiavi (chiavi extra -> `VALI
 | `sound.program` (interno) | int `0..127` | |
 | `sound.bank_msb`, `sound.bank_lsb`, `sound.program` (esterno) | int `0..127` o `null` | `null` = non inviare quel messaggio. Nessuna conversione automatica da bank SoundFont a bank Roland. |
 | `sound.name` | stringa `<= 64` o `null` | Interno: nome dello strumento FluidSynth (informativo, es. da `inst`). Esterno: nome assegnato dall'utente; NON DEVE essere un nome FluidSynth. |
-| `cc` | oggetto | Chiavi stringa in `{"7","10","71","72","73","74","75"}`, valori int `0..127`. Interno: tutte e 7 le chiavi OBBLIGATORIE. Esterno: sottoinsieme qualsiasi (chiave assente = non inviato). |
+| `cc` | oggetto | Chiavi stringa in `{"7","10","71","72","73","74","75","91","93"}`, valori int `0..127`. Interno: le prime 7 chiavi OBBLIGATORIE; `91` (reverb) e `93` (chorus), mandate d'effetto per parte, sono OPZIONALI anche per le interne (assenti = non inviate: progetti, scene e tastiere esistenti non cambiano finche' non si toccano). Esterno: sottoinsieme qualsiasi (chiave assente = non inviato). |
 
-Nomi CC (unico mapping, uguale a `app.py:control`/`handle_cc_update`): `7` volume, `10` pan, `71` resonance, `72` release, `73` attack, `74` cutoff, `75` decay. Nessun controllo "sustain" dell'inviluppo: l'UI NON DEVE chiamarlo "ADSR completo".
+Nomi CC (unico mapping, uguale a `app.py:control`/`handle_cc_update`): `7` volume, `10` pan, `71` resonance, `72` release, `73` attack, `74` cutoff, `75` decay, `91` reverb, `93` chorus. Nessun controllo "sustain" dell'inviluppo: l'UI NON DEVE chiamarlo "ADSR completo".
 
 Esempi validi: `docs/schemas/part_internal.json`, `docs/schemas/part_external.json`. Esempi non validi con codice atteso: `docs/schemas/invalid_cases.json`.
 
@@ -301,7 +303,7 @@ Calcolati su ogni `GET /api/parts` e nella risposta di `PATCH /api/parts/<id>`, 
 | `shared_input` | >= 2 parti con stesso `input.device_alias` e canali che si intersecano (uguali o uno `null`) | ogni evento arriva a tutte: se armate registrano entrambe. |
 | `double_monitor` | `shared_input` + stessa destinazione + entrambe `monitor: true` | ogni nota suona due volte sulla stessa destinazione. |
 
-Formato: `{"type": "shared_destination", "parts": [1, 4], "destination": {...}}`. Il backend NON DEVE risolvere i conflitti da solo.
+Formato: `{"type": "shared_destination", "parts": [1, 4], "destination": {...}}`. Il backend NON DEVE risolvere i conflitti da solo. Contano solo le parti delle tracce attive (6.9): uno slot non in uso non suona e non confligge.
 
 ### 3.7 Regole di trasporto legate al routing
 
@@ -467,7 +469,7 @@ File `PROJECTS_DIR/<id>.matsynth.json`, con `PROJECTS_DIR = /home/matteo/matsynt
 | `transport` | oggetto | `{"bpm": 30..300 (numero), "beats_per_measure": 3|4, "loop": {"enabled": bool, "start_beat": >=0, "end_beat": >=0}}`; `enabled: true` richiede `end_beat > start_beat` (come `daw_recorder.py:toggle_loop`). |
 | `sound` | oggetto | **Snapshot sonoro completo**: `{"soundfont", "globals", "parts"}` con lo stesso schema del corpo della scena (4.1). Non e' un riferimento a una scena modificabile. |
 | `source_scene` | `{"id", "name"}` o `null` | Solo informativo (da quale scena era partito il suono); MAI usato per ricaricare il suono. |
-| `tracks` | array di esattamente 16 | `tracks[i].id == i`. |
+| `tracks` | array di esattamente 16 | `tracks[i].id == i`. Chiave opzionale `active` (bool): la traccia e' in uso (6.9). Assente (progetti scritti prima) = attive le tracce con note o clip, o la prima se nessuna ne ha; una traccia con dati e' comunque attiva. |
 | `tracks[i].name` | stringa `1..32` | Come `rename_track` (tronca a 32). Default `"Track N"` (codice attuale). |
 | `tracks[i].color` | int `0..15` | Indice palette (`set_track_color`). |
 | `tracks[i].mute`, `tracks[i].solo` | bool | |
@@ -613,9 +615,10 @@ Operazioni. Ogni operazione che modifica dati: un solo livello di undo, un solo 
 
 | Operazione | Semantica normativa | Oggi |
 | --- | --- | --- |
-| Fine Record | Per ogni traccia registrata con eventi nuovi: chiusura note/sustain (3.7), poi un clip nuovo `[primo beat, ultimo beat + 0.125)`, nome `Take <id>`, a cui appartengono **solo gli eventi di questo take** (gli eventi gia' presenti nell'intervallo mantengono il loro clip). Il margine `+0.125` (lunghezza minima di clip gia' usata dal codice) resta: la cornice deve contenere anche il CC64=0 di chiusura. Un overdub che interseca take esistenti resta un clip separato (D3). | `_finalize_recording_clips` usa `[primo, ultimo)` (l'ultimo evento resta fuori) e crea sempre un clip nuovo, anche sovrapposto. |
+| Fine Record | Per ogni traccia registrata con eventi nuovi: chiusura note/sustain (3.7), poi un clip nuovo `[primo beat, ultimo beat + 0.125)`, nome `Take <id>`, a cui appartengono **solo gli eventi di questo take** (gli eventi gia' presenti nell'intervallo mantengono il loro clip). Il margine `+0.125` (lunghezza minima di clip gia' usata dal codice) resta: la cornice deve contenere anche il CC64=0 di chiusura. Gli eventi che cadono dentro un clip **gia' presente** (note e variazioni dei controlli) entrano in QUEL clip (spostandolo si spostano con lui); un note-off segue il clip della sua nota, CC64=0 quello del CC64>=64. Solo gli eventi fuori da ogni clip formano il take nuovo (decisione utente 2026-11-28, sostituisce "un overdub resta un clip separato", D3). Vedi "Registrazione dei controlli" sotto. | `_finalize_recording_clips` usa `[primo, ultimo)` (l'ultimo evento resta fuori) e crea sempre un clip nuovo, anche sovrapposto. |
 | Sposta (`clip/move`) | Delta su tutti gli eventi con l'ID del clip; il clip mantiene ID e durata. Gli eventi liberi o di altri clip nella zona di arrivo NON cambiano proprietario. Destinazione con `start_beat < 0` -> `400 BAD_REQUEST`. | ownership per intervallo: trascina anche eventi di clip sovrapposti (A18). |
-| Ridimensiona (`clip/resize`, solo fine) | Estensione: sempre consentita; non assegna eventi (i proprietari non cambiano). Riduzione: consentita solo se `new_end_beat > ` beat dell'ultimo evento posseduto (note-on o non-nota); altrimenti `409 CLIP_RESIZE_WOULD_EXCLUDE` con `details.min_end_beat` (il client puo' limitare il trascinamento). Minimo `start_beat + 0.125` come oggi. Non cambia mai il playback. Vedi D4. | Riduzione "non distruttiva": le note fuori restano e suonano, senza clip. |
+| Ridimensiona (`clip/resize`, fine) | Estensione: non assegna eventi. Riduzione: gli eventi del clip che restano fuori (note-on con il loro note-off, non-note) vengono **cancellati** (un solo undo; `removed` nella risposta); i note-off di note che iniziano dentro possono uscire. Riallungando le note non tornano (solo Annulla). Minimo `start_beat + 0.125`. Sostituisce D4 per decisione dell'utente (2026-11-28). | Riduzione "non distruttiva": le note fuori restano e suonano, senza clip. |
+| Ridimensiona inizio (`clip/resize_start`, in: `{channel,clip_id,new_start_beat}`) | Speculare a `clip/resize`: estensione a sinistra senza effetti sugli eventi; riduzione: gli eventi del clip prima del nuovo inizio vengono cancellati (`removed`). Limiti `0` e `end_beat - 0.125`. | Nuova. |
 | Dividi (`clip/split`) | Clip originale `[start, split)` stesso ID, nuovo clip `[split, end)` nuovo ID, nome `"<nome> (split)"`; margine 0.01 beat dai bordi. Gli eventi del clip con note-on (o beat, se non-nota) `>= split` passano al nuovo ID; una nota a cavallo resta del clip sinistro. Eventi non spostati, playback invariato. | ownership per intervallo. |
 | Unisci (`clip/merge`) | Stessa traccia, >= 2 ID; risultato `[min start, max end)` con **nuovo ID**, nome `"Merged <id>"` (come oggi); gli eventi dei clip uniti passano al nuovo ID, quelli di altri clip no. | ownership per intervallo. |
 | Elimina (`clip/delete`) | Rimuove il clip e gli eventi con il suo ID (coppie complete). | ownership per intervallo. |
@@ -629,6 +632,13 @@ Operazioni. Ogni operazione che modifica dati: un solo livello di undo, un solo 
 | Duplica traccia (`track/<t>/duplicate`) | Campo `include_config` (`false` = variante legacy "solo MIDI"; `true` = anche la parte: routing/suono/CC copiati sulla parte destinazione). Copia eventi **e clip** (nuovi ID). Destinazione con eventi -> `409 DEST_NOT_EMPTY` salvo `confirm_overwrite: true`. Compatibilita': se il client NON invia ne' `include_config` ne' `confirm_overwrite` (index.html attuale), comportamento legacy (sostituzione senza clip) finche' `ui-studio` non rimuove la vecchia UI. | copia solo eventi, sostituisce in silenzio, nessun clip (anomalia A17). |
 | Svuota traccia / tutto | Come oggi (`clear_track`, `clear_all_tracks`), con conferma esplicita lato UI; vietato in Record (`409 RECORDING_ACTIVE`, D22). | invariato. |
 | Quantizza, Trasponi intervallo | Come oggi, accoppiamento FIFO (6.2). | quantize accoppia diversamente. |
+
+**Registrazione dei controlli (manopole) e sovraincisione** (2026-11-28). Durante il Record entrano nel take, come le note: i CC della tastiera (gia' dal router), le manopole girate nell'interfaccia (`cc_update`, `/cc/...`: volume, pan, cutoff, risonanza, attacco, rilascio, decadimento, reverb, chorus; `daw.record_cc`) e le manopole del pannello di Mug-73 (sotto). Regole:
+- **Overdub.** Se una traccia armata ha gia' eventi, durante il Record suonano gli eventi PRECEDENTI al take (si gira una manopola sentendo la traccia); il take in corso non si riascolta.
+- **Sostituzione.** Alla prima mossa di una manopola (CC che non sia interruttore/banco/NRPN: `daw_recorder.knob_cc`) nel take, il vecchio andamento *della stessa manopola sulla stessa traccia* tace subito; allo Stop gli eventi vecchi di quella manopola tra la prima mossa e lo stop sono cancellati (come il "latch" di un DAW). Altre manopole, note, sustain e pitch bend non si toccano. Un solo livello di undo per tutto il take.
+- **Partenza.** A ogni inizio di playback (Play, salto, giro di loop, Record con tracce) le manopole automatizzate partono dall'ultimo valore precedente al punto di partenza, anche fuori dal loop; se l'automazione comincia piu' avanti, dal valore del suo primo punto (prima del primo punto la curva resta piatta). A fine playback i CC tornano al valore della parte (quello degli slider).
+- **Mug-73.** Le sue manopole non sono MIDI (`{"t":"p"}` a mug73d, 120 parametri, `mug73_params.py`): nel take diventano un gruppo di 4 CC sullo stesso beat (`CC99=73, CC98=indice, CC6/CC38 = valore a 14 bit`), sulla prima traccia in registrazione che suona con Mug-73. In riproduzione il gruppo non va mai alla porta MIDI: torna `{"t":"p"}` a mug73d (thread `ParamSender`, mai dal thread di playback) solo se la traccia suona con Mug-73 e non e' mutata. Il gruppo si esporta come NRPN nel MIDI. Non si ripristina il valore a fine playback (il pannello ha il suo).
+- Non registrati: Vol/Rev/Cho del **Master** (globali di FluidSynth, non di una traccia), tasti e rotelle del pannello di Mug-73.
 
 ### 6.5 Undo / redo
 
@@ -675,6 +685,17 @@ selection = {kind: 'none'|'track'|'clip'|'range'|'notes'|'events',
 - A ogni nuova `revision` ricevuta: `notes`/`event_indices` invalidati; `clip_ids` filtrati su quelli esistenti; `range` conservato.
 
 ---
+
+### 6.9 Tracce attive (aggiungi / togli traccia)
+
+Le tracce restano 16 slot (`part_id` = indice dello slot = traccia del recorder); `track_active` dice quali sono **in uso** (max 16). Come GarageBand: l'utente aggiunge e toglie tracce, gli slot non in uso non si vedono in Studio ne' in Suona.
+
+- `daw.track_active` `{ch: bool}`: in `daw_state_update`/`GET /api/daw/state`, negli snapshot di undo/redo, nel progetto (`tracks[].active`, 5.1). Un progetto nuovo (`empty_session`) e l'avvio dell'app hanno **una sola** traccia attiva (la prima); il costruttore di `MultiTrackDAW` le attiva tutte (compatibilita' con i test).
+- Uno slot inattivo e' **inerte**: il gate `_audible` (mute/solo, D35) lo include, quindi niente playback ne' monitor live (le note tenute si rilasciano); non si arma (`arm` -> `404 NOT_FOUND`); `compute_conflicts(parts, active)` lo ignora (nessun avviso su parti che non suonano).
+- **Aggiungi** (`POST /api/daw/track/add`): attiva il primo slot libero, azzera nome/colore/mute/solo di quello slot, **una** operazione annullabile ("Aggiungi traccia"). La parte dello slot prende ingresso e destinazione **dell'ultima traccia attiva** (stesso dispositivo e stesso tipo, interna/esterna/Mug-73) con canali MIDI incrementali: il primo canale libero tra le tracce attive con lo stesso dispositivo (in ingresso) e con la stessa destinazione (in uscita); un ingresso "tutti i canali" dell'ultima non si copia. Suono e CC sono quelli di partenza del nuovo strumento (batteria sul canale 10). Risposta `{channel, part, conflicts, revision}`. Oltre 16: `409 TRACK_LIMIT`. Durante il Record: `409 RECORDING_ACTIVE`.
+- **Togli** (`POST /api/daw/track/<t>/remove`): cancella note e clip dello slot, lo disattiva, riporta nome/colore/mute/solo/arm ai valori iniziali; una operazione annullabile ("Elimina traccia"; Annulla riporta anche l'attivazione). La parte NON viene toccata (resta com'era: e' inerte). L'ultima traccia attiva non si toglie (`409 LAST_TRACK`), uno slot gia' inattivo -> `404 NOT_FOUND`, in Record `409 RECORDING_ACTIVE`.
+- Duplica traccia su uno slot inattivo lo attiva (stesso undo). Import MIDI: la sostituzione attiva solo i canali del file (o la prima se e' vuoto), l'unione attiva i canali che ricevono note.
+- Il client sceglie ingresso e uscita di ogni traccia dal pannello del suono (`PATCH /api/parts/<t>`, "Tutti i canali" = ingresso `null`); non esiste "omni" in uscita (serve un canale).
 
 ## 7. Import/export MIDI (SMF)
 
@@ -753,6 +774,8 @@ Legenda colonna "Cambia": **=** invariata; **+** estensione additiva (campi nuov
 | POST `/api/daw/track/<t>/clear`, `/api/daw/clear_all` | + | studio | + `revision`. |
 | POST `/api/daw/track/<t>/clear_range` | S | studio | Regola clip 6.4 (A16); `expected_revision`; + `revision`. |
 | POST `/api/daw/track/<t>/duplicate` | S | studio | `{dest_channel, include_config?, confirm_overwrite?}` (6.4, A17). |
+| POST `/api/daw/track/add` | + | studio | `{expected_revision?}` -> `{channel, part, conflicts, revision}`; `409 TRACK_LIMIT` (6.9). |
+| POST `/api/daw/track/<t>/remove` | + | studio | `{expected_revision?}` -> `{channel, removed_events, revision}`; `409 LAST_TRACK`, `404 NOT_FOUND`, `409 RECORDING_ACTIVE` (6.9). |
 | POST `/api/daw/track/<t>/rename`, `/color` | S | persistence | Un livello di undo (A14); `dirty`; + `revision`. Errore con busta 2.1 (oggi `status:error` senza messaggio). |
 | GET `/api/daw/track/<t>/clips` | + | persistence | + `revision`. |
 | GET `/api/daw/track/<t>/activity` | S | persistence | Accoppiamento FIFO (6.2). |
@@ -796,6 +819,15 @@ Tutte con busta 2.1. `<t>` = ID traccia, `<id>` = ID scena/progetto, `<alias>` =
 | --- | --- | --- |
 | GET `/api/system/status` | — | `{midi_mode: {effective, configured, restart_required}, synth: {console: "available"|"missing", midi_port: <stato 3.5>, click: <stato>}, soundfont: <stato 4.6>, revision}` |
 | PUT `/api/system/mode` | `{mode: "legacy"|"managed"}` | `{midi_mode: {effective, configured, restart_required: true|false}}`. Scrive solo la configurazione (sez. 10); NON riavvia. Valore diverso -> 400. |
+
+**Lingua dell'interfaccia** (owner `ui-shell`; deviazione D39)
+
+| Metodo, path | Richiesta | Risposta (`200` salvo indicazione) |
+| --- | --- | --- |
+| GET `/api/ui_lang` | — | `{lang: "it"|"en", langs: [{id, label}]}`. `lang` = chiave `ui_lang` di `last_state.json` (assente o sconosciuta -> `it`). |
+| POST `/api/ui_lang` | `{lang: "it"|"en"}` | `{lang}`. Valore diverso -> `400 BAD_REQUEST` con `details.field = "lang"`, nulla salvato. Vale per tutto il dispositivo (ogni telefono/tablet) e per il pannello di Mug-73. Il browser ricarica la pagina dopo la risposta: nessun evento Socket.IO. |
+| GET `/lang.js` | — | Script `window.MS_LANG = "it"|"en"; window.MS_STRINGS = {chiave: testo}`: i testi della lingua scelta (l'italiano completa le chiavi che mancano in inglese). `index.html` lo carica per primo con `?l=<lingua>&v=<versione>`: il contenuto segue `?l=` (senza, la lingua salvata); con `v` uguale alla versione attuale dei file dei testi la risposta e' `Cache-Control: public, max-age=31536000, immutable`, altrimenti `no-cache`. In inglese aggiunge `window.MS_MUG73 = {groups, subs, names}` (nomi e categorie dei preset di Mug-73, solo per la visualizzazione). |
+| GET `/mug73/panel` | — | In piu': nella `<head>` e' iniettato uno script che unisce `lang` a `localStorage["ladder72.settings"]` prima che la pagina di Mug-73 lo legga, e `<html lang>` segue la lingua. |
 
 **Porte e dispositivi** (owner `ui-routing`)
 
@@ -907,7 +939,7 @@ Un solo socket per pagina (`io()` una volta, owner `static/js/api.js`/`state.js`
 | c->s | `cc_update` | `{chan, cc, val}`; `chan` = **ID parte** | coalescato dal client: max ~1 ogni 40 ms per slider + valore finale al rilascio | S (routing per parte); ack busta 2.1 |
 | c->s | `effect_update` | `{type in gain/reverb.level/chorus.level, val}` | come sopra | + ack busta |
 | c->s | `transport_cmd` | `{cmd, ...}`: `play_start`, `play_stop`, `record_start` (`channel?`, `return_to_start?` bool default `true`, vedi "Ritorno al punto di partenza dopo Record"), `record_stop`, `stop_all`, `panic`, `rewind`, `seek` (`position` s, solo da fermo), `seek_beat` (`beat`), `undo`, `redo`, `toggle_loop` | su azione | + ack busta con gli stessi `code` delle route HTTP equivalenti |
-| s->c | `daw_state_update` | stato completo come `GET /api/daw/state` `data`: `is_recording, is_playing, timeline_position (s), bpm, metronome_enabled, beats_per_measure, armed, muted, solo, any_solo, has_data, track_counts, track_durations, max_duration, loop_enabled, loop_start, loop_end, can_undo, can_redo, track_names, track_colors, clips` (mappe con chiavi `"0".."15"`) + **`revision`** | a ogni cambio di stato DAW, mai periodico | + `revision` |
+| s->c | `daw_state_update` | stato completo come `GET /api/daw/state` `data`: `is_recording, is_playing, timeline_position (s), bpm, metronome_enabled, beats_per_measure, armed, muted, solo, any_solo, has_data, track_counts, track_durations, max_duration, loop_enabled, loop_start, loop_end, can_undo, can_redo, undo_label, redo_label (nome dell'ultima azione annullabile/ripristinabile, o null), track_names, track_colors, track_active (6.9), clips` (mappe con chiavi `"0".."15"`) + **`revision`** | a ogni cambio di stato DAW, mai periodico | + `revision` |
 | s->c | `daw_tick` | `{t, is_playing, is_recording, bpm, beats_per_measure[, track_counts, track_durations, max_duration][, rec]}`; `rec` = note registrate da mostrare `[[traccia, beat, nota, velocity (0 = rilascio)]...]` (solo note, max 256 per tick) | 4 Hz in Play e Record (costante del tick in `daw_recorder.py`): i client stimano la posizione tra i tick (`state.clockNow`); contatori al massimo ogni 0.25 s | S (prima 10/20 Hz; `rec` nuovo) |
 | s->c | `record_activity` | — | rimosso (2026-11-24): nessun client lo ascoltava | S |
 | s->c | `midi_event_new` | — | rimosso (2026-11-24): nessun client lo ascoltava; le note in arrivo durante il Record viaggiano nel campo `rec` di `daw_tick` | S |
@@ -1008,6 +1040,7 @@ ui-contracts
   - `partPanel.mount(container, {partId}) -> {setPart(id), destroy()}`.
   - `library.registerSection(id, {title, render(container), onShow?})`.
   - `units.SNAP_OPTIONS`, `units.beatsToBBT(b, bpm_misura)`, `units.beatsToSeconds(b, bpm)`, `units.secondsToBeats(s, bpm)`.
+  - `i18n.t(chiave, {nome: valore}?)`, `i18n.tn(chiave, n, params?)` (chiavi `x.one`/`x.other`), `i18n.lang()`, `i18n.locale()` (`it-IT`/`en-US`, per `toLocaleString`): testi in `static/lang/it.json` e `en.json` (stesse chiavi e stessi segnaposto `{nome}`, provato da `tests/js/i18n.test.js` e `tests/test_ui_lang.py`). Caricato per primo, dopo `/lang.js`; nel codice ogni file lo usa come `tx(...)`. Nessun testo dell'interfaccia sta fuori da quei file.
 - NON tocca: file Python, `startfluid.sh`, `settings.html`, `presets.html`.
 - Corregge: A9 (ID duplicato `midi-file-input`), A12 (etichette snap).
 
@@ -1188,7 +1221,7 @@ Ogni voce: scelta adottata in questo contratto (le fasi la implementano) e racco
 | --- | --- | --- |
 | D1 | I preset legacy non contengono mai `pan` (`api_capture_current_config` non lo produce). Il piano chiede "default espliciti". | Nella migrazione v1 `pan` assente = **64 (centro)**: il richiamo di un vecchio preset con la nuova UI centra il pan (prima restava invariato). Warning `LEGACY_FIELD_DEFAULTED` visibile. Alternativa: "invariato" (richiede campi opzionali nelle parti: piu' complesso). **Confermato dall'utente.** |
 | D2 | Canali non elencati in un preset legacy (es. `legacy_decay.json` ha solo 0, 3, 9). | Migrazione v1 = parte di default completa (piano: default espliciti); la route legacy `/api/presets/apply` continua a non toccarli. Il richiamo dalla nuova UI resetta quei canali al default. **Confermato dall'utente.** |
-| D3 | Clip sovrapposti: il piano non li vieta, ma con ownership per intervallo producono spostamenti sbagliati. | **DECISIONE UTENTE (sostituisce la raccomandazione iniziale "invariante + fusione"): ID clip per evento.** Ogni evento porta l'ID del clip che lo possiede (0 = libero); i clip possono sovrapporsi e un overdub resta un take separato ("[Take 1][Take 2]" come nel mockup). Vedi 5.2, 6.1, 6.3, 6.4. Costo: +1 intero per evento (fixture 16 x 500 coppie: ~16000 eventi, ordine di 100-200 KiB in piu'); ogni mutazione degli eventi DEVE preservare l'ID. |
+| D3 | Clip sovrapposti: il piano non li vieta, ma con ownership per intervallo producono spostamenti sbagliati. | **DECISIONE UTENTE (sostituisce la raccomandazione iniziale "invariante + fusione"): ID clip per evento.** Ogni evento porta l'ID del clip che lo possiede (0 = libero); i clip possono sovrapporsi. **Aggiornamento 2026-11-28:** un take registrato entro un clip esistente ENTRA in quel clip; solo gli eventi fuori da ogni clip formano un "Take N" (vedi 6.4). Vedi 5.2, 6.1, 6.3, 6.4. Costo: +1 intero per evento (fixture 16 x 500 coppie: ~16000 eventi, ordine di 100-200 KiB in piu'); ogni mutazione degli eventi DEVE preservare l'ID. |
 | D4 | Ridimensionamento in riduzione: oggi "non distruttivo" ma le note fuori continuano a suonare senza clip. | Riduzione consentita solo fino all'ultimo evento posseduto (`409 CLIP_RESIZE_WOULD_EXCLUDE`). Per accorciare davvero: Taglia/Cancella intervallo, poi ridimensiona. Alternativa: riduzione distruttiva. **Confermato dall'utente.** |
 | D5 | Bank interni in SMF: export di oggi `(bank>>7, bank&127)` (bank 128 -> MSB 1; bank 5 -> LSB 5), import solo MSB. | Convenzione GS di FluidSynth (`synth.midi-bank-select=gs`, default): MSB = bank, LSB 0; percussioni 128 su canale 10 -> MSB 0; bank >= 128 su altri canali non rappresentabile (warning). **Da verificare con FluidSynth reale** prima di chiudere `ui-persistence`. |
 | D6 | `index.html` dopo lo stop del Record riporta la posizione all'inizio del take (`recordStartPosition`); il piano vieta il rewind implicito allo Stop. | **DECISIONE UTENTE (sostituisce la raccomandazione iniziale): il ritorno al punto di partenza dopo Record si MANTIENE**, per registrare altri strumenti sullo stesso intervallo. Solo dopo Stop di Record (mai dopo Play), opzione `return_to_start` attiva di default e disattivabile, implementata nel backend (vedi sez. 6, "Ritorno al punto di partenza dopo Record"). Deroga esplicita al "senza rewind implicito" del piano, limitata a questo caso. |
@@ -1225,6 +1258,7 @@ Ogni voce: scelta adottata in questo contratto (le fasi la implementano) e racco
 | D36 | 6.4/8.2: `POST /api/daw/clip/move` sposta solo sulla stessa traccia. | **Decisione dell'utente (redesign Studio, 2026-11-23)**: campo facoltativo `target_channel` (0-15). Se diverso da `channel`, clip ed eventi posseduti passano alla traccia di arrivo in un solo passo (un undo), con il nibble di canale riscritto e lo stesso ID clip (unico nel progetto). Gli eventi liberi e gli altri clip della traccia di partenza restano. Test `test_d36_*`. |
 | D37 | D34: la vista classica (piano roll ed editor eventi legacy) resta finché `ui-acceptance` non decide. | **Decisione dell'utente (2026-11-23): rimossa** (`legacy_daw.js`, `studio_legacy.html`, `legacy_modals.html`, modalità `legacy` di `part_panel.mount`, guardia delle scorciatoie legacy della shell). Funzioni che c'erano solo lì: menu File e Gestione MIDI → Libreria › Brani MIDI (`library_midi.js`: Nuovo, Salva, Salva come, Importa, Apri, Scarica, Elimina; Ctrl+S in Studio); Quantizza → pannello in Studio (stessa route `/api/daw/quantize`). `POST /api/daw/midi/save` accetta `overwrite: true` (Salva del brano aperto riscrive lo stesso file; senza flag resta il suffisso `_2`). Piano roll ed eventi → Editor note. |
 | D38 | 6 / 8.2: Record parte subito. | **Richiesta dell'utente (2026-11-23)**: `count_in_beats` (intero 0-16, assente = 0) su `POST /api/daw/record/start` e `transport_cmd record_start`. Controlli (arm, porte) subito; poi N click sul canale del metronomo (destinazione interna, accento sul primo di ogni battuta contando dalla partenza) e solo allora il Record. Durante il preconteggio `is_counting_in: true` nello stato DAW: trasporto occupato (Play/modifiche rifiutate), Stop/`record_stop`/`stop_all` lo annullano. Le note suonate durante il preconteggio non vengono registrate. UI: preferenza `rec.countIn` (0, 2, 4, 8) nel menu ⋯ di Studio, usata anche dal Rec di Suona. Test `test_d38_*`. |
+| D39 | 11.2: `ui-shell` non tocca Python; i testi dell'interfaccia sono scritti nei file. | **Richiesta dell'utente (2026-11-28)**: tutti i testi dell'interfaccia stanno in `static/lang/it.json` (lingua di partenza) e `en.json`; scelta in Impostazioni > Lingua, una per tutto il dispositivo, che vale anche per il pannello del synth Mug-73. Toccato Python in modo minimo: `ui_lang.py` (lettura dei file, nessuno stato), `app.py` (`/api/ui_lang`, `/lang.js`, funzione `t()` nei template, `ui_lang` in `last_state.json`, iniezione nel pannello Mug-73). **Fuori da questa fase**: i messaggi di errore che il backend scrive in `error.message` / `message` (circa 160 chiamate `err(...)` in `app.py`) restano in italiano e compaiono cosi' nei toast anche in inglese; la risposta ha gia' `error.code`, quindi un passo successivo puo' tradurli lato client con una mappa codice -> chiave. Anche i nomi dei suoni (SoundFont, preset Mug-73) non si traducono. |
 
 Nessuna contraddizione bloccante trovata nel piano. Le tensioni principali (D1/D2 default espliciti vs compatibilita' legacy, D6 rewind dopo Record: deciso dall'utente di mantenerlo come opzione, D16 suffissi legacy) sono risolte dando priorita' al piano per la UI nuova e conservando il comportamento legacy solo sulle route legacy.
 

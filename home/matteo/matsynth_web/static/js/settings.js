@@ -23,46 +23,50 @@
 })(typeof window !== 'undefined' ? window : this, function (root) {
     'use strict';
 
+    var i18n = (typeof module === 'object' && module.exports) ? require('./i18n.js') : root.MatSynth.i18n;
+    var tx = i18n.t;
+
     /* ══════════════════ Parte pura ══════════════════ */
 
     var ALIAS_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;          // stessa regola di midi_router.ALIAS_RE
     var RESTART_DOWN_WAIT_MS = 20000;   // oltre questo tempo senza che il servizio sparisca: riavvio NON confermato
     var RESTART_TOTAL_MS = 90000;       // oltre questo tempo senza che torni: ancora irraggiungibile
     var SECTIONS = [
-        { id: 'connessione', title: 'Connessione' },
-        { id: 'audio', title: 'Audio e hardware' },
+        { id: 'connessione', title: tx('settings.connessione') },
+        { id: 'audio', title: tx('settings.audio_e_hardware') },
         { id: 'midi', title: 'MIDI' },
-        { id: 'modalita', title: 'Modalità' }
+        { id: 'modalita', title: tx('settings.modalita') },
+        { id: 'lingua', title: tx('settings.lingua') }
     ];
 
     function isObj(v) { return v !== null && typeof v === 'object' && !Array.isArray(v); }
 
     function validateAlias(alias) {
-        if (typeof alias !== 'string' || !alias) return 'Inserisci un nome breve (alias).';
-        if (!ALIAS_RE.test(alias)) return 'Alias non valido: usa 1-32 caratteri tra minuscole, cifre e trattino, senza iniziare con il trattino.';
+        if (typeof alias !== 'string' || !alias) return tx('settings.inserisci_un_nome_breve_alias');
+        if (!ALIAS_RE.test(alias)) return tx('settings.alias_non_valido_usa_1');
         return null;
     }
 
     // Etichette di 3.5.
     var PORT_STATUS = {
-        available: { label: 'disponibile', tone: 'ok' },
-        missing: { label: 'assente', tone: 'warn' },
-        ambiguous: { label: 'ambigua', tone: 'warn' },
-        unbound: { label: 'non associato', tone: 'dim' },
-        offline: { label: 'errore', tone: 'error' }
+        available: { label: tx('settings.disponibile'), tone: 'ok' },
+        missing: { label: tx('settings.assente'), tone: 'warn' },
+        ambiguous: { label: tx('settings.ambigua'), tone: 'warn' },
+        unbound: { label: tx('settings.non_associato'), tone: 'dim' },
+        offline: { label: tx('settings.errore_2'), tone: 'error' }
     };
     function portStatusInfo(status) {
-        return PORT_STATUS[status] || { label: status ? String(status) : 'sconosciuto', tone: 'dim' };
+        return PORT_STATUS[status] || { label: status ? String(status) : tx('settings.sconosciuto'), tone: 'dim' };
     }
 
     function descriptorLabel(d) {
-        if (!isObj(d)) return 'Non associato';
+        if (!isObj(d)) return tx('settings.non_associato_2');
         var c = d.client || '', p = d.port || '';
         if (c && p && c !== p) return c + ' · ' + p;
-        return c || p || 'Non associato';
+        return c || p || tx('settings.non_associato_2');
     }
 
-    var EXCLUDED_LABEL = { system: 'di sistema', through: 'Midi Through', own: 'porta interna di MatSynth' };
+    var EXCLUDED_LABEL = { system: tx('settings.di_sistema'), through: tx('settings.midi_through'), own: tx('settings.porta_interna_di_matsynth') };
 
     // Opzioni per associare un alias a una porta reale. Le uscite interne (FluidSynth) non si propongono
     // come esterne (3.4). Le porte escluse compaiono solo se la lista e' stata chiesta con ?all=1.
@@ -74,7 +78,7 @@
             if (!isObj(p) || typeof p.name !== 'string') return;
             if (direction === 'output' && p.internal) return;
             var label = descriptorLabel(p.descriptor) || p.name;
-            if (p.excluded) label += ' (' + (EXCLUDED_LABEL[p.excluded] || 'esclusa') + ')';
+            if (p.excluded) label += ' (' + (EXCLUDED_LABEL[p.excluded] || tx('settings.esclusa')) + ')';
             var aliases = Array.isArray(p.aliases) ? p.aliases : [];
             out.push({ value: p.name, label: label, selected: aliases.indexOf(alias) >= 0 });
         });
@@ -93,8 +97,8 @@
         var eff = isObj(info) ? info.effective : null;
         var conf = isObj(info) ? info.configured : null;
         var restart = !!(isObj(info) && info.restart_required);
-        var line = 'In uso: ' + modeLabel(eff) + ' · Configurata: ' + modeLabel(conf);
-        if (restart) line += ' · riavvio necessario per applicarla';
+        var line = tx('settings.in_uso_2') + modeLabel(eff) + tx('settings.configurata_3') + modeLabel(conf);
+        if (restart) line += tx('settings.riavvio_necessario_per_applicarla');
         return { effective: eff, configured: conf, restartRequired: restart, line: line };
     }
 
@@ -145,11 +149,11 @@
         var warnings = [];
         if (t.is_recording || t.is_playing) {
             return { blocked: true,
-                     reason: (t.is_recording ? 'Registrazione' : 'Riproduzione') + ' in corso: ferma il trasporto prima di riavviare.',
+                     reason: t.is_recording ? tx('settings.blocked_recording') : tx('settings.blocked_playing'),
                      warnings: warnings };
         }
-        if (snap.project && snap.project.dirty) warnings.push('Il progetto ha modifiche non salvate: andranno perse.');
-        if (snap.scene && snap.scene.dirty) warnings.push('La scena ha modifiche non salvate: andranno perse.');
+        if (snap.project && snap.project.dirty) warnings.push(tx('settings.il_progetto_ha_modifiche_non'));
+        if (snap.scene && snap.scene.dirty) warnings.push(tx('settings.la_scena_ha_modifiche_non'));
         return { blocked: false, reason: '', warnings: warnings };
     }
 
@@ -173,12 +177,12 @@
     function errorText(res) {
         if (!res || res.ok) return '';
         var e = res.error || {};
-        var msg = e.message || res.message || 'Errore';
+        var msg = e.message || res.message || tx('settings.errore');
         var d = e.details || {};
         if (e.code === 'DEVICE_IN_USE' && Array.isArray(d.parts) && d.parts.length) {
-            msg += ' (parti: ' + d.parts.map(function (p) { return Number(p) + 1; }).join(', ') + ')';
+            msg += tx('settings.parti') + d.parts.map(function (p) { return Number(p) + 1; }).join(', ') + ')';
         }
-        if (res.unknown_outcome) msg += ' Controlla lo stato prima di ripetere l\'azione.';
+        if (res.unknown_outcome) msg += tx('settings.controlla_lo_stato_prima_di');
         return msg;
     }
 
@@ -400,7 +404,7 @@
         function askConfirm(host, opts) {
             var old = host.querySelector('.st-confirm');
             if (old) old.remove();
-            var cancel = btn('Annulla', 'ms-btn-secondary');
+            var cancel = btn(tx('settings.annulla'), 'ms-btn-secondary');
             var ok = btn(opts.confirmLabel, 'st-danger', opts.icon || 'power-off');
             var box = h('div', { class: 'st-confirm', role: 'alertdialog', 'aria-label': opts.title }, [
                 h('strong', { text: opts.title }),
@@ -446,18 +450,16 @@
                     var verdict = evaluateRestart({ elapsed: Date.now() - start, sawDown: sawDown, up: !down });
                     if (verdict === 'confirmed') {
                         var b = r.body || {};
-                        var console_ = b.synth && b.synth.console === 'available' ? 'console FluidSynth disponibile' : 'console FluidSynth NON disponibile';
+                        var console_ = b.synth && b.synth.console === 'available' ? tx('settings.console_fluidsynth_disponibile') : tx('settings.console_fluidsynth_non_disponibile');
                         finish(b.synth && b.synth.console === 'available' ? 'ok' : 'warn',
-                            'Servizio di nuovo raggiungibile dopo il riavvio; ' + console_ + '. Ricarica la pagina per rileggere lo stato.');
+                            tx('settings.restart_confirmed', { console: console_ }));
                         if (onBack) onBack(r);
                     } else if (verdict === 'unconfirmed') {
-                        finish('error', 'Riavvio NON confermato: il servizio non si è mai fermato in ' + Math.round(RESTART_DOWN_WAIT_MS / 1000) +
-                            ' s. Potrebbe non essere stato eseguito (permessi di sistema). Le modifiche salvate valgono dal prossimo riavvio.');
+                        finish('error', tx('settings.restart_unconfirmed', { s: Math.round(RESTART_DOWN_WAIT_MS / 1000) }));
                     } else if (verdict === 'unreachable') {
-                        finish('error', 'Il servizio non è tornato raggiungibile entro ' + Math.round(RESTART_TOTAL_MS / 1000) +
-                            ' s. Controlla il dispositivo (alimentazione, rete) e ricarica la pagina.');
+                        finish('error', tx('settings.restart_unreachable', { s: Math.round(RESTART_TOTAL_MS / 1000) }));
                     } else {
-                        setStatus(out, 'busy', sawDown ? 'Riavvio in corso: servizio fermo, attendo che torni…' : 'Riavvio richiesto: attendo che il servizio si fermi e riparta…');
+                        setStatus(out, 'busy', sawDown ? tx('settings.riavvio_in_corso_servizio_fermo') : tx('settings.riavvio_richiesto_attendo_che_il'));
                         timer = setTimeout(tick, 2000);
                     }
                 });
@@ -467,68 +469,68 @@
 
         // POST /api/save_hardware: salva i soli campi passati e riavvia. 200 = riavvio RICHIESTO, non eseguito.
         function requestRestart(body, out, onBack) {
-            setStatus(out, 'busy', 'Invio della richiesta di riavvio…');
+            setStatus(out, 'busy', tx('settings.invio_della_richiesta_di_riavvio'));
             return http.request('POST', '/api/save_hardware', body).then(function (r) {
                 if (r.ok) {
-                    setStatus(out, 'busy', 'Richiesta accettata, riavvio non ancora confermato…');
+                    setStatus(out, 'busy', tx('settings.richiesta_accettata_riavvio_non_an'));
                     watchRestart(out, onBack);
                 } else if (r.unknown_outcome) {
-                    setStatus(out, 'warn', errorText(r) + ' Osservo se il servizio si riavvia…');
+                    setStatus(out, 'warn', errorText(r) + tx('settings.osservo_se_il_servizio_si'));
                     watchRestart(out, onBack);
                 } else {
-                    setStatus(out, 'error', 'Riavvio non richiesto: ' + errorText(r));
+                    setStatus(out, 'error', tx('settings.riavvio_non_richiesto') + errorText(r));
                 }
             });
         }
 
         function reloadButton() {
-            return btn('Ricarica la pagina', 'ms-btn-secondary', 'sync-alt', { 'data-act': 'reload' });
+            return btn(tx('settings.ricarica_la_pagina'), 'ms-btn-secondary', 'sync-alt', { 'data-act': 'reload' });
         }
 
         /* ── Scheda: Connessione ────────────────────────────────────────── */
         function renderConnessione(host, gen) {
             var out = status();
             var conn = state.get('connection');
-            var live = h('p', { class: 'st-line' }, [h('span', { class: 'st-key', text: 'Collegamento a MatSynth' })]);
+            var live = h('p', { class: 'st-line' }, [h('span', { class: 'st-key', text: tx('settings.collegamento_a_matsynth') })]);
             function drawLive(c) {
                 var old = live.querySelector('.st-badge');
                 if (old) old.remove();
-                live.appendChild(badge(c.connected ? { label: 'attivo', tone: 'ok' } : { label: c.ever_connected ? 'perso' : 'in attesa', tone: c.ever_connected ? 'error' : 'warn' }));
+                live.appendChild(badge(c.connected ? { label: tx('settings.attivo'), tone: 'ok' } : { label: c.ever_connected ? tx('settings.perso') : tx('settings.in_attesa'), tone: c.ever_connected ? 'error' : 'warn' }));
             }
             drawLive(conn);
             // Si aggiorna da solo (la scheda puo' aprirsi prima che il socket si colleghi); l'iscrizione cade al cambio scheda.
             tabUnsub = state.subscribe('connection', drawLive);
-            var netBox = h('div', { class: 'st-net' }, [h('p', { class: 'ms-note', text: 'Lettura della rete…' })]);
-            var refresh = btn('Aggiorna', 'ms-btn-secondary', 'sync-alt');
+            var netBox = h('div', { class: 'st-net' }, [h('p', { class: 'ms-note', text: tx('settings.lettura_della_rete') })]);
+            var refresh = btn(tx('settings.aggiorna'), 'ms-btn-secondary', 'sync-alt');
             refresh.addEventListener('click', function () { busy(refresh, function () { return load(); }); });
-            host.appendChild(card('Rete', [live, netBox, h('div', { class: 'ms-actions' }, [refresh]), out]));
-            host.appendChild(card('Aprire MatSynth da un altro dispositivo', [
-                note('Collega telefono o tablet alla stessa rete (o all\'hotspot del dispositivo) e apri uno degli indirizzi qui sopra. ' +
-                     'Gli indirizzi sono quelli dichiarati dal sistema: non dimostrano che la rete funzioni.')]));
+            host.appendChild(card(tx('settings.rete'), [live, netBox, h('div', { class: 'ms-actions' }, [refresh]), out]));
+            host.appendChild(card(tx('settings.aprire_matsynth_da_un_altro'), [
+                note(tx('settings.collega_telefono_o_tablet_alla') +
+                     tx('settings.gli_indirizzi_sono_quelli_dichiara'))]));
 
             function load() {
-                setStatus(out, 'busy', 'Lettura in corso…');
+                setStatus(out, 'busy', tx('settings.lettura_in_corso'));
                 return http.request('GET', '/api/network').then(function (r) {
                     if (gen !== loadGen) return;
                     netBox.textContent = '';
-                    if (!r.ok) { setStatus(out, 'error', 'Impossibile leggere la rete: ' + errorText(r)); return; }
+                    if (!r.ok) { setStatus(out, 'error', tx('settings.impossibile_leggere_la_rete') + errorText(r)); return; }
                     setStatus(out, '', '');
                     var v = networkView(r.body, { protocol: root.location.protocol, port: root.location.port });
                     netBox.appendChild(h('p', { class: 'st-line' }, [
-                        h('span', { class: 'st-key', text: 'Rete' }),
-                        badge(v.hasNetwork ? { label: 'indirizzo assegnato', tone: 'ok' } : { label: 'nessuna rete', tone: 'warn' })]));
+                        h('span', { class: 'st-key', text: tx('settings.rete') }),
+                        badge(v.hasNetwork ? { label: tx('settings.indirizzo_assegnato'), tone: 'ok' } : { label: tx('settings.nessuna_rete'), tone: 'warn' })]));
                     if (v.hostname) {
                         netBox.appendChild(h('p', { class: 'st-line' }, [
-                            h('span', { class: 'st-key', text: 'Nome' }), h('span', { class: 'st-val', text: v.mdns })]));
+                            h('span', { class: 'st-key', text: tx('settings.nome') }), h('span', { class: 'st-val', text: v.mdns })]));
                     }
                     if (v.hasNetwork) {
                         v.addresses.forEach(function (a) {
                             netBox.appendChild(h('p', { class: 'st-line' }, [
-                                h('span', { class: 'st-key', text: 'Indirizzo' }), h('span', { class: 'st-val', text: a.ip }),
+                                h('span', { class: 'st-key', text: tx('settings.indirizzo') }), h('span', { class: 'st-val', text: a.ip }),
                                 h('a', { class: 'st-link', href: a.url, text: a.url })]));
                         });
                     } else {
-                        netBox.appendChild(note('Nessun indirizzo di rete: il dispositivo è raggiungibile solo dal collegamento USB locale.'));
+                        netBox.appendChild(note(tx('settings.nessun_indirizzo_di_rete_il')));
                     }
                 });
             }
@@ -540,16 +542,16 @@
         // subito senza riavviare. Le scelte si leggono sempre anche come testo (riepilogo), non solo dal colore.
         function routesCard(host, gen) {
             var view = null, edited = null, cardChannels = 0, applying = false;
-            var head = h('div', { class: 'st-line' }, [h('span', { class: 'st-key', text: 'JACK' }), h('span', { class: 'st-val', text: 'lettura…' })]);
+            var head = h('div', { class: 'st-line' }, [h('span', { class: 'st-key', text: 'JACK' }), h('span', { class: 'st-val', text: tx('settings.lettura') })]);
             var grid = h('div', { class: 'st-matrix-wrap' });
             var summary = h('div', { class: 'st-matrix-sum', 'aria-live': 'polite' });
             var out = status();
-            var applyB = btn('Applica', 'st-primary', 'check');
-            var undoB = btn('Annulla modifiche', 'ms-btn-secondary', 'undo');
+            var applyB = btn(tx('settings.applica'), 'st-primary', 'check');
+            var undoB = btn(tx('settings.annulla_modifiche'), 'ms-btn-secondary', 'undo');
             applyB.disabled = undoB.disabled = true;
-            host.appendChild(card('Collegamenti audio', [
-                note('Da quale uscita della scheda esce ogni synth. Tocca una casella per collegare o scollegare, poi Applica. ' +
-                     'Più synth sulla stessa coppia si sommano; un synth su più coppie esce da tutte.'),
+            host.appendChild(card(tx('settings.collegamenti_audio'), [
+                note(tx('settings.da_quale_uscita_della_scheda') +
+                     tx('settings.piu_synth_sulla_stessa_coppia')),
                 head, grid, summary, h('div', { class: 'ms-actions' }, [applyB, undoB]), out]));
 
             function channels() { return view && view.jack.running && view.jack.outputs ? view.jack.outputs : cardChannels; }
@@ -559,19 +561,19 @@
                 var j = view.jack;
                 head.textContent = '';
                 head.appendChild(h('span', { class: 'st-key', text: 'JACK' }));
-                head.appendChild(badge(j.running ? { label: 'attivo', tone: 'ok' } : { label: 'non attivo', tone: 'dim' }));
+                head.appendChild(badge(j.running ? { label: tx('settings.attivo'), tone: 'ok' } : { label: tx('settings.non_attivo'), tone: 'dim' }));
                 if (j.running) {
-                    head.appendChild(h('span', { class: 'st-val', text: [(j.rate / 1000).toLocaleString('it-IT') + ' kHz',
-                        j.buffer + ' campioni', j.outputs + ' uscite'].join(' · ') }));
+                    head.appendChild(h('span', { class: 'st-val', text: [(j.rate / 1000).toLocaleString(i18n.locale()) + ' kHz',
+                        j.buffer + tx('settings.campioni'), j.outputs + tx('settings.uscite_3')].join(' · ') }));
                 }
                 var diff = routesDiff(view.routes, edited);
                 var mism = liveMismatch(view);
                 var table = h('table', { class: 'st-matrix' });
-                var hr = h('tr', null, [h('th', { scope: 'col', class: 'st-mx-corner', text: 'Uscite' })]);
+                var hr = h('tr', null, [h('th', { scope: 'col', class: 'st-mx-corner', text: tx('settings.uscite') })]);
                 view.sources.forEach(function (s) {
                     var off = s.id === 'mug73' && !view.mug73;
-                    var sub = !j.running ? '' : off ? 'spento' : !s.present ? 'non avviato' : mism.indexOf(s.id) >= 0
-                        ? 'in uso: ' + (s.live.map(pairLabel).join(', ') || 'nessuna') + (s.irregular ? ' + altri' : '') : '';
+                    var sub = !j.running ? '' : off ? tx('settings.spento') : !s.present ? tx('settings.non_avviato') : mism.indexOf(s.id) >= 0
+                        ? tx('settings.in_uso_3') + (s.live.map(pairLabel).join(', ') || tx('settings.nessuna')) + (s.irregular ? tx('settings.altri') : '') : '';
                     hr.appendChild(h('th', { scope: 'col', 'data-off': off || (j.running && !s.present) ? 'true' : null }, [
                         h('span', { text: s.label }), sub ? h('small', { text: sub }) : null]));
                 });
@@ -579,14 +581,14 @@
                 var tb = h('tbody');
                 pairRows(channels(), edited).forEach(function (row) {
                     var tr = h('tr', { 'data-extra': row.extra ? 'true' : null }, [
-                        h('th', { scope: 'row' }, [h('span', { text: pairLabel(row.pair) }), row.extra ? h('small', { text: 'non sulla scheda' }) : null])]);
+                        h('th', { scope: 'row' }, [h('span', { text: pairLabel(row.pair) }), row.extra ? h('small', { text: tx('settings.non_sulla_scheda') }) : null])]);
                     view.sources.forEach(function (s) {
                         var on = edited[s.id].indexOf(row.pair) >= 0;
                         var was = view.routes[s.id].indexOf(row.pair) >= 0;
                         var cell = h('button', {
                             type: 'button', class: 'st-mx-cell', 'aria-pressed': on ? 'true' : 'false',
                             'data-pending': on !== was ? 'true' : null,
-                            'aria-label': s.label + ' sulle uscite ' + pairLabel(row.pair) + (on ? ': collegato' : ': scollegato') + (on !== was ? ' (da applicare)' : '')
+                            'aria-label': tx('settings.mx_cell', { source: s.label, pair: pairLabel(row.pair), state: on ? tx('settings.collegato') : tx('settings.scollegato'), pending: on !== was ? tx('settings.da_applicare') : '' })
                         }, [h('span', { class: 'st-mx-dot', 'aria-hidden': 'true' })]);
                         cell.addEventListener('click', function () {
                             edited = toggleRoute(edited, s.id, row.pair);
@@ -608,12 +610,12 @@
                 var sum = routesSummary(edited, view.sources);
                 summary.textContent = '';
                 sum.lines.forEach(function (l) {
-                    summary.appendChild(h('p', { class: 'st-line' }, [h('span', { class: 'st-key', text: 'Uscite ' + pairLabel(l.pair) }),
+                    summary.appendChild(h('p', { class: 'st-line' }, [h('span', { class: 'st-key', text: tx('settings.uscite_2') + pairLabel(l.pair) }),
                         h('span', { class: 'st-val', text: l.labels.join(' + ') })]));
                 });
-                sum.silent.forEach(function (lbl) { summary.appendChild(h('p', { class: 'st-warn', text: lbl + ' non esce da nessuna uscita: resta muto.' })); });
-                if (!j.running) summary.appendChild(note('JACK non è attivo: si accende nella scheda JACK qui sopra (o con Mug-73) e serve la scheda audio accesa. Senza JACK FluidSynth esce sulle uscite 1–2; ' +
-                    'i collegamenti salvati valgono dal prossimo avvio.'));
+                sum.silent.forEach(function (lbl) { summary.appendChild(h('p', { class: 'st-warn', text: tx('settings.silent_source', { source: lbl }) })); });
+                if (!j.running) summary.appendChild(note(tx('settings.jack_non_e_attivo_si') +
+                    tx('settings.i_collegamenti_salvati_valgono_dal')));
                 var pending = Object.keys(diff).length > 0;
                 applyB.disabled = undoB.disabled = applying || !pending;
             }
@@ -625,22 +627,21 @@
                 if (!Object.keys(diff).length) return;
                 applying = true;
                 draw();
-                setStatus(out, 'busy', 'Applico i collegamenti…');
+                setStatus(out, 'busy', tx('settings.applico_i_collegamenti'));
                 http.request('POST', '/api/audio_routes', { routes: diff }).then(function (r) {
                         applying = false;
                         if (gen !== loadGen) return;
                         if (!r.ok) draw();
-                        if (!r.ok) { setStatus(out, 'error', 'Collegamenti non salvati: ' + errorText(r)); return; }
+                        if (!r.ok) { setStatus(out, 'error', tx('settings.collegamenti_non_salvati') + errorText(r)); return; }
                         view = routesView(r.body);
                         edited = copyRoutes(view.routes);
                         var a = isObj(r.body.applied) ? r.body.applied : {};
                         draw();
-                        if (!a.running) setStatus(out, 'ok', 'Salvati. JACK non è attivo: valgono dal prossimo avvio.');
-                        else if (Array.isArray(a.errors) && a.errors.length) setStatus(out, 'error', 'Salvati, ma non applicati del tutto: ' + a.errors.join('; ') + '.');
-                        else if (Array.isArray(a.missing) && a.missing.length) setStatus(out, 'warn', 'Applicati. ' + a.missing.map(function (k) {
-                            return (ROUTE_SOURCES.filter(function (s) { return s.id === k; })[0] || { label: k }).label; }).join(', ') +
-                            ' non è avviato: per lui valgono dal prossimo avvio.');
-                        else setStatus(out, 'ok', 'Collegamenti applicati e salvati.');
+                        if (!a.running) setStatus(out, 'ok', tx('settings.salvati_jack_non_e_attivo'));
+                        else if (Array.isArray(a.errors) && a.errors.length) setStatus(out, 'error', tx('settings.salvati_ma_non_applicati_del') + a.errors.join('; ') + '.');
+                        else if (Array.isArray(a.missing) && a.missing.length) setStatus(out, 'warn', tx('settings.applied_missing', { list: a.missing.map(function (k) {
+                            return (ROUTE_SOURCES.filter(function (s) { return s.id === k; })[0] || { label: k }).label; }).join(', ') }));
+                        else setStatus(out, 'ok', tx('settings.collegamenti_applicati_e_salvati'));
                 });
             });
             undoB.addEventListener('click', function () {
@@ -651,7 +652,7 @@
 
             http.request('GET', '/api/audio_routes').then(function (r) {
                 if (gen !== loadGen) return;
-                if (!r.ok) { head.lastChild.textContent = 'non disponibile'; setStatus(out, 'error', 'Lettura dei collegamenti non riuscita: ' + errorText(r)); return; }
+                if (!r.ok) { head.lastChild.textContent = tx('settings.non_disponibile'); setStatus(out, 'error', tx('settings.lettura_dei_collegamenti_non_riusc') + errorText(r)); return; }
                 view = routesView(r.body);
                 edited = copyRoutes(view.routes);
                 draw();
@@ -663,16 +664,16 @@
         /* ── Scheda: Audio e hardware ───────────────────────────────────── */
         function renderAudio(host, gen) {
             var out = status();
-            var audioSel = h('select', { id: 'st-audio', class: 'ms-select', disabled: true }, [h('option', { text: 'Ricerca schede audio…' })]);
-            var alsaSel = h('select', { id: 'st-alsa-kb', class: 'ms-select', disabled: true }, [h('option', { text: 'Ricerca tastiere…' })]);
+            var audioSel = h('select', { id: 'st-audio', class: 'ms-select', disabled: true }, [h('option', { text: tx('settings.ricerca_schede_audio') })]);
+            var alsaSel = h('select', { id: 'st-alsa-kb', class: 'ms-select', disabled: true }, [h('option', { text: tx('settings.ricerca_tastiere') })]);
             var audioState = null, alsaState = null;
-            var save = btn('Salva e riavvia il servizio', 'st-primary', 'save');
+            var save = btn(tx('settings.salva_e_riavvia_il_servizio'), 'st-primary', 'save');
             save.disabled = true;
             var box = h('div');
 
-            host.appendChild(card('Uscita audio (ALSA)', [
-                note('Scheda su cui FluidSynth emette l\'audio. La scelta si applica solo riavviando il servizio.'),
-                field('Scheda audio', audioSel, 'st-audio')]));
+            host.appendChild(card(tx('settings.uscita_audio_alsa'), [
+                note(tx('settings.scheda_su_cui_fluidsynth_emette')),
+                field(tx('settings.scheda_audio'), audioSel, 'st-audio')]));
 
             // JACK (FluidSynth instradabile sulle uscite della scheda) e, sopra JACK, il synth Mug-73.
             var engState = null, channelsOf = {};
@@ -682,15 +683,15 @@
                 return h('select', { id: id, class: 'ms-select', disabled: true },
                     values.map(function (v) { return h('option', { value: String(v), text: fmt(v) }); }));
             }
-            var rateSel = numSelect('st-rate', ENGINE_RATES, function (v) { return (v / 1000).toLocaleString('it-IT') + ' kHz'; });
-            var periodSel = numSelect('st-period', ENGINE_PERIODS, function (v) { return v + ' campioni'; });
+            var rateSel = numSelect('st-rate', ENGINE_RATES, function (v) { return (v / 1000).toLocaleString(i18n.locale()) + ' kHz'; });
+            var periodSel = numSelect('st-period', ENGINE_PERIODS, function (v) { return v + tx('settings.campioni'); });
             var nperSel = numSelect('st-nperiods', ENGINE_NPERIODS, String);
             var latency = h('p', { class: 'ms-note' });
-            var jackNote = note('Lettura in corso…');
+            var jackNote = note(tx('settings.lettura_in_corso'));
             var engNote = note('');
             function drawLatency() {
                 var ms = latencyMs(+periodSel.value, +nperSel.value, +rateSel.value);
-                latency.textContent = 'Latenza di uscita: ' + ms.toLocaleString('it-IT') + ' ms. Se senti crepitii, aumenta il periodo.';
+                latency.textContent = tx('settings.latency', { ms: ms.toLocaleString(i18n.locale()) });
             }
             // Mug-73 vive sopra JACK: acceso lui si accende JACK, spento JACK si spegne lui.
             function drawSwitches(changed) {
@@ -707,40 +708,40 @@
             audioSel.addEventListener('change', function () { matrix.setChannels(channelsOf[audioSel.value] || 0); });
             host.appendChild(card('JACK', [
                 jackNote,
-                h('label', { class: 'st-check', for: 'st-jack' }, [jackOn, h('span', { text: 'Usa JACK: scegli tu da quali uscite della scheda escono i synth' })]),
-                field('Frequenza della scheda', rateSel, 'st-rate'),
-                note('Con un mixer (per esempio XR18) deve essere uguale a quella impostata sul mixer. Se la scheda non la accetta, all\'avvio si prova l\'altra.'),
-                field('Periodo', periodSel, 'st-period'),
-                field('Numero di periodi', nperSel, 'st-nperiods'),
+                h('label', { class: 'st-check', for: 'st-jack' }, [jackOn, h('span', { text: tx('settings.usa_jack_scegli_tu_da') })]),
+                field(tx('settings.frequenza_della_scheda'), rateSel, 'st-rate'),
+                note(tx('settings.con_un_mixer_per_esempio')),
+                field(tx('settings.periodo'), periodSel, 'st-period'),
+                field(tx('settings.numero_di_periodi'), nperSel, 'st-nperiods'),
                 latency,
-                note('Se JACK non parte (scheda spenta) FluidSynth suona da solo sulle uscite 1 e 2, come prima.')]));
+                note(tx('settings.se_jack_non_parte_scheda'))]));
             // Livello di Mug-73 rispetto a FluidSynth: gia' tarato (stesso volume allo stesso fader); qui la
             // correzione a orecchio. Vale subito (POST /api/mug73/level), senza riavvio.
             var lvSel = h('select', { id: 'st-mug73-level', class: 'ms-select', disabled: true });
-            for (var db = 12; db >= -12; db -= 2) lvSel.appendChild(h('option', { value: String(db), text: db === 0 ? '0 dB (tarato)' : (db > 0 ? '+' : '−') + Math.abs(db) + ' dB' }));
+            for (var db = 12; db >= -12; db -= 2) lvSel.appendChild(h('option', { value: String(db), text: db === 0 ? tx('settings.0_db_tarato') : (db > 0 ? '+' : '−') + Math.abs(db) + ' dB' }));
             var lvOut = status();
             lvSel.addEventListener('change', function () {
                 var v = +lvSel.value;
                 lvSel.disabled = true;
-                setStatus(lvOut, 'busy', 'Invio…');
+                setStatus(lvOut, 'busy', tx('settings.invio'));
                 http.request('POST', '/api/mug73/level', { db: v }).then(function (r) {
                     lvSel.disabled = false;
-                    if (r.ok) { if (engState) engState.mug73_level_db = v; setStatus(lvOut, 'ok', 'Livello applicato.'); }
-                    else { setStatus(lvOut, 'error', 'Livello non applicato: ' + errorText(r)); if (engState) lvSel.value = String(engState.mug73_level_db); }
+                    if (r.ok) { if (engState) engState.mug73_level_db = v; setStatus(lvOut, 'ok', tx('settings.livello_applicato')); }
+                    else { setStatus(lvOut, 'error', tx('settings.livello_non_applicato') + errorText(r)); if (engState) lvSel.value = String(engState.mug73_level_db); }
                 });
             });
-            host.appendChild(card('Synth Mug-73', [
+            host.appendChild(card(tx('settings.synth_mug_73'), [
                 engNote,
-                h('label', { class: 'st-check', for: 'st-mug73' }, [engOn, h('span', { text: 'Attiva Mug-73 (accende anche JACK)' })]),
-                field('Volume rispetto a FluidSynth', lvSel, 'st-mug73-level'),
-                note('A 0 dB Mug-73 e FluidSynth suonano allo stesso volume con lo stesso fader, e il fader Master del Pi li muove insieme. Cambia subito, senza riavvio.'),
+                h('label', { class: 'st-check', for: 'st-mug73' }, [engOn, h('span', { text: tx('settings.attiva_mug_73_accende_anche') })]),
+                field(tx('settings.volume_rispetto_a_fluidsynth'), lvSel, 'st-mug73-level'),
+                note(tx('settings.a_0_db_mug_73')),
                 lvOut]));
             var matrix = routesCard(host, gen);
-            host.appendChild(card('Tastiera per il collegamento ALSA (modalità Legacy)', [
-                note('In modalità Legacy lo script di avvio collega questa tastiera a FluidSynth. Le associazioni per alias (scheda MIDI) valgono per il router di MatSynth e sono un\'altra cosa.'),
-                field('Tastiera USB', alsaSel, 'st-alsa-kb')]));
-            host.appendChild(card('Riavvio', [
-                note('Salvare riavvia il servizio MatSynth: il suono si interrompe per alcuni secondi. Fallo fuori dall\'uso dal vivo.'),
+            host.appendChild(card(tx('settings.tastiera_per_il_collegamento_alsa'), [
+                note(tx('settings.in_modalita_legacy_lo_script')),
+                field(tx('settings.tastiera_usb'), alsaSel, 'st-alsa-kb')]));
+            host.appendChild(card(tx('settings.riavvio'), [
+                note(tx('settings.salvare_riavvia_il_servizio_matsyn')),
                 h('div', { class: 'ms-actions' }, [save]), box, out]));
 
             function fill(sel, view, emptyText, keepLabel) {
@@ -752,7 +753,7 @@
                     return;
                 }
                 if (keepLabel) sel.appendChild(h('option', { value: '', text: keepLabel }));
-                if (view.currentMissing) sel.appendChild(h('option', { value: view.current, text: 'Salvata: ' + view.current + ' (non rilevata)' }));
+                if (view.currentMissing) sel.appendChild(h('option', { value: view.current, text: tx('settings.salvata') + view.current + ' (non rilevata)' }));
                 view.options.forEach(function (o) { sel.appendChild(h('option', { value: o.id, text: o.name })); });
                 sel.value = view.current || '';
                 if (sel.value !== (view.current || '')) sel.value = '';
@@ -762,7 +763,7 @@
                 if (gen !== loadGen) return;
                 var problems = [];
                 if (rs[0].ok) {
-                    audioState = deviceListView(rs[0].body); fill(audioSel, audioState, 'Nessuna scheda audio rilevata', null);
+                    audioState = deviceListView(rs[0].body); fill(audioSel, audioState, tx('settings.nessuna_scheda_audio_rilevata'), null);
                     (rs[0].body.devices || []).forEach(function (d) { if (isObj(d)) channelsOf[String(d.id)] = +d.channels || 0; });
                     engState = engineView(rs[0].body);
                     jackOn.checked = engState.jack;
@@ -777,16 +778,16 @@
                     jackOn.disabled = !engState.available;
                     drawSwitches(null);
                     jackNote.textContent = engState.available
-                        ? 'JACK condivide la scheda tra i synth. Le scelte di questa scheda valgono dal prossimo riavvio.'
-                        : 'JACK non è installato su questo dispositivo.';
+                        ? tx('settings.jack_condivide_la_scheda_tra')
+                        : tx('settings.jack_non_e_installato_su');
                     engNote.textContent = engState.mug73_available
-                        ? 'Il synth Mug-73 gira sul dispositivo accanto a FluidSynth. Vale dal prossimo riavvio.'
-                        : 'Mug-73 non è installato su questo dispositivo.';
+                        ? tx('settings.il_synth_mug_73_gira')
+                        : tx('settings.mug_73_non_e_installato');
                 }
-                else { audioSel.textContent = ''; audioSel.appendChild(h('option', { text: 'Non disponibile' })); problems.push('schede audio: ' + errorText(rs[0])); }
-                if (rs[1].ok) { alsaState = deviceListView(rs[1].body); fill(alsaSel, alsaState, 'Nessuna tastiera rilevata', 'Lascia invariata'); }
-                else { alsaSel.textContent = ''; alsaSel.appendChild(h('option', { text: 'Non disponibile' })); problems.push('tastiere: ' + errorText(rs[1])); }
-                if (problems.length) setStatus(out, 'error', 'Lettura non riuscita (' + problems.join('; ') + ').');
+                else { audioSel.textContent = ''; audioSel.appendChild(h('option', { text: tx('settings.non_disponibile_2') })); problems.push(tx('settings.schede_audio') + errorText(rs[0])); }
+                if (rs[1].ok) { alsaState = deviceListView(rs[1].body); fill(alsaSel, alsaState, tx('settings.nessuna_tastiera_rilevata'), tx('settings.lascia_invariata')); }
+                else { alsaSel.textContent = ''; alsaSel.appendChild(h('option', { text: tx('settings.non_disponibile_2') })); problems.push(tx('settings.tastiere') + errorText(rs[1])); }
+                if (problems.length) setStatus(out, 'error', tx('settings.lettura_non_riuscita') + problems.join('; ') + ').');
                 save.disabled = false;
             });
 
@@ -802,11 +803,11 @@
                 var changed = Object.keys(body).length > 0;
                 var g = snapshotGuard();
                 askConfirm(box, {
-                    title: 'Riavviare il servizio MatSynth?',
-                    text: (changed ? 'Verranno salvate le modifiche e il servizio sarà riavviato. ' : 'Nessuna modifica da salvare: il servizio sarà solo riavviato. ') +
-                          'Audio e MIDI si interrompono per alcuni secondi.',
+                    title: tx('settings.riavviare_il_servizio_matsynth'),
+                    text: (changed ? tx('settings.verranno_salvate_le_modifiche_e') : tx('settings.nessuna_modifica_da_salvare_il')) +
+                          tx('settings.audio_e_midi_si_interrompono'),
                     warnings: g.warnings, blocked: g.blocked ? g.reason : '',
-                    confirmLabel: 'Conferma riavvio',
+                    confirmLabel: tx('settings.conferma_riavvio'),
                     onConfirm: function () { busy(save, function () { return requestRestart(body, out, function () { box.appendChild(reloadButton()); }); }); }
                 });
             });
@@ -816,67 +817,67 @@
         function renderMidi(host, gen) {
             var out = status();
             var showAll = !!renderMidi.showAll;
-            var portsBox = h('div', { class: 'st-ports' }, [note('Lettura delle porte…')]);
+            var portsBox = h('div', { class: 'st-ports' }, [note(tx('settings.lettura_delle_porte'))]);
             var devBox = h('div', { class: 'st-devices' });
             var allToggle = h('input', { type: 'checkbox', id: 'st-all-ports' });
             allToggle.checked = showAll;
             allToggle.addEventListener('change', function () { renderMidi.showAll = allToggle.checked; load(); });
-            var refresh = btn('Aggiorna', 'ms-btn-secondary', 'sync-alt');
+            var refresh = btn(tx('settings.aggiorna'), 'ms-btn-secondary', 'sync-alt');
             refresh.addEventListener('click', function () { busy(refresh, function () { return load(); }); });
 
-            host.appendChild(card('Porte MIDI rilevate', [
+            host.appendChild(card(tx('settings.porte_midi_rilevate'), [
                 portsBox,
-                h('label', { class: 'st-check', for: 'st-all-ports' }, [allToggle, h('span', { text: 'Mostra anche le porte escluse (sistema, Midi Through, interne)' })]),
+                h('label', { class: 'st-check', for: 'st-all-ports' }, [allToggle, h('span', { text: tx('settings.mostra_anche_le_porte_escluse') })]),
                 h('div', { class: 'ms-actions' }, [refresh])]));
-            host.appendChild(card('Dispositivi (alias)', [
-                note('Un alias rappresenta uno strumento (tastiera, modulo). Le parti usano l\'alias, non il nome della porta: se la porta cambia numero o nome ALSA basta riassociare qui.'),
+            host.appendChild(card(tx('settings.dispositivi_alias'), [
+                note(tx('settings.un_alias_rappresenta_uno_strumento')),
                 devBox, out]));
             host.appendChild(newDeviceCard());
 
             function newDeviceCard() {
-                var alias = h('input', { id: 'st-new-alias', class: 'ms-select', type: 'text', maxlength: '32', autocapitalize: 'none', autocomplete: 'off', placeholder: 'es. fantom' });
+                var alias = h('input', { id: 'st-new-alias', class: 'ms-select', type: 'text', maxlength: '32', autocapitalize: 'none', autocomplete: 'off', placeholder: tx('settings.es_fantom') });
                 var label = h('input', { id: 'st-new-label', class: 'ms-select', type: 'text', maxlength: '64', placeholder: 'es. FANTOM-08' });
-                var add = btn('Aggiungi dispositivo', 'ms-btn-secondary', 'plus');
+                var add = btn(tx('settings.aggiungi_dispositivo'), 'ms-btn-secondary', 'plus');
                 var st = status();
                 add.addEventListener('click', function () {
                     var a = alias.value.trim(), l = label.value.trim() || a;
                     var bad = validateAlias(a);
                     if (bad) { setStatus(st, 'error', bad); alias.focus(); return; }
                     busy(add, function () {
-                        setStatus(st, 'busy', 'Salvataggio…');
+                        setStatus(st, 'busy', tx('settings.salvataggio'));
                         return http.request('PUT', '/api/midi/devices/' + encodeURIComponent(a), { label: l }).then(function (r) {
-                            if (!r.ok) { setStatus(st, 'error', 'Non aggiunto: ' + errorText(r)); return; }
-                            setStatus(st, 'ok', 'Dispositivo "' + a + '" ' + (r.http === 201 ? 'creato' : 'aggiornato') + '. Ora associa la porta.');
+                            if (!r.ok) { setStatus(st, 'error', tx('settings.non_aggiunto') + errorText(r)); return; }
+                            setStatus(st, 'ok', tx(r.http === 201 ? 'settings.device_created' : 'settings.device_updated', { alias: a }));
                             alias.value = ''; label.value = '';
                             load();
                         });
                     });
                 });
-                return card('Nuovo dispositivo', [field('Alias (nome breve)', alias, 'st-new-alias'), field('Etichetta', label, 'st-new-label'),
+                return card(tx('settings.nuovo_dispositivo'), [field(tx('settings.alias_nome_breve'), alias, 'st-new-alias'), field(tx('settings.etichetta'), label, 'st-new-label'),
                     h('div', { class: 'ms-actions' }, [add]), st]);
             }
 
             function deviceDirection(d, direction, ports, rowStatus) {
-                var title = direction === 'input' ? 'Ingresso' : 'Uscita';
+                var title = direction === 'input' ? tx('settings.ingresso') : tx('settings.uscita');
                 var st = (d.status && d.status[direction]) || 'unbound';
                 var info = portStatusInfo(st);
                 var selId = 'st-' + d.alias + '-' + direction;
                 var sel = h('select', { id: selId, class: 'ms-select' });
                 var choices = portChoices(ports, direction, d.alias);
-                sel.appendChild(h('option', { value: '', text: 'Nessuna (non associato)' }));
+                sel.appendChild(h('option', { value: '', text: tx('settings.nessuna_non_associato') }));
                 var cur = '';
                 choices.forEach(function (c) {
                     sel.appendChild(h('option', { value: c.value, text: c.label }));
                     if (c.selected && !cur) cur = c.value;
                 });
                 sel.value = cur;
-                var assoc = btn('Associa', 'ms-btn-secondary', 'link');
+                var assoc = btn(tx('settings.associa'), 'ms-btn-secondary', 'link');
                 assoc.addEventListener('click', function () {
                     busy(assoc, function () {
-                        setStatus(rowStatus, 'busy', 'Salvataggio associazione…');
+                        setStatus(rowStatus, 'busy', tx('settings.salvataggio_associazione'));
                         return http.request('PUT', '/api/midi/devices/' + encodeURIComponent(d.alias), deviceBody(direction, sel.value)).then(function (r) {
-                            if (!r.ok) { setStatus(rowStatus, 'error', 'Associazione non salvata: ' + errorText(r)); return; }
-                            setStatus(rowStatus, 'ok', title + ' di "' + d.alias + '" ' + (sel.value ? 'associato.' : 'scollegato dall\'alias.'));
+                            if (!r.ok) { setStatus(rowStatus, 'error', tx('settings.associazione_non_salvata') + errorText(r)); return; }
+                            setStatus(rowStatus, 'ok', tx(sel.value ? 'settings.port_bound' : 'settings.port_unbound', { title: title, alias: d.alias }));
                             load(true);
                         });
                     });
@@ -884,26 +885,26 @@
                 var parts = [
                     h('p', { class: 'st-line' }, [h('span', { class: 'st-key', text: title }), badge(info),
                         h('span', { class: 'st-val', text: descriptorLabel(d[direction]) })]),
-                    field('Porta ' + (direction === 'input' ? 'di ingresso' : 'di uscita'), sel, selId),
+                    field(direction === 'input' ? tx('settings.input_port') : tx('settings.output_port'), sel, selId),
                     h('div', { class: 'ms-actions' }, [assoc])
                 ];
                 if (st === 'ambiguous' && d.candidates && Array.isArray(d.candidates[direction]) && d.candidates[direction].length) {
                     var cid = selId + '-cand';
                     var cs = h('select', { id: cid, class: 'ms-select' });
                     d.candidates[direction].forEach(function (n) { cs.appendChild(h('option', { value: n, text: n })); });
-                    var pick = btn('Usa questa porta', 'ms-btn-secondary', 'check');
+                    var pick = btn(tx('settings.usa_questa_porta'), 'ms-btn-secondary', 'check');
                     pick.addEventListener('click', function () {
                         busy(pick, function () {
-                            setStatus(rowStatus, 'busy', 'Selezione…');
+                            setStatus(rowStatus, 'busy', tx('settings.selezione'));
                             return http.request('POST', '/api/midi/devices/' + encodeURIComponent(d.alias) + '/select', { direction: direction, port: cs.value }).then(function (r) {
-                                if (!r.ok) { setStatus(rowStatus, 'error', 'Scelta non applicata: ' + errorText(r)); return; }
-                                setStatus(rowStatus, 'ok', 'Porta scelta (vale fino alla prossima riconnessione).');
+                                if (!r.ok) { setStatus(rowStatus, 'error', tx('settings.scelta_non_applicata') + errorText(r)); return; }
+                                setStatus(rowStatus, 'ok', tx('settings.porta_scelta_vale_fino_alla'));
                                 load(true);
                             });
                         });
                     });
-                    parts.push(note('Più porte corrispondono a questo strumento: scegline una. La scelta vale solo fino alla prossima riconnessione.'));
-                    parts.push(field('Porta da usare', cs, cid));
+                    parts.push(note(tx('settings.piu_porte_corrispondono_a_questo')));
+                    parts.push(field(tx('settings.porta_da_usare'), cs, cid));
                     parts.push(h('div', { class: 'ms-actions' }, [pick]));
                 }
                 return h('div', { class: 'st-dir' }, parts);
@@ -916,17 +917,17 @@
                     deviceDirection(d, 'input', ports, rowStatus),
                     deviceDirection(d, 'output', ports, rowStatus)
                 ]);
-                var del = btn('Elimina dispositivo', 'ms-btn-secondary', 'trash');
+                var del = btn(tx('settings.elimina_dispositivo'), 'ms-btn-secondary', 'trash');
                 del.addEventListener('click', function () {
                     askConfirm(box, {
-                        title: 'Eliminare "' + d.alias + '"?', text: 'Le associazioni di questo strumento vanno perse. Se una parte lo usa, MatSynth rifiuta l\'eliminazione.',
-                        confirmLabel: 'Elimina', icon: 'trash',
+                        title: tx('settings.delete_device_q', { alias: d.alias }), text: tx('settings.le_associazioni_di_questo_strument'),
+                        confirmLabel: tx('settings.elimina'), icon: 'trash',
                         onConfirm: function () {
                             busy(del, function () {
-                                setStatus(rowStatus, 'busy', 'Eliminazione…');
+                                setStatus(rowStatus, 'busy', tx('settings.eliminazione'));
                                 return http.request('DELETE', '/api/midi/devices/' + encodeURIComponent(d.alias)).then(function (r) {
-                                    if (!r.ok) { setStatus(rowStatus, 'error', 'Non eliminato: ' + errorText(r)); return; }
-                                    setStatus(out, 'ok', 'Dispositivo "' + d.alias + '" eliminato.');
+                                    if (!r.ok) { setStatus(rowStatus, 'error', tx('settings.non_eliminato') + errorText(r)); return; }
+                                    setStatus(out, 'ok', tx('settings.device_deleted', { alias: d.alias }));
                                     load(true);
                                 });
                             });
@@ -940,15 +941,15 @@
 
             function renderPorts(p) {
                 portsBox.textContent = '';
-                [['inputs', 'Ingressi'], ['outputs', 'Uscite']].forEach(function (pair) {
+                [['inputs', tx('settings.ingressi')], ['outputs', tx('settings.uscite')]].forEach(function (pair) {
                     var list = Array.isArray(p[pair[0]]) ? p[pair[0]] : [];
                     portsBox.appendChild(h('h4', { class: 'st-sub', text: pair[1] }));
-                    if (!list.length) { portsBox.appendChild(note('Nessuna porta rilevata.')); return; }
+                    if (!list.length) { portsBox.appendChild(note(tx('settings.nessuna_porta_rilevata'))); return; }
                     var ul = h('ul', { class: 'st-list' });
                     list.forEach(function (x) {
                         var li = h('li', null, [h('span', { class: 'st-val', text: descriptorLabel(x.descriptor) || x.name })]);
-                        if (x.internal) li.appendChild(h('span', { class: 'st-badge', 'data-tone': 'dim', text: 'interna' }));
-                        if (x.excluded) li.appendChild(h('span', { class: 'st-badge', 'data-tone': 'dim', text: EXCLUDED_LABEL[x.excluded] || 'esclusa' }));
+                        if (x.internal) li.appendChild(h('span', { class: 'st-badge', 'data-tone': 'dim', text: tx('settings.interna') }));
+                        if (x.excluded) li.appendChild(h('span', { class: 'st-badge', 'data-tone': 'dim', text: EXCLUDED_LABEL[x.excluded] || tx('settings.esclusa') }));
                         (x.aliases || []).forEach(function (a) { li.appendChild(h('span', { class: 'st-badge', 'data-tone': 'ok', text: a })); });
                         ul.appendChild(li);
                     });
@@ -957,17 +958,17 @@
             }
 
             function load(keepStatus) {
-                if (!keepStatus) setStatus(out, 'busy', 'Lettura in corso…');
+                if (!keepStatus) setStatus(out, 'busy', tx('settings.lettura_in_corso'));
                 var q = renderMidi.showAll ? '?all=1' : '';
                 return Promise.all([http.request('GET', '/api/midi/ports' + q), http.request('GET', '/api/midi/devices')]).then(function (rs) {
                     if (gen !== loadGen) return;
                     if (!keepStatus) setStatus(out, '', '');
                     if (rs[0].ok && rs[0].body) renderPorts(rs[0].body);
-                    else { portsBox.textContent = ''; portsBox.appendChild(h('p', { class: 'st-status', 'data-kind': 'error', text: 'Porte non lette: ' + errorText(rs[0]) })); }
+                    else { portsBox.textContent = ''; portsBox.appendChild(h('p', { class: 'st-status', 'data-kind': 'error', text: tx('settings.porte_non_lette') + errorText(rs[0]) })); }
                     devBox.textContent = '';
-                    if (!rs[1].ok) { setStatus(out, 'error', 'Dispositivi non letti: ' + errorText(rs[1])); return; }
+                    if (!rs[1].ok) { setStatus(out, 'error', tx('settings.dispositivi_non_letti') + errorText(rs[1])); return; }
                     var devs = rs[1].body && Array.isArray(rs[1].body.devices) ? rs[1].body.devices : [];
-                    if (!devs.length) devBox.appendChild(note('Nessun dispositivo registrato. Aggiungine uno qui sotto e associa la porta.'));
+                    if (!devs.length) devBox.appendChild(note(tx('settings.nessun_dispositivo_registrato_aggi')));
                     devs.forEach(function (d) { devBox.appendChild(deviceCard(d, rs[0].ok ? rs[0].body : null)); });
                 });
             }
@@ -978,27 +979,27 @@
         /* ── Scheda: Modalità MIDI ──────────────────────────────────────── */
         function renderModalita(host, gen) {
             var out = status();
-            var infoBox = h('div', { class: 'st-mode-info' }, [note('Lettura dello stato…')]);
+            var infoBox = h('div', { class: 'st-mode-info' }, [note(tx('settings.lettura_dello_stato'))]);
             var choices = h('div', { class: 'st-mode-choices' });
             var restartBox = h('div');
             var restartOut = status();
-            host.appendChild(card('Modalità MIDI', [infoBox, choices, out]));
-            host.appendChild(card('Riavvio', [
-                note('Il cambio di modalità vale solo dopo il riavvio del servizio: lo script di avvio rilegge la configurazione. Nessun riavvio parte da solo.'),
+            host.appendChild(card(tx('settings.modalita_midi'), [infoBox, choices, out]));
+            host.appendChild(card(tx('settings.riavvio'), [
+                note(tx('settings.il_cambio_di_modalita_vale')),
                 restartBox, restartOut]));
 
             var MODES = [
-                { id: 'legacy', title: 'Legacy (predefinita)', text: 'Come oggi: la tastiera è collegata a FluidSynth direttamente da ALSA all\'avvio. È la modalità sicura e anche il ritorno in caso di problemi.' },
-                { id: 'managed', title: 'Managed (sperimentale)', text: 'Il router di MatSynth gestisce tastiera, monitor per parte e uscite esterne; ALSA non collega più la tastiera. NON è ancora verificata su hardware reale.' }
+                { id: 'legacy', title: tx('settings.legacy_predefinita'), text: tx('settings.come_oggi_la_tastiera_e') },
+                { id: 'managed', title: tx('settings.managed_sperimentale'), text: tx('settings.il_router_di_matsynth_gestisce') }
             ];
 
             function draw(sys) {
                 var mv = modeView(sys.midi_mode);
                 infoBox.textContent = '';
-                infoBox.appendChild(h('p', { class: 'st-line' }, [h('span', { class: 'st-key', text: 'In uso' }), badge({ label: modeLabel(mv.effective), tone: 'ok' })]));
-                infoBox.appendChild(h('p', { class: 'st-line' }, [h('span', { class: 'st-key', text: 'Configurata' }),
+                infoBox.appendChild(h('p', { class: 'st-line' }, [h('span', { class: 'st-key', text: tx('settings.in_uso') }), badge({ label: modeLabel(mv.effective), tone: 'ok' })]));
+                infoBox.appendChild(h('p', { class: 'st-line' }, [h('span', { class: 'st-key', text: tx('settings.configurata') }),
                     badge({ label: modeLabel(mv.configured), tone: mv.restartRequired ? 'warn' : 'ok' })]));
-                if (mv.restartRequired) infoBox.appendChild(h('p', { class: 'st-warn', text: 'La modalità configurata è diversa da quella in uso: serve il riavvio del servizio.' }));
+                if (mv.restartRequired) infoBox.appendChild(h('p', { class: 'st-warn', text: tx('settings.la_modalita_configurata_e_diversa') }));
                 (sys.warnings || []).forEach(function (w) {
                     infoBox.appendChild(h('p', { class: 'st-warn', text: (w && w.message) || (w && w.code) || String(w) }));
                 });
@@ -1006,34 +1007,34 @@
                 MODES.forEach(function (m) {
                     var selected = mv.configured === m.id;
                     var b = h('button', { type: 'button', class: 'st-mode-btn', 'aria-pressed': selected ? 'true' : 'false', 'data-mode': m.id }, [
-                        h('strong', { text: m.title + (selected ? ' — configurata' : '') }), h('span', { text: m.text })]);
+                        h('strong', { text: m.title + (selected ? tx('settings.configurata_2') : '') }), h('span', { text: m.text })]);
                     b.addEventListener('click', function () { chooseMode(m, mv, b); });
                     choices.appendChild(b);
                 });
                 restartBox.textContent = '';
-                var rb = btn('Riavvia il servizio', 'st-primary', 'power-off');
+                var rb = btn(tx('settings.riavvia_il_servizio'), 'st-primary', 'power-off');
                 rb.disabled = !mv.restartRequired;
                 rb.addEventListener('click', function () {
                     var g = snapshotGuard();
                     askConfirm(restartBox, {
-                        title: 'Riavviare il servizio MatSynth?',
-                        text: 'Il servizio si riavvia e applica la modalità ' + modeLabel(mv.configured) + '. Il suono si interrompe per alcuni secondi.' +
-                              (mv.configured === 'managed' ? ' Se qualcosa non va, torna a Legacy da questa scheda e riavvia di nuovo.' : ''),
-                        warnings: g.warnings, blocked: g.blocked ? g.reason : '', confirmLabel: 'Conferma riavvio',
+                        title: tx('settings.riavviare_il_servizio_matsynth'),
+                        text: tx('settings.restart_mode', { mode: modeLabel(mv.configured) }) +
+                              (mv.configured === 'managed' ? tx('settings.se_qualcosa_non_va_torna') : ''),
+                        warnings: g.warnings, blocked: g.blocked ? g.reason : '', confirmLabel: tx('settings.conferma_riavvio'),
                         onConfirm: function () {
                             busy(rb, function () { return requestRestart({}, restartOut, function () { restartBox.appendChild(reloadButton()); }); });
                         }
                     });
                 });
                 restartBox.appendChild(h('div', { class: 'ms-actions' }, [rb]));
-                if (!mv.restartRequired) restartBox.appendChild(note('Nessun riavvio necessario: modalità configurata e in uso coincidono.'));
+                if (!mv.restartRequired) restartBox.appendChild(note(tx('settings.nessun_riavvio_necessario_modalita')));
             }
 
             function put(mode) {
-                setStatus(out, 'busy', 'Salvataggio della modalità…');
+                setStatus(out, 'busy', tx('settings.salvataggio_della_modalita'));
                 return http.request('PUT', '/api/system/mode', { mode: mode }).then(function (r) {
-                    if (!r.ok) { setStatus(out, 'error', 'Modalità non salvata: ' + errorText(r)); return; }
-                    setStatus(out, 'ok', 'Modalità salvata come configurata. Non è ancora in uso: serve il riavvio.');
+                    if (!r.ok) { setStatus(out, 'error', tx('settings.modalita_non_salvata') + errorText(r)); return; }
+                    setStatus(out, 'ok', tx('settings.modalita_salvata_come_configurata'));
                     return load(true);
                 });
             }
@@ -1042,10 +1043,10 @@
                 if (mv.configured === m.id) return;
                 if (m.id === 'managed') {
                     askConfirm(choices, {
-                        title: 'Impostare Managed?',
-                        text: 'Managed è sperimentale e non è stata ancora verificata su hardware reale. Dopo il riavvio la tastiera suona solo tramite il router di MatSynth. ' +
-                              'Rollback: scegli Legacy e riavvia (oppure rimuovi la chiave midi_mode da last_state.json a mano sul dispositivo).',
-                        confirmLabel: 'Imposta Managed', icon: 'check',
+                        title: tx('settings.impostare_managed'),
+                        text: tx('settings.managed_e_sperimentale_e_non') +
+                              tx('settings.rollback_scegli_legacy_e_riavvia'),
+                        confirmLabel: tx('settings.imposta_managed'), icon: 'check',
                         onConfirm: function () { busy(button, function () { return put('managed'); }); }
                     });
                 } else {
@@ -1054,12 +1055,12 @@
             }
 
             function load(keep) {
-                if (!keep) setStatus(out, 'busy', 'Lettura in corso…');
+                if (!keep) setStatus(out, 'busy', tx('settings.lettura_in_corso'));
                 return http.request('GET', '/api/system/status').then(function (r) {
                     if (gen !== loadGen) return;
                     if (!r.ok || !r.body || !r.body.midi_mode) {
                         infoBox.textContent = '';
-                        setStatus(out, 'error', 'Stato non letto: ' + (r.ok ? 'risposta senza modalità (backend precedente?)' : errorText(r)));
+                        setStatus(out, 'error', tx('settings.stato_non_letto') + (r.ok ? tx('settings.risposta_senza_modalita_backend_pr') : errorText(r)));
                         return;
                     }
                     if (!keep) setStatus(out, '', '');
@@ -1069,8 +1070,36 @@
             load();
         }
 
+        /* ── Scheda: Lingua ─────────────────────────────────────────────── */
+        // Una sola lingua per tutto il dispositivo (anche per il pannello del synth Mug-73). Il server la salva e la
+        // pagina si ricarica: i testi si leggono una volta sola all'avvio (/lang.js). La musica non si ferma.
+        var LANGUAGES = [{ id: 'it', name: 'Italiano' }, { id: 'en', name: 'English' }];
+        function renderLingua(host) {
+            var out = status();
+            var choices = h('div', { class: 'st-mode-choices' });
+            host.appendChild(card(tx('settings.lingua_titolo'), [note(tx('settings.lingua_nota')), choices, out]));
+            var current = i18n.lang();
+            LANGUAGES.forEach(function (l) {
+                var selected = l.id === current;
+                var b = h('button', { type: 'button', class: 'st-mode-btn', 'aria-pressed': selected ? 'true' : 'false', 'data-lang': l.id, lang: l.id }, [
+                    h('strong', { text: l.name + (selected ? tx('settings.lingua_in_uso') : '') })]);
+                b.addEventListener('click', function () {
+                    if (l.id === current) return;
+                    busy(b, function () {
+                        setStatus(out, 'busy', tx('settings.lingua_salvataggio'));
+                        return http.request('POST', '/api/ui_lang', { lang: l.id }).then(function (r) {
+                            if (!r.ok) { setStatus(out, 'error', tx('settings.lingua_non_salvata') + errorText(r)); return; }
+                            setStatus(out, 'ok', tx('settings.lingua_ricarico'));
+                            root.location.reload();
+                        });
+                    });
+                });
+                choices.appendChild(b);
+            });
+        }
+
         /* ── Schede e apertura ──────────────────────────────────────────── */
-        var RENDERERS = { connessione: renderConnessione, audio: renderAudio, midi: renderMidi, modalita: renderModalita };
+        var RENDERERS = { connessione: renderConnessione, audio: renderAudio, midi: renderMidi, modalita: renderModalita, lingua: renderLingua };
 
         function buildTabs() {
             tabsEl.textContent = '';

@@ -19,6 +19,8 @@
 })(typeof window !== 'undefined' ? window : this, function (root) {
     'use strict';
 
+
+    var tx = (typeof module === 'object' && module.exports ? require('./i18n.js') : window.MatSynth.i18n).t;    // testi: cartella static/lang
     /* ══════════════════ Parte pura ══════════════════ */
 
     // Nome del brano da un nome file ("Ballata_2.mid" -> "Ballata_2").
@@ -60,7 +62,7 @@
 
         function toast(m, kind) { if (MS.shell && MS.shell.toast) MS.shell.toast(m, kind); }
         function dlg() { return MS.dialogs || null; }           // dialoghi in pagina di library_scenes.js
-        function errText(r) { return MS.partPanel ? MS.partPanel.errorText(r) : (r && r.error && r.error.message) || 'errore'; }
+        function errText(r) { return MS.partPanel ? MS.partPanel.errorText(r) : (r && r.error && r.error.message) || tx('library_midi.errore'); }
         function h(tag, attrs, kids) {
             var n = doc.createElement(tag);
             if (attrs) Object.keys(attrs).forEach(function (k) {
@@ -104,13 +106,13 @@
 
         function askName(title, value, label) {
             var d = dlg();
-            if (d) return d.prompt({ title: title, label: label || 'Nome del brano', value: value || '', confirmLabel: 'Salva', maxLength: 60 });
+            if (d) return d.prompt({ title: title, label: label || tx('library_midi.nome_del_brano'), value: value || '', confirmLabel: tx('library_midi.salva'), maxLength: 60 });
             var v = root.prompt(title, value || '');
             return Promise.resolve(v === null ? null : v);
         }
         function confirmBox(title, body, okLabel, danger) {
             var d = dlg();
-            if (d) return d.choice({ title: title, body: body, actions: [{ id: 'ok', label: okLabel, kind: danger ? 'danger' : 'primary' }, { id: 'no', label: 'Annulla' }], dismissId: 'no' })
+            if (d) return d.choice({ title: title, body: body, actions: [{ id: 'ok', label: okLabel, kind: danger ? 'danger' : 'primary' }, { id: 'no', label: tx('library_midi.annulla') }], dismissId: 'no' })
                 .then(function (id) { return id === 'ok'; });
             return Promise.resolve(root.confirm(title + '\n' + body));
         }
@@ -120,11 +122,11 @@
             busy = true; emit();
             return api.request('POST', '/api/daw/midi/save', { name: name, overwrite: !!overwrite }).then(function (r) {
                 busy = false;
-                if (!r.ok) { toast('Brano non salvato: ' + errText(r), 'error'); emit(); return r; }
+                if (!r.ok) { toast(tx('library_midi.brano_non_salvato') + errText(r), 'error'); emit(); return r; }
                 var file = r.body && (r.body.filename || (r.body.data && r.body.data.filename));
                 setCurrent(file ? songName(file) : name);
                 markSession();
-                toast('Brano salvato: ' + (current || name), 'ok');
+                toast(tx('library_midi.brano_salvato') + (current || name), 'ok');
                 load();
                 return r;
             });
@@ -135,13 +137,13 @@
             if (!current) return saveAs();
             if (!needsOverwriteConfirm(sessionOk, lastProject, projectName())) return doSave(current, true);
             var d = dlg();
-            var ask = d ? d.choice({ title: 'Sovrascrivere «' + current + '»?', body: 'Il file «' + current + '» sul Pi viene sostituito con le tracce attuali di Studio.',
-                actions: [{ id: 'ow', label: 'Sovrascrivi', kind: 'danger' }, { id: 'as', label: 'Salva come…', kind: 'primary' }, { id: 'no', label: 'Annulla' }], dismissId: 'no' })
-                : Promise.resolve(root.confirm('Sovrascrivere «' + current + '»?') ? 'ow' : 'no');
+            var ask = d ? d.choice({ title: tx('library_midi.sovrascrivere') + current + '»?', body: tx('library_midi.il_file') + current + tx('library_midi.sul_pi_viene_sostituito_con'),
+                actions: [{ id: 'ow', label: tx('library_midi.sovrascrivi'), kind: 'danger' }, { id: 'as', label: tx('library_midi.salva_come'), kind: 'primary' }, { id: 'no', label: tx('library_midi.annulla') }], dismissId: 'no' })
+                : Promise.resolve(root.confirm(tx('library_midi.sovrascrivere') + current + '»?') ? 'ow' : 'no');
             return ask.then(function (id) { return id === 'ow' ? doSave(current, true) : id === 'as' ? saveAs() : null; });
         }
         function saveAs() {
-            return askName('Salva brano come…', current || '').then(function (v) {
+            return askName(tx('library_midi.salva_brano_come'), current || '').then(function (v) {
                 v = v ? String(v).trim() : '';
                 if (!v) return null;
                 return doSave(v);
@@ -155,28 +157,28 @@
                 return api.request('GET', '/api/daw/midi/load/' + encodeURIComponent(f.filename) + '?discard_changes=' + (discard ? 'true' : 'false'), null, { timeout: 30000 }).then(function (r) {
                     busy = false; emit();
                     if (!r.ok && r.error && r.error.code === 'UNSAVED_CHANGES' && !discard) {
-                        return confirmBox('Modifiche non salvate', 'Aprendo «' + f.name + '» le tracce attuali vengono sostituite e le modifiche non salvate si perdono.', 'Apri comunque', true)
+                        return confirmBox(tx('library_midi.modifiche_non_salvate'), tx('library_midi.aprendo') + f.name + tx('library_midi.le_tracce_attuali_vengono_sostitui'), tx('library_midi.apri_comunque'), true)
                             .then(function (yes) { return yes ? attempt(true) : null; });
                     }
-                    if (!r.ok) { toast('Brano non aperto: ' + errText(r), 'error'); return r; }
+                    if (!r.ok) { toast(tx('library_midi.brano_non_aperto') + errText(r), 'error'); return r; }
                     setCurrent(f.name);
                     markSession();
                     var w = r.body && Array.isArray(r.body.warnings) && r.body.warnings.length;
-                    toast('Brano aperto: ' + f.name + (w ? ' (con avvisi)' : ''), w ? 'warn' : 'ok');
+                    toast(tx('library_midi.brano_aperto') + f.name + (w ? ' (con avvisi)' : ''), w ? 'warn' : 'ok');
                     refreshDaw();
                     return r;
                 });
             }
-            return confirmBox('Aprire «' + f.name + '»?', 'Le tracce attuali di Studio verranno sostituite dal brano.', 'Apri').then(function (yes) { return yes ? attempt(false) : null; });
+            return confirmBox(tx('library_midi.aprire') + f.name + '»?', tx('library_midi.le_tracce_attuali_di_studio'), tx('library_midi.apri')).then(function (yes) { return yes ? attempt(false) : null; });
         }
 
         function remove(f) {
-            return confirmBox('Eliminare «' + f.name + '»?', 'Il file viene cancellato dal Pi. Non si può annullare.', 'Elimina', true).then(function (yes) {
+            return confirmBox(tx('library_midi.eliminare') + f.name + '»?', tx('library_midi.il_file_viene_cancellato_dal'), tx('library_midi.elimina'), true).then(function (yes) {
                 if (!yes) return null;
                 return api.request('DELETE', '/api/daw/midi/delete/' + encodeURIComponent(f.filename)).then(function (r) {
-                    if (!r.ok) { toast('Non eliminato: ' + errText(r), 'error'); return r; }
+                    if (!r.ok) { toast(tx('library_midi.non_eliminato') + errText(r), 'error'); return r; }
                     if (current === f.name) setCurrent(null);
-                    toast('Brano eliminato', 'ok');
+                    toast(tx('library_midi.brano_eliminato'), 'ok');
                     load();
                     return r;
                 });
@@ -195,11 +197,11 @@
             busy = true; emit();
             return api.request('POST', '/api/daw/midi/upload', fd, { timeout: 60000 }).then(function (r) {
                 busy = false; emit();
-                if (!r.ok) { toast('Importazione non riuscita: ' + errText(r), 'error'); return r; }
+                if (!r.ok) { toast(tx('library_midi.importazione_non_riuscita') + errText(r), 'error'); return r; }
                 // Nome con cui il server l'ha salvato (puo' avere il suffisso _2 se esisteva gia').
                 setCurrent(songName(r.body && r.body.filename ? r.body.filename : file.name));
                 markSession();
-                toast('Brano importato: ' + (current || file.name), 'ok');
+                toast(tx('library_midi.brano_importato') + (current || file.name), 'ok');
                 refreshDaw();
                 load();
                 return r;
@@ -216,13 +218,13 @@
         }
 
         function newSong() {
-            return confirmBox('Nuovo brano?', 'Tutte le tracce vengono svuotate (si può annullare con Annulla in Studio).', 'Nuovo brano', true).then(function (yes) {
+            return confirmBox(tx('library_midi.nuovo_brano'), tx('library_midi.tutte_le_tracce_vengono_svuotate'), tx('library_midi.nuovo_brano_2'), true).then(function (yes) {
                 if (!yes) return null;
                 return api.request('POST', '/api/daw/clear_all', {}).then(function (r) {
                     if (!r.ok) { toast(errText(r), 'error'); return r; }
                     setCurrent(null);
                     markSession();
-                    toast('Nuovo brano', 'ok');
+                    toast(tx('library_midi.nuovo_brano_2'), 'ok');
                     refreshDaw();
                     return r;
                 });
@@ -233,21 +235,21 @@
         // FluidSynth. I collegamenti delle parti (Mug-73, tastiera) restano. Modifiche non salvate: lo dice e le scarta.
         function newProject() {
             var st = MS.state, dirty = st && st.get('project') && st.get('project').dirty;
-            var body = 'Si svuotano tracce e clip, il tempo torna a 120 · 4/4, loop, mute e solo si spengono.' +
-                (dirty ? ' Le modifiche non salvate andranno perse.' : '') +
-                ' «Azzera tutto» riporta anche i suoni delle parti al pianoforte iniziale; i collegamenti (Mug-73, tastiera) restano.';
+            var body = tx('library_midi.si_svuotano_tracce_e_clip') +
+                (dirty ? tx('library_midi.le_modifiche_non_salvate_andranno') : '') +
+                tx('library_midi.azzera_tutto_riporta_anche_i');
             var d = dlg();
-            var ask = d ? d.choice({ title: 'Nuovo progetto?', body: body, dismissId: 'no', actions: [
-                    { id: 'all', label: 'Azzera tutto', kind: 'danger' }, { id: 'tracks', label: 'Solo tracce e tempo' }, { id: 'no', label: 'Annulla' }] })
-                : Promise.resolve(root.confirm('Nuovo progetto?\n' + body) ? 'all' : 'no');
+            var ask = d ? d.choice({ title: tx('library_midi.nuovo_progetto'), body: body, dismissId: 'no', actions: [
+                    { id: 'all', label: tx('library_midi.azzera_tutto'), kind: 'danger' }, { id: 'tracks', label: tx('library_midi.solo_tracce_e_tempo') }, { id: 'no', label: tx('library_midi.annulla') }] })
+                : Promise.resolve(root.confirm(tx('library_midi.nuovo_progetto_2') + body) ? 'all' : 'no');
             return ask.then(function (id) {
                 if (id !== 'all' && id !== 'tracks') return null;
                 return api.request('POST', '/api/projects/new', { discard_changes: true, reset_parts: id === 'all' }).then(function (r) {
-                    if (!r.ok) { toast('Nuovo progetto non creato: ' + errText(r), 'error'); return r; }
+                    if (!r.ok) { toast(tx('library_midi.nuovo_progetto_non_creato') + errText(r), 'error'); return r; }
                     setCurrent(null);
                     markSession();
                     if (MS.studio && MS.studio.showEmptyHint) MS.studio.showEmptyHint();
-                    toast(id === 'all' ? 'Nuovo progetto: tutto azzerato' : 'Nuovo progetto: tracce e tempo azzerati', 'ok');
+                    toast(id === 'all' ? tx('library_midi.nuovo_progetto_tutto_azzerato') : tx('library_midi.nuovo_progetto_tracce_e_tempo'), 'ok');
                     refreshDaw();
                     return r;
                 });
@@ -257,25 +259,25 @@
         /* ── Sezione Libreria "Brani" ── */
         function render(host) {
             host.textContent = '';
-            var q = h('input', { type: 'search', class: 'lv-input', placeholder: 'Cerca brano', autocomplete: 'off', 'aria-label': 'Cerca brano' });
+            var q = h('input', { type: 'search', class: 'lv-input', placeholder: tx('library_midi.cerca_brano'), autocomplete: 'off', 'aria-label': tx('library_midi.cerca_brano') });
             var cur = h('p', { class: 'lb-songcur' });
             var info = h('p', { class: 'ms-note', role: 'status' });
             var ul = h('ul', { class: 'lb-list' });
             var actions = h('div', { class: 'lv-actions lb-songacts' }, [
-                h('button', { type: 'button', class: 'lv-btn lv-btn-primary', 'data-act': 'save' }, [icon('save'), ' Salva']),
-                h('button', { type: 'button', class: 'lv-btn', 'data-act': 'saveas' }, [icon('plus'), ' Salva come…']),
-                h('button', { type: 'button', class: 'lv-btn', 'data-act': 'import' }, [icon('upload'), ' Importa dal PC…']),
-                h('button', { type: 'button', class: 'lv-btn', 'data-act': 'new' }, [icon('file'), ' Nuovo brano'])]);
+                h('button', { type: 'button', class: 'lv-btn lv-btn-primary', 'data-act': 'save' }, [icon('save'), tx('library_midi.salva_2')]),
+                h('button', { type: 'button', class: 'lv-btn', 'data-act': 'saveas' }, [icon('plus'), tx('library_midi.salva_come_2')]),
+                h('button', { type: 'button', class: 'lv-btn', 'data-act': 'import' }, [icon('upload'), tx('library_midi.importa_dal_pc')]),
+                h('button', { type: 'button', class: 'lv-btn', 'data-act': 'new' }, [icon('file'), tx('library_midi.nuovo_brano_3')])]);
             var box = h('div', { class: 'lb-root' }, [cur, actions, q, info, ul]);
             host.appendChild(box);
             function draw() {
                 if (!box.isConnected) { off(); return; }
                 cur.textContent = '';
-                cur.appendChild(h('span', { class: 'lv-scenepick-label', text: 'Brano aperto ' }));
-                cur.appendChild(h('strong', { text: current || 'senza nome (non ancora salvato)' }));
+                cur.appendChild(h('span', { class: 'lv-scenepick-label', text: tx('library_midi.brano_aperto_2') }));
+                cur.appendChild(h('strong', { text: current || tx('library_midi.senza_nome_non_ancora_salvato') }));
                 var shown = filterSongs(list, q.value);
-                info.textContent = loading && !loaded ? 'Lettura dei brani…' : !list.length ? 'Nessun brano salvato sul Pi.' :
-                    q.value.trim() ? shown.length + (shown.length === 1 ? ' brano' : ' brani') : list.length + (list.length === 1 ? ' brano salvato' : ' brani salvati');
+                info.textContent = loading && !loaded ? tx('library_midi.lettura_dei_brani') : !list.length ? tx('library_midi.nessun_brano_salvato_sul_pi') :
+                    q.value.trim() ? shown.length + (shown.length === 1 ? tx('library_midi.brano') : tx('library_midi.brani')) : list.length + (list.length === 1 ? tx('library_midi.brano_salvato_2') : tx('library_midi.brani_salvati'));
                 ul.textContent = '';
                 shown.forEach(function (f) {
                     var isCur = current === f.name;
@@ -283,9 +285,9 @@
                         h('div', { class: 'lb-name' }, [isCur ? h('span', { class: 'lb-mark', 'aria-hidden': 'true', text: '▶' }) : null, h('strong', { text: f.name })]),
                         h('small', { class: 'lb-meta', text: f.modified + ' · ' + sizeText(f.size) }),
                         h('div', { class: 'lv-actions' }, [
-                            h('button', { type: 'button', class: 'lv-btn lv-btn-primary', 'data-open': f.filename, disabled: busy }, [icon('folder-open'), ' Apri']),
-                            h('button', { type: 'button', class: 'lv-btn', 'data-download': f.filename }, [icon('download'), ' Scarica']),
-                            h('button', { type: 'button', class: 'lv-btn lv-btn-danger', 'data-delete': f.filename }, [icon('trash-alt'), ' Elimina'])])]));
+                            h('button', { type: 'button', class: 'lv-btn lv-btn-primary', 'data-open': f.filename, disabled: busy }, [icon('folder-open'), tx('library_midi.apri_2')]),
+                            h('button', { type: 'button', class: 'lv-btn', 'data-download': f.filename }, [icon('download'), tx('library_midi.scarica')]),
+                            h('button', { type: 'button', class: 'lv-btn lv-btn-danger', 'data-delete': f.filename }, [icon('trash-alt'), tx('library_midi.elimina_2')])])]));
                 });
                 Array.prototype.forEach.call(actions.querySelectorAll('button'), function (b) { b.disabled = busy; });
             }
@@ -307,7 +309,7 @@
             load();
         }
 
-        if (library && library.registerSection) library.registerSection('progetti', { title: 'Brani MIDI', render: render });
+        if (library && library.registerSection) library.registerSection('progetti', { title: tx('library_midi.brani_midi'), render: render });
 
         MS.songs = {
             save: save, saveAs: saveAs, newSong: newSong, newProject: newProject, importFromPc: pickAndImport, reload: load,

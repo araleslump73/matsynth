@@ -21,6 +21,7 @@
     }
 })(typeof window !== 'undefined' ? window : this, function createApi(env) {
     'use strict';
+    var tx = (typeof module === 'object' && module.exports ? require('./i18n.js') : window.MatSynth.i18n).t;    // testi: cartella static/lang
     env = env || {};
 
     // Timeout di 2.6.
@@ -56,13 +57,13 @@
         if (isObject(body) && isObject(body.error) && typeof body.error.code === 'string') {
             return {
                 code: body.error.code,
-                message: body.error.message || body.message || 'Errore',
+                message: body.error.message || body.message || tx('api.errore'),
                 details: isObject(body.error.details) ? body.error.details : {}
             };
         }
         var msg = (isObject(body) && typeof body.message === 'string' && body.message) ||
                   (typeof body === 'string' && body.trim() && body.length < 300 ? body.trim() : '') ||
-                  (http ? 'Errore HTTP ' + http : 'Errore');
+                  (http ? tx('api.errore_http', { http: http }) : tx('api.errore'));
         return { code: http ? 'HTTP_ERROR' : 'LEGACY_ERROR', message: msg, details: http ? { http: http } : {} };
     }
 
@@ -145,7 +146,7 @@
                 settled = true;
                 if (controller) { try { controller.abort(); } catch (e) { /* gia' chiusa */ } }
                 resolve(clientError('CLIENT_TIMEOUT',
-                    'Esito non confermato: nessuna risposta entro ' + Math.round(timeout / 1000) + ' s',
+                    tx('api.timeout_risposta', { s: Math.round(timeout / 1000) }),
                     { url: url, timeout_ms: timeout }));
             }, timeout);
 
@@ -172,8 +173,8 @@
                 .catch(function (err) {
                     var aborted = err && err.name === 'AbortError';
                     done(clientError(aborted ? 'CLIENT_TIMEOUT' : 'NETWORK_ERROR',
-                        aborted ? 'Esito non confermato: richiesta interrotta'
-                                : 'Rete non raggiungibile: esito non confermato',
+                        aborted ? tx('api.esito_non_confermato_richiesta_int')
+                                : tx('api.rete_non_raggiungibile_esito_non'),
                         { url: url, reason: err && err.message ? String(err.message) : '' }));
                 });
         });
@@ -186,8 +187,8 @@
             var s = getSocket();
             if (!s || !s.connected) {
                 // Nulla e' stato inviato: esito certo (NON sconosciuto), il chiamante puo' usare il fallback HTTP.
-                resolve({ ok: false, http: 0, body: null, message: 'Socket non connesso',
-                          error: { code: 'NOT_CONNECTED', message: 'Socket non connesso', details: {} },
+                resolve({ ok: false, http: 0, body: null, message: tx('api.socket_non_connesso'),
+                          error: { code: 'NOT_CONNECTED', message: tx('api.socket_non_connesso'), details: {} },
                           warnings: [], unknown_outcome: false });
                 return;
             }
@@ -196,7 +197,7 @@
                 if (settled) return;
                 settled = true;
                 resolve(clientError('CLIENT_TIMEOUT',
-                    'Esito non confermato: nessun ack entro ' + Math.round(timeout / 1000) + ' s',
+                    tx('api.timeout_ack', { s: Math.round(timeout / 1000) }),
                     { event: event, timeout_ms: timeout }));
             }, timeout);
             try {
@@ -209,7 +210,7 @@
             } catch (err) {
                 settled = true;
                 clearTimeout(timer);
-                resolve(clientError('NETWORK_ERROR', 'Invio non riuscito', { event: event }));
+                resolve(clientError('NETWORK_ERROR', tx('api.invio_non_riuscito'), { event: event }));
             }
         });
     }

@@ -219,3 +219,44 @@ class PanelConn:
                     self._drop()
                     if attempt:
                         raise OSError('Mug-73 non raggiungibile')
+
+
+class ParamSender:
+    """Manda a mug73d i parametri suonati dall'automazione di una traccia (riproduzione).
+
+    Il thread del playback non deve aspettare la rete: `submit` mette i valori in coda e torna subito; un
+    thread li manda a blocchi (l'ultimo valore di ogni parametro vince, al massimo ~50 volte al secondo).
+    Se mug73d non c'e' i valori si perdono: l'automazione e' un controllo, non uno stato da conservare."""
+
+    def __init__(self, request, interval=0.02):
+        self._request = request
+        self._interval = interval
+        self._pending = {}
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._thread = None
+        self._last_log = 0.0
+
+    def submit(self, values):
+        with self._lock:
+            self._pending.update(values)
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._run, daemon=True)
+                self._thread.start()
+        self._wake.set()
+
+    def _run(self):
+        while True:
+            self._wake.wait()
+            self._wake.clear()
+            time.sleep(self._interval)            # raccoglie le variazioni ravvicinate in un solo messaggio
+            with self._lock:
+                values, self._pending = self._pending, {}
+            if values:
+                try:
+                    self._request([{'t': 'p', 'v': values}])
+                except Exception as e:
+                    now = time.time()
+                    if now - self._last_log > 10.0:        # mug73d spento: una riga ogni tanto, non 50 al secondo
+                        self._last_log = now
+                        print(f'[Mug-73] Parametri non inviati: {e}')

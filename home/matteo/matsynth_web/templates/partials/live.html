@@ -8,40 +8,40 @@
        Gli ID sono quelli di prima: live.js li usa per la logica scene, che non cambia. #}
     <section class="lv-scenes" aria-labelledby="lv-scene-title">
         <div class="lv-scenebar">
-            <h2 id="lv-scene-title" class="lv-sr">Scena</h2>
+            <h2 id="lv-scene-title" class="lv-sr">{{ t('live.scena') }}</h2>
             <div class="lv-scenenav">
-                <button type="button" id="lv-prev" class="lv-btn lv-btn-icon" aria-label="Scena precedente" title="Scena precedente"><i class="fas fa-chevron-left" aria-hidden="true"></i></button>
-                <button type="button" id="lv-scene-pick" class="lv-scenepick" aria-expanded="false" aria-controls="lv-scenepop" title="Cerca e scegli una scena">
-                    <span class="lv-scenepick-label">Scena</span>
-                    <strong id="lv-scene-name" class="lv-scenename">Nessuna scena caricata</strong>
-                    <span id="lv-scene-dirty" class="lv-pill lv-pill-warn" title="Scena modificata" hidden><i class="fas fa-pen" aria-hidden="true"></i> modificata</span>
+                <button type="button" id="lv-prev" class="lv-btn lv-btn-icon" aria-label="{{ t('live.scena_precedente') }}" title="{{ t('live.scena_precedente') }}"><i class="fas fa-chevron-left" aria-hidden="true"></i></button>
+                <button type="button" id="lv-scene-pick" class="lv-scenepick" aria-expanded="false" aria-controls="lv-scenepop" title="{{ t('live.cerca_e_scegli_una_scena') }}">
+                    <span class="lv-scenepick-label">{{ t('live.scena') }}</span>
+                    <strong id="lv-scene-name" class="lv-scenename">{{ t('live.nessuna_scena_caricata') }}</strong>
+                    <span id="lv-scene-dirty" class="lv-pill lv-pill-warn" title="{{ t('live.scena_modificata') }}" hidden><i class="fas fa-pen" aria-hidden="true"></i> {{ t('live.modificata') }}</span>
                     <i class="fas fa-chevron-down lv-scenepick-caret" aria-hidden="true"></i>
                 </button>
-                <button type="button" id="lv-next" class="lv-btn lv-btn-icon" aria-label="Scena successiva" title="Scena successiva"><i class="fas fa-chevron-right" aria-hidden="true"></i></button>
+                <button type="button" id="lv-next" class="lv-btn lv-btn-icon" aria-label="{{ t('live.scena_successiva') }}" title="{{ t('live.scena_successiva') }}"><i class="fas fa-chevron-right" aria-hidden="true"></i></button>
             </div>
             <div class="lv-favbar">
-                <h3 id="lv-fav-title" class="lv-sr">Scene preferite</h3>
+                <h3 id="lv-fav-title" class="lv-sr">{{ t('live.scene_preferite') }}</h3>
                 <ul id="lv-favs" class="lv-favchips" aria-labelledby="lv-fav-title"></ul>
             </div>
             <div class="lv-sceneacts">
-                <button type="button" id="lv-save" class="lv-btn lv-btn-primary" aria-label="Salva la scena" title="Salva la scena"><i class="fas fa-save" aria-hidden="true"></i><span class="lv-btn-label"> Salva</span></button>
-                <button type="button" id="lv-saveas" class="lv-btn" aria-label="Salva come nuova scena" title="Salva come nuova scena"><i class="fas fa-plus" aria-hidden="true"></i><span class="lv-btn-label"> Salva come&hellip;</span></button>
+                <button type="button" id="lv-save" class="lv-btn lv-btn-primary" aria-label="{{ t('live.salva_la_scena') }}" title="{{ t('live.salva_la_scena') }}"><i class="fas fa-save" aria-hidden="true"></i><span class="lv-btn-label"> {{ t('live.salva') }}</span></button>
+                <button type="button" id="lv-saveas" class="lv-btn" aria-label="{{ t('live.salva_come_nuova_scena') }}" title="{{ t('live.salva_come_nuova_scena') }}"><i class="fas fa-plus" aria-hidden="true"></i><span class="lv-btn-label"> {{ t('live.salva_come') }}</span></button>
             </div>
             <div id="lv-transport-note" class="lv-notice" role="status" hidden>
-                <span>Play o Record attivi: il richiamo delle scene è bloccato.</span>
-                <button type="button" id="lv-stop" class="lv-btn lv-btn-danger"><i class="fas fa-stop" aria-hidden="true"></i> Stop</button>
+                <span>{{ t('live.play_o_record_attivi_il') }}</span>
+                <button type="button" id="lv-stop" class="lv-btn lv-btn-danger"><i class="fas fa-stop" aria-hidden="true"></i> {{ t('live.stop') }}</button>
             </div>
-            <div id="lv-scenepop" class="lv-scenepop" role="dialog" aria-label="Scegli una scena" hidden>
+            <div id="lv-scenepop" class="lv-scenepop" role="dialog" aria-label="{{ t('live.scegli_una_scena') }}" hidden>
                 <div class="lv-searchrow">
-                    <label class="lv-sr" for="lv-scene-search">Cerca scena</label>
-                    <input type="search" id="lv-scene-search" class="lv-input" placeholder="Cerca scena" autocomplete="off">
-                    <button type="button" id="lv-scenepop-close" class="lv-btn">Chiudi</button>
+                    <label class="lv-sr" for="lv-scene-search">{{ t('live.cerca_scena') }}</label>
+                    <input type="search" id="lv-scene-search" class="lv-input" placeholder="{{ t('live.cerca_scena') }}" autocomplete="off">
+                    <button type="button" id="lv-scenepop-close" class="lv-btn">{{ t('live.chiudi') }}</button>
                 </div>
                 <p id="lv-scene-info" class="ms-note lv-info" role="status"></p>
                 <ul id="lv-scene-results" class="lv-scenegrid"></ul>
-                <button type="button" class="lv-btn lv-btn-wide" data-open-panel="library" data-section="scene"><i class="fas fa-book" aria-hidden="true"></i> Tutte le scene in Libreria&hellip;</button>
-                <p class="lv-keys"><strong>Tastiera:</strong> <kbd>PagSu</kbd>/<kbd>PagGiù</kbd> scena · <kbd>1</kbd>…<kbd>0</kbd> parti 1-10, <kbd>Maiusc</kbd>+<kbd>1</kbd>…<kbd>6</kbd> parti 11-16 ·
-                    <kbd>[</kbd> <kbd>]</kbd> suono · <kbd>M</kbd> mute · <kbd>/</kbd> cerca suono</p>
+                <button type="button" class="lv-btn lv-btn-wide" data-open-panel="library" data-section="scene"><i class="fas fa-book" aria-hidden="true"></i> {{ t('live.tutte_le_scene_in_libreria') }}</button>
+                <p class="lv-keys"><strong>{{ t('live.tastiera') }}</strong> <kbd>{{ t('live.pagsu') }}</kbd>/<kbd>{{ t('live.paggiu') }}</kbd> {{ t('live.scena_2') }} <kbd>1</kbd>…<kbd>0</kbd> {{ t('live.parti_1_10') }} <kbd>{{ t('live.maiusc') }}</kbd>+<kbd>1</kbd>…<kbd>6</kbd> {{ t('live.parti_11_16') }}
+                    <kbd>[</kbd> <kbd>]</kbd> {{ t('live.suono') }} <kbd>{{ t('live.m') }}</kbd> {{ t('live.mute') }} <kbd>/</kbd> {{ t('live.cerca_suono') }}</p>
             </div>
         </div>
     </section>
@@ -49,17 +49,16 @@
     <section class="lv-mixer" id="lv-parts" aria-labelledby="lv-part-title">
         <div class="ms-card lv-card lv-mixer-card">
             <div class="lv-mixer-head">
-                <h2 id="lv-part-title" class="ms-card-title">Parti</h2>
+                <h2 id="lv-part-title" class="ms-card-title">{{ t('live.parti') }}</h2>
                 <p id="lv-mode-note" class="lv-mode-note" hidden><i class="fas fa-info-circle" aria-hidden="true"></i>
-                    Modalità MIDI <strong>legacy</strong>: dal vivo suona sempre anche il Pi e Mute non vale per quello che suoni.
-                    Pi/Tastiera per parte richiede la modalità managed: <button type="button" class="lv-linkbtn" data-open-panel="settings" data-section="modalita">Impostazioni › Modalità</button>.</p>
+                    {{ t('live.modalita_midi') }} <strong>{{ t('live.legacy') }}</strong>{{ t('live.dal_vivo_suona_sempre_anche') }} <button type="button" class="lv-linkbtn" data-open-panel="settings" data-section="modalita">{{ t('live.impostazioni_modalita') }}</button>.</p>
                 <p id="lv-mix-status" class="pp-status lv-mix-status" role="status" aria-live="polite"></p>
             </div>
             <div class="lv-mixrow">
-                <ul id="lv-strips" class="lv-strips" aria-label="Channel strip delle 16 parti"></ul>
+                <ul id="lv-strips" class="lv-strips" aria-label="{{ t('live.channel_strip_delle_16_parti') }}"></ul>
                 {# Strip master (F5): sempre visibile a destra delle parti (sotto, sul telefono). Vale solo per FluidSynth. #}
                 <div class="lv-master" role="group" aria-labelledby="lv-master-title">
-                    <h3 id="lv-master-title" class="lv-master-title" title="Vale solo per FluidSynth: non cambia l'audio degli strumenti esterni">Master Pi</h3>
+                    <h3 id="lv-master-title" class="lv-master-title" title="{{ t('live.vale_solo_per_fluidsynth_non') }}">{{ t('live.master_pi') }}</h3>
                     <div id="lv-master-rows" class="lv-master-rows"></div>
                     <p id="lv-master-status" class="pp-status lv-master-status" role="status" aria-live="polite"></p>
                 </div>
@@ -69,14 +68,17 @@
 
     <section class="lv-col lv-detail" aria-labelledby="lv-detail-title">
         <div class="ms-card lv-card">
-            <h2 id="lv-detail-title" class="ms-card-title">Parte selezionata</h2>
+            <div class="lv-detail-head">
+                <h2 id="lv-detail-title" class="ms-card-title">{{ t('live.parte_selezionata') }}</h2>
+                <button type="button" id="lv-remove" class="lv-btn lv-btn-danger" title="{{ t('live.elimina_traccia') }}"><i class="fas fa-trash-alt" aria-hidden="true"></i><span class="lv-btn-label"> {{ t('live.elimina_traccia') }}</span></button>
+            </div>
             <div id="lv-part-panel"></div>
         </div>
     </section>
 
     {# Browser suoni della parte selezionata (part_panel.js, opzione browserHost): colonna fissa da 1180 px,
        foglio sopra la vista sotto quella larghezza (classe is-open messa dal pulsante del suono). #}
-    <section class="lv-col lv-browser" id="lv-browser" aria-label="Browser suoni">
+    <section class="lv-col lv-browser" id="lv-browser" aria-label="{{ t('live.browser_suoni') }}">
         <div class="ms-card lv-card lv-browser-card" id="lv-browser-host"></div>
     </section>
 

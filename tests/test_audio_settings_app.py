@@ -133,6 +133,13 @@ class AudioSettingsApiTest(unittest.TestCase):
                 self.assertEqual(self.client.post('/api/mug73/panel/send', json=bad).status_code, 400, bad)
         self.assertEqual(sent, [[{'t': 'p', 'v': {'cutoff': 0.3}}, {'t': 'key', 'n': 60}]])
 
+    def test_mug73_panel_knobs_and_part_sliders_reach_the_recorder(self):
+        taken = []
+        with mock.patch.object(self.app.mug73_panel, 'request', lambda msgs: [{'ok': True}] * len(msgs)),                 mock.patch.object(self.app.daw, 'record_mug73_params', taken.append),                 mock.patch.object(self.app.daw, 'record_cc', lambda *a: taken.append(a)):
+            self.client.post('/api/mug73/panel/send', json={'msgs': [{'t': 'p', 'v': {'cutoff': 0.3}}, {'t': 'key', 'n': 60}]})
+            self.client.get('/cc/0/74/50')
+        self.assertEqual(taken, [{'cutoff': 0.3}, (0, 74, 50)])
+
     def test_mug73_panel_down_is_503(self):
         def down(msgs):
             raise OSError('Mug-73 non raggiungibile')

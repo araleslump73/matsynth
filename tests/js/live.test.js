@@ -75,8 +75,8 @@ test('parseMidiField: vuoto = null, 0..127, errore altrimenti (mai coercizione s
 test('allowedControls: interna tutti; esterna solo i dichiarati, nessuno se non dichiara', () => {
     const internal = { destination: { kind: 'internal' } };
     const ext = { destination: { kind: 'external', device_alias: 'fantom' } };
-    assert.deepEqual(pp.allowedControls(internal, null).sort((a, b) => a - b), [7, 10, 71, 72, 73, 74, 75]);
-    assert.deepEqual(pp.allowedControls(ext, { controls: ['7', '74', '99'] }).sort((a, b) => a - b), [7, 74]);
+    assert.deepEqual(pp.allowedControls(internal, null).sort((a, b) => a - b), [7, 10, 71, 72, 73, 74, 75, 91, 93]);
+    assert.deepEqual(pp.allowedControls(ext, { controls: ['7', '74', '91', '99'] }).sort((a, b) => a - b), [7, 74, 91]);
     assert.deepEqual(pp.allowedControls(ext, { controls: null }), []);
     assert.deepEqual(pp.allowedControls(ext, null), []);
 });
@@ -594,7 +594,7 @@ test('mixer: avviso modalita\' legacy, etichetta Rec con le parti, disarmo autom
     // Rec unico nella barra in alto (studio.js): etichetta "Rec P#" e disarmo automatico della parte armata dal Rec
     const st = code('static/js/studio.js');
     assert.match(st, /autoArmed/);
-    assert.match(st, /'Rec P'/);
+    assert.match(st, /tx\('studio\.rec_p'\)/);
     assert.match(st, /function recTarget\(/);
     assert.match(js, /MS\.studio\.renderTransport/);
 });
@@ -616,7 +616,7 @@ test('master (F5): frazione <-> valore sulla scala dell\'effetto, tasti a passo 
 
 test('pannello parte (F4): schede Suono | Avanzate, Volume e Pan in testata', () => {
     const js = code('static/js/part_panel.js');
-    assert.match(js, /id: 'routing', label: 'Avanzate'/);
+    assert.match(js, /id: 'routing', label: tx\('part_panel\.avanzate'\)/);
     assert.ok(!/id: 'mix'/.test(js));
     assert.ok(!/panes\.mix/.test(js));
     assert.match(js, /addRow\(volHost, 10, false\)/);
@@ -688,4 +688,31 @@ test('Mug-73: ricerca su nome e categoria, corpo della PATCH', () => {
     assert.deepEqual(pp.filterMug73(M73, 'cristallo', '').map(x => x.name), ['Vetro']);
     assert.deepEqual(pp.filterMug73(M73, '', 'I miei').map(x => x.name), ['Mio lead']);
     assert.deepEqual(pp.mug73Body(M73[1]), { bank_msb: 0, bank_lsb: 1, program: 2, name: 'Vetro' });
+});
+
+test('tracce in uso: trackActive, firstActive, activeCount; senza il campo sono tutte attive', () => {
+    const daw = { track_active: { '0': true, '1': false, '2': true, '3': false } };
+    assert.equal(live.trackActive(daw, 0), true);
+    assert.equal(live.trackActive(daw, 1), false);
+    assert.equal(live.trackActive({}, 5), true);              // server vecchio: nessun campo
+    assert.equal(live.trackActive(null, 5), true);
+    assert.equal(live.trackActive({ track_active: { '0': true } }, 9), true);   // chiave assente = attiva
+    assert.equal(live.firstActive({ track_active: { '0': false, '1': false, '2': true } }), 2);
+    assert.equal(live.activeCount({ track_active: Object.fromEntries([...Array(16).keys()].map(i => [i, i < 3])) }), 3);
+});
+
+test('nextPartId con le tracce in uso salta quelle tolte; senza daw gira su 16', () => {
+    const active = { track_active: Object.fromEntries([...Array(16).keys()].map(i => [i, i === 0 || i === 2 || i === 5])) };
+    assert.equal(live.nextPartId(0, 1, active), 2);
+    assert.equal(live.nextPartId(2, 1, active), 5);
+    assert.equal(live.nextPartId(5, 1, active), 0);          // giro completo
+    assert.equal(live.nextPartId(0, -1, active), 5);
+    assert.equal(live.nextPartId(0, 1, { track_active: { '0': true, '1': false } }), 2);   // chiavi assenti = attive
+    assert.equal(live.nextPartId(3, 1), 4);
+    assert.equal(live.nextPartId(0, -1, { track_active: Object.fromEntries([...Array(16).keys()].map(i => [i, i === 0])) }), 0);   // una sola traccia
+});
+
+test('recordPlan ignora le tracce armate ma non in uso', () => {
+    const daw = { armed: { '1': true, '4': true }, track_active: Object.fromEntries([...Array(16).keys()].map(i => [i, i !== 4])) };
+    assert.deepEqual(live.recordPlan(daw, 0), { arm: null, tracks: [1] });
 });

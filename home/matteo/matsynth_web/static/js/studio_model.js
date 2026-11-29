@@ -11,10 +11,12 @@
 })(typeof window !== 'undefined' ? window : this, function () {
     'use strict';
 
+
+    var tx = (typeof module === 'object' && module.exports ? require('./i18n.js') : window.MatSynth.i18n).t;    // testi: cartella static/lang
     var MIN_CLIP_BEATS = 0.125;     // come daw_recorder (lunghezza minima di un clip)
     var SPLIT_MARGIN = 0.01;        // margine dai bordi per Dividi (6.4)
     var TRANSPOSE_MAX = 24;         // limite della route clip/transpose
-    var ZOOM_LEVELS = [6, 10, 16, 24, 32, 48, 64, 96, 128];   // px per beat
+    var ZOOM_LEVELS = [1, 2, 3, 4, 6, 10, 16, 24, 32, 48, 64, 96, 128];   // px per beat
     var DEFAULT_ZOOM = 32;
     var TRACK_SIZES = { compact: 40, medium: 64, large: 110 };
     var TRACK_SIZE_ORDER = ['medium', 'large', 'compact'];
@@ -65,6 +67,16 @@
     function clipsOf(daw, track) {
         if (!daw || !daw.clips) return [];
         return daw.clips[track] || daw.clips[String(track)] || [];
+    }
+
+    // Indice della prima nota (elenco ordinato per inizio, nota = [altezza, inizio, fine]) che inizia a `beat` o dopo.
+    function firstNoteFrom(notes, beat) {
+        var lo = 0, hi = notes.length;
+        while (lo < hi) {
+            var mid = (lo + hi) >> 1;
+            if (notes[mid][1] < beat) lo = mid + 1; else hi = mid;
+        }
+        return lo;
     }
 
     function findClip(daw, track, id) {
@@ -161,6 +173,13 @@
         return round6(Math.max(start + MIN_CLIP_BEATS, end));
     }
 
+    // Bordo sinistro: l'inizio segue il dito (con snap), mai prima del beat 0 ne' oltre fine - durata minima.
+    function dragResizeStart(clip, deltaBeats, snap) {
+        var end = num(clip.end_beat, 0);
+        var start = snapBeat(num(clip.start_beat, 0) + num(deltaBeats, 0), snap);
+        return round6(Math.max(0, Math.min(end - MIN_CLIP_BEATS, start)));
+    }
+
     function selectedClips(daw, sel) {
         if (!sel || sel.kind !== 'clip') return [];
         var out = [];
@@ -206,7 +225,7 @@
 
     function trackLabel(daw, t) {
         var name = daw && daw.track_names ? (daw.track_names[t] || daw.track_names[String(t)]) : '';
-        return name || ('Traccia ' + (t + 1));
+        return name || tx('studio_model.traccia_n', { n: t + 1 });
     }
 
     /* Stato dei comandi contestuali. ctx: {daw, sel, transport:{is_playing,is_recording}, busy, cursorBeat}.
@@ -223,32 +242,32 @@
         var one = clips.length === 1 ? clips[0] : null;
         var st = {};
         function set(name, reason) { st[name] = { enabled: !reason, reason: reason || '' }; }
-        var busy = ctx.busy ? 'Attendi la risposta del comando precedente' : '';
-        var stopFirst = active ? 'Ferma Play/Record per modificare' : '';
-        var noObj = 'Seleziona un clip o un intervallo';
+        var busy = ctx.busy ? tx('studio_model.attendi_la_risposta_del_comando') : '';
+        var stopFirst = active ? tx('studio_model.ferma_play_record_per_modificare') : '';
+        var noObj = tx('studio_model.seleziona_un_clip_o_un');
 
-        set('copy', busy || (one || isRange ? '' : (clips.length > 1 ? 'Copia un clip alla volta' : noObj)));
-        set('cut', busy || stopFirst || (one || isRange ? '' : (clips.length > 1 ? 'Taglia un clip alla volta' : noObj)));
-        set('paste', busy || stopFirst || (!hasTrack ? 'Seleziona la traccia di destinazione' :
-            (!hasClipboard(daw) ? 'Appunti vuoti: prima Copia o Taglia' : '')));
+        set('copy', busy || (one || isRange ? '' : (clips.length > 1 ? tx('studio_model.copia_un_clip_alla_volta') : noObj)));
+        set('cut', busy || stopFirst || (one || isRange ? '' : (clips.length > 1 ? tx('studio_model.taglia_un_clip_alla_volta') : noObj)));
+        set('paste', busy || stopFirst || (!hasTrack ? tx('studio_model.seleziona_la_traccia_di_destinazio') :
+            (!hasClipboard(daw) ? tx('studio_model.appunti_vuoti_prima_copia_o') : '')));
         // Un gesto = un livello di undo (6.5): con piu' clip selezionati vale solo Unisci.
-        var single = one ? '' : (clips.length > 1 ? 'Con piu\' clip selezionati e\' disponibile solo Unisci' : 'Seleziona un clip');
+        var single = one ? '' : (clips.length > 1 ? tx('studio_model.con_piu_clip_selezionati_e') : tx('studio_model.seleziona_un_clip'));
         set('duplicate', busy || stopFirst || single);
         var cursor = num(ctx.cursorBeat, NaN);
-        set('split', busy || stopFirst || (!one ? 'Seleziona un solo clip' :
-            (!splitPointOk(one, cursor) ? 'Porta il cursore dentro il clip selezionato' : '')));
+        set('split', busy || stopFirst || (!one ? tx('studio_model.seleziona_un_solo_clip') :
+            (!splitPointOk(one, cursor) ? tx('studio_model.porta_il_cursore_dentro_il') : '')));
         set('merge', busy || stopFirst || (mergeTargets(daw, sel).length >= 2 ? '' :
-            (one ? 'Nessun clip dopo questo sulla traccia' : 'Seleziona un clip (si unisce al successivo), piu\' clip o un intervallo')));
+            (one ? tx('studio_model.nessun_clip_dopo_questo_sulla') : tx('studio_model.seleziona_un_clip_si_unisce'))));
         set('delete', busy || stopFirst || single);
         set('transpose', busy || stopFirst || single);
-        set('move', busy || stopFirst || (one ? '' : 'Seleziona un solo clip'));
-        set('resize', busy || stopFirst || (one ? '' : 'Seleziona un solo clip'));
-        set('create', busy || stopFirst || (isRange ? '' : 'Seleziona un intervallo'));
-        set('clear_range', busy || stopFirst || (isRange ? '' : 'Seleziona un intervallo'));
+        set('move', busy || stopFirst || (one ? '' : tx('studio_model.seleziona_un_solo_clip')));
+        set('resize', busy || stopFirst || (one ? '' : tx('studio_model.seleziona_un_solo_clip')));
+        set('create', busy || stopFirst || (isRange ? '' : tx('studio_model.seleziona_un_intervallo')));
+        set('clear_range', busy || stopFirst || (isRange ? '' : tx('studio_model.seleziona_un_intervallo')));
         set('loop_from_sel', busy || (isRange || one ? '' : noObj));
-        set('duplicate_track', busy || stopFirst || (hasTrack ? '' : 'Seleziona una traccia'));
-        set('clear_track', busy || (tr.is_recording ? 'Non disponibile durante il Record' : '') ||
-            (hasTrack ? '' : 'Seleziona una traccia'));
+        set('duplicate_track', busy || stopFirst || (hasTrack ? '' : tx('studio_model.seleziona_una_traccia')));
+        set('clear_track', busy || (tr.is_recording ? tx('studio_model.non_disponibile_durante_il_record') : '') ||
+            (hasTrack ? '' : tx('studio_model.seleziona_una_traccia')));
         return st;
     }
 
@@ -260,10 +279,10 @@
         var clips = selectedClips(daw, sel);
         var one = clips.length === 1 ? clips[0] : null;
         var t = sel ? sel.track : 0;
-        var needOne = ['split', 'move', 'resize', 'delete', 'duplicate', 'transpose'];
-        if (needOne.indexOf(cmd) >= 0 && !one) return { error: 'Seleziona un clip' };
+        var needOne = ['split', 'move', 'resize', 'resize_start', 'delete', 'duplicate', 'transpose'];
+        if (needOne.indexOf(cmd) >= 0 && !one) return { error: tx('studio_model.seleziona_un_clip') };
         var toMerge = cmd === 'merge' ? mergeTargets(daw, sel) : [];
-        if (cmd === 'merge' && toMerge.length < 2) return { error: 'Niente da unire' };
+        if (cmd === 'merge' && toMerge.length < 2) return { error: tx('studio_model.niente_da_unire') };
         function body(extra) {
             var b = { channel: t };
             if (rev !== undefined && rev !== null) b.expected_revision = rev;
@@ -289,6 +308,8 @@
             }
             case 'resize':
                 return { method: 'POST', url: '/api/daw/clip/resize', body: body({ clip_id: one.id, new_end_beat: num(opts.target, 0) }) };
+            case 'resize_start':
+                return { method: 'POST', url: '/api/daw/clip/resize_start', body: body({ clip_id: one.id, new_start_beat: num(opts.target, 0) }) };
             case 'delete':
                 return { method: 'POST', url: '/api/daw/clip/delete', body: body({ clip_id: one.id }) };
             case 'duplicate':
@@ -310,7 +331,7 @@
                 return { method: 'POST', url: '/api/daw/loop_points', body: { start_beat: s, end_beat: e } };
             }
             default:
-                return { error: 'Comando sconosciuto: ' + cmd };
+                return { error: tx('studio_model.comando_sconosciuto', { cmd: cmd }) };
         }
     }
 
@@ -327,17 +348,17 @@
     }
 
     function describeSelection(daw, sel, beatsPerMeasure, bbt) {
-        if (!sel || sel.kind === 'none') return 'Nessuna selezione';
+        if (!sel || sel.kind === 'none') return tx('studio_model.nessuna_selezione');
         var tl = trackLabel(daw, sel.track);
         var fmt = function (b) { return bbt ? bbt(b, beatsPerMeasure).text : String(b); };
-        if (sel.kind === 'track') return 'Traccia ' + (sel.track + 1) + ' · ' + tl;
-        if (sel.kind === 'range') return 'Intervallo ' + fmt(sel.start_beat) + ' – ' + fmt(sel.end_beat) + ' · traccia ' + (sel.track + 1);
+        if (sel.kind === 'track') return tx('studio_model.sel_traccia', { n: sel.track + 1, name: tl });
+        if (sel.kind === 'range') return tx('studio_model.sel_intervallo', { from: fmt(sel.start_beat), to: fmt(sel.end_beat), n: sel.track + 1 });
         if (sel.kind === 'clip') {
             var clips = selectedClips(daw, sel);
-            if (clips.length === 1) return 'Clip «' + (clips[0].name || ('Clip ' + clips[0].id)) + '» · traccia ' + (sel.track + 1);
-            return clips.length + ' clip · traccia ' + (sel.track + 1);
+            if (clips.length === 1) return tx('studio_model.sel_clip', { name: clips[0].name || tx('studio_model.clip_id', { id: clips[0].id }), n: sel.track + 1 });
+            return tx('studio_model.sel_clips', { count: clips.length, n: sel.track + 1 });
         }
-        return 'Selezione: ' + sel.kind;
+        return tx('studio_model.selezione', { kind: sel.kind });
     }
 
     // Selezione clip con tocco: tocco semplice = solo quel clip; in modalita' "aggiungi" alterna l'ID
@@ -368,6 +389,7 @@
         nextTrackSize: nextTrackSize,
         trackGeometry: trackGeometry,
         clipsOf: clipsOf,
+        firstNoteFrom: firstNoteFrom,
         findClip: findClip,
         positionBeats: positionBeats,
         timelineBeats: timelineBeats,
@@ -376,6 +398,7 @@
         normalizeRange: normalizeRange,
         dragMove: dragMove,
         dragResize: dragResize,
+        dragResizeStart: dragResizeStart,
         selectedClips: selectedClips,
         splitPointOk: splitPointOk,
         mergeTargets: mergeTargets,

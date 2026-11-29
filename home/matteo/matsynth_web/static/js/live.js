@@ -24,10 +24,12 @@
 })(typeof window !== 'undefined' ? window : this, function (root) {
     'use strict';
 
+
+    var tx = (typeof module === 'object' && module.exports ? require('./i18n.js') : window.MatSynth.i18n).t;    // testi: cartella static/lang
     /* ══════════════════ Parte pura ══════════════════ */
 
     var MASTER = [
-        { key: 'gain', label: 'Volume master', min: 0, max: 3, step: 0.1, def: 1.0, digits: 1 },
+        { key: 'gain', label: tx('live.volume_master'), min: 0, max: 3, step: 0.1, def: 1.0, digits: 1 },
         { key: 'reverb.level', label: 'Reverb', min: 0, max: 1, step: 0.05, def: 0.4, digits: 2 },
         { key: 'chorus.level', label: 'Chorus', min: 0, max: 1, step: 0.05, def: 0.4, digits: 2 }
     ];
@@ -57,15 +59,34 @@
     function partRowInfo(part, id, pp, instruments, runtime, conflicts) {
         var t = pp.soundTitle(part, instruments);
         var dest;
-        if (!part) dest = 'non letta';
-        else if (!part.destination) dest = 'Interno';
-        else if (part.destination.kind === 'external') dest = (part.destination.device_alias || 'esterno') + ' · ch ' + ((part.destination.channel | 0) + 1);
-        else dest = 'Interno · ch ' + ((part.destination.channel | 0) + 1);
+        if (!part) dest = tx('live.non_letta');
+        else if (!part.destination) dest = tx('live.interno');
+        else if (part.destination.kind === 'external') dest = (part.destination.device_alias || tx('live.esterno')) + tx('live.ch') + ((part.destination.channel | 0) + 1);
+        else dest = tx('live.interno_ch') + ((part.destination.channel | 0) + 1);
         var notes = part ? pp.describeNotes(id, conflicts || [], runtime, part).filter(function (n) { return n.level === 'warn'; }).length : 0;
         return { name: t.name, dest: dest, warn: notes };
     }
 
-    function nextPartId(id, dir) { return (id + (dir > 0 ? 1 : 15)) % 16; }
+    // Tracce in uso (aggiungi/togli traccia): `daw.track_active`; senza il campo (server vecchio) sono tutte attive.
+    function trackActive(daw, t) {
+        var a = daw && daw.track_active;
+        if (!a) return true;
+        var v = a[String(t)];
+        if (v === undefined) v = a[t];
+        return v === undefined ? true : !!v;
+    }
+    function firstActive(daw) { for (var t = 0; t < 16; t++) if (trackActive(daw, t)) return t; return 0; }
+    function activeCount(daw) { var n = 0; for (var t = 0; t < 16; t++) if (trackActive(daw, t)) n++; return n; }
+
+    // Parte successiva/precedente (circolare); con `daw` salta le tracce non in uso.
+    function nextPartId(id, dir, daw) {
+        var n = id;
+        for (var i = 0; i < 16; i++) {
+            n = (n + (dir > 0 ? 1 : 15)) % 16;
+            if (trackActive(daw, n)) return n;
+        }
+        return id;
+    }
 
     /* ── Channel strip (redesign Suona, F2) ── */
 
@@ -88,8 +109,8 @@
         if (d.kind !== 'external') return { kind: 'pi', label: 'Pi' };
         if (d.device_alias === MUG73_ALIAS) return { kind: 'mug73', label: 'Mug-73' };
         var inAlias = part.input ? part.input.device_alias : null;
-        if (inAlias && d.device_alias === inAlias) return { kind: 'keyboard', label: 'Tastiera' };
-        return { kind: 'external', label: d.device_alias || 'Esterno' };
+        if (inAlias && d.device_alias === inAlias) return { kind: 'keyboard', label: tx('live.tastiera_2') };
+        return { kind: 'external', label: d.device_alias || tx('live.esterno_2') };
     }
 
     // PATCH per passare la parte a "suona con la tastiera" o "suona con il Pi" (un tocco nella strip).
@@ -101,14 +122,14 @@
     // `device` = voce del registro dispositivi per l'alias d'ingresso (serve sapere se ha un'uscita).
     //  - mug73: destinazione = il synth Mug-73, monitor acceso (la tastiera non suona da se': il router le passa le note).
     function sourcePatch(part, target, device, memory) {
-        if (!part || !part.destination) return { error: 'Parte non ancora letta dal server.' };
+        if (!part || !part.destination) return { error: tx('live.parte_non_ancora_letta_dal') };
         var ch = part.destination.channel | 0;
         if (target === 'mug73') return { patch: { destination: { kind: 'external', device_alias: MUG73_ALIAS, channel: ch }, monitor: true } };
         if (target === 'keyboard') {
             var alias = part.input ? part.input.device_alias : null;
-            if (!alias) return { error: 'La parte ' + (part.part_id + 1) + ' non ha uno strumento d\'ingresso: sceglilo in Avanzate › Routing.' };
-            if (device === null || device === undefined) return { error: 'Registro dispositivi non ancora letto: riprova tra un attimo.' };
-            if (!device.output) return { error: 'La tastiera «' + (device.label || alias) + '» non ha un\'uscita MIDI registrata: aggiungila in Impostazioni › Dispositivi MIDI.' };
+            if (!alias) return { error: tx('live.la_parte') + (part.part_id + 1) + tx('live.non_ha_uno_strumento_d') };
+            if (device === null || device === undefined) return { error: tx('live.registro_dispositivi_non_ancora_le') };
+            if (!device.output) return { error: tx('live.la_tastiera') + (device.label || alias) + tx('live.non_ha_un_uscita_midi') };
             var inCh = part.input.channel;
             return { patch: { destination: { kind: 'external', device_alias: alias, channel: Number.isInteger(inCh) ? inCh : ch }, monitor: false } };
         }
@@ -202,7 +223,7 @@
     // Rec dalla vista Suona: registra le tracce armate; se nessuna lo e', arma prima la parte selezionata.
     function recordPlan(daw, selected) {
         var armed = [];
-        for (var t = 0; t < 16; t++) if (dawFlag(daw, 'armed', t)) armed.push(t);
+        for (var t = 0; t < 16; t++) if (trackActive(daw, t) && dawFlag(daw, 'armed', t)) armed.push(t);
         return armed.length ? { arm: null, tracks: armed } : { arm: selected, tracks: [selected] };
     }
 
@@ -274,13 +295,13 @@
                 'aria-current': isCur ? 'true' : null, disabled: sc.valid === false }, [
                 isCur ? h('span', { class: 'lv-mark', 'aria-hidden': 'true', text: '▶' }) : null,
                 h('span', { class: 'lv-scenebtn-name', text: sc.name }),
-                isCur ? h('small', { text: 'attuale' }) : null])]);
+                isCur ? h('small', { text: tx('live.attuale') }) : null])]);
         }
 
         function drawScenes() {
             var cur = state.get('scene') || {};
             var tr = state.get('transport');
-            setText(els.name, cur.name ? cur.name : 'Nessuna scena caricata');
+            setText(els.name, cur.name ? cur.name : tx('live.nessuna_scena_caricata'));
             els.dirty.hidden = !cur.dirty;
             var busy = scenes.isBusy();
             els.save.disabled = busy; els.saveAs.disabled = busy;
@@ -308,11 +329,11 @@
                 favs.forEach(function (s) { els.favs.appendChild(sceneButton(s, cur)); });
             }
             setText(els.info, scenes.loadError() ? scenes.loadError() :
-                !scenes.isLoaded() ? 'Lettura delle scene…' :
-                !list.length ? 'Nessuna scena salvata: premi «Salva come…» per creare la prima.' :
-                q ? (shown.length ? (matches.length > shown.length ? 'Prime ' + shown.length + ' corrispondenze: restringi la ricerca o apri la Libreria.' : shown.length + (shown.length === 1 ? ' scena trovata' : ' scene trovate')) : 'Nessuna scena corrisponde.') :
-                matches.length > shown.length ? 'Prime ' + shown.length + ' di ' + matches.length + ' scene: cerca per trovare le altre.' :
-                !favs.length ? 'Suggerimento: segna le scene preferite in Libreria e le avrai sempre nella barra.' : '');
+                !scenes.isLoaded() ? tx('live.lettura_delle_scene') :
+                !list.length ? tx('live.nessuna_scena_salvata_premi_salva') :
+                q ? (shown.length ? (matches.length > shown.length ? tx('live.prime') + shown.length + tx('live.corrispondenze_restringi_la_ricerc') : shown.length + (shown.length === 1 ? tx('live.scena_trovata') : tx('live.scene_trovate'))) : tx('live.nessuna_scena_corrisponde')) :
+                matches.length > shown.length ? tx('live.prime') + shown.length + tx('live.di') + matches.length + tx('live.scene_cerca_per_trovare_le') :
+                !favs.length ? tx('live.suggerimento_segna_le_scene_prefer') : '');
             els.favs.hidden = !favs.length;
             pickBtn.classList.toggle('has-favs', favs.length > 0);
         }
@@ -353,25 +374,25 @@
         var mixTimer = null;
         function mixSay(msg, kind) {
             mixStatus.setAttribute('data-kind', kind || 'info');
-            mixStatus.textContent = msg ? (kind === 'error' ? 'Errore: ' : kind === 'warn' ? 'Attenzione: ' : '') + msg : '';
+            mixStatus.textContent = msg ? (kind === 'error' ? tx('live.errore') : kind === 'warn' ? tx('live.attenzione') : '') + msg : '';
             root.clearTimeout(mixTimer);
             if (msg && kind !== 'error' && kind !== 'warn') mixTimer = root.setTimeout(function () { mixStatus.textContent = ''; }, 4000);
         }
         for (var i = 0; i < 16; i++) {
             var sName = h('span', { class: 'lv-strip-name' });
-            var sFlag = h('span', { class: 'lv-strip-flag', hidden: true, title: 'Avvisi di routing' }, [h('span', { 'aria-hidden': 'true', text: '⚠' }), h('span', { class: 'lv-sr', text: ' avvisi' })]);
+            var sFlag = h('span', { class: 'lv-strip-flag', hidden: true, title: tx('live.avvisi_di_routing') }, [h('span', { 'aria-hidden': 'true', text: '⚠' }), h('span', { class: 'lv-sr', text: tx('live.avvisi') })]);
             var sLed = h('span', { class: 'lv-led', 'aria-hidden': 'true' });
             var sel = h('button', { type: 'button', class: 'lv-strip-sel', 'data-act': 'select', 'aria-pressed': 'false' }, [
                 h('span', { class: 'lv-strip-top' }, [h('span', { class: 'lv-strip-n', text: String(i + 1) }), sLed, sFlag]), sName]);
             var src = h('button', { type: 'button', class: 'lv-strip-src', 'data-act': 'source' });
             var fill = h('span', { class: 'lv-fader-fill' });
             var fader = h('div', { class: 'lv-fader', role: 'slider', tabindex: '0', 'aria-valuemin': '0', 'aria-valuemax': '127',
-                'aria-valuenow': '100', 'aria-orientation': 'vertical', 'aria-label': 'Volume parte ' + (i + 1) }, [
+                'aria-valuenow': '100', 'aria-orientation': 'vertical', 'aria-label': tx('live.volume_parte') + (i + 1) }, [
                 h('span', { class: 'lv-fader-track' }, [fill]), h('span', { class: 'lv-fader-thumb' })]);
             var val = h('span', { class: 'lv-fader-val', 'aria-hidden': 'true', text: '100' });
-            var mute = h('button', { type: 'button', class: 'lv-flag lv-flag-m', 'data-act': 'mute', 'aria-pressed': 'false', 'aria-label': 'Mute parte ' + (i + 1), title: 'Mute (vale anche per quello che suoni)', text: 'M' });
-            var solo = h('button', { type: 'button', class: 'lv-flag lv-flag-s', 'data-act': 'solo', 'aria-pressed': 'false', 'aria-label': 'Solo parte ' + (i + 1), title: 'Solo', text: 'S' });
-            var arm = h('button', { type: 'button', class: 'lv-flag lv-flag-arm', 'data-act': 'arm', 'aria-pressed': 'false', 'aria-label': 'Arma la parte ' + (i + 1) + ' per la registrazione', title: 'Arma per la registrazione' },
+            var mute = h('button', { type: 'button', class: 'lv-flag lv-flag-m', 'data-act': 'mute', 'aria-pressed': 'false', 'aria-label': tx('live.mute_parte') + (i + 1), title: tx('live.mute_vale_anche_per_quello'), text: 'M' });
+            var solo = h('button', { type: 'button', class: 'lv-flag lv-flag-s', 'data-act': 'solo', 'aria-pressed': 'false', 'aria-label': tx('live.solo_parte') + (i + 1), title: tx('live.solo_2'), text: 'S' });
+            var arm = h('button', { type: 'button', class: 'lv-flag lv-flag-arm', 'data-act': 'arm', 'aria-pressed': 'false', 'aria-label': tx('live.arma_la_parte') + (i + 1) + tx('live.per_la_registrazione'), title: tx('live.arma_per_la_registrazione') },
                 [h('span', { class: 'lv-arm-dot', 'aria-hidden': 'true' }), ' REC']);
             var li = h('li', { class: 'lv-strip', 'data-part': i }, [sel, src, h('div', { class: 'lv-fader-wrap' }, [fader, val]),
                 h('div', { class: 'lv-strip-ms' }, [mute, solo]), arm]);
@@ -379,6 +400,13 @@
             strips.push({ li: li, sel: sel, name: sName, flag: sFlag, led: sLed, src: src, fader: fader, val: val, mute: mute, solo: solo, arm: arm,
                 v: -1, srcKey: '', ledTimer: null });
         }
+
+        // "+" in fondo alle strip (come GarageBand): aggiunge una traccia, con ingresso/uscita dell'ultima e canali incrementali.
+        var addBtn = h('button', { type: 'button', class: 'lv-add', 'data-act': 'add', title: tx('live.aggiungi_traccia') },
+            [h('i', { class: 'fas fa-plus', 'aria-hidden': 'true' }), h('span', { text: tx('live.aggiungi_traccia') })]);
+        var addLi = h('li', { class: 'lv-addstrip' }, [addBtn]);
+        stripList.appendChild(addLi);
+        var addBusy = false;
 
         function setPressed(b, on) { var s = on ? 'true' : 'false'; if (b.getAttribute('aria-pressed') !== s) b.setAttribute('aria-pressed', s); }
 
@@ -401,7 +429,14 @@
             var conflicts = partsState && partsState.conflicts ? partsState.conflicts : [];
             var inst = pp.instruments.loaded ? pp.instruments.list : null;
             var daw = state.get('daw');
+            if (!trackActive(daw, selected)) { selected = firstActive(daw); state.setPref('livePart', selected); panel.setPart(selected); }   // la parte tolta non resta selezionata
+            addLi.hidden = activeCount(daw) >= 16;
+            addBtn.disabled = addBusy || !!(state.get('transport') || {}).is_recording;
+            if (removeBtn) removeBtn.disabled = removeBusy || activeCount(daw) <= 1 || !!(state.get('transport') || {}).is_recording;
             for (var k = 0; k < 16; k++) {
+                var active = trackActive(daw, k);
+                strips[k].li.hidden = !active;
+                if (!active) continue;
                 var part = state.getPart(k);
                 var info = partRowInfo(part, k, pp, inst, pp.runtimeFor(k), conflicts);
                 var r = strips[k];
@@ -419,8 +454,8 @@
                     r.srcKey = sk;
                     r.src.textContent = so.label;
                     r.src.setAttribute('data-src', so.kind);
-                    r.src.setAttribute('aria-label', 'Parte ' + (k + 1) + ', suona con: ' + so.label + '. Tocca per cambiare sorgente');
-                    r.src.title = 'Suona con ' + (so.kind === 'pi' ? 'il Pi (FluidSynth)' : so.label) + ': tocca per cambiare (Pi, Tastiera, Mug-73)';
+                    r.src.setAttribute('aria-label', tx('live.parte') + (k + 1) + tx('live.suona_con') + so.label + '. Tocca per cambiare sorgente');
+                    r.src.title = tx('live.suona_con_2') + (so.kind === 'pi' ? tx('live.il_pi_fluidsynth') : so.label) + tx('live.tocca_per_cambiare_pi_tastiera');
                 }
                 r.src.disabled = !part || !!srcBusy[k];
                 var dev = pp.isExternal(part) ? pp.devices.get(part.destination.device_alias) : null;
@@ -439,7 +474,7 @@
         var faderCoal = pp.createCoalescer(function (key, v, meta) {
             state.updatePartCC(meta.part, 7, v, { origin: 'lv-strip' });
             api.command('cc_update', { chan: meta.part, cc: 7, val: v }, { method: 'GET', url: '/cc/' + meta.part + '/7/' + v }).then(function (res) {
-                if (!res.ok) mixSay('Volume parte ' + (meta.part + 1) + ': ' + pp.errorText(res), 'error');
+                if (!res.ok) mixSay(tx('live.volume_parte') + (meta.part + 1) + ': ' + pp.errorText(res), 'error');
             });
         }, pp.THROTTLE_MS);
         function setFader(t, v, final) {
@@ -452,7 +487,7 @@
             var f = e.target.closest ? e.target.closest('.lv-fader') : null;
             if (!f) return;
             var t = stripOf(f);
-            if (!faderEnabled(strips[t])) { mixSay('Questo strumento non dichiara il volume (CC7).', 'warn'); return; }
+            if (!faderEnabled(strips[t])) { mixSay(tx('live.questo_strumento_non_dichiara_il'), 'warn'); return; }
             faderDrag = t;
             if (f.setPointerCapture) { try { f.setPointerCapture(e.pointerId); } catch (err) { /* puntatore gia' rilasciato */ } }
             setFader(t, faderValue(e.clientY, f.getBoundingClientRect()), false);
@@ -533,15 +568,15 @@
                 api.request('PATCH', '/api/parts/' + t, plan.patch).then(function (r) {
                     srcBusy[t] = false;
                     strips[t].src.disabled = false;
-                    if (!r.ok) { mixSay('Parte ' + (t + 1) + ': ' + pp.errorText(r), 'error'); return; }
+                    if (!r.ok) { mixSay(tx('live.parte') + (t + 1) + ': ' + pp.errorText(r), 'error'); return; }
                     if (r.body && r.body.part) state.mergePartsUpdate({ parts: [r.body.part], runtime: r.body.runtime ? [r.body.runtime] : undefined, conflicts: r.body.conflicts });
                     var dch = plan.patch.destination.channel + 1;
                     var legacy = midiMode === 'legacy' && target !== 'pi';
-                    mixSay(target === 'keyboard' ? 'Parte ' + (t + 1) + ': suona con la tastiera (canale ' + dch + '). Il Pi registra e in riproduzione le rimanda le note.' +
-                        (legacy ? ' In modalità legacy, dal vivo suona anche FluidSynth.' : '')
-                        : target === 'mug73' ? 'Parte ' + (t + 1) + ': suona con Mug-73 (canale ' + dch + ').' +
-                        (legacy ? ' In modalità legacy dal vivo suona solo FluidSynth: Mug-73 suona in riproduzione.' : '')
-                        : 'Parte ' + (t + 1) + ': suona con il Pi.', legacy ? 'warn' : 'ok');
+                    mixSay(target === 'keyboard' ? tx('live.parte') + (t + 1) + tx('live.suona_con_la_tastiera_canale') + dch + tx('live.il_pi_registra_e_in') +
+                        (legacy ? tx('live.in_modalita_legacy_dal_vivo') : '')
+                        : target === 'mug73' ? tx('live.parte') + (t + 1) + tx('live.suona_con_mug_73_canale') + dch + ').' +
+                        (legacy ? tx('live.in_modalita_legacy_dal_vivo_2') : '')
+                        : tx('live.parte') + (t + 1) + tx('live.suona_con_il_pi'), legacy ? 'warn' : 'ok');
                 });
             }
             if (!pp.devices.loaded) pp.devices.load(false).then(go); else go();
@@ -562,6 +597,38 @@
 
         var panel = pp.mount($('lv-part-panel'), { partId: selected, browserHost: $('lv-browser-host') });
 
+        // Aggiungi / togli traccia (le stesse rotte di Studio: una sola operazione annullabile con Annulla).
+        var removeBtn = $('lv-remove');
+        var removeBusy = false;
+        function addTrack() {
+            if (addBusy) return;
+            addBusy = true; drawParts();
+            api.request('POST', '/api/daw/track/add', {}).then(function (r) {
+                addBusy = false;
+                if (!r.ok) { mixSay(r.error && r.error.code === 'TRACK_LIMIT' ? tx('live.al_massimo_16_tracce') : ((r.error && r.error.message) || tx('live.operazione_non_riuscita')), 'error'); drawParts(); return; }
+                var ch = r.body.channel;
+                var p = r.body.part || {};
+                var inCh = p.input && Number.isInteger(p.input.channel) ? String(p.input.channel + 1) : tx('live.tutti');
+                mixSay(tx('live.traccia_aggiunta_canali', { n: ch + 1, i: inCh, o: p.destination ? (p.destination.channel | 0) + 1 : '?' }));
+                refreshDaw().then(function () { selectPart(ch); });     // prima lo stato con la traccia attiva, poi la selezione
+                root.setTimeout(function () { try { stripList.lastElementChild.scrollIntoView({ inline: 'end', block: 'nearest' }); } catch (e) { /* ignore */ } }, 80);
+            });
+        }
+        function removeTrack() {
+            var daw = state.get('daw') || {};
+            var t = selected;
+            if (removeBusy || activeCount(daw) <= 1) return;
+            if (dawFlag(daw, 'has_data', t) && !root.confirm(tx('live.eliminare_la_traccia_n_e_le_sue', { n: t + 1, name: pp.soundTitle(state.getPart(t), pp.instruments.loaded ? pp.instruments.list : null).name }))) return;
+            removeBusy = true; drawParts();
+            api.request('POST', '/api/daw/track/' + t + '/remove', {}).then(function (r) {
+                removeBusy = false;
+                if (!r.ok) { mixSay((r.error && r.error.message) || tx('live.operazione_non_riuscita'), 'error'); drawParts(); return; }
+                mixSay(tx('live.traccia_eliminata_annullabile'));
+                refreshDaw();
+            });
+        }
+        if (removeBtn) removeBtn.addEventListener('click', removeTrack);
+
         function selectPart(id) {
             if (!Number.isInteger(id) || id < 0 || id > 15) return;
             selected = id;
@@ -572,13 +639,14 @@
         stripList.addEventListener('click', function (e) {
             var b = e.target.closest ? e.target.closest('button[data-act]') : null;
             if (!b) return;
-            var t = stripOf(b);
             var act = b.getAttribute('data-act');
+            if (act === 'add') { addTrack(); return; }
+            var t = stripOf(b);
             if (act === 'select') { selectPart(t); return; }
             if (act === 'source') { toggleSource(t); return; }
             if (act === 'mute' || act === 'solo' || act === 'arm') {
                 var tr = state.get('transport') || {};
-                if (act === 'arm' && tr.is_recording) { mixSay('Ferma la registrazione prima di cambiare l\'arm.', 'warn'); return; }
+                if (act === 'arm' && tr.is_recording) { mixSay(tx('live.ferma_la_registrazione_prima_di'), 'warn'); return; }
                 sendFlag(t, act, b.getAttribute('aria-pressed') !== 'true');
             }
         });
@@ -592,7 +660,7 @@
         var masterDrag = null;                    // chiave dell'effetto sotto il dito
         function masterSay(msg, kind) {
             masterStatus.setAttribute('data-kind', kind || 'info');
-            masterStatus.textContent = msg ? (kind === 'error' ? 'Errore: ' : kind === 'warn' ? 'Attenzione: ' : '') + msg : '';
+            masterStatus.textContent = msg ? (kind === 'error' ? tx('live.errore') : kind === 'warn' ? tx('live.attenzione') : '') + msg : '';
             root.clearTimeout(masterTimer);
             if (msg && kind !== 'error' && kind !== 'warn') masterTimer = root.setTimeout(function () { masterStatus.textContent = ''; }, 4000);
         }
@@ -608,7 +676,7 @@
             var fill = h('span', { class: 'lv-fader-fill' });
             var fader = h('div', { class: 'lv-fader lv-fader-master', role: 'slider', tabindex: '0', 'data-eff': d.key,
                 'aria-valuemin': String(d.min), 'aria-valuemax': String(d.max), 'aria-valuenow': String(d.def), 'aria-orientation': 'vertical',
-                'aria-label': d.label + ' (FluidSynth)' }, [h('span', { class: 'lv-fader-track' }, [fill]), h('span', { class: 'lv-fader-thumb' })]);
+                'aria-label': d.label + tx('live.fluidsynth') }, [h('span', { class: 'lv-fader-track' }, [fill]), h('span', { class: 'lv-fader-thumb' })]);
             var val = h('span', { class: 'lv-fader-val', text: formatMaster(d, d.def) });
             masterHost.appendChild(h('div', { class: 'lv-master-ch' }, [h('span', { class: 'lv-master-lbl', 'aria-hidden': 'true', text: MASTER_SHORT[d.key] || d.label }), fader, val]));
             masterEls[d.key] = { fader: fader, val: val, def: d, v: null };
@@ -622,7 +690,7 @@
             }
             var t = formatMaster(m.def, value) + (known === false ? '?' : '');
             setText(m.val, t);
-            m.val.title = known === false ? 'Valore non letto dal server: è quello predefinito' : '';
+            m.val.title = known === false ? tx('live.valore_non_letto_dal_server') : '';
         }
         function drawMaster() {
             MASTER.forEach(function (d) {
@@ -672,7 +740,7 @@
 
         function loadMaster() {
             api.request('GET', '/get_state').then(function (r) {
-                if (!r.ok || !r.body || typeof r.body !== 'object') { masterSay('Valori master non letti: ' + pp.errorText(r), 'warn'); return; }
+                if (!r.ok || !r.body || typeof r.body !== 'object') { masterSay(tx('live.valori_master_non_letti') + pp.errorText(r), 'warn'); return; }
                 masterValues = masterFromState(r.body);
                 drawMaster();
                 var mm = r.body.midi_mode;
@@ -730,7 +798,7 @@
             var a = shortcutAction(e);
             if (!a) return;
             e.preventDefault();
-            if (a.type === 'part') selectPart(a.id);
+            if (a.type === 'part') { if (trackActive(state.get('daw'), a.id)) selectPart(a.id); }
             else if (a.type === 'scene') stepScene(a.dir);
             else if (a.type === 'sound') panel.step(a.dir);
             else if (a.type === 'mute') sendFlag(selected, 'mute', !dawFlag(state.get('daw'), 'muted', selected));
@@ -742,7 +810,7 @@
 
     return {
         init: init, MASTER: MASTER, clampStep: clampStep, formatMaster: formatMaster, masterFromState: masterFromState,
-        partRowInfo: partRowInfo, nextPartId: nextPartId, sceneKey: sceneKey,
+        partRowInfo: partRowInfo, nextPartId: nextPartId, trackActive: trackActive, firstActive: firstActive, activeCount: activeCount, sceneKey: sceneKey,
         dawFlag: dawFlag, sourceOf: sourceOf, sourcePatch: sourcePatch, nextSource: nextSource, deviceReady: deviceReady, faderValue: faderValue, faderFraction: faderFraction,
         masterFraction: masterFraction, masterFromFraction: masterFromFraction, masterKey: masterKey, shortcutAction: shortcutAction, faderKey: faderKey, recordPlan: recordPlan
     };

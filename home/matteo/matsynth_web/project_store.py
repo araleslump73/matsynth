@@ -34,7 +34,9 @@ SUPPORTED_PROJECT_VERSION = 1
 SCENE_FORMAT = 'matsynth.scene'
 PROJECT_FORMAT = 'matsynth.project'
 PROJECT_SUFFIX = '.matsynth.json'
-CC_KEYS = ('7', '10', '71', '72', '73', '74', '75')
+# 91 (reverb) e 93 (chorus): mandate per parte opzionali (stesso criterio di midi_router).
+REQUIRED_CC_KEYS = ('7', '10', '71', '72', '73', '74', '75')
+CC_KEYS = REQUIRED_CC_KEYS + ('91', '93')
 DEFAULT_CC = {'7': 100, '10': 64, '71': 64, '72': 64, '73': 64, '74': 64, '75': 64}
 ID_RE = re.compile(r'^[\w-]{1,64}$')            # Unicode \w (stem legacy con accenti)
 ALIAS_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
@@ -208,7 +210,7 @@ def validate_part(p, path='', index=None):
             _fail(_join(cp, k), 'CC non previsto')
         _int_range(v, 0, 127, _join(cp, k))
     if d['kind'] == 'internal':
-        for k in CC_KEYS:
+        for k in REQUIRED_CC_KEYS:
             if k not in cc:
                 _fail(_join(cp, k), 'obbligatorio per parte interna')
 
@@ -365,6 +367,7 @@ PROJECT_KEYS = ('format', 'schema_version', 'id', 'name', 'created', 'modified',
                 'transport', 'sound', 'tracks', 'next_clip_id')
 PROJECT_OPTIONAL_KEYS = ('devices', 'source_scene', 'event_clip_ids')
 TRACK_KEYS = ('id', 'name', 'color', 'mute', 'solo', 'events', 'clips')
+TRACK_OPTIONAL_KEYS = ('active',)     # traccia in uso (aggiungi/togli traccia); assente nei progetti vecchi
 CLIP_KEYS = ('id', 'start_beat', 'end_beat', 'name', 'created_at')
 
 
@@ -463,7 +466,9 @@ def validate_project(doc):
     overlaps = []
     for i, tr in enumerate(doc['tracks']):
         tp = _join('tracks', i)
-        _keys(tr, tp, TRACK_KEYS)
+        _keys(tr, tp, TRACK_KEYS, TRACK_OPTIONAL_KEYS)
+        if 'active' in tr and not isinstance(tr['active'], bool):
+            _fail(_join(tp, 'active'), 'bool atteso')
         if tr['id'] != i or not _is_int(tr['id']):
             _fail(_join(tp, 'id'), "deve essere uguale all'indice")
         _str(tr['name'], _join(tp, 'name'), 1, 32)
@@ -551,9 +556,11 @@ def project_to_session(doc):
     """
     migrate = not project_uses_clip_ids(doc)
     tracks, event_clips, clips = {}, {}, {}
-    names, colors, muted, solo = {}, {}, {}, {}
+    names, colors, muted, solo, active = {}, {}, {}, {}, {}
     for tr in doc['tracks']:
         t = tr['id']
+        if 'active' in tr:
+            active[t] = tr['active']
         evs = [(float(ev[0]), ev[1]) for ev in tr['events']]
         cl = [{'id': c['id'], 'start_beat': float(c['start_beat']), 'end_beat': float(c['end_beat']),
                'name': c['name'], 'created_at': c['created_at']} for c in tr['clips']]
@@ -566,6 +573,7 @@ def project_to_session(doc):
         muted[t], solo[t] = tr['mute'], tr['solo']
     tp = doc['transport']
     return {
+        **({'track_active': active} if active else {}),     # assente = progetto vecchio: lo deduce la DAW
         'tracks': tracks, 'event_clips': event_clips, 'clips': clips,
         'track_names': names, 'track_colors': colors, 'muted': muted, 'solo': solo,
         'bpm': tp['bpm'], 'beats_per_measure': tp['beats_per_measure'],
@@ -607,6 +615,7 @@ def build_project_doc(session, sound, meta):
         name = str(session['track_names'].get(t) or f'Track {t + 1}')[:32] or f'Track {t + 1}'
         tracks.append({'id': t, 'name': name, 'color': int(session['track_colors'].get(t, t)),
                        'mute': bool(session['muted'].get(t)), 'solo': bool(session['solo'].get(t)),
+                       'active': bool((session.get('track_active') or {}).get(t, True)),
                        'events': out, 'clips': clips})
     doc = {
         'format': PROJECT_FORMAT,

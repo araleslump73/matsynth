@@ -7,17 +7,37 @@ import mido
 import io
 import time
 import math
+import sys
 import threading
 from array import array
-from collections import defaultdict
+from collections import defaultdict, namedtuple
 from contextlib import contextmanager
 
 import midi_router
+import mug73_link
+import mug73_params
 import project_store
 
 TICK_S = 0.25           # daw_tick in Play/Rec: correzione dell'orologio dei client (state.js)
 REC_VIEW_MAX = 256      # note registrate mostrate per tick (vista in Studio durante il Record)
 RECORD_GRACE_S = 0.01   # ignora i primi 10 ms di Record (eventi residui)
+
+
+# Control change che NON sono "manopole": interruttori (sustain e simili), selezione banco, dati NRPN/RPN,
+# messaggi di modo. Gli altri CC (volume, pan, cutoff, risonanza, reverb...) sono automazioni: nel Record
+# le prime mosse di una manopola sostituiscono il vecchio andamento della stessa manopola.
+_NOT_KNOB_CC = frozenset([0, 6, 32, 38, 64, 65, 66, 67, 68, 69, 96, 97, 98, 99, 100, 101] + list(range(120, 128)))
+
+
+# Una manopola di Mug-73 nel playback: i 4 CC del gruppo diventano un solo evento di questo tipo (mai MIDI).
+MugEvent = namedtuple('MugEvent', 'index v14')
+
+
+def knob_cc(data):
+    """Numero di controller se `data` (byte grezzi) e' un CC-manopola, altrimenti None."""
+    if data.__class__ is not MugEvent and len(data) >= 3 and (data[0] & 0xF0) == 0xB0 and data[1] not in _NOT_KNOB_CC:
+        return data[1]
+    return None
 
 
 class DawError(Exception):
@@ -94,7 +114,17 @@ class MultiTrackDAW:
         self._recording_channels = []
         self._record_start_event_index = {}
         self._record_take_start_beat = 0.0
-        
+        # (traccia, controller) -> beat della prima mossa nel take in corso; (traccia, controller) suonati dal
+        # playback (da riportare al valore della parte quando si ferma).
+        self._rec_touched = {}
+        self._played_cc = set()
+        # Mug-73: parte in registrazione che suona con lui (le sue manopole non sono MIDI, vedi mug73_params),
+        # ultimo valore registrato per parametro, parti Mug-73 durante il playback e dove mandarne i valori.
+        self._rec_mug73_part = None
+        self._rec_mug73_last = {}
+        self._mug73_parts = frozenset()
+        self.mug73_sink = None           # fn({id: valore}) -> mug73d (impostata da app.py); None = nessun Mug-73
+
         # Stato di ogni traccia (16 canali MIDI)
         self.armed = {i: False for i in range(16)}      # traccia pronta per registrazione
         self.muted = {i: False for i in range(16)}      # traccia mutata
@@ -103,7 +133,10 @@ class MultiTrackDAW:
         self._any_solo = False                            # cache: almeno una traccia in solo
         self.track_names = {i: f'Track {i+1}' for i in range(16)}
         self.track_colors = {i: i for i in range(16)}    # index into 16-color palette
-        
+        # Tracce "in uso" (aggiungi/togli traccia): uno slot inattivo e' inerte (niente suono, monitor, registrazione).
+        # Qui tutte attive (compatibilita'); l'app parte con una sola (`reset_active_tracks`).
+        self.track_active = {i: True for i in range(16)}
+
         # Stato del trasporto
         self.is_recording = False
         self.is_playing = False
@@ -134,6 +167,7 @@ class MultiTrackDAW:
         # Undo/Redo stack (max 10 livelli, leggero per Pi Zero)
         self._undo_stack = []
         self._redo_stack = []
+        self._record_pre_snap = None
         self._MAX_UNDO = 10
 
         # Conteggi attivi e densità
@@ -228,8 +262,22 @@ class MultiTrackDAW:
         any_solo = any(self.solo.values())
         self._any_solo = any_solo
         for ch in range(16):
-            self._audible[ch] = 1 if (self.solo[ch] if any_solo else not self.muted[ch]) else 0
-    
+            audible = self.solo[ch] if any_solo else not self.muted[ch]
+            self._audible[ch] = 1 if (audible and self.track_active[ch]) else 0   # slot inattivo = inerte, come mutato
+
+    def active_tracks(self):
+        """Indici delle tracce attive, in ordine."""
+        return [ch for ch in range(16) if self.track_active[ch]]
+
+    def _release_silenced(self, before):
+        """Rilascia note e sustain delle tracce che da `before` (copia di `_audible`) sono diventate mute/inattive.
+        Fuori dal lock di editing: il router prende i suoi lock di porta."""
+        silenced = [ch for ch in range(16) if before[ch] and not self._audible[ch]]
+        if silenced and self.is_playing:
+            self.router.release_tracks(silenced)
+        if silenced and hasattr(self.router, 'release_live_tracks'):
+            self.router.release_live_tracks(silenced)
+
     # ── stato per-thread ──────────────────────────────────────────────
 
     @property
@@ -542,9 +590,15 @@ class MultiTrackDAW:
                 return self._fail('TRANSPORT_ACTIVE', "Trasporto gia' attivo",
                                   {'is_playing': self.is_playing, 'is_recording': self.is_recording})
             self._recording_channels = list(recording_channels)
+            self._record_pre_snap = self._take_snapshot()     # per annullare il take (Undo)
             self._record_start_event_index = {ch: len(self.tracks[ch]) for ch in recording_channels}
-            # Se ci sono altre tracce con dati (non in registrazione), avvia anche la riproduzione
-            has_other_tracks = any(self.has_data[ch] for ch in range(16) if ch not in recording_channels)
+            # Se qualche traccia ha dati si riproduce anche durante il Record. Vale pure per le tracce in
+            # registrazione: le loro note precedenti al take suonano (overdub: si girano le manopole
+            # sentendo la traccia); gli eventi del take in corso restano fuori dal playback.
+            has_other_tracks = any(self.has_data[ch] for ch in range(16))
+            self._rec_touched = {}
+            self._rec_mug73_last = {}
+            self._rec_mug73_part = self._first_mug73_part(recording_channels)
             self.is_recording = True
             self.stop_event.clear()
             self._record_take_start_beat = max(0.0, initial_position / self.beat_duration)
@@ -570,6 +624,7 @@ class MultiTrackDAW:
             self.is_playing = True
             self.playback_thread = threading.Thread(
                 target=self._playback_loop,
+                args=(initial_position,),
                 daemon=True
             )
             self.playback_thread.start()
@@ -644,8 +699,9 @@ class MultiTrackDAW:
         for ch in range(16):
             self.active_notes[ch] = 0
 
-        if self.record_thread:
-            self.record_thread.join(timeout=1.0)
+        rt = self.record_thread
+        if rt is not None and rt.is_alive():       # uno stop dentro la finestra "creato ma non ancora partito" non scoppia
+            rt.join(timeout=1.0)
         # Il playback delle altre tracce avviato dal Record condivide stop_event
         # e quindi termina anche lui: lo si attende QUI (fuori dal lock) perche'
         # finche' gira riscrive timeline_position e annullerebbe il ritorno D6.
@@ -655,14 +711,25 @@ class MultiTrackDAW:
         if self.is_playing:
             self.is_playing = False
             self._send_all_notes_off()
+            self._restore_controllers()
         self._stop_metronome()          # trasporto fermo: niente click residuo
 
         with self._edit():
+            # Prima le manopole toccate: il vecchio andamento nel tratto registrato viene sostituito
+            # (gli indici di partenza del take si aggiornano di conseguenza).
+            self._purge_replaced_controllers(stop_beat)
             for ch in self._recording_channels:
                 self._close_open_recorded_notes(ch, stop_beat)
             # Clip del take sugli eventi in coda (ancora non ordinati), poi un
             # solo sort permutato per traccia (ui-persistence: D3).
+            pre_snap, self._record_pre_snap = self._record_pre_snap, None
             if self._finalize_recording_clips():
+                if pre_snap is not None:
+                    pre_snap['label'] = 'Registrazione'
+                    self._undo_stack.append(pre_snap)
+                    if len(self._undo_stack) > self._MAX_UNDO:
+                        self._undo_stack.pop(0)
+                    self._redo_stack.clear()
                 self.revision += 1          # una volta sola allo stop (sez. 6.6)
                 self._content_changed()
             # D6 (A24): ritorno al punto di partenza del Record, deciso dal
@@ -674,6 +741,37 @@ class MultiTrackDAW:
             print("[DAW] Registrazione fermata")
             self._emit_state_change()  # Notifica via WebSocket
         return True
+
+    def _purge_replaced_controllers(self, stop_beat):
+        """Sotto _edit(). Per ogni manopola mossa nel take: gli eventi PRECEDENTI al take dello stesso
+        controller, dal beat della prima mossa allo stop, sono sostituiti dal nuovo andamento (come il
+        "latch" di un DAW). Il resto della traccia non cambia."""
+        touched, self._rec_touched = self._rec_touched, {}
+        for ch in self._recording_channels:
+            first = {cc: b for (c, cc), b in touched.items() if c == ch}
+            if not first:
+                continue
+            events = self.tracks[ch]
+            start_idx = min(self._record_start_event_index.get(ch, len(events)), len(events))
+            drop = set()
+            i = 0
+            while i < start_idx:
+                beat, data = events[i]
+                grp = mug73_params.group_at(events, i, start_idx)
+                if grp is not None:                  # manopola di Mug-73: i 4 eventi insieme
+                    key = ('M', grp[0])
+                    if key in first and first[key] <= beat <= stop_beat:
+                        drop.update(range(i, i + 4))
+                    i += 4
+                    continue
+                cc = knob_cc(data)
+                if cc is not None and cc in first and first[cc] <= beat <= stop_beat:
+                    drop.add(i)
+                i += 1
+            if drop:
+                self._drop_indices(ch, drop)
+                self._record_start_event_index[ch] = start_idx - len(drop)
+                print(f"[DAW] Registrazione: {len(drop)} eventi vecchi sostituiti su traccia {ch}")
 
     def _close_open_recorded_notes(self, ch, stop_beat):
         """Note-on senza note-off e CC64 >= 64 non chiuso nel take appena
@@ -714,6 +812,32 @@ class MultiTrackDAW:
         if added:
             print(f"[DAW] Stop Record: chiusi {added} eventi aperti su traccia {ch}")
 
+    def _owners_in_existing_clips(self, ch, new_events):
+        """Per ogni evento del take (in ordine di arrivo) l'ID del clip PREESISTENTE che lo contiene, 0 se
+        nessuno. Note-off e rilascio del sustain ereditano il proprietario dell'inizio."""
+        owners = []
+        open_notes = {}                  # (canale, nota) -> proprietari delle note-on aperte (FIFO)
+        sustain = {}                     # canale -> proprietario della pressione
+        for beat, data in new_events:
+            if project_store._is_note_on(data):
+                o = self._clip_at(ch, beat)
+                open_notes.setdefault((data[0] & 0x0F, data[1]), []).append(o)
+            elif project_store._is_note_off(data):
+                stack = open_notes.get((data[0] & 0x0F, data[1]))
+                o = stack.pop(0) if stack else self._clip_at(ch, beat)
+            elif len(data) >= 3 and (data[0] & 0xF0) == 0xB0 and data[1] == 64:
+                mch = data[0] & 0x0F
+                if data[2] >= 64:
+                    o = sustain[mch] = self._clip_at(ch, beat)
+                else:
+                    o = sustain.pop(mch, None)
+                    if o is None:
+                        o = self._clip_at(ch, beat)
+            else:
+                o = self._clip_at(ch, beat)
+            owners.append(o)
+        return owners
+
     def _finalize_recording_clips(self):
         """Clip del take appena registrato (sez. 6.4, D3): solo gli eventi di
         questo take (la coda di tracks[ch], non ancora ordinata) ricevono l'ID
@@ -730,8 +854,20 @@ class MultiTrackDAW:
             if not new_events:
                 continue
             recorded = True
-            start_beat = min(b for b, _ in new_events)
-            end_beat = max(b for b, _ in new_events) + project_store.CLIP_TAIL_BEATS
+            # Gli eventi che cadono dentro un clip gia' presente (note e variazioni dei controlli) entrano
+            # in quel clip: spostandolo si spostano con lui. Un note-off segue il clip della sua nota, il
+            # rilascio del sustain quello della pressione. Il resto forma il clip del take.
+            owners = self._owners_in_existing_clips(ch, new_events)
+            free = [j for j, o in enumerate(owners) if not o]
+            for j, o in enumerate(owners):
+                ids[start_idx + j] = o
+            if not free:
+                self._set_sorted(ch, self.tracks[ch], ids)
+                self._density_dirty = True
+                print(f"[DAW] Registrati {len(new_events)} eventi in clip esistenti su traccia {ch}")
+                continue
+            start_beat = min(new_events[j][0] for j in free)
+            end_beat = max(new_events[j][0] for j in free) + project_store.CLIP_TAIL_BEATS
 
             if self._next_clip_id > project_store.MAX_CLIP_ID:
                 # Review L2: limite ID raggiunto -> take libero (ID 0), niente
@@ -741,8 +877,8 @@ class MultiTrackDAW:
                 self._density_dirty = True
                 continue
             clip_id = self._alloc_clip_id()
-            for i in range(start_idx, len(ids)):
-                ids[i] = clip_id
+            for j in free:
+                ids[start_idx + j] = clip_id
             self.clips[ch].append({
                 'id': clip_id,
                 'start_beat': float(start_beat),
@@ -818,7 +954,8 @@ class MultiTrackDAW:
         
         # Invia "All Notes Off" a tutti i canali
         self._send_all_notes_off()
-        
+        self._restore_controllers()
+
         print("[DAW] Playback fermato")
         self._emit_state_change()  # Notifica via WebSocket
         return True
@@ -917,6 +1054,8 @@ class MultiTrackDAW:
             channel: Canale MIDI (0-15)
             armed: True per armare, False per disarmare
         """
+        if armed and not self.track_active[channel]:
+            return self._fail('NOT_FOUND', 'Traccia non presente: aggiungila prima', {'channel': channel})
         self.armed[channel] = armed
         print(f"[DAW] arm_track: state updated, armed[{channel}]={self.armed[channel]}")
         self._emit_state_change()  # Notifica via WebSocket
@@ -953,12 +1092,8 @@ class MultiTrackDAW:
         monitor live); le tracce diventate mute rilasciano subito note e sustain."""
         before = bytes(self._audible)
         self._update_audible()
-        silenced = [ch for ch in range(16) if before[ch] and not self._audible[ch]]
-        if silenced and self.is_playing:
-            self.router.release_tracks(silenced)
         # D35: il gate vale anche per il monitor live; le note tenute sulla parte appena mutata si spengono subito.
-        if silenced and hasattr(self.router, 'release_live_tracks'):
-            self.router.release_live_tracks(silenced)
+        self._release_silenced(before)
     
     def _refuse_clear_in_record(self):
         """Review M2: Svuota durante il Record romperebbe gli indici del take
@@ -1044,6 +1179,59 @@ class MultiTrackDAW:
         return True
 
     # ──────────────────────────────────────────────────────────────────
+    # AGGIUNGI / TOGLI TRACCIA (come GarageBand: lo slot si attiva o si disattiva; max 16)
+    # ──────────────────────────────────────────────────────────────────
+
+    def add_track(self, expected_revision=None):
+        """Attiva il primo slot libero. Annullabile. Ritorna {channel} o None (last_error: TRACK_LIMIT)."""
+        self.last_error = None
+        with self._edit():
+            if not self.check_revision(expected_revision):
+                return None
+            free = [ch for ch in range(16) if not self.track_active[ch]]
+            if not free:
+                return self._nope('TRACK_LIMIT', 'Ci sono gia\' 16 tracce: il massimo', {'max': 16})
+            ch = free[0]
+            self._push_undo(label='Aggiungi traccia')
+            self.track_active[ch] = True
+            self.track_names[ch] = f'Track {ch + 1}'
+            self.track_colors[ch] = ch
+            self.muted[ch] = self.solo[ch] = False
+            self._update_audible()
+            self._emit_state_change()
+        return {'channel': ch}
+
+    def remove_track(self, channel, expected_revision=None):
+        """Disattiva uno slot: note, clip, nome, colore, mute/solo/arm tornano ai valori iniziali. Annullabile
+        (l'undo riporta tutto). Rifiuta l'ultima traccia e il Record. Ritorna {channel, removed_events} o None."""
+        self.last_error = None
+        if not self._channel_ok(channel):
+            return None
+        before = bytes(self._audible)
+        with self._edit():
+            if self._refuse_clear_in_record():
+                return None
+            if not self.check_revision(expected_revision):
+                return None
+            if not self.track_active[channel]:
+                return self._nope('NOT_FOUND', 'Traccia non presente', {'channel': channel})
+            if sum(1 for v in self.track_active.values() if v) <= 1:
+                return self._nope('LAST_TRACK', 'Deve restare almeno una traccia', {'channel': channel})
+            removed = len(self.tracks[channel])
+            self._push_undo(label='Elimina traccia')
+            self._set_track(channel, [], array('H'))
+            self.clips[channel] = []
+            self.track_active[channel] = False
+            self.track_names[channel] = f'Track {channel + 1}'
+            self.track_colors[channel] = channel
+            self.muted[channel] = self.solo[channel] = self.armed[channel] = False
+            self._update_audible()
+            self._density_dirty = True
+            self._emit_state_change()
+        self._release_silenced(before)
+        return {'channel': channel, 'removed_events': removed}
+
+    # ──────────────────────────────────────────────────────────────────
     # UNDO / REDO (leggero per Pi Zero 2W, max 10 livelli)
     # ──────────────────────────────────────────────────────────────────
 
@@ -1061,17 +1249,44 @@ class MultiTrackDAW:
                 'next_clip_id': self._next_clip_id,
                 'has_data': self.has_data.copy(),
                 'track_names': self.track_names.copy(),
-                'track_colors': self.track_colors.copy()
+                'track_colors': self.track_colors.copy(),
+                'track_active': self.track_active.copy()
             }
             if transport:
                 snap['transport'] = (self.bpm, self.beats_per_measure)
             return snap
 
-    def _push_undo(self, transport=False):
+    # Nome leggibile dell'azione annullabile, ricavato dalla funzione che chiama
+    # _push_undo (cosi' non si tocca ognuno dei ~40 punti di chiamata).
+    _UNDO_LABELS = {
+        'clear_track': 'Svuota traccia', 'clear_range': 'Cancella intervallo',
+        '_remove_range_locked': 'Cancella intervallo', 'cut': 'Taglia',
+        'clear_all_tracks': 'Azzera tutto', 'paste_at': 'Incolla',
+        'duplicate_track': 'Duplica traccia', 'rename_track': 'Rinomina traccia',
+        'set_track_color': 'Colore traccia', 'quantize_tracks': 'Quantizza',
+        'transpose_notes': 'Trasponi', 'transpose_clip': 'Trasponi clip',
+        'move_clip': 'Sposta clip', '_move_clip_across_locked': 'Sposta clip',
+        '_delete_clip_locked': 'Elimina clip', 'delete_clip': 'Elimina clip',
+        'resize_clip': 'Ridimensiona clip', 'resize_clip_start': 'Ridimensiona clip',
+        'split_clip': 'Dividi clip', 'merge_clips': 'Unisci clip',
+        'create_clip': 'Nuovo clip', 'duplicate_clip': 'Duplica clip',
+        'edit_event': 'Modifica evento', 'delete_event': 'Elimina evento',
+        'add_note': 'Aggiungi nota', 'edit_note_pair': 'Modifica nota',
+        'delete_note_pair': 'Elimina nota', 'edit_notes_batch': 'Modifica note',
+        'delete_notes_batch': 'Elimina note', 'copy_notes': 'Taglia note',
+        'edit_events_batch': 'Modifica eventi', 'delete_events_batch': 'Elimina eventi',
+        'import_midi': 'Importa MIDI',
+    }
+
+    def _push_undo(self, transport=False, label=None):
         """Salva snapshot nello stack undo. Chiamare PRIMA dell'operazione
         distruttiva e DOPO la validazione (A21), sotto _edit(). Incrementa la
         revisione (sez. 6.6) e marca il progetto modificato (5.6)."""
-        self._undo_stack.append(self._take_snapshot(transport))
+        if label is None:
+            label = self._UNDO_LABELS.get(sys._getframe(1).f_code.co_name, 'Modifica')
+        snap = self._take_snapshot(transport)
+        snap['label'] = label
+        self._undo_stack.append(snap)
         if len(self._undo_stack) > self._MAX_UNDO:
             self._undo_stack.pop(0)
         self._redo_stack.clear()
@@ -1098,6 +1313,9 @@ class MultiTrackDAW:
             self.track_names = snapshot['track_names'].copy()
         if 'track_colors' in snapshot:
             self.track_colors = snapshot['track_colors'].copy()
+        if 'track_active' in snapshot:
+            self.track_active = snapshot['track_active'].copy()
+            self._update_audible()
         if 'transport' in snapshot:
             self.bpm, self.beats_per_measure = snapshot['transport']
             self.beat_duration = 60.0 / self.bpm
@@ -1108,26 +1326,34 @@ class MultiTrackDAW:
 
     def undo(self):
         """Annulla l'ultima operazione distruttiva."""
+        before = bytes(self._audible)
         with self._edit():
             if self.is_recording or self.is_playing:
                 return False
             if not self._undo_stack:
                 return False
             snap = self._undo_stack.pop()
-            self._redo_stack.append(self._take_snapshot('transport' in snap))
+            redo_snap = self._take_snapshot('transport' in snap)
+            redo_snap['label'] = snap.get('label', 'Modifica')
+            self._redo_stack.append(redo_snap)
             self._restore_snapshot(snap)
+        self._release_silenced(before)
         return True
 
     def redo(self):
         """Ripristina l'ultima operazione annullata."""
+        before = bytes(self._audible)
         with self._edit():
             if self.is_recording or self.is_playing:
                 return False
             if not self._redo_stack:
                 return False
             snap = self._redo_stack.pop()
-            self._undo_stack.append(self._take_snapshot('transport' in snap))
+            undo_snap = self._take_snapshot('transport' in snap)
+            undo_snap['label'] = snap.get('label', 'Modifica')
+            self._undo_stack.append(undo_snap)
             self._restore_snapshot(snap)
+        self._release_silenced(before)
         return True
 
     # ──────────────────────────────────────────────────────────────────
@@ -1438,6 +1664,8 @@ class MultiTrackDAW:
                     mapping[int(c['id'])] = self._alloc_clip_id()   # PRIMA dell'undo
             was_empty = not self.tracks[dest_channel]
             self._push_undo()
+            self.track_active[dest_channel] = True       # duplicare su uno slot libero lo rende una traccia
+            self._update_audible()
             src = list(src_events)
             if legacy:
                 self._set_track(dest_channel, src, _ids_zero(len(src)))
@@ -1843,18 +2071,41 @@ class MultiTrackDAW:
                 self._emit_state_change()
         return {'modified': modified}
 
+    def _excluded_indices(self, channel, cid, outside):
+        """Indici (globali) degli eventi del clip `cid` che `outside(beat)` lascia fuori:
+        note-on fuori con il loro note-off (coppia intera), non-note fuori. Un note-off
+        di una nota che inizia dentro puo' uscire dal clip e resta."""
+        events, ids = self.tracks[channel], self._ids(channel)
+        mine = [i for i, c in enumerate(ids) if c == cid]
+        sub = [events[i] for i in mine]
+        doomed = set()
+        paired_off = set()
+        for _n, _v, on_b, _fb, on_l, off_l in project_store.pair_notes(sub):
+            if off_l >= 0:
+                paired_off.add(off_l)
+            if outside(on_b):
+                doomed.add(on_l)
+                if off_l >= 0:
+                    doomed.add(off_l)
+        for l, (beat, d) in enumerate(sub):
+            if l in paired_off or project_store._is_note_on(d):
+                continue
+            if not project_store._is_note_off(d) and outside(beat):
+                doomed.add(l)
+        return {mine[l] for l in doomed}
+
     def resize_clip(self, channel, clip_id, new_end_beat, expected_revision=None):
-        """Ridimensiona la fine (6.4, D4). Estensione sempre consentita (nessun
-        evento cambia proprietario). Riduzione solo se new_end > beat dell'ultimo
-        evento posseduto (note-on o non-nota; i note-off possono uscire),
-        altrimenti CLIP_RESIZE_WOULD_EXCLUDE con details.min_end_beat (estremo
-        ESCLUSO). Minimo start + 0.125. Non cambia mai il playback."""
+        """Ridimensiona la fine (6.4). Estensione: nessun evento cambia proprietario.
+        Riduzione: gli eventi del clip che restano fuori (note-on con il loro note-off,
+        non-note) vengono CANCELLATI (decisione utente, sostituisce D4); i note-off di
+        note che iniziano dentro possono uscire. Minimo start + 0.125. Un solo undo."""
         self.last_error = None
         if not self._channel_ok(channel):
             return None
         new_end = self._num_ok(new_end_beat, 'new_end_beat', 0.0, project_store.MAX_BEAT)
         if new_end is None:
             return None
+        removed = 0
         with self._edit():
             clip = self._clip_op_start(channel, clip_id, expected_revision)
             if clip is None:
@@ -1865,23 +2116,52 @@ class MultiTrackDAW:
                 return self._nope('BAD_REQUEST', f'Fine oltre il beat {project_store.MAX_BEAT}',
                                   {'field': 'new_end_beat'})
             if new_end == float(clip['end_beat']):
-                return {'end_beat': new_end}
+                return {'end_beat': new_end, 'removed': 0}
+            doomed = set()
             if new_end < float(clip['end_beat']):
-                events, ids = self.tracks[channel], self._ids(channel)
-                last = None
-                for i, c in enumerate(ids):
-                    if c == cid and not project_store._is_note_off(events[i][1]):
-                        last = events[i][0]            # traccia ordinata: l'ultimo vince
-                if last is not None and new_end <= last:
-                    return self._nope('CLIP_RESIZE_WOULD_EXCLUDE',
-                                      'La riduzione lascerebbe fuori eventi del clip',
-                                      {'clip_id': cid, 'min_end_beat': last, 'exclusive': True})
+                doomed = self._excluded_indices(channel, cid, lambda beat: beat >= new_end)
             self._push_undo()
+            if doomed:
+                self._drop_indices(channel, doomed)
+                removed = len(doomed)
             clip['end_beat'] = new_end
             self._density_dirty = True
             self._emit_state_change()
-        print(f"[DAW] resize_clip ch={channel} id={clip_id} new_end={new_end:.3f}")
-        return {'end_beat': new_end}
+        print(f"[DAW] resize_clip ch={channel} id={clip_id} new_end={new_end:.3f} removed={removed}")
+        return {'end_beat': new_end, 'removed': removed}
+
+    def resize_clip_start(self, channel, clip_id, new_start_beat, expected_revision=None):
+        """Ridimensiona l'inizio (speculare a resize_clip). Estensione a sinistra:
+        nessun evento cambia proprietario. Riduzione: gli eventi del clip che restano
+        prima del nuovo inizio vengono CANCELLATI (note-on con il loro note-off,
+        non-note). Limiti: 0 e end - 0.125. Gli altri eventi non si spostano."""
+        self.last_error = None
+        if not self._channel_ok(channel):
+            return None
+        new_start = self._num_ok(new_start_beat, 'new_start_beat', 0.0, project_store.MAX_BEAT)
+        if new_start is None:
+            return None
+        removed = 0
+        with self._edit():
+            clip = self._clip_op_start(channel, clip_id, expected_revision)
+            if clip is None:
+                return None
+            cid = int(clip['id'])
+            new_start = max(0.0, min(float(clip['end_beat']) - 0.125, new_start))
+            if new_start == float(clip['start_beat']):
+                return {'start_beat': new_start, 'removed': 0}
+            doomed = set()
+            if new_start > float(clip['start_beat']):
+                doomed = self._excluded_indices(channel, cid, lambda beat: beat < new_start)
+            self._push_undo()
+            if doomed:
+                self._drop_indices(channel, doomed)
+                removed = len(doomed)
+            clip['start_beat'] = new_start
+            self._density_dirty = True
+            self._emit_state_change()
+        print(f"[DAW] resize_clip_start ch={channel} id={clip_id} new_start={new_start:.3f} removed={removed}")
+        return {'start_beat': new_start, 'removed': removed}
 
     def split_clip(self, channel, clip_id, split_beat, expected_revision=None):
         """Dividi (6.4): originale [start, split) stesso ID, nuovo [split, end)
@@ -2126,8 +2406,11 @@ class MultiTrackDAW:
             'loop_end': self.loop_end,
             'can_undo': len(self._undo_stack) > 0,
             'can_redo': len(self._redo_stack) > 0,
+            'undo_label': self._undo_stack[-1].get('label') if self._undo_stack else None,
+            'redo_label': self._redo_stack[-1].get('label') if self._redo_stack else None,
             'track_names': self.track_names.copy(),
             'track_colors': self.track_colors.copy(),
+            'track_active': self.track_active.copy(),
             'clips': {ch: self.get_clips(ch) for ch in range(16)},
             'revision': self.revision,
             # ui-studio: D6 (diagnostica, null fuori dal Record) e stato appunti
@@ -3148,6 +3431,55 @@ class MultiTrackDAW:
         except Exception as e:
             print(f"[DAW] Errore nel loop di registrazione: {e}")
 
+    def record_control(self, part, msg):
+        """Una manopola mossa dall'interfaccia (slider, Studio): se la parte e' in registrazione, l'evento
+        entra nel take come quelli della tastiera. Fuori dal Record non fa nulla."""
+        if self._rec_tracks and part in self._rec_tracks:
+            self._on_router_input([part], msg, time.time())
+
+    def record_cc(self, part, cc, value):
+        """record_control per un control change (part = ID parte = traccia)."""
+        if self._rec_tracks and part in self._rec_tracks:
+            self.record_control(part, mido.Message('control_change', channel=part, control=cc, value=value))
+
+    def _first_mug73_part(self, channels):
+        """La prima traccia (tra `channels`) che suona con Mug-73, o None. Mug-73 e' uno solo: le sue
+        manopole si registrano una volta, su una sola traccia."""
+        try:
+            parts = self.router.get_parts()
+        except Exception:
+            return None
+        for ch in sorted(channels):
+            d = parts[ch]['destination']
+            if d['kind'] == 'external' and d['device_alias'] == mug73_link.MUG73_ALIAS:
+                return ch
+        return None
+
+    def record_mug73_params(self, values):
+        """Manopole del pannello di Mug-73 mosse durante il Record: {id: valore} in unita' della pagina.
+        Ogni parametro diventa un gruppo di 4 CC sullo stesso beat (mug73_params), aggiunto di colpo."""
+        ch = self._rec_mug73_part
+        rec = self._rec_tracks
+        if ch is None or not rec or ch not in rec or not isinstance(values, dict):
+            return
+        elapsed = time.time() - self._rec_start_time
+        if elapsed < RECORD_GRACE_S:
+            return
+        beat = (self._rec_initial_pos + elapsed) / self.beat_duration
+        with self._rec_lock:
+            if self._rec_tracks is not rec:
+                return
+            ids = self._ids(ch)
+            for pid, value in values.items():
+                enc = mug73_params.encode(pid, value)
+                if enc is None or self._rec_mug73_last.get(enc[0]) == enc[1]:
+                    continue
+                self._rec_mug73_last[enc[0]] = enc[1]
+                for data in mug73_params.group_bytes(ch, *enc):
+                    self.tracks[ch].append((beat, data))
+                    ids.append(0)
+                self._rec_touched.setdefault((ch, ('M', enc[0])), beat)
+
     def _on_router_input(self, parts, msg, t):
         """Callback del router per ogni messaggio canale ricevuto da un input.
         `parts` = tracce il cui input coincide con la porta/canale sorgente."""
@@ -3171,6 +3503,9 @@ class MultiTrackDAW:
                 ids = self._ids(ch)                 # PRIMA dell'append (stessa lunghezza)
                 self.tracks[ch].append((beat_position, data))
                 ids.append(0)                       # parallelo (D3): ID assegnato allo stop
+                cc = knob_cc(data)
+                if cc is not None and (ch, cc) not in self._rec_touched:
+                    self._rec_touched[(ch, cc)] = beat_position     # da qui il vecchio andamento tace
                 emitted.append((ch, len(self.tracks[ch]) - 1))
                 if msg.type == 'note_on' and msg.velocity > 0:
                     self.active_notes[ch] += 1
@@ -3184,27 +3519,39 @@ class MultiTrackDAW:
                 for ch, _idx in emitted:
                     self._rec_view.append([ch, round(beat_position, 4), msg.note, vel])
 
-    def _collect_playback_events(self):
+    def _collect_playback_events(self, loop=True):
         """Collect events from tracks with data within the loop range.
         Mute/solo non filtra qui: il gate `_audible` e' applicato all'invio
         (sotto il lock della porta) cosi' ha effetto immediato (A25)."""
         events = []
+        taking = self._record_start_event_index if self.is_recording else {}
         for channel in range(16):
             if not self.has_data[channel]:
                 continue
-            for beat_position, msg_bytes in self.tracks[channel]:
-                if self.loop_enabled and self.loop_end > self.loop_start:
-                    if beat_position < self.loop_start or beat_position >= self.loop_end:
-                        continue
-                timestamp_seconds = beat_position * self.beat_duration
-                events.append((timestamp_seconds, channel, msg_bytes))
+            track = self.tracks[channel]
+            if channel in taking:
+                track = track[:taking[channel]]      # il take in corso non si riascolta (il suo loop riparte)
+            looping = loop and self.loop_enabled and self.loop_end > self.loop_start
+            i, n = 0, len(track)
+            while i < n:
+                beat_position, msg_bytes = track[i]
+                step = 1
+                grp = mug73_params.group_at(track, i)
+                if grp is not None:                  # manopola di Mug-73: un solo evento ('M', indice, valore)
+                    msg_bytes, step = MugEvent(grp[0], grp[1]), 4
+                i += step
+                if looping and (beat_position < self.loop_start or beat_position >= self.loop_end):
+                    continue
+                events.append((beat_position * self.beat_duration, channel, msg_bytes))
         return events
 
-    def _playback_loop(self):
-        """Loop di riproduzione con supporto solo/mute e loop points."""
+    def _playback_loop(self, start_position=None):
+        """Loop di riproduzione con supporto solo/mute e loop points. `start_position` (secondi): nel Record
+        e' il punto di partenza gia' fissato, perche' il thread del Record aggiorna `timeline_position` e
+        un evento esattamente sul punto di partenza (beat 0) verrebbe saltato."""
         send_track = self.router.send_track
         gate = self._audible
-        initial_position = self.timeline_position
+        initial_position = self.timeline_position if start_position is None else start_position
         
         try:
             while not self.stop_event.is_set():
@@ -3220,8 +3567,17 @@ class MultiTrackDAW:
                 if event_index >= len(all_events):
                     break
                 
-                loop_end_sec = (self.loop_end * self.beat_duration) if (self.loop_enabled and self.loop_end > self.loop_start) else float('inf')
-                
+                loop_on = self.loop_enabled and self.loop_end > self.loop_start
+                loop_end_sec = (self.loop_end * self.beat_duration) if loop_on else float('inf')
+
+                # Le manopole automatizzate partono dal valore che avevano in questo punto (Play da meta' brano,
+                # salto, giro di loop), non da quello rimasto dall'ultima volta.
+                self._mug73_parts = self._mug73_part_ids()
+                full = self._collect_playback_events(loop=False) if loop_on else all_events
+                if full is not all_events:
+                    full.sort(key=lambda x: x[0])
+                self._chase_controllers(full, gate, initial_position)
+
                 print(f"[DAW] Riproduzione di {len(all_events) - event_index} eventi da {initial_position:.1f}s")
                 
                 while not self.stop_event.is_set() and event_index < len(all_events):
@@ -3235,6 +3591,19 @@ class MultiTrackDAW:
                         timestamp, channel, msg_bytes = all_events[event_index]
                         if timestamp <= current_time:
                             try:
+                                if msg_bytes.__class__ is MugEvent:
+                                    # gruppo Mug-73: mai alla porta MIDI, solo a mug73d (se la traccia suona con lui)
+                                    if (channel, ('M', msg_bytes.index)) not in self._rec_touched:
+                                        self._send_mug73(channel, msg_bytes.index, msg_bytes.v14, gate)
+                                    event_index += 1
+                                    continue
+                                cc = knob_cc(msg_bytes)
+                                if cc is not None:
+                                    # Una manopola che si sta registrando ora: il suo vecchio andamento tace.
+                                    if (channel, cc) in self._rec_touched:
+                                        event_index += 1
+                                        continue
+                                    self._played_cc.add((channel, cc))
                                 msg = mido.Message.from_bytes(msg_bytes)
                                 # Il router rimappa sul canale della destinazione della parte
                                 if hasattr(msg, 'channel'):
@@ -3264,11 +3633,83 @@ class MultiTrackDAW:
             if not self.is_recording:
                 self.is_playing = False
                 self.router.release_tracks(range(16))
+                self._restore_controllers()
                 print("[DAW] Riproduzione completata")
                 
         except Exception as e:
             print(f"[DAW] Errore nel loop di riproduzione: {e}")
     
+    def _mug73_part_ids(self):
+        """Tracce che suonano con Mug-73 (le sole a cui i gruppi delle sue manopole arrivano)."""
+        try:
+            parts = self.router.get_parts()
+        except Exception:
+            return frozenset()
+        return frozenset(ch for ch in range(16) if parts[ch]['destination']['kind'] == 'external'
+                         and parts[ch]['destination']['device_alias'] == mug73_link.MUG73_ALIAS)
+
+    def _send_mug73(self, channel, index, v14, gate=None):
+        sink = self.mug73_sink
+        if sink is None or channel not in self._mug73_parts or (gate is not None and not gate[channel]):
+            return
+        dec = mug73_params.decode(index, v14)
+        if dec is not None:
+            sink({dec[0]: dec[1]})
+
+    def _chase_controllers(self, events, gate, start_s):
+        """Porta le manopole automatizzate al valore che hanno nel punto di partenza: l'ultimo evento
+        precedente; se l'automazione comincia piu' avanti, il valore del suo PRIMO punto (prima del primo
+        punto la curva resta piatta, come negli altri DAW). `events` e' l'elenco COMPLETO ordinato
+        (anche fuori dal loop): un giro di loop non deve ricadere sul valore degli slider."""
+        last, first = {}, {}                         # chiave (traccia, 'cc'|'M', controller) -> valore
+        for ts, channel, data in events:
+            if data.__class__ is MugEvent:
+                key, value = (channel, 'M', data.index), data.v14
+            else:
+                cc = knob_cc(data)
+                if cc is None:
+                    continue
+                key, value = (channel, 'cc', cc), data[2]
+            if ts < start_s:
+                last[key] = value
+            elif key not in first:
+                first[key] = (ts, value)
+        todo = dict(last)
+        for key, (ts, value) in first.items():
+            if key not in last and ts > start_s + 0.002:     # un punto proprio sulla partenza suona subito
+                todo[key] = value
+        if not todo:
+            return
+        send_track = self.router.send_track
+        for (channel, kind, ctrl), value in todo.items():
+            if kind == 'M':
+                if (channel, ('M', ctrl)) not in self._rec_touched:
+                    self._send_mug73(channel, ctrl, value, gate)
+                continue
+            if (channel, ctrl) in self._rec_touched:
+                continue
+            self._played_cc.add((channel, ctrl))
+            send_track(channel, mido.Message('control_change', channel=channel, control=ctrl, value=value),
+                       mutable=True, gate=gate)
+
+    def _send_part_value(self, channel, cc, gate=None):
+        """Rimanda alla destinazione il valore che la parte ha per `cc` (se lo conosce)."""
+        try:
+            value = self.router.get_part(channel)['cc'].get(str(cc))
+            if value is not None:
+                self.router.send_track(channel, mido.Message('control_change', channel=channel, control=cc,
+                                                              value=int(value)), mutable=True, gate=gate)
+        except Exception as e:
+            print(f"[DAW] Valore di CC{cc} non ripristinato su traccia {channel}: {e}")
+
+    def _restore_controllers(self):
+        """Fine del playback: le manopole suonate dall'automazione tornano al valore della parte (quello
+        che mostrano gli slider), cosi' si riparte da un suono coerente."""
+        played = list(self._played_cc)
+        self._played_cc.clear()
+        for channel, cc in played:
+            self._send_part_value(channel, cc)
+
     def _send_all_notes_off(self):
         """Rilascio note/sustain su tutte le destinazioni, solo sui canali
         toccati da MatSynth (sez. 3.7)."""
@@ -3529,6 +3970,11 @@ class MultiTrackDAW:
             self.bpm = max(30, min(300, imported_bpm))
             self.beat_duration = 60.0 / self.bpm
             self.beats_per_measure = imported_ts
+            if not merge:       # il file sostituisce il brano: restano le sue tracce (o la prima, se e' vuoto)
+                self.track_active = {ch: ch in new_by_ch or (not new_by_ch and ch == 0) for ch in range(16)}
+            for ch in new_by_ch:
+                self.track_active[ch] = True
+            self._update_audible()
             for ch, evs in new_by_ch.items():
                 clip_id = self._alloc_clip_id()
                 start_beat = min(b for b, _ in evs)
@@ -3569,6 +4015,7 @@ class MultiTrackDAW:
                 'event_clips': {ch: array('H', self._ids(ch)) for ch in range(16)},
                 'clips': {ch: [dict(c) for c in self.clips[ch]] for ch in range(16)},
                 'track_names': dict(self.track_names), 'track_colors': dict(self.track_colors),
+                'track_active': dict(self.track_active),
                 'muted': dict(self.muted), 'solo': dict(self.solo),
                 'bpm': self.bpm, 'beats_per_measure': self.beats_per_measure,
                 'loop_enabled': self.loop_enabled, 'loop_start': self.loop_start,
@@ -3598,6 +4045,7 @@ class MultiTrackDAW:
                 self.muted[ch] = bool(content['muted'].get(ch, False))
                 self.solo[ch] = bool(content['solo'].get(ch, False))
                 self.armed[ch] = False
+            self.track_active = self._session_active(content)
             self.bpm = max(30, min(300, content['bpm']))
             self.beat_duration = 60.0 / self.bpm
             self.beats_per_measure = content['beats_per_measure']
@@ -3615,9 +4063,29 @@ class MultiTrackDAW:
         return self.last_revision
 
     @staticmethod
+    def _session_active(content):
+        """Tracce attive di una sessione. Senza il campo (progetti vecchi, test): quelle con note o clip (la prima,
+        se nessuna). Una traccia con dati e' sempre attiva: un campo incoerente non nasconde mai musica."""
+        given = content.get('track_active')
+        active = {ch: bool(given.get(ch, False)) if given is not None else False for ch in range(16)}
+        for ch in range(16):
+            if content['tracks'].get(ch) or content['clips'].get(ch):
+                active[ch] = True
+        if not any(active.values()):
+            active[0] = True
+        return active
+
+    def reset_active_tracks(self, active=(0,)):
+        """Parte con le sole tracce `active` (avvio dell'app: una sola traccia, come un progetto nuovo)."""
+        with self._edit_lock:
+            self.track_active = {ch: ch in active for ch in range(16)}
+            self._update_audible()
+
+    @staticmethod
     def empty_session():
-        """Contenuto di Nuovo progetto (sez. 5.6)."""
-        return {'tracks': {ch: [] for ch in range(16)},
+        """Contenuto di Nuovo progetto (sez. 5.6): una sola traccia."""
+        return {'track_active': {ch: ch == 0 for ch in range(16)},
+                'tracks': {ch: [] for ch in range(16)},
                 'event_clips': {ch: array('H') for ch in range(16)},
                 'clips': {ch: [] for ch in range(16)},
                 'track_names': {ch: f'Track {ch + 1}' for ch in range(16)},

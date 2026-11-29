@@ -14,10 +14,12 @@
 })(typeof window !== 'undefined' ? window : this, function () {
     'use strict';
 
+
+    var tx = (typeof module === 'object' && module.exports ? require('./i18n.js') : window.MatSynth.i18n).t;    // testi: cartella static/lang
     // Valori in beat (1 beat = 1 semiminima), etichette in valori di nota.
     // Congelata: nessuno deve poterla alterare a runtime.
     var SNAP_OPTIONS = Object.freeze([
-        Object.freeze({ value: 0, label: 'Libero' }),
+        Object.freeze({ value: 0, label: tx('units.libero') }),
         Object.freeze({ value: 1, label: '1/4' }),
         Object.freeze({ value: 0.5, label: '1/8' }),
         Object.freeze({ value: 0.25, label: '1/16' }),

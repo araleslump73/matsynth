@@ -543,3 +543,17 @@
     .lv-scenepick .lv-pill { font-size: 0; padding: 4px 8px; gap: 0; }
     .lv-scenepick .lv-pill i { font-size: 0.8rem; }
 }
+
+/* ── Aggiungi / togli traccia (come GarageBand): strip "+" in fondo al mixer, "Elimina traccia" nel dettaglio ── */
+.lv-strips > li[hidden] { display: none !important; }
+.lv-addstrip { flex: 0 0 100px; display: flex; scroll-snap-align: start; }
+.lv-add {
+    flex: 1 1 auto; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+    min-height: 120px; padding: 6px; border: 2px dashed #3c5568; border-radius: var(--ms-radius); background: transparent;
+    color: var(--ms-accent); font-size: 0.8rem; font-weight: 700; cursor: pointer; touch-action: manipulation;
+}
+.lv-add i { font-size: 1.4rem; }
+.lv-add:hover:not(:disabled) { background: #12283a; border-color: var(--ms-accent); }
+.lv-add:disabled { opacity: 0.4; cursor: default; }
+.lv-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.lv-detail-head .ms-card-title { margin: 0; }

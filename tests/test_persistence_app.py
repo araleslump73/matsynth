@@ -912,6 +912,13 @@ class DawRouteTests(_AppCase):
         nm = self.client.get('/api/daw/full_note_map').get_json()
         self.assertEqual(nm['revision'], daw.revision)
         self.assertIn('tracks', nm['map'])
+        # ?lean=1 (timeline di Studio): solo [nota, inizio, fine], stesse note e stessa revisione
+        lean = self.client.get('/api/daw/full_note_map?lean=1').get_json()
+        self.assertEqual(lean['revision'], nm['revision'])
+        self.assertEqual(set(lean['map']['tracks']), set(nm['map']['tracks']))
+        for ch, tr in nm['map']['tracks'].items():
+            self.assertEqual(lean['map']['tracks'][ch]['notes'], [[n[0], n[2], n[3]] for n in tr['notes']])
+            self.assertEqual(lean['map']['tracks'][ch]['min_note'], tr['min_note'])
 
     def test_rename_color_undo_and_bpm_envelopes(self):
         r = self.client.post('/api/daw/track/1/rename', json={'name': 'Basso'})

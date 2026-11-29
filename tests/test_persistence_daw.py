@@ -109,6 +109,7 @@ class InvariantTests(unittest.TestCase):
             self._ok(daw, name)
         self.assertTrue(any(daw.tracks[ch] for ch in range(16)))
         # Record (callback del router) + stop
+        daw.track_active[3] = True              # una traccia si arma solo se e' in uso
         daw.arm_track(3, True)
         self.assertTrue(daw.start_recording(3))
         time.sleep(0.03)
@@ -284,12 +285,12 @@ class ClipOwnershipTests(unittest.TestCase):
         self.assertEqual(ids[(1.0, 62, 0x90)], 3)
         self.assertEqual(ids[(20.0, 64, 0x90)], 0)
 
-    def test_record_take_and_overdub_are_separate_clips(self):
+    def test_record_takes_outside_each_other_are_separate_clips(self):
         daw, fi, _ = make_daw()
         daw.add_note(0, 40, 100, 0.0, 0.5)        # evento libero preesistente
         daw.arm_track(0, True)
         for take in range(2):
-            daw.timeline_position = 0.0
+            daw.timeline_position = take * 8.0 * daw.beat_duration   # take 2 fuori dal clip del primo
             self.assertTrue(daw.start_recording(0))
             time.sleep(0.03)
             n = len(daw.tracks[0])

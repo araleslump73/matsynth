@@ -10,6 +10,7 @@
  * Va caricato dopo units/state/api/part_panel/library e prima di studio.js (boot sincrono). */
 (function (root) {
     'use strict';
+    var tx = (typeof module === 'object' && module.exports ? require('./i18n.js') : window.MatSynth.i18n).t;    // testi: cartella static/lang
     var MS = root.MatSynth = root.MatSynth || {};
     var doc = root.document;
     var api = MS.api, state = MS.state, units = MS.units, partPanel = MS.partPanel, library = MS.library;
@@ -135,9 +136,9 @@
         if (!el) return;
         var st = c.connected ? 'online' : (c.ever_connected ? 'offline' : 'connecting');
         el.setAttribute('data-state', st);
-        setText($('ms-conn-text'), st === 'online' ? 'Connesso' : st === 'offline' ? 'Non connesso' : 'Connessione…');
-        el.setAttribute('title', st === 'online' ? 'Connessione con MatSynth attiva' :
-            st === 'offline' ? 'Connessione persa: ritento automaticamente' : 'In attesa di MatSynth');
+        setText($('ms-conn-text'), st === 'online' ? tx('shell.connesso') : st === 'offline' ? tx('shell.non_connesso') : tx('shell.connessione'));
+        el.setAttribute('title', st === 'online' ? tx('shell.connessione_con_matsynth_attiva') :
+            st === 'offline' ? tx('shell.connessione_persa_ritento_automati') : tx('shell.in_attesa_di_matsynth'));
     }
 
     function renderTransport() {
@@ -155,12 +156,12 @@
         if (!el) return;
         var scene = state.get('scene'), project = state.get('project');
         var what = [];
-        if (project && project.dirty) what.push('progetto');
-        if (scene && scene.dirty) what.push('scena');
+        if (project && project.dirty) what.push(tx('shell.progetto'));
+        if (scene && scene.dirty) what.push(tx('shell.scena'));
         el.hidden = what.length === 0;
         if (what.length) {
-            el.setAttribute('title', 'Modifiche non salvate: ' + what.join(' e '));
-            setText($('ms-dirty-text'), 'Non salvato');
+            el.setAttribute('title', tx('shell.modifiche_non_salvate_2') + what.join(tx('shell.e')));
+            setText($('ms-dirty-text'), tx('shell.non_salvato'));
         }
     }
 
@@ -180,9 +181,9 @@
         if (btn) btn.classList.add('is-busy');
         api.command('transport_cmd', { cmd: 'panic' }, { method: 'POST', url: '/api/daw/panic' }).then(function (r) {
             if (btn) btn.classList.remove('is-busy');
-            if (r.ok) toast('PANIC inviato: note fermate', 'ok');
-            else if (r.unknown_outcome) toast('PANIC: esito non confermato, riprova', 'error');
-            else toast('PANIC non riuscito: ' + (r.error ? r.error.message : 'errore'), 'error');
+            if (r.ok) toast(tx('shell.panic_inviato_note_fermate'), 'ok');
+            else if (r.unknown_outcome) toast(tx('shell.panic_esito_non_confermato_riprova'), 'error');
+            else toast(tx('shell.panic_non_riuscito') + (r.error ? r.error.message : tx('shell.errore')), 'error');
         });
     }
 
@@ -246,7 +247,7 @@
         });
         api.on('connect_error', function (err) {
             var c = state.get('connection');
-            state.set('connection', { connected: false, ever_connected: c.ever_connected, since: c.since, last_error: err && err.message ? err.message : 'errore' });
+            state.set('connection', { connected: false, ever_connected: c.ever_connected, since: c.since, last_error: err && err.message ? err.message : tx('shell.errore') });
         });
         api.on('daw_state_update', function (d) { state.ingestDawState(d); });
         api.on('daw_tick', function (t) { state.ingestTick(t); });
@@ -332,9 +333,9 @@
     // sullo stesso id. Finche' non ci sono, le funzioni esistenti restano raggiungibili dalle pagine attuali.
     function registerDefaultSections() {
         if (!library) return;
-        placeholderSection('scene', 'Scene', 'Le scene (preset completi dei 16 canali) si gestiscono oggi dalla pagina Preset: salva, richiama, cerca, rinomina, elimina.', '/presets', 'Apri la pagina Preset');
-        placeholderSection('progetti', 'Brani MIDI', 'Lettura dei brani salvati…');   // sostituito da library_midi.js
-        placeholderSection('soundfont', 'SoundFont', 'Elenco e caricamento dei SoundFont si trovano oggi nella pagina Impostazioni.', '/settings', 'Apri Impostazioni');
+        placeholderSection('scene', tx('shell.scene'), tx('shell.le_scene_preset_completi_dei'), '/presets', tx('shell.apri_la_pagina_preset'));
+        placeholderSection('progetti', tx('shell.brani_midi'), tx('shell.lettura_dei_brani_salvati'));   // sostituito da library_midi.js
+        placeholderSection('soundfont', 'SoundFont', tx('shell.elenco_e_caricamento_dei_soundfont'), '/settings', tx('shell.apri_impostazioni'));
     }
 
     function bootSync() {

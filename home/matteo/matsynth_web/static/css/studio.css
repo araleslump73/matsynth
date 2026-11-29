@@ -83,7 +83,9 @@
 
 .st-scroll { position: relative; flex: 1 1 auto; overflow: auto; min-height: 0; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
 .st-content { position: relative; min-height: 100%; }
-.st-density { position: absolute; top: 0; pointer-events: none; z-index: 0; }
+/* Note dei clip e del Record: SOPRA corsie e clip (il clip ha uno sfondo quasi opaco: sotto, le note si vedevano al 18%),
+ * sotto la barra di riproduzione. Non riceve tocchi. */
+.st-density { position: absolute; top: 0; pointer-events: none; z-index: 3; }
 .st-playhead { height: 100%; background: var(--ms-danger); z-index: 4; }
 .st-cursor { height: 100%; border-left: 2px dashed var(--ms-warn); width: 0; z-index: 3; }
 .st-cursor[hidden] { display: none; }
@@ -137,6 +139,9 @@
 .st-clip.is-dragging { opacity: 0.85; cursor: grabbing; }
 .st-clip-handle { position: absolute; top: 0; right: 0; bottom: 0; width: 18px; display: none; cursor: ew-resize; }
 .st-clip.is-selected .st-clip-handle { display: block; background: repeating-linear-gradient(90deg, rgba(255,255,255,0.5) 0 2px, transparent 2px 5px); }
+.st-clip-handle-l { right: auto; left: 0; }
+.st-clip.is-selected .st-clip-handle-l { background: repeating-linear-gradient(90deg, transparent 0 3px, rgba(255,255,255,0.5) 3px 5px); }
+@media (pointer: coarse) { .st-clip-handle { width: min(28px, 35%); } }   /* maniglie piu' larghe per il dito, mai oltre un terzo della clip */
 .st-root[data-tool="pan"] .st-clip { touch-action: pan-x pan-y; cursor: pointer; }
 
 /* ── Barra contestuale ───────────────────────────────────────────── */
@@ -410,3 +415,17 @@
 /* Il riquadro "Il brano e' vuoto" non ferma i gesti sulle tracce sotto: solo i suoi pulsanti si toccano. */
 .st-empty { pointer-events: none; }
 .st-empty button, .st-empty a { pointer-events: auto; }
+
+/* ── Aggiungi traccia (come GarageBand): riga "+ Traccia" sotto le intestazioni ── */
+.st-addrow { display: flex; height: 64px; }
+.st-addrow[hidden] { display: none !important; }
+.st-add {
+    position: sticky; left: 0; z-index: 5; flex: 0 0 var(--st-head); width: var(--st-head); box-sizing: border-box;
+    display: flex; align-items: center; justify-content: center; gap: 8px; margin: 8px 6px 8px 6px;
+    min-height: var(--ms-touch); border: 2px dashed #3c5568; border-radius: 12px; background: transparent;
+    color: var(--ms-accent); font-size: 0.86rem; font-weight: 700; cursor: pointer; touch-action: manipulation;
+}
+.st-add { width: calc(var(--st-head) - 12px); flex-basis: calc(var(--st-head) - 12px); }
+.st-add:hover:not(:disabled) { background: #12283a; border-color: var(--ms-accent); }
+.st-add:disabled { opacity: 0.4; cursor: default; }
+.st-add i { font-size: 1rem; }

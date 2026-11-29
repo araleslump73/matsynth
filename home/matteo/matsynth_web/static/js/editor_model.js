@@ -12,6 +12,8 @@
 })(typeof window !== 'undefined' ? window : this, function () {
     'use strict';
 
+
+    var tx = (typeof module === 'object' && module.exports ? require('./i18n.js') : window.MatSynth.i18n).t;    // testi: cartella static/lang
     var MAX_BEAT = 100000;          // project_store.MAX_BEAT
     var MIN_LEN = 1 / 64;           // lunghezza minima di una nota (beat)
     var ZOOM_X = [8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256];   // px per beat
@@ -214,11 +216,11 @@
 
     function transposeEdits(notes, sel, semis) {
         var s = Math.round(num(semis, 0));
-        if (s === 0) return { error: 'Semitoni: valore diverso da 0' };
-        if (Math.abs(s) > TRANSPOSE_MAX) return { error: 'Semitoni: massimo ' + TRANSPOSE_MAX };
+        if (s === 0) return { error: tx('editor.semitoni_valore_diverso_da_0') };
+        if (Math.abs(s) > TRANSPOSE_MAX) return { error: tx('editor.semitoni_massimo', { max: TRANSPOSE_MAX }) };
         return collect(notes, sel, function (n) {
             var t = n.note + s;
-            if (t < 0 || t > 127) return { error: 'Una nota uscirebbe dalla tastiera (0-127)' };
+            if (t < 0 || t > 127) return { error: tx('editor.una_nota_uscirebbe_dalla_tastiera') };
             return { note: t };
         });
     }
@@ -264,16 +266,16 @@
     // ── Richieste (corpo e URL; midi_editor.js le invia serializzate) ──
     function tUrl(track, tail) { return '/api/daw/track/' + track + tail; }
     function editRequest(track, rev, edits) {
-        if (!edits || !edits.length) return { error: 'Nessuna modifica' };
+        if (!edits || !edits.length) return { error: tx('editor.nessuna_modifica') };
         return { method: 'PUT', url: tUrl(track, '/notes/batch'), body: { expected_revision: rev, edits: edits } };
     }
     function deleteRequest(track, rev, notes, sel) {
-        if (!sel.length) return { error: 'Seleziona almeno una nota' };
+        if (!sel.length) return { error: tx('editor.seleziona_almeno_una_nota') };
         return { method: 'DELETE', url: tUrl(track, '/notes/batch'),
             body: { expected_revision: rev, pairs: sel.map(function (i) { return pairOf(notes[i]); }) } };
     }
     function clipboardRequest(kind, track, rev, notes, sel) {
-        if (!sel.length) return { error: 'Seleziona almeno una nota' };
+        if (!sel.length) return { error: tx('editor.seleziona_almeno_una_nota') };
         return { method: 'POST', url: kind === 'cut' ? '/api/daw/cut' : '/api/daw/copy',
             body: { channel: track, expected_revision: rev, pairs: sel.map(function (i) { return pairOf(notes[i]); }) } };
     }
@@ -313,31 +315,31 @@
         switch (eventKind(e)) {
             case 'cc': return 'CC ' + e.cc_num;
             case 'pc': return 'Program';
-            case 'pb': return 'Pitch bend';
-            case 'at': return e.type === 'polytouch' ? 'Aftertouch ' + noteName(e.note_num) : 'Aftertouch';
-            case 'note': return (e.type === 'note_on' && e.vel > 0 ? 'Nota on ' : 'Nota off ') + (e.note || '');
+            case 'pb': return tx('editor.pitch_bend');
+            case 'at': return e.type === 'polytouch' ? tx('editor.aftertouch_nota', { note: noteName(e.note_num) }) : 'Aftertouch';
+            case 'note': return (e.type === 'note_on' && e.vel > 0 ? tx('editor.nota_on') : tx('editor.nota_off')) + (e.note || '');
             default: return e.type;
         }
     }
     // Una voce di events/batch; `patch` = {beat?, value?, cc_num?}. Validazione locale con messaggio.
     function eventEdit(e, patch) {
         var out = { index: e.idx }, f = valueField(e), any = false;
-        if (eventKind(e) === 'note') return { error: 'Le note si modificano nel piano roll' };
+        if (eventKind(e) === 'note') return { error: tx('editor.le_note_si_modificano_nel') };
         if (patch.beat !== undefined) {
             var b = num(patch.beat, NaN);
             if (!(b >= 0 && b <= MAX_BEAT)) return { error: 'Posizione: 0..' + MAX_BEAT + ' beat' };
             if (r6(b) !== r6(e.beat)) { out.beat = r6(b); any = true; }
         }
         if (patch.value !== undefined) {
-            if (!f) return { error: 'Valore non modificabile per questo evento' };
+            if (!f) return { error: tx('editor.valore_non_modificabile_per_questo') };
             var v = Math.round(num(patch.value, NaN));
-            if (!(v >= f.lo && v <= f.hi)) return { error: 'Valore: ' + f.lo + '..' + f.hi };
+            if (!(v >= f.lo && v <= f.hi)) return { error: tx('editor.valore_range', { lo: f.lo, hi: f.hi }) };
             if (v !== e[f.prop]) { out[f.key] = v; any = true; }
         }
         if (patch.cc_num !== undefined) {
-            if (eventKind(e) !== 'cc') return { error: 'Numero CC solo per i Control Change' };
+            if (eventKind(e) !== 'cc') return { error: tx('editor.numero_cc_solo_per_i') };
             var c = Math.round(num(patch.cc_num, NaN));
-            if (!(c >= 0 && c <= 127)) return { error: 'Numero CC: 0..127' };
+            if (!(c >= 0 && c <= 127)) return { error: tx('editor.numero_cc_0_127') };
             if (c !== e.cc_num) { out.cc_num = c; any = true; }
         }
         return any ? out : null;
@@ -359,11 +361,11 @@
         return { edits: edits };
     }
     function eventsEditRequest(track, rev, edits) {
-        if (!edits || !edits.length) return { error: 'Nessuna modifica' };
+        if (!edits || !edits.length) return { error: tx('editor.nessuna_modifica') };
         return { method: 'PUT', url: tUrl(track, '/events/batch'), body: { expected_revision: rev, edits: edits } };
     }
     function eventsDeleteRequest(track, rev, indices) {
-        if (!indices || !indices.length) return { error: 'Seleziona almeno un evento' };
+        if (!indices || !indices.length) return { error: tx('editor.seleziona_almeno_un_evento') };
         return { method: 'DELETE', url: tUrl(track, '/events/batch'), body: { expected_revision: rev, indices: indices.slice() } };
     }
 

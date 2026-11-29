@@ -61,13 +61,16 @@ import mido
 
 # ── Costanti di contratto (sez. 1.1, 3.1, 3.2, 3.4, 3.5, 10) ────────────
 
-CC_KEYS = ('7', '10', '71', '72', '73', '74', '75')
+# Reverb (91) e Chorus (93) sono mandate per parte, OPZIONALI: una parte che non le ha non le invia (nessun
+# cambio per i progetti, le scene e le tastiere esistenti) finche' non si toccano; le altre sono obbligatorie.
+REQUIRED_CC_KEYS = ('7', '10', '71', '72', '73', '74', '75')
+CC_KEYS = REQUIRED_CC_KEYS + ('91', '93')
 DEFAULT_CC = {'7': 100, '10': 64, '71': 64, '72': 64, '73': 64, '74': 64, '75': 64}
 # Controlli del suono (risonanza, rilascio, attacco, brillantezza, decay): tornano al valore iniziale quando
 # cambia il suono di una parte interna. Volume e pan sono del mixer e restano.
 SOUND_CC_KEYS = ('71', '72', '73', '74', '75')
 CC_NAMES = {7: 'volume', 10: 'pan', 71: 'resonance', 72: 'release',
-            73: 'attack', 74: 'cutoff', 75: 'decay'}
+            73: 'attack', 74: 'cutoff', 75: 'decay', 91: 'reverb', 93: 'chorus'}
 ALIAS_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
 DEFAULT_INPUT_ALIAS = 'keyboard-main'
 DEFAULT_INPUT_LABEL = 'Tastiera principale'
@@ -341,7 +344,7 @@ def validate_part(p, index=None):
             _vfail('cc.' + str(k), 'CC non previsto')
         _vint(v, 0, 127, 'cc.' + k)
     if d['kind'] == 'internal':
-        for k in CC_KEYS:
+        for k in REQUIRED_CC_KEYS:
             if k not in cc:
                 _vfail('cc.' + k, 'obbligatorio per parte interna')
     return p
@@ -498,11 +501,13 @@ def merge_part_patch(current, patch):
     return new
 
 
-def compute_conflicts(parts):
-    """Conflitti di sez. 3.6 (avvisi: il backend non li risolve)."""
+def compute_conflicts(parts, active=None):
+    """Conflitti di sez. 3.6 (avvisi: il backend non li risolve). `active` = id delle tracce in uso: le altre
+    sono inerti (niente suono, monitor o registrazione) e non confliggono; None = tutte."""
     out = []
     by_dest = {}
-    for p in parts:
+    live = [p for p in parts if active is None or p['part_id'] in active]
+    for p in live:
         d = p['destination']
         by_dest.setdefault((d['kind'], d['device_alias'], d['channel']), []).append(p['part_id'])
     for (kind, alias, ch), ids in sorted(by_dest.items(), key=lambda kv: kv[1][0]):
@@ -510,9 +515,9 @@ def compute_conflicts(parts):
             out.append({'type': 'shared_destination', 'parts': ids,
                         'destination': {'kind': kind, 'device_alias': alias, 'channel': ch}})
     groups = {}                  # (alias, parti) -> canali MIDI condivisi
-    for alias in sorted({p['input']['device_alias'] for p in parts
+    for alias in sorted({p['input']['device_alias'] for p in live
                          if p['input']['device_alias'] is not None}):
-        members = [p for p in parts if p['input']['device_alias'] == alias]
+        members = [p for p in live if p['input']['device_alias'] == alias]
         for ch in range(16):
             ids = tuple(p['part_id'] for p in members
                         if p['input']['channel'] is None or p['input']['channel'] == ch)
@@ -531,6 +536,34 @@ def compute_conflicts(parts):
                 out.append({'type': 'double_monitor', 'parts': dup,
                             'destination': {'kind': kind, 'device_alias': dal, 'channel': dch}})
     return out
+
+
+def new_track_part(parts, active, new_id):
+    """Parte di una traccia appena aggiunta: ingresso e destinazione come l'ultima traccia attiva (stesso
+    dispositivo, stesso tipo), canali MIDI incrementali = i primi liberi tra le tracce attive con lo stesso
+    dispositivo. Suono e controlli di partenza del nuovo strumento (la batteria sul canale 10)."""
+    others = [p for p in parts if p['part_id'] in active and p['part_id'] != new_id]
+    new = copy.deepcopy(parts[new_id])
+    if not others:
+        return new
+    last = max(others, key=lambda p: p['part_id'])
+    alias = last['input']['device_alias']
+    used_in = {p['input']['channel'] for p in others
+               if p['input']['device_alias'] == alias and p['input']['channel'] is not None}
+    d = last['destination']
+    used_out = {p['destination']['channel'] for p in others
+                if p['destination']['kind'] == d['kind'] and p['destination']['device_alias'] == d['device_alias']}
+    in_ch = next((c for c in range(16) if c not in used_in), 0)
+    out_ch = next((c for c in range(16) if c not in used_out), 0)
+    new['input'] = {'device_alias': alias, 'channel': in_ch}
+    new['destination'] = {'kind': d['kind'], 'device_alias': d['device_alias'], 'channel': out_ch}
+    new['monitor'] = bool(last['monitor'])
+    if d['kind'] == 'internal':
+        new['sound'], new['cc'] = default_internal_sound(out_ch), dict(DEFAULT_CC)
+    else:
+        new['sound'], new['cc'] = default_external_sound(), {}
+    validate_part(new, new_id)
+    return new
 
 
 def external_sound_messages(part, include_sound=True, cc_keys=None):

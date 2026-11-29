@@ -16,6 +16,8 @@
 })(typeof window !== 'undefined' ? window : this, function (root) {
     'use strict';
 
+
+    var tx = (typeof module === 'object' && module.exports ? require('./i18n.js') : window.MatSynth.i18n).t;    // testi: cartella static/lang
     var sections = [];          // [{id, title, render, onShow}] in ordine di registrazione
     var active = null;          // id sezione mostrata
     var mounted = null;         // {tabs, body}
@@ -27,8 +29,8 @@
     }
 
     function registerSection(id, def) {
-        if (typeof id !== 'string' || !id) throw new Error('library.registerSection: id mancante');
-        if (!def || typeof def.render !== 'function') throw new Error('library.registerSection: render() mancante');
+        if (typeof id !== 'string' || !id) throw new Error(tx('library.library_registersection_id_mancant'));
+        if (!def || typeof def.render !== 'function') throw new Error(tx('library.library_registersection_render_man'));
         var entry = { id: id, title: def.title || id, render: def.render, onShow: def.onShow || null };
         var i = find(id);
         if (i >= 0) sections[i] = entry; else sections.push(entry);

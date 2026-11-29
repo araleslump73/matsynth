@@ -18,6 +18,7 @@
     }
 })(typeof window !== 'undefined' ? window : this, function createState(env) {
     'use strict';
+    var tx = (typeof module === 'object' && module.exports ? require('./i18n.js') : window.MatSynth.i18n).t;    // testi: cartella static/lang
     env = env || {};
 
     var PREFS_KEY = 'matsynth.prefs.v1';
@@ -53,7 +54,7 @@
     DOMAINS.forEach(function (d) { subs[d] = []; });
 
     function checkDomain(d) {
-        if (DOMAINS.indexOf(d) < 0) throw new Error('Dominio sconosciuto: ' + d);
+        if (DOMAINS.indexOf(d) < 0) throw new Error(tx('state.dominio_sconosciuto', { d: d }));
     }
 
     function notify(domain, meta) {
@@ -220,7 +221,7 @@
         var next = emptySelection();
         sel = sel || {};
         if (SELECTION_KINDS.indexOf(sel.kind) < 0 && sel.kind !== undefined) {
-            throw new Error('Tipo di selezione non valido: ' + sel.kind);
+            throw new Error(tx('state.tipo_di_selezione_non_valido', { kind: sel.kind }));
         }
         next.kind = sel.kind || 'none';
         if (next.kind !== 'none') {
