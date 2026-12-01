@@ -128,3 +128,7 @@ midi_devices.json
 # OS files
 .DS_Store
 Thumbs.db
+
+# mateq: binario compilato (home/matteo/mateq/build.sh)
+home/matteo/mateq/mateq
+home/matteo/mateq/eq_selftest

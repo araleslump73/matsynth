@@ -90,7 +90,8 @@ USE_JACK=0
 # Pulizia preventiva
 sudo killall -9 fluidsynth 2>/dev/null
 sudo killall -9 python3 2>/dev/null
-killall -9 mug73d jackd 2>/dev/null
+pkill -f mateq_run.sh 2>/dev/null
+killall -9 mug73d mateq jackd 2>/dev/null
 # i log della sessione precedente restano leggibili (xrun, limitatore di Mug-73) dopo un riavvio
 for LOG in /tmp/jackd.log /tmp/mug73d.log; do [ -s "$LOG" ] && mv -f "$LOG" "${LOG%.log}.prev.log"; done
 
@@ -193,10 +194,21 @@ if [ "$USE_JACK" = 1 ] && [ "$MUG73" = "true" ]; then
     "$MUG73_BIN" --backend jack --jack-connect "system:playback_${MUG73_OUT%,*},system:playback_${MUG73_OUT#*,}"         --presets /home/matteo/mug73/mug73-presets.json --user-presets /home/matteo/mug73/mug73-user.json         > /tmp/mug73d.log 2>&1 &
     sleep 1
 fi
+# EQ a 3 bande dell'uscita principale (mateq, client JACK tra le sorgenti e la scheda; valori in "eq" di
+# last_state.json, coppia in "eq_pair", predefinita "1,2"). Parte solo se JACK e' acceso, il programma e'
+# installato e "eq": {"enabled": false} non lo spegne. Il supervisore lo riavvia e, se cade, rimette le
+# sorgenti dritte alla scheda. Se non gira, l'audio va dritto come prima.
+MATEQ_DIR="/home/matteo/mateq"
+EQ_FLAG=""
+if [ "$USE_JACK" = 1 ] && [ -x "$MATEQ_DIR/mateq" ] && [ "$(jq -r 'if .eq.enabled == false then "off" else "on" end' "$STATE_FILE" 2>/dev/null)" != "off" ]; then
+    bash "$MATEQ_DIR/mateq_run.sh" "$STATE_FILE" > /dev/null 2>&1 &
+    EQ_FLAG="--eq"
+    sleep 1
+fi
 if [ "$USE_JACK" = 1 ]; then
     # Collegamenti della matrice di Impostazioni (audio_routes). Se non riesce restano quelli qui sopra:
     # FluidSynth su 1-2 (autoconnect) e Mug-73 su MUG73_OUT.
-    /usr/bin/python3 /home/matteo/matsynth_web/jack_routes.py apply "$STATE_FILE" --wait 8 \
+    /usr/bin/python3 /home/matteo/matsynth_web/jack_routes.py apply "$STATE_FILE" --wait 8 $EQ_FLAG \
         || echo "Collegamenti audio salvati non applicati del tutto (vedi riga [jack_routes] qui sopra)"
 fi
 

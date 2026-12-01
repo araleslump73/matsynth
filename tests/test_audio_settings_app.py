@@ -87,7 +87,7 @@ class AudioSettingsApiTest(unittest.TestCase):
     def test_routes_post_saves_merges_and_applies_without_restart(self):
         self._write_state({'mug73': True, 'audio_device': 'plughw:CARD=F08'})
         calls = []
-        with mock.patch.object(self.app.jack_routes, 'apply', lambda r: calls.append(r) or {'running': True, 'applied': list(r),
+        with mock.patch.object(self.app.jack_routes, 'apply', lambda r, **kw: calls.append(r) or {'running': True, 'applied': list(r),
                                                                                            'missing': [], 'errors': []}):
             r = self.client.post('/api/audio_routes', json={'routes': {'mug73': ['5,6', '3,4']}})
         self.assertEqual(r.status_code, 200)
@@ -102,7 +102,7 @@ class AudioSettingsApiTest(unittest.TestCase):
     def test_routes_post_mug73_off_is_saved_not_applied(self):
         self._write_state({'mug73': False})
         calls = []
-        with mock.patch.object(self.app.jack_routes, 'apply', lambda r: calls.append(r) or {'running': False}):
+        with mock.patch.object(self.app.jack_routes, 'apply', lambda r, **kw: calls.append(r) or {'running': False}):
             self.client.post('/api/audio_routes', json={'routes': {'mug73': ['3,4']}})
         self.assertEqual(calls, [{'fluidsynth': ['1,2']}])
         self.assertEqual(self._state()['audio_routes']['mug73'], ['3,4'])

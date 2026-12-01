@@ -716,3 +716,40 @@ test('recordPlan ignora le tracce armate ma non in uso', () => {
     const daw = { armed: { '1': true, '4': true }, track_active: Object.fromEntries([...Array(16).keys()].map(i => [i, i !== 4])) };
     assert.deepEqual(live.recordPlan(daw, 0), { arm: null, tracks: [1] });
 });
+
+/* ── manopole (pan nella strip, mandate effetti): parte pura ───────────── */
+
+test('knobFromDrag: dal valore di partenza, in alto = piu\' alto, limiti, fine con Maiusc', () => {
+    assert.equal(pp.knobFromDrag(64, 0, 0, 127), 64);
+    assert.equal(pp.knobFromDrag(64, -40, 0, 127), 96);          // 40 px in su = +32 su 127 (corsa di 160 px)
+    assert.equal(pp.knobFromDrag(64, 40, 0, 127), 32);
+    assert.equal(pp.knobFromDrag(64, -1000, 0, 127), 127);
+    assert.equal(pp.knobFromDrag(64, 1000, 0, 127), 0);
+    assert.equal(pp.knobFromDrag(64, -40, 0, 127, true), 72);    // fine: 4 volte piu' lenta
+    assert.equal(pp.knobFromDrag(NaN, 5, 0, 127), 0);            // valore non valido: minimo, mai NaN
+});
+
+test('knobKey: frecce, pagine, Home/End, Canc riporta al valore iniziale, altri tasti ignorati', () => {
+    assert.equal(pp.knobKey(64, 'ArrowUp', false, 0, 127, 64), 65);
+    assert.equal(pp.knobKey(64, 'ArrowLeft', true, 0, 127, 64), 54);
+    assert.equal(pp.knobKey(125, 'PageUp', false, 0, 127, 64), 127);
+    assert.equal(pp.knobKey(3, 'ArrowDown', true, 0, 127, 64), 0);
+    assert.equal(pp.knobKey(10, 'Home', false, 0, 127, 64), 0);
+    assert.equal(pp.knobKey(10, 'End', false, 0, 127, 64), 127);
+    assert.equal(pp.knobKey(10, 'Delete', false, 0, 127, 40), 40);
+    assert.equal(pp.knobKey(10, 'a', false, 0, 127, 64), null);
+});
+
+test('knobArc: arco da zero (effetti) o dal centro (pan), indice da -135 a +135 gradi', () => {
+    const a = pp.knobArc(0, 0, 127, false, 0);
+    assert.deepEqual([a.from, a.to, a.angle], [0, 0, -135]);
+    const b = pp.knobArc(127, 0, 127, false, 0);
+    assert.deepEqual([b.from, b.to, b.angle], [0, 270, 135]);
+    const c = pp.knobArc(64, 0, 127, true, 64);                  // pan al centro: arco vuoto
+    assert.equal(c.from, c.to);
+    const r = pp.knobArc(127, 0, 127, true, 64);                 // tutto a destra: dal centro alla fine
+    assert.ok(Math.abs(r.from - 135.0) < 1.1 && r.to === 270, JSON.stringify(r));
+    const l = pp.knobArc(0, 0, 127, true, 64);                   // tutto a sinistra: dall'inizio al centro
+    assert.ok(l.from === 0 && Math.abs(l.to - 135.0) < 1.1, JSON.stringify(l));
+    assert.equal(pp.knobClamp(200, 0, 127), 127);
+});

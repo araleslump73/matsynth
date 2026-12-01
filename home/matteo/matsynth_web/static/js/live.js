@@ -44,6 +44,8 @@
     }
 
     function formatMaster(def, v) { return Number(v).toFixed(def.digits); }
+    // Guadagno dell'EQ nella manopola: "+3", "0", "-5" (dB).
+    function eqDb(v) { return (v > 0 ? '+' : '') + v; }
 
     // Valori master da `/get_state` (chiavi di last_state.json). Chiave assente = valore predefinito + `known:false`.
     function masterFromState(st) {
@@ -378,6 +380,14 @@
             root.clearTimeout(mixTimer);
             if (msg && kind !== 'error' && kind !== 'warn') mixTimer = root.setTimeout(function () { mixStatus.textContent = ''; }, 4000);
         }
+        // Pan della parte (CC10): manopola nella strip, stesso invio coalescato del fader (ccCoal piu' sotto).
+        var panDrag = {};                         // parte -> manopola sotto il dito (niente eco dal server)
+        function makePanKnob(t) {
+            return pp.createKnob({ label: 'PAN', ariaLabel: tx('live.pan_parte') + (t + 1), min: 0, max: 127, def: 64, bipolar: true, format: pp.panLabel,
+                onChange: function (v, final) { ccCoal.push(t + ':10', v, { part: t, cc: 10 }, !!final); },
+                onDrag: function (on) { panDrag[t] = on; },
+                onBlocked: function () { mixSay(tx('live.questo_strumento_non_dichiara_il_2'), 'warn'); } });
+        }
         for (var i = 0; i < 16; i++) {
             var sName = h('span', { class: 'lv-strip-name' });
             var sFlag = h('span', { class: 'lv-strip-flag', hidden: true, title: tx('live.avvisi_di_routing') }, [h('span', { 'aria-hidden': 'true', text: '⚠' }), h('span', { class: 'lv-sr', text: tx('live.avvisi') })]);
@@ -394,10 +404,11 @@
             var solo = h('button', { type: 'button', class: 'lv-flag lv-flag-s', 'data-act': 'solo', 'aria-pressed': 'false', 'aria-label': tx('live.solo_parte') + (i + 1), title: tx('live.solo_2'), text: 'S' });
             var arm = h('button', { type: 'button', class: 'lv-flag lv-flag-arm', 'data-act': 'arm', 'aria-pressed': 'false', 'aria-label': tx('live.arma_la_parte') + (i + 1) + tx('live.per_la_registrazione'), title: tx('live.arma_per_la_registrazione') },
                 [h('span', { class: 'lv-arm-dot', 'aria-hidden': 'true' }), ' REC']);
-            var li = h('li', { class: 'lv-strip', 'data-part': i }, [sel, src, h('div', { class: 'lv-fader-wrap' }, [fader, val]),
+            var pan = makePanKnob(i);
+            var li = h('li', { class: 'lv-strip', 'data-part': i }, [sel, src, pan.el, h('div', { class: 'lv-fader-wrap' }, [fader, val]),
                 h('div', { class: 'lv-strip-ms' }, [mute, solo]), arm]);
             stripList.appendChild(li);
-            strips.push({ li: li, sel: sel, name: sName, flag: sFlag, led: sLed, src: src, fader: fader, val: val, mute: mute, solo: solo, arm: arm,
+            strips.push({ li: li, sel: sel, name: sName, flag: sFlag, led: sLed, src: src, fader: fader, val: val, mute: mute, solo: solo, arm: arm, pan: pan,
                 v: -1, srcKey: '', ledTimer: null });
         }
 
@@ -459,8 +470,11 @@
                 }
                 r.src.disabled = !part || !!srcBusy[k];
                 var dev = pp.isExternal(part) ? pp.devices.get(part.destination.device_alias) : null;
-                var allowed = part ? pp.allowedControls(part, dev).indexOf(7) >= 0 : false;
+                var okCC = part ? pp.allowedControls(part, dev) : [];
+                var allowed = okCC.indexOf(7) >= 0;
                 if (faderDrag !== k) showFader(r, part && part.cc && part.cc[7] !== undefined ? part.cc[7] : 100, allowed);
+                r.pan.setEnabled(okCC.indexOf(10) >= 0);
+                if (!panDrag[k]) r.pan.set(part && part.cc && part.cc[10] !== undefined ? part.cc[10] : 64);
                 var muted = dawFlag(daw, 'muted', k);
                 setPressed(r.mute, muted);
                 setPressed(r.solo, dawFlag(daw, 'solo', k));
@@ -471,15 +485,15 @@
         }
 
         /* Volume dalle strip: stesso invio coalescato del pannello (max 1 ogni 40 ms + valore finale). */
-        var faderCoal = pp.createCoalescer(function (key, v, meta) {
-            state.updatePartCC(meta.part, 7, v, { origin: 'lv-strip' });
-            api.command('cc_update', { chan: meta.part, cc: 7, val: v }, { method: 'GET', url: '/cc/' + meta.part + '/7/' + v }).then(function (res) {
-                if (!res.ok) mixSay(tx('live.volume_parte') + (meta.part + 1) + ': ' + pp.errorText(res), 'error');
+        var ccCoal = pp.createCoalescer(function (key, v, meta) {
+            state.updatePartCC(meta.part, meta.cc, v, { origin: 'lv-strip' });
+            api.command('cc_update', { chan: meta.part, cc: meta.cc, val: v }, { method: 'GET', url: '/cc/' + meta.part + '/' + meta.cc + '/' + v }).then(function (res) {
+                if (!res.ok) mixSay((meta.cc === 10 ? tx('live.pan_parte') : tx('live.volume_parte')) + (meta.part + 1) + ': ' + pp.errorText(res), 'error');
             });
         }, pp.THROTTLE_MS);
         function setFader(t, v, final) {
             showFader(strips[t], v, true);
-            faderCoal.push(String(t), v, { part: t }, !!final);
+            ccCoal.push(String(t), v, { part: t, cc: 7 }, !!final);
         }
         function faderEnabled(r) { return r.fader.getAttribute('aria-disabled') !== 'true'; }
         function stripOf(node) { var li = node.closest ? node.closest('.lv-strip') : null; return li ? parseInt(li.getAttribute('data-part'), 10) : -1; }
@@ -738,7 +752,46 @@
             setMaster(key, nv, true);
         });
 
+        /* ── EQ del main (3 bande, +-12 dB) ──
+         * Un client JACK sul Pi (mateq) tra le sorgenti e la scheda. Le manopole sono le stesse delle parti; il valore
+         * parte a ogni passo (coalescato) e si salva solo a manopola rilasciata. Senza mateq (JACK spento, non installato)
+         * restano spente e dicono perche'. */
+        var eqHost = $('lv-master-eq');
+        var EQ_BANDS = [{ key: 'low', label: tx('live.eq_bassi') }, { key: 'mid', label: tx('live.eq_medi') }, { key: 'high', label: tx('live.eq_alti') }];
+        var eqKnobs = {};
+        var eqDrag = {};
+        var eqCoal = pp.createCoalescer(function (key, v, meta) {
+            var body = { save: !!meta.final };
+            body[key] = v;
+            api.request('POST', '/api/eq', body).then(function (r) { if (!r.ok) masterSay('EQ: ' + pp.errorText(r), 'error'); });
+        }, pp.THROTTLE_MS * 2);
+        var eqRow = h('div', { class: 'lv-eq-knobs' });
+        EQ_BANDS.forEach(function (b) {
+            var k = pp.createKnob({ label: b.label, ariaLabel: 'EQ ' + b.label, min: -12, max: 12, def: 0, bipolar: true, color: '#e0c46a', format: eqDb,
+                onChange: function (v, final) { eqCoal.push(b.key, v, { final: !!final }, !!final); },
+                onDrag: function (on) { eqDrag[b.key] = on; },
+                onBlocked: function () { masterSay(tx('live.eq_non_disponibile'), 'warn'); } });
+            k.setEnabled(false);                      // spente finche' il server non dice che mateq c'e'
+            eqKnobs[b.key] = k;
+            eqRow.appendChild(k.el);
+        });
+        eqHost.appendChild(h('div', { class: 'lv-eq-title', title: tx('live.eq_aiuto'), text: 'EQ' }));
+        eqHost.appendChild(eqRow);
+        function loadEq() {
+            api.request('GET', '/api/eq').then(function (r) {
+                var b = r.ok && r.body && typeof r.body === 'object' ? r.body : null;
+                var on = !!(b && b.available && b.eq && b.eq.enabled !== false);
+                EQ_BANDS.forEach(function (d) {
+                    var k = eqKnobs[d.key];
+                    if (b && b.eq && !eqDrag[d.key]) k.set(pp.knobClamp(b.eq[d.key], -12, 12));
+                    k.setEnabled(on);
+                });
+                eqHost.setAttribute('data-eq', on ? 'on' : 'off');
+            });
+        }
+
         function loadMaster() {
+            loadEq();
             api.request('GET', '/get_state').then(function (r) {
                 if (!r.ok || !r.body || typeof r.body !== 'object') { masterSay(tx('live.valori_master_non_letti') + pp.errorText(r), 'warn'); return; }
                 masterValues = masterFromState(r.body);

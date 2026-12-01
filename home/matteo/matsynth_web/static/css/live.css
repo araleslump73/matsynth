@@ -502,7 +502,11 @@
 }
 .pp-m73-head .pp-btn { min-height: var(--ms-touch); }
 .pp-m73-frame { flex: 1 1 auto; width: 100%; border: 0; }
-.pp-m73-edit { margin-top: 6px; }
+/* Pulsante del pannello nella riga del suono: quadrato come le frecce, verde acqua di Mug-73 (come il badge della strip). */
+.pp-m73-edit { flex: 0 0 56px; min-height: 64px; padding: 0; font-size: 1.15rem; background: #10302c; color: #26d0b0; border: 2px solid #26d0b0; }
+.pp-m73-edit:hover { background: #17443e; }
+.pp-m73-edit[hidden] { display: none; }
+@media (max-width: 420px) { .pp-step, .pp-m73-edit { flex-basis: 46px; } }
 
 
 /* ══ Redesign fase 3: Suona compatto ══════════════════════════════════════════════════════════════════════════
@@ -557,3 +561,49 @@
 .lv-add:disabled { opacity: 0.4; cursor: default; }
 .lv-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .lv-detail-head .ms-card-title { margin: 0; }
+
+/* ── Manopole (pan nella strip, effetti nel pannello parte; stesso componente di part_panel.js) ─────────────────
+ * Anello = valore (da 7:30 a 4:30; pan parte dal centro), centro = numero. Si trascina in verticale. */
+.kb { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; }
+.kb-lbl { font-size: 0.68rem; font-weight: 800; letter-spacing: 0.6px; color: var(--ms-text-dim); }
+.kb-dial {
+    --ka: 0deg; --kb: 0deg; --kc: var(--ms-accent); --kring: #3a3a58; --ksize: 46px;
+    position: relative; display: grid; place-items: center; width: var(--ksize); height: var(--ksize); border-radius: 50%;
+    background: conic-gradient(from -135deg, var(--kring) 0deg var(--ka), var(--kc) var(--ka) var(--kb), var(--kring) var(--kb) 270deg, transparent 270deg 360deg);
+    touch-action: none; cursor: ns-resize; user-select: none; -webkit-user-select: none;
+}
+.kb-dial::before {
+    content: ""; position: absolute; inset: 6px; border-radius: 50%;
+    background: radial-gradient(circle at 50% 35%, #34345a, #181826 75%); border: 1px solid #4a4a6e;
+}
+.kb-val { position: relative; font-size: 0.72rem; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--ms-text); }
+.kb-dial:focus-visible { outline: none; box-shadow: var(--ms-focus); }
+.kb-dial[aria-disabled="true"] { opacity: 0.4; cursor: not-allowed; --kring: #2a2a3c; }
+.kb-lg { --ksize: 78px; }
+.kb-lg::before { inset: 8px; }
+.kb-lg .kb-val { font-size: 1.05rem; }
+.kb-unsent { margin: 0; font-size: 0.68rem; order: 3; }
+.lv-strip .kb { margin: 0 auto; }
+
+/* Scheda "Effetti" del pannello parte: due manopole grandi, una accanto all'altra */
+.pp-fx { grid-column: 1 / -1; margin-top: 10px; padding: 10px 12px 12px; border: 1px solid #33334a; border-radius: var(--ms-radius); background: var(--ms-surface-2); }
+.pp-fx-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 8px; }
+.pp-fx-title { font-size: 0.8rem; font-weight: 800; letter-spacing: 0.6px; text-transform: uppercase; color: var(--ms-text-dim); }
+.pp-fx-help { font-size: 0.72rem; color: var(--ms-text-dim); }
+.pp-fx-knobs { display: flex; gap: 28px; justify-content: flex-start; }
+.pp-fx-knobs .kb-lbl { font-size: 0.78rem; order: 2; }          /* nome sotto la manopola, come le mandate di un mixer */
+.pp-fx-knobs .kb-dial { order: 1; }
+@media (max-width: 767px) { .pp-fx-knobs { justify-content: space-around; gap: 12px; } }
+@media (min-width: 768px) and (max-height: 900px) { .lv-strip .kb-dial { --ksize: 42px; } }
+
+/* EQ del main nella strip master: tre manopole sotto i fader */
+.lv-master-eq { display: flex; flex-direction: column; align-items: center; gap: 2px; padding-top: 6px; border-top: 1px dashed #5a4a20; }
+.lv-eq-title { font-size: 0.72rem; font-weight: 800; letter-spacing: 0.6px; color: #e0c46a; cursor: help; }
+.lv-eq-knobs { display: flex; gap: 6px; justify-content: center; }
+.lv-master-eq .kb-lbl { font-size: 0.62rem; letter-spacing: 0.3px; }
+@media (max-width: 767px) {
+    .lv-master { flex-wrap: wrap; }
+    .lv-master-eq { flex: 1 1 100%; flex-direction: row; justify-content: center; gap: 14px; border-top: 1px dashed #5a4a20; }
+    .lv-eq-title { align-self: center; }
+    .lv-eq-knobs { gap: 14px; }
+}

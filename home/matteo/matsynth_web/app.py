@@ -11,6 +11,7 @@ import copy
 import functools
 import shutil
 import audio_cards
+import eq_link
 import jack_routes
 import mug73_link
 import mug73_presets
@@ -1054,7 +1055,7 @@ def api_audio_routes():
     with STATE_LOCK:
         state = get_last_state()
     with JACK_LOCK:
-        jack = jack_routes.status()
+        jack = jack_routes.status(eq_pair=jack_routes.eq_pair_of(state))
     return jsonify(ok(**_routes_body(state, jack)))
 
 @app.route('/api/audio_routes', methods=['POST'])
@@ -1073,10 +1074,64 @@ def api_audio_routes_save():
             state['mug73_outputs'] = merged['mug73'][0]
         _write_state_atomic(state)
     live = {k: v for k, v in merged.items() if k != 'mug73' or state.get('mug73') is True}
+    eq_pair = jack_routes.eq_pair_of(state)
     with JACK_LOCK:
-        applied = jack_routes.apply(live)
-        jack = jack_routes.status()
+        applied = jack_routes.apply(live, eq_pair=eq_pair)
+        jack = jack_routes.status(eq_pair=eq_pair)
     return jsonify(ok(applied=applied, **_routes_body(state, jack)))
+
+
+# Equalizzatore a 3 bande dell'uscita principale (Suona > Master): mateq, un client JACK tra le sorgenti e la scheda
+# (eq_link.py, jack_routes.py). I valori viaggiano a mateq con un datagramma UDP; a ogni trascinamento della manopola
+# non si scrive su disco (`save: false`), solo al valore finale. L'EQ fa parte dell'impianto: sta in last_state.json,
+# non nei progetti ne' nelle scene.
+_eq_live = {'view': None}
+
+def _eq_current():
+    if _eq_live['view'] is None:
+        with STATE_LOCK:
+            _eq_live['view'] = eq_link.view(get_last_state())
+    return _eq_live['view']
+
+def _eq_body(values, state, with_jack=True):
+    pair = state.get('eq_pair')
+    body = {"eq": values, "pair": pair if jack_routes.valid_pair(pair) else jack_routes.DEFAULT_EQ_PAIR,
+            "bands": list(eq_link.BANDS), "max_db": eq_link.MAX_DB}
+    if with_jack:                     # apre un client JACK: non a ogni passo di una manopola trascinata
+        with JACK_LOCK:
+            body["available"] = jack_routes.eq_available()
+    return body
+
+@app.route('/api/eq', methods=['GET'])
+def api_eq():
+    with STATE_LOCK:
+        state = get_last_state()
+    _eq_live['view'] = eq_link.view(state)
+    return jsonify(ok(**_eq_body(_eq_live['view'], state)))
+
+@app.route('/api/eq', methods=['POST'])
+def api_eq_set():
+    data = request.get_json(silent=True)
+    change, bad = eq_link.update(data)
+    if bad:
+        return _respond(err('BAD_REQUEST', bad, {'field': 'eq'}, http=400))
+    save = data.get('save', True) is not False
+    values = dict(_eq_current())
+    toggled = 'enabled' in change and change['enabled'] != values['enabled']
+    values.update(change)
+    _eq_live['view'] = values
+    eq_link.send(values)
+    with STATE_LOCK:
+        state = get_last_state()
+        if save or toggled:
+            state['eq'] = values
+            _write_state_atomic(state)
+    if toggled:                       # acceso/spento: le sorgenti passano da mateq o tornano dritte alla scheda
+        routes = jack_routes.routes_view(state)
+        live = {k: v for k, v in routes.items() if k != 'mug73' or state.get('mug73') is True}
+        with JACK_LOCK:
+            jack_routes.apply(live, eq_pair=jack_routes.eq_pair_of(state))
+    return jsonify(ok(**_eq_body(values, state, with_jack=toggled)))
 
 
 # Suoni di Mug-73 per Suona: stessa numerazione di mug73d (Bank Select + Program Change, mug73_presets.py).

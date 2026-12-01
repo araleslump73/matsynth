@@ -5,6 +5,12 @@ Formato salvato in last_state.json, chiave `audio_routes`:
 Una sorgente stereo puo' andare su piu' coppie (JACK duplica il segnale) e piu' sorgenti sulla stessa
 coppia (JACK le somma). Lista vuota = sorgente muta.
 
+Equalizzatore (mateq, client JACK stereo con porte in_L/in_R/out_L/out_R): se gira, le sorgenti instradate
+sulla coppia `eq_pair` (predefinita "1,2": l'uscita principale) passano da mateq, che esce su quella coppia.
+Se mateq non c'e' (non installato, spento, caduto) le sorgenti vanno dritte alle uscite: un guasto
+dell'EQ non deve mai togliere l'audio. mateq si tratta come due "uscite" speciali (EQ_IN_L/EQ_IN_R),
+cosi' il piano dei collegamenti resta lo stesso.
+
 Parte pura (validazione, piano dei collegamenti) testata senza JACK. La parte JACK usa libjack via ctypes
 (libjack-jackd2-0, installata con jackd2: nessun pacchetto in piu') con un client breve che non si attiva,
 quindi non entra nel grafo audio e non puo' causare xrun.
@@ -25,6 +31,9 @@ SOURCES = {
     'fluidsynth': ('FluidSynth', 'fluidsynth'),
     'mug73': ('Mug-73', 'Mug-73'),
 }
+EQ_CLIENT = 'mateq'
+EQ_IN_L, EQ_IN_R = 1001, 1002          # "uscite" speciali: gli ingressi di mateq (le fisiche vanno da 1 a 64)
+DEFAULT_EQ_PAIR = '1,2'
 MAX_OUTPUTS = 64
 MAX_PAIRS_PER_SOURCE = 8
 _PAIR = re.compile(r'^(\d{1,2}),(\d{1,2})$')
@@ -126,6 +135,43 @@ def playback_index(port_name):
     return int(m.group(1)) if m else None
 
 
+def channel_index(port_name):
+    """Come playback_index, e inoltre "mateq:in_L" -> EQ_IN_L, "mateq:in_R" -> EQ_IN_R."""
+    if port_name == f'{EQ_CLIENT}:in_L':
+        return EQ_IN_L
+    if port_name == f'{EQ_CLIENT}:in_R':
+        return EQ_IN_R
+    return playback_index(port_name)
+
+
+def destination_port(n):
+    """Numero di "uscita" -> nome della porta JACK."""
+    if n == EQ_IN_L:
+        return f'{EQ_CLIENT}:in_L'
+    if n == EQ_IN_R:
+        return f'{EQ_CLIENT}:in_R'
+    return f'system:playback_{n}'
+
+
+def eq_pair_of(state):
+    """Coppia che passa dall'EQ secondo lo stato salvato, o None se l'EQ e' spento (`eq.enabled` false)."""
+    state = state if isinstance(state, dict) else {}
+    eq = state.get('eq')
+    if isinstance(eq, dict) and eq.get('enabled') is False:
+        return None
+    p = state.get('eq_pair')
+    return p if valid_pair(p) else DEFAULT_EQ_PAIR
+
+
+def expand_eq(conns, eq_pair, side):
+    """Collegamenti letti da JACK -> solo uscite fisiche: l'ingresso di mateq vale la coppia dell'EQ
+    (`side` 0 = sinistra, 1 = destra)."""
+    out = {c for c in conns if c < EQ_IN_L}
+    if eq_pair and valid_pair(eq_pair) and any(c >= EQ_IN_L for c in conns):
+        out.add(int(eq_pair.split(',')[side]))
+    return out
+
+
 # ══════════════════ JACK (ctypes) ══════════════════
 
 _JackNoStartServer = 0x01
@@ -220,19 +266,37 @@ class Jack:
         p = self.lib.jack_port_by_name(self.c, port.encode())
         if not p:
             return set()
-        idx = (playback_index(n) for n in self._names(self.lib.jack_port_get_all_connections(self.c, p)))
+        idx = (channel_index(n) for n in self._names(self.lib.jack_port_get_all_connections(self.c, p)))
         return {i for i in idx if i}
 
     def connect(self, port, n):
-        r = self.lib.jack_connect(self.c, port.encode(), f'system:playback_{n}'.encode())
+        r = self.lib.jack_connect(self.c, port.encode(), destination_port(n).encode())
         return r == 0 or r == _EEXIST
 
     def disconnect(self, port, n):
-        return self.lib.jack_disconnect(self.c, port.encode(), f'system:playback_{n}'.encode()) == 0
+        return self.lib.jack_disconnect(self.c, port.encode(), destination_port(n).encode()) == 0
+
+    def eq_present(self):
+        """mateq e' nel grafo con le sue quattro porte."""
+        names = self._names(self.lib.jack_get_ports(self.c, ('^' + EQ_CLIENT + ':').encode(), _AUDIO, 0))
+        return len(names) >= 4
+
+    def link_eq_out(self, pair):
+        """Uscite di mateq sulla coppia fisica `pair` e su nient'altro. -> True se riuscito."""
+        ok = True
+        for side, port in enumerate((f'{EQ_CLIENT}:out_L', f'{EQ_CLIENT}:out_R')):
+            want = {int(pair.split(',')[side])}
+            add, remove = plan(self.connections(port), want)
+            for n in remove:
+                ok &= self.disconnect(port, n)
+            for n in add:
+                ok &= self.connect(port, n)
+        return ok
 
 
-def status(jack_factory=Jack):
-    """Stato reale: {'running', 'rate', 'buffer', 'outputs', 'live': {sorgente: {...}}}."""
+def status(jack_factory=Jack, eq_pair=None):
+    """Stato reale: {'running', 'rate', 'buffer', 'outputs', 'eq', 'live': {sorgente: {...}}}.
+    `eq_pair`: coppia dell'EQ, per leggere come "su quella coppia" le sorgenti collegate a mateq."""
     try:
         with jack_factory() as j:
             live = {}
@@ -241,21 +305,37 @@ def status(jack_factory=Jack):
                 if not ports:
                     live[k] = {'present': False, 'pairs': [], 'irregular': False}
                     continue
-                pairs, irregular = live_pairs(j.connections(ports[0]), j.connections(ports[1]))
+                pairs, irregular = live_pairs(expand_eq(j.connections(ports[0]), eq_pair, 0),
+                                              expand_eq(j.connections(ports[1]), eq_pair, 1))
                 live[k] = {'present': True, 'pairs': pairs, 'irregular': irregular}
-            return {'running': True, 'rate': j.rate(), 'buffer': j.buffer(), 'outputs': j.outputs(), 'live': live}
+            has_eq = bool(getattr(j, 'eq_present', lambda: False)())
+            return {'running': True, 'rate': j.rate(), 'buffer': j.buffer(), 'outputs': j.outputs(),
+                    'eq': {'present': has_eq}, 'live': live}
     except JackUnavailable as e:
         return {'running': False, 'reason': str(e)}
 
 
-def apply(routes, jack_factory=Jack):
-    """Porta i collegamenti delle sorgenti presenti a quelli voluti (solo verso le uscite fisiche; altri
-    collegamenti restano). -> {'running', 'applied': [sorgenti], 'missing': [...], 'errors': [...]}."""
-    res = {'running': False, 'applied': [], 'missing': [], 'errors': []}
+def eq_available(jack_factory=Jack):
+    """mateq e' in esecuzione (porte presenti nel grafo JACK)?"""
+    try:
+        with jack_factory() as j:
+            return bool(getattr(j, 'eq_present', lambda: False)())
+    except JackUnavailable:
+        return False
+
+
+def apply(routes, jack_factory=Jack, eq_pair=None):
+    """Porta i collegamenti delle sorgenti presenti a quelli voluti (solo verso le uscite fisiche e mateq; altri
+    collegamenti restano). Con `eq_pair` e mateq presente, le sorgenti su quella coppia passano da mateq.
+    -> {'running', 'applied': [sorgenti], 'missing': [...], 'errors': [...], 'eq': bool}."""
+    res = {'running': False, 'applied': [], 'missing': [], 'errors': [], 'eq': False}
     try:
         with jack_factory() as j:
             res['running'] = True
             n_out = j.outputs()
+            eq_on = bool(eq_pair and valid_pair(eq_pair) and int(eq_pair.split(',')[1]) <= n_out
+                         and getattr(j, 'eq_present', lambda: False)())
+            res['eq'] = eq_on
             for k, pairs in routes.items():
                 if k not in SOURCES:
                     continue
@@ -271,7 +351,12 @@ def apply(routes, jack_factory=Jack):
                     if not any(p in pairs for p in usable):
                         msg += ': resta su 1-2'
                     res['errors'].append(msg)
-                for port, want in zip(ports, wanted_channels(usable)):
+                direct = [p for p in usable if not (eq_on and p == eq_pair)]
+                wants = wanted_channels(direct)
+                if eq_on and eq_pair in usable:
+                    wants[0].add(EQ_IN_L)
+                    wants[1].add(EQ_IN_R)
+                for port, want in zip(ports, wants):
                     add, remove = plan(j.connections(port), want)
                     for n in remove:
                         ok &= j.disconnect(port, n)
@@ -281,6 +366,8 @@ def apply(routes, jack_factory=Jack):
                     res['applied'].append(k)
                 else:
                     res['errors'].append(f'{SOURCES[k][0]}: collegamento rifiutato da JACK')
+            if eq_on and not j.link_eq_out(eq_pair):
+                res['errors'].append('EQ: uscita di mateq non collegata')
     except JackUnavailable as e:
         res['reason'] = str(e)
     return res
@@ -288,7 +375,7 @@ def apply(routes, jack_factory=Jack):
 
 def _main(argv):
     if len(argv) < 3 or argv[1] != 'apply':
-        print('uso: jack_routes.py apply <last_state.json> [--wait secondi]', file=sys.stderr)
+        print('uso: jack_routes.py apply <last_state.json> [--wait secondi] [--eq | --no-eq]', file=sys.stderr)
         return 2
     wait = float(argv[argv.index('--wait') + 1]) if '--wait' in argv else 0.0
     try:
@@ -296,7 +383,9 @@ def _main(argv):
             state = json.load(f)
     except (OSError, ValueError):
         state = {}
-    if not isinstance(state.get('audio_routes'), dict):
+    # --eq: startfluid.sh ha avviato mateq (senza il flag nulla cambia); --no-eq: il supervisore dopo un guasto di mateq
+    eq_pair = eq_pair_of(state) if '--eq' in argv and '--no-eq' not in argv else None
+    if not isinstance(state.get('audio_routes'), dict) and not eq_pair:
         print('[jack_routes] nessun collegamento salvato: restano quelli di avvio')
         return 0
     routes = routes_view(state)
@@ -304,12 +393,12 @@ def _main(argv):
     routes = {k: routes[k] for k in wanted}
     deadline = time.time() + wait
     while True:
-        res = apply(routes)
+        res = apply(routes, eq_pair=eq_pair)
         if not res['missing'] or time.time() >= deadline:
             break
         time.sleep(0.5)                  # mug73d o FluidSynth non hanno ancora registrato le porte
     time.sleep(1)                        # un autoconnect in ritardo non deve vincere sui collegamenti salvati
-    res = apply(routes)
+    res = apply(routes, eq_pair=eq_pair)
     print('[jack_routes] ' + json.dumps(res, ensure_ascii=False))
     return 0 if res['running'] and not res['errors'] and not res['missing'] else 1
 

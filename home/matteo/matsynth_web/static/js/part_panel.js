@@ -383,6 +383,122 @@
         };
     }
 
+    /* ── Manopola (come quelle di GarageBand: si trascina in verticale, doppio tocco = valore iniziale) ──
+     * Parte pura: valore dal trascinamento, tasti e angoli dell'arco. Il componente (createKnob) la usa e tocca il DOM
+     * solo quando un valore cambia davvero: niente rifacimento della strip a ogni movimento. */
+    var KNOB_DRAG_PX = 160;                    // altezza di trascinamento per l'intera corsa
+    var KNOB_SWEEP = 270;                      // gradi dell'arco (da -135 a +135)
+
+    function knobClamp(v, min, max) {
+        var n = Math.round(Number(v));
+        if (!isFinite(n)) return min;
+        return Math.max(min, Math.min(max, n));
+    }
+    // dy > 0 = dito sceso. Sempre dal valore di partenza: nessuna deriva da arrotondamenti ripetuti.
+    function knobFromDrag(startValue, dy, min, max, fine) {
+        return knobClamp(startValue - dy * (max - min) / (KNOB_DRAG_PX * (fine ? 4 : 1)), min, max);
+    }
+    function knobKey(value, key, shift, min, max, def) {
+        var step = shift ? 10 : 1;
+        switch (key) {
+            case 'ArrowUp': case 'ArrowRight': return knobClamp(value + step, min, max);
+            case 'ArrowDown': case 'ArrowLeft': return knobClamp(value - step, min, max);
+            case 'PageUp': return knobClamp(value + 10, min, max);
+            case 'PageDown': return knobClamp(value - 10, min, max);
+            case 'Home': return min;
+            case 'End': return max;
+            case 'Delete': case 'Backspace': return def;
+            default: return null;
+        }
+    }
+    // Arco colorato (gradi dall'inizio della corsa) e posizione dell'indice. Bipolare = parte dal valore centrale.
+    function knobArc(value, min, max, bipolar, def) {
+        var span = max - min;
+        var f = span > 0 ? Math.max(0, Math.min(1, (value - min) / span)) : 0;
+        var d = bipolar && span > 0 ? Math.max(0, Math.min(1, (def - min) / span)) : 0;
+        return { from: Math.min(f, d) * KNOB_SWEEP, to: Math.max(f, d) * KNOB_SWEEP, angle: f * KNOB_SWEEP - KNOB_SWEEP / 2 };
+    }
+
+    // opts: {label, ariaLabel, min, max, def, bipolar, size ('sm'|'lg'), color, format(v), onChange(v, final), onDrag(on), onBlocked()}
+    function createKnob(opts) {
+        var d = root.document;
+        function mk(tag, cls, text) { var n = d.createElement(tag); if (cls) n.className = cls; if (text) n.textContent = text; return n; }
+        var min = opts.min, max = opts.max, def = opts.def;
+        var fmt = opts.format || String;
+        var cur = null, enabled = true, drag = null, lastTap = 0;
+        var lbl = mk('span', 'kb-lbl', opts.label);
+        lbl.setAttribute('aria-hidden', 'true');
+        var val = mk('span', 'kb-val');
+        var dial = mk('div', 'kb-dial' + (opts.size === 'lg' ? ' kb-lg' : ''));
+        dial.setAttribute('role', 'slider');
+        dial.tabIndex = 0;
+        dial.setAttribute('aria-valuemin', String(min));
+        dial.setAttribute('aria-valuemax', String(max));
+        dial.setAttribute('aria-label', opts.ariaLabel || opts.label);
+        if (opts.color) dial.style.setProperty('--kc', opts.color);
+        dial.appendChild(val);
+        var wrap = mk('div', 'kb');
+        wrap.appendChild(lbl);
+        wrap.appendChild(dial);
+
+        function paint(v) {
+            if (v === cur) return;
+            cur = v;
+            var a = knobArc(v, min, max, !!opts.bipolar, def);
+            dial.style.setProperty('--ka', a.from.toFixed(1) + 'deg');
+            dial.style.setProperty('--kb', a.to.toFixed(1) + 'deg');
+            dial.setAttribute('aria-valuenow', String(v));
+            var t = fmt(v);
+            dial.setAttribute('aria-valuetext', t);
+            if (val.textContent !== t) val.textContent = t;
+        }
+        function setEnabled(on) {
+            if (on === enabled) return;
+            enabled = on;
+            if (on) dial.removeAttribute('aria-disabled'); else dial.setAttribute('aria-disabled', 'true');
+            dial.tabIndex = on ? 0 : -1;
+        }
+        function change(v, final) { paint(v); if (opts.onChange) opts.onChange(v, final); }
+        function endDrag(e) {
+            if (!drag) return;
+            var moved = drag.moved;
+            drag = null;
+            if (opts.onDrag) opts.onDrag(false);
+            if (moved) { change(cur, true); lastTap = 0; return; }       // valore finale garantito
+            var now = Date.now();
+            if (e && e.type === 'pointerup' && now - lastTap < 350) { lastTap = 0; change(def, true); return; }   // doppio tocco: valore iniziale
+            lastTap = now;
+        }
+        dial.addEventListener('pointerdown', function (e) {
+            if (!enabled) { if (opts.onBlocked) opts.onBlocked(); return; }
+            drag = { y: e.clientY, v: cur === null ? def : cur, moved: false };
+            if (dial.setPointerCapture) { try { dial.setPointerCapture(e.pointerId); } catch (err) { /* puntatore gia' rilasciato */ } }
+            if (opts.onDrag) opts.onDrag(true);
+            e.preventDefault();
+        });
+        dial.addEventListener('pointermove', function (e) {
+            if (!drag) return;
+            var dy = e.clientY - drag.y;
+            if (!drag.moved && Math.abs(dy) < 4) return;                  // sotto soglia e' ancora un tocco
+            drag.moved = true;
+            var v = knobFromDrag(drag.v, dy, min, max, e.shiftKey);
+            if (v !== cur) change(v, false);
+        });
+        dial.addEventListener('pointerup', endDrag);
+        dial.addEventListener('pointercancel', endDrag);
+        dial.addEventListener('lostpointercapture', endDrag);
+        dial.addEventListener('keydown', function (e) {
+            if (!enabled) return;
+            var nv = knobKey(cur === null ? def : cur, e.key, e.shiftKey, min, max, def);
+            if (nv === null) return;
+            e.preventDefault();
+            e.stopPropagation();                                          // le frecce sulla manopola non arrivano alle scorciatoie globali
+            change(nv, true);
+        });
+        paint(def);
+        return { el: wrap, dial: dial, set: paint, setEnabled: setEnabled, value: function () { return cur; }, dragging: function () { return !!drag; }, labelEl: lbl };
+    }
+
     /* ── Markup legacy: identico a index.html originale (ID, classi, handler inline) ── */
     var listeners = { instruments: [], devices: [] };
     function emit(kind) { listeners[kind].slice().forEach(function (fn) { try { fn(); } catch (e) { /* un pannello non blocca gli altri */ } }); }
@@ -626,6 +742,14 @@
             [el('i', { class: 'fas fa-chevron-left', 'aria-hidden': 'true' })]);
         var nextBtn = el('button', { type: 'button', class: 'pp-btn pp-step pp-step-next', 'aria-label': tx('part_panel.suono_successivo'), title: tx('part_panel.suono_successivo') },
             [el('i', { class: 'fas fa-chevron-right', 'aria-hidden': 'true' })]);
+        // Solo per le parti che suonano con Mug-73: apre il suo pannello a tutto schermo. Sta nella testata (sempre visibile,
+        // anche con "Avanzate" aperta); alla chiusura l'elenco dei preset si ridisegna con i tuoi suoni.
+        var editBtn = el('button', { type: 'button', class: 'pp-btn pp-m73-edit', hidden: true,
+            'aria-label': tx('part_panel.mug_73_modifica_il_suono'), title: tx('part_panel.mug_73_modifica_il_suono') },
+            [el('i', { class: 'fas fa-sliders-h', 'aria-hidden': 'true' })]);
+        editBtn.addEventListener('click', function () {
+            openMug73Panel(function () { if (!dead && browserOpen && browserDraw) browserDraw(true); });
+        });
         var volHost = el('div', { class: 'pp-volhost' });
         var tabsEl = el('div', { class: 'pp-tabs', role: 'tablist', 'aria-label': tx('part_panel.controlli_della_parte') });
         var panes = {};
@@ -640,7 +764,7 @@
 
         container.appendChild(el('div', { class: 'pp-head' }, [
             el('div', { class: 'pp-titlerow' }, [titleEl, destEl, alertBtn]),
-            el('div', { class: 'pp-soundrow' }, [prevBtn, changeBtn, nextBtn]),
+            el('div', { class: 'pp-soundrow' }, [prevBtn, changeBtn, nextBtn, editBtn]),
             volHost
         ]));
         // `browserHost` (vista Suona): il browser vive in un contenitore proprio e resta sempre aperto. Su schermo largo
@@ -699,9 +823,36 @@
             controls[cc] = { range: range, num: num, hint: hint, unsent: unsent, def: c.def };
         }
 
+        // Mandate reverb/chorus della parte: due manopole grandi in una scheda "Effetti" (invece di due slider in riga).
+        function isFx(cc) { return cc === 91 || cc === 93; }
+        function addFxKnob(card, cc) {
+            var c = CC_DEF[cc];
+            var knob = createKnob({ label: c.short, ariaLabel: c.label + ' ' + tx('part_panel.della_parte') + ' (CC' + cc + ')', min: 0, max: 127, def: c.def,
+                size: 'lg', color: cc === 91 ? '#7c9cff' : '#b388ff',
+                onChange: function (v, final) { coal.push(String(cc), v, { part: partId }, !!final); },
+                onDrag: function (on) { dragging[cc] = on; } });
+            var unsent = el('span', { class: 'pp-unsent kb-unsent', hidden: true, text: tx('part_panel.non_inviato') });
+            knob.el.appendChild(unsent);
+            card.appendChild(knob.el);
+            controls[cc] = { range: knob.dial, num: null, hint: null, unsent: unsent, def: c.def, knob: knob };
+        }
+        function buildFx(host, allowed) {
+            var list = [91, 93].filter(function (cc) { return allowed.indexOf(cc) >= 0; });
+            if (!list.length) return false;
+            var card = el('div', { class: 'pp-fx' });
+            card.appendChild(el('div', { class: 'pp-fx-head' }, [el('span', { class: 'pp-fx-title', text: tx('part_panel.effetti') }),
+                el('small', { class: 'pp-fx-help', text: tx('part_panel.mandate_effetti_aiuto') })]));
+            var knobs = el('div', { class: 'pp-fx-knobs' });
+            list.forEach(function (cc) { addFxKnob(knobs, cc); });
+            card.appendChild(knobs);
+            host.appendChild(card);
+            return true;
+        }
+
         function show(cc, val) {
             var c = controls[cc];
             if (!c) return;
+            if (c.knob) { c.knob.set(val); return; }
             var s = String(val);
             if (c.range.value !== s) c.range.value = s;
             if (c.num.value !== s) c.num.value = s;
@@ -727,7 +878,6 @@
             if (!part) { host.appendChild(note(tx('part_panel.parti_non_ancora_lette_dal'))); return; }
             if (isMug73(part)) {
                 host.appendChild(note(tx('part_panel.i_suoni_di_mug_73')));
-                host.appendChild(el('div', { class: 'pp-actions' }, [editMug73Button()]));
                 return;
             }
             if (isExternal(part)) {
@@ -749,10 +899,12 @@
                     patchPart({ sound: { bank_msb: a.value, bank_lsb: b.value, program: c.value, name: nm ? nm.slice(0, 64) : null } }, tx('part_panel.suono_inviato'));
                 });
                 var any = false;
-                SOUND_CONTROLS.forEach(function (c2) { if (allowed.indexOf(c2.cc) >= 0) { addRow(host, c2.cc, false); any = true; } });
+                SOUND_CONTROLS.forEach(function (c2) { if (!isFx(c2.cc) && allowed.indexOf(c2.cc) >= 0) { addRow(host, c2.cc, false); any = true; } });
+                if (buildFx(host, allowed)) any = true;
                 if (!any) host.appendChild(note(tx('part_panel.questo_strumento_non_dichiara_cont')));
             } else {
-                SOUND_CONTROLS.forEach(function (c3) { addRow(host, c3.cc, false); });
+                SOUND_CONTROLS.forEach(function (c3) { if (!isFx(c3.cc)) addRow(host, c3.cc, false); });
+                buildFx(host, allowed);
             }
         }
 
@@ -828,6 +980,7 @@
             // Le frecce scorrono l'elenco dei suoni (FluidSynth o Mug-73): per un altro strumento esterno non c'e' un elenco.
             prevBtn.hidden = nextBtn.hidden = ext;
             prevBtn.disabled = nextBtn.disabled = !part;
+            editBtn.hidden = !isMug73(part);
             container.classList.toggle('pp-ext', ext);
         }
 
@@ -1003,7 +1156,7 @@
             var ext = isExternal(part);
             Object.keys(controls).forEach(function (cc) {
                 var c = controls[cc];
-                if (dragging[cc] || root.document.activeElement === c.range || root.document.activeElement === c.num) return;
+                if (dragging[cc] || root.document.activeElement === c.range || (c.num && root.document.activeElement === c.num)) return;
                 var has = part && part.cc && part.cc[cc] !== undefined;
                 var v = has ? part.cc[cc] : c.def;
                 show(cc, v);
@@ -1095,7 +1248,7 @@
         // Agganciato (Suona): un tocco fuori dal pannello dei suoni lo chiude.
         if (docked) root.document.addEventListener('pointerdown', function (e) {
             if (!dockHost.classList.contains('is-open')) return;
-            if (dockHost.contains(e.target) || changeBtn.contains(e.target) || prevBtn.contains(e.target) || nextBtn.contains(e.target)) return;
+            if (dockHost.contains(e.target) || changeBtn.contains(e.target) || prevBtn.contains(e.target) || nextBtn.contains(e.target) || editBtn.contains(e.target)) return;
             if (e.target.closest && e.target.closest('.pp-m73')) return;          // pannello di Mug-73 aperto sopra
             closeBrowser();
         }, true);
@@ -1295,16 +1448,6 @@
             if (!docked) focusSearchIfFine(search);
         }
 
-        // "Modifica il suono": apre il pannello di Mug-73; alla chiusura l'elenco si ridisegna con i tuoi preset.
-        function editMug73Button() {
-            var b = el('button', { type: 'button', class: 'pp-btn pp-btn-primary pp-m73-edit' }, [
-                el('i', { class: 'fas fa-sliders-h', 'aria-hidden': 'true' }), tx('part_panel.modifica_il_suono')]);
-            b.addEventListener('click', function () {
-                openMug73Panel(function () { if (!dead && browserOpen && browserDraw) browserDraw(true); });
-            });
-            return b;
-        }
-
         /* Elenco dei preset di Mug-73: stesso aspetto e stessi comandi del browser FluidSynth (ricerca, gruppi,
          * elenco centrato sul suono in uso, scelta senza chiudere), dati da mug73Store. */
         function openMug73Browser(pid, search, cats, info, list, closeB) {
@@ -1313,7 +1456,6 @@
             cats.setAttribute('aria-label', tx('part_panel.gruppi_di_suoni_di_mug'));
             list.setAttribute('aria-label', tx('part_panel.suoni_di_mug_73'));
             browserEl.appendChild(note(tx('part_panel.mug_73_e_un_solo'), 'pp-browserinfo'));
-            browserEl.appendChild(el('div', { class: 'pp-actions' }, [editMug73Button()]));
             browserEl.appendChild(search);
             browserEl.appendChild(cats);
             browserEl.appendChild(info);
@@ -1549,6 +1691,7 @@
 
     return {
         mount: mount, panLabel: panLabel, clampCC: clampCC, THROTTLE_MS: THROTTLE_MS,
+        createKnob: createKnob, knobFromDrag: knobFromDrag, knobKey: knobKey, knobArc: knobArc, knobClamp: knobClamp,
         // Parte pura e archivi condivisi (usati da live.js / library_scenes.js e dai test)
         parseInstruments: parseInstruments, filterInstruments: filterInstruments, findInstrument: findInstrument,
         instrumentCategory: instrumentCategory, instrumentCategories: instrumentCategories,
