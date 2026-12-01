@@ -107,19 +107,15 @@ test('buildRoutingPatch: solo i gruppi cambiati; interno azzera l\'alias di usci
     assert.deepEqual(pp.buildRoutingPatch(part, d3), { destination: { kind: 'internal', device_alias: null, channel: 3 } });
 });
 
-test('describeNotes: conflitti 3.6, stato porte e MONITOR_HANDLED_BY_ALSA (forte solo con alsa_plays_on)', () => {
+test('describeNotes: conflitti 3.6, stato porte e avvisi del backend', () => {
     const part = { input: { device_alias: 'k', channel: 0 }, destination: { kind: 'internal' } };
     const conflicts = [{ type: 'shared_destination', parts: [1, 4] }, { type: 'double_monitor', parts: [1, 2] }, { type: 'shared_input', parts: [5, 6] }];
     const n = pp.describeNotes(1, conflicts, null, part);
     assert.deepEqual(n.map(x => x.code), ['shared_destination', 'double_monitor']);
     assert.match(n[0].text, /parte 5/);
-    const rt = { input_status: 'missing', destination_status: 'available', warnings: [{ code: 'MONITOR_HANDLED_BY_ALSA', details: {} }] };
+    const rt = { input_status: 'missing', destination_status: 'available', warnings: [{ code: 'ALTRO', message: 'Avviso del backend' }] };
     const n2 = pp.describeNotes(0, [], rt, part);
-    assert.deepEqual(n2.map(x => [x.code, x.level]), [['input_status', 'warn'], ['MONITOR_HANDLED_BY_ALSA', 'info']]);
-    const rt2 = { input_status: 'available', destination_status: 'offline', warnings: [{ code: 'MONITOR_HANDLED_BY_ALSA', details: { alsa_plays_on: { kind: 'internal', channel: 2 } } }] };
-    const n3 = pp.describeNotes(0, [], rt2, part);
-    assert.equal(n3.filter(x => x.level === 'warn').length, 2);
-    assert.match(n3[1].text, /canale interno 3/);
+    assert.deepEqual(n2.map(x => [x.code, x.level]), [['input_status', 'warn'], ['ALTRO', 'info']]);
 });
 
 test('errorText: esito sconosciuto non e\' mai un successo; codici in italiano; extra per chiamante', () => {
@@ -585,12 +581,11 @@ test('mixer: fader senza scorrimento pagina, bersagli >= 44 px, nessun vecchio s
     assert.match(js, /api\.on\('input_activity'/);
 });
 
-test('mixer: avviso modalita\' legacy, etichetta Rec con le parti, disarmo automatico dopo la presa', () => {
+test('mixer: etichetta Rec con le parti, disarmo automatico dopo la presa', () => {
     const html = read('templates/partials/live.html');
-    assert.match(html, /id="lv-mode-note"[^>]*hidden/);
-    assert.match(html, /data-section="modalita"/);
+    assert.ok(!/lv-mode-note|data-section="modalita"/.test(html));
     const js = code('static/js/live.js');
-    assert.match(js, /midi_mode/);
+    assert.ok(!/midi_mode|midiMode/.test(js));
     // Rec unico nella barra in alto (studio.js): etichetta "Rec P#" e disarmo automatico della parte armata dal Rec
     const st = code('static/js/studio.js');
     assert.match(st, /autoArmed/);
@@ -614,12 +609,14 @@ test('master (F5): frazione <-> valore sulla scala dell\'effetto, tasti a passo 
     assert.equal(live.faderFraction(150, { top: 100, height: 100 }), 0.5);
 });
 
-test('pannello parte (F4): schede Suono | Avanzate, Volume e Pan in testata', () => {
+test('pannello parte (F4): schede Suono | Avanzate, Volume e Pan in testata, tutto a manopole', () => {
     const js = code('static/js/part_panel.js');
     assert.match(js, /id: 'routing', label: tx\('part_panel\.avanzate'\)/);
-    assert.ok(!/id: 'mix'/.test(js));
+    assert.ok(!/id: 'mix', label/.test(js));
     assert.ok(!/panes\.mix/.test(js));
-    assert.match(js, /addRow\(volHost, 10, false\)/);
+    assert.match(js, /buildGroup\(volHost, groupById\('mix'\), allowed\)/);      // Volume e Pan: manopole nella testata
+    assert.ok(!/type: 'range'/.test(js));                                        // nessuno slider nel pannello parte
+    assert.deepEqual(JSON.parse(JSON.stringify(js.match(/ccs: \[[\d, ]+\]/g))), ['ccs: [7, 10]', 'ccs: [73, 75, 72]', 'ccs: [74, 71]', 'ccs: [91, 93]']);
     const html = read('templates/partials/live.html');
     assert.ok(html.indexOf('id="lv-master-rows"') > html.indexOf('id="lv-strips"'));      // master nel mixer
 });

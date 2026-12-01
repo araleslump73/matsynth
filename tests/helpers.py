@@ -188,13 +188,13 @@ FANTOM_NAME = 'FANTOM-08:FANTOM-08 MIDI 1 20:0'
 
 
 def make_router(inputs=(FANTOM_NAME,), outputs=(FLUID_NAME,), parts=None,
-                mode='legacy', registry=None, devices_file=None, emit=None,
+                registry=None, devices_file=None, emit=None,
                 console=None, start=True):
     """MidiRouter su FakeBackend (nessun mido/rtmidi). Ritorna (router, backend)."""
     import midi_router
     backend = FakeBackend(inputs, outputs)
     router = midi_router.MidiRouter(backend=backend, parts=parts, registry=registry,
-                                    mode=mode, devices_file=devices_file, emit=emit,
+                                    devices_file=devices_file, emit=emit,
                                     console=console, sf_id=lambda: 1)
     if start:
         router.start(poll=False, check_alsa=False)

@@ -1,5 +1,5 @@
 /* MatSynth - settings.js (fase ui-offline-settings)
- * Pannello Impostazioni della shell: Connessione, Audio e hardware, MIDI (porte e alias), Modalita' MIDI.
+ * Pannello Impostazioni della shell: Connessione, Audio e hardware, MIDI (porte e alias), Lingua.
  * (Il SoundFont si gestisce in Libreria > SoundFont, ui-live: qui un rimando per i vecchi link.)
  *
  * Regole:
@@ -35,7 +35,6 @@
         { id: 'connessione', title: tx('settings.connessione') },
         { id: 'audio', title: tx('settings.audio_e_hardware') },
         { id: 'midi', title: 'MIDI' },
-        { id: 'modalita', title: tx('settings.modalita') },
         { id: 'lingua', title: tx('settings.lingua') }
     ];
 
@@ -91,17 +90,6 @@
         return body;
     }
 
-    function modeLabel(m) { return m === 'managed' ? 'Managed' : m === 'legacy' ? 'Legacy' : '—'; }
-
-    function modeView(info) {
-        var eff = isObj(info) ? info.effective : null;
-        var conf = isObj(info) ? info.configured : null;
-        var restart = !!(isObj(info) && info.restart_required);
-        var line = tx('settings.in_uso_2') + modeLabel(eff) + tx('settings.configurata_3') + modeLabel(conf);
-        if (restart) line += tx('settings.riavvio_necessario_per_applicarla');
-        return { effective: eff, configured: conf, restartRequired: restart, line: line };
-    }
-
     function cleanIps(list) {
         return (Array.isArray(list) ? list : []).filter(function (x) { return typeof x === 'string' && x; });
     }
@@ -126,7 +114,7 @@
         };
     }
 
-    // Elenco schede (/api/audio_devices) o tastiere ALSA (/api/midi_devices): stessa forma {devices:[{id,name}], current}.
+    // Elenco schede (/api/audio_devices): forma {devices:[{id,name}], current}.
     function deviceListView(body) {
         var options = [];
         if (isObj(body) && Array.isArray(body.devices)) {
@@ -333,7 +321,7 @@
         routesView: routesView, pairRows: pairRows, toggleRoute: toggleRoute, routesDiff: routesDiff,
         routesSummary: routesSummary, liveMismatch: liveMismatch, validPair: validPair,
         validateAlias: validateAlias, portStatusInfo: portStatusInfo, descriptorLabel: descriptorLabel,
-        portChoices: portChoices, deviceBody: deviceBody, modeView: modeView, networkView: networkView,
+        portChoices: portChoices, deviceBody: deviceBody, networkView: networkView,
         deviceListView: deviceListView, restartGuard: restartGuard, evaluateRestart: evaluateRestart,
         isServiceDown: isServiceDown, errorText: errorText
     };
@@ -665,8 +653,7 @@
         function renderAudio(host, gen) {
             var out = status();
             var audioSel = h('select', { id: 'st-audio', class: 'ms-select', disabled: true }, [h('option', { text: tx('settings.ricerca_schede_audio') })]);
-            var alsaSel = h('select', { id: 'st-alsa-kb', class: 'ms-select', disabled: true }, [h('option', { text: tx('settings.ricerca_tastiere') })]);
-            var audioState = null, alsaState = null;
+            var audioState = null;
             var save = btn(tx('settings.salva_e_riavvia_il_servizio'), 'st-primary', 'save');
             save.disabled = true;
             var box = h('div');
@@ -737,9 +724,6 @@
                 note(tx('settings.a_0_db_mug_73')),
                 lvOut]));
             var matrix = routesCard(host, gen);
-            host.appendChild(card(tx('settings.tastiera_per_il_collegamento_alsa'), [
-                note(tx('settings.in_modalita_legacy_lo_script')),
-                field(tx('settings.tastiera_usb'), alsaSel, 'st-alsa-kb')]));
             host.appendChild(card(tx('settings.riavvio'), [
                 note(tx('settings.salvare_riavvia_il_servizio_matsyn')),
                 h('div', { class: 'ms-actions' }, [save]), box, out]));
@@ -759,13 +743,13 @@
                 if (sel.value !== (view.current || '')) sel.value = '';
             }
 
-            Promise.all([http.request('GET', '/api/audio_devices'), http.request('GET', '/api/midi_devices')]).then(function (rs) {
+            http.request('GET', '/api/audio_devices').then(function (r0) {
                 if (gen !== loadGen) return;
                 var problems = [];
-                if (rs[0].ok) {
-                    audioState = deviceListView(rs[0].body); fill(audioSel, audioState, tx('settings.nessuna_scheda_audio_rilevata'), null);
-                    (rs[0].body.devices || []).forEach(function (d) { if (isObj(d)) channelsOf[String(d.id)] = +d.channels || 0; });
-                    engState = engineView(rs[0].body);
+                if (r0.ok) {
+                    audioState = deviceListView(r0.body); fill(audioSel, audioState, tx('settings.nessuna_scheda_audio_rilevata'), null);
+                    (r0.body.devices || []).forEach(function (d) { if (isObj(d)) channelsOf[String(d.id)] = +d.channels || 0; });
+                    engState = engineView(r0.body);
                     jackOn.checked = engState.jack;
                     engOn.checked = engState.mug73;
                     lvSel.value = String(Math.round(engState.mug73_level_db / 2) * 2);
@@ -784,9 +768,7 @@
                         ? tx('settings.il_synth_mug_73_gira')
                         : tx('settings.mug_73_non_e_installato');
                 }
-                else { audioSel.textContent = ''; audioSel.appendChild(h('option', { text: tx('settings.non_disponibile_2') })); problems.push(tx('settings.schede_audio') + errorText(rs[0])); }
-                if (rs[1].ok) { alsaState = deviceListView(rs[1].body); fill(alsaSel, alsaState, tx('settings.nessuna_tastiera_rilevata'), tx('settings.lascia_invariata')); }
-                else { alsaSel.textContent = ''; alsaSel.appendChild(h('option', { text: tx('settings.non_disponibile_2') })); problems.push(tx('settings.tastiere') + errorText(rs[1])); }
+                else { audioSel.textContent = ''; audioSel.appendChild(h('option', { text: tx('settings.non_disponibile_2') })); problems.push(tx('settings.schede_audio') + errorText(r0)); }
                 if (problems.length) setStatus(out, 'error', tx('settings.lettura_non_riuscita') + problems.join('; ') + ').');
                 save.disabled = false;
             });
@@ -794,7 +776,6 @@
             save.addEventListener('click', function () {
                 var body = {};
                 if (audioState && audioSel.value && audioSel.value !== audioState.current) body.audio = audioSel.value;
-                if (alsaState && alsaSel.value && alsaSel.value !== alsaState.current) body.midi = alsaSel.value;
                 if (engState && engState.available) {
                     var eb = engineChanges(engState, { jack: jackOn.checked, mug73: engOn.checked, audio_rate: +rateSel.value, jack_period: +periodSel.value,
                                                       jack_periods: +nperSel.value });
@@ -976,100 +957,6 @@
             load();
         }
 
-        /* ── Scheda: Modalità MIDI ──────────────────────────────────────── */
-        function renderModalita(host, gen) {
-            var out = status();
-            var infoBox = h('div', { class: 'st-mode-info' }, [note(tx('settings.lettura_dello_stato'))]);
-            var choices = h('div', { class: 'st-mode-choices' });
-            var restartBox = h('div');
-            var restartOut = status();
-            host.appendChild(card(tx('settings.modalita_midi'), [infoBox, choices, out]));
-            host.appendChild(card(tx('settings.riavvio'), [
-                note(tx('settings.il_cambio_di_modalita_vale')),
-                restartBox, restartOut]));
-
-            var MODES = [
-                { id: 'legacy', title: tx('settings.legacy_predefinita'), text: tx('settings.come_oggi_la_tastiera_e') },
-                { id: 'managed', title: tx('settings.managed_sperimentale'), text: tx('settings.il_router_di_matsynth_gestisce') }
-            ];
-
-            function draw(sys) {
-                var mv = modeView(sys.midi_mode);
-                infoBox.textContent = '';
-                infoBox.appendChild(h('p', { class: 'st-line' }, [h('span', { class: 'st-key', text: tx('settings.in_uso') }), badge({ label: modeLabel(mv.effective), tone: 'ok' })]));
-                infoBox.appendChild(h('p', { class: 'st-line' }, [h('span', { class: 'st-key', text: tx('settings.configurata') }),
-                    badge({ label: modeLabel(mv.configured), tone: mv.restartRequired ? 'warn' : 'ok' })]));
-                if (mv.restartRequired) infoBox.appendChild(h('p', { class: 'st-warn', text: tx('settings.la_modalita_configurata_e_diversa') }));
-                (sys.warnings || []).forEach(function (w) {
-                    infoBox.appendChild(h('p', { class: 'st-warn', text: (w && w.message) || (w && w.code) || String(w) }));
-                });
-                choices.textContent = '';
-                MODES.forEach(function (m) {
-                    var selected = mv.configured === m.id;
-                    var b = h('button', { type: 'button', class: 'st-mode-btn', 'aria-pressed': selected ? 'true' : 'false', 'data-mode': m.id }, [
-                        h('strong', { text: m.title + (selected ? tx('settings.configurata_2') : '') }), h('span', { text: m.text })]);
-                    b.addEventListener('click', function () { chooseMode(m, mv, b); });
-                    choices.appendChild(b);
-                });
-                restartBox.textContent = '';
-                var rb = btn(tx('settings.riavvia_il_servizio'), 'st-primary', 'power-off');
-                rb.disabled = !mv.restartRequired;
-                rb.addEventListener('click', function () {
-                    var g = snapshotGuard();
-                    askConfirm(restartBox, {
-                        title: tx('settings.riavviare_il_servizio_matsynth'),
-                        text: tx('settings.restart_mode', { mode: modeLabel(mv.configured) }) +
-                              (mv.configured === 'managed' ? tx('settings.se_qualcosa_non_va_torna') : ''),
-                        warnings: g.warnings, blocked: g.blocked ? g.reason : '', confirmLabel: tx('settings.conferma_riavvio'),
-                        onConfirm: function () {
-                            busy(rb, function () { return requestRestart({}, restartOut, function () { restartBox.appendChild(reloadButton()); }); });
-                        }
-                    });
-                });
-                restartBox.appendChild(h('div', { class: 'ms-actions' }, [rb]));
-                if (!mv.restartRequired) restartBox.appendChild(note(tx('settings.nessun_riavvio_necessario_modalita')));
-            }
-
-            function put(mode) {
-                setStatus(out, 'busy', tx('settings.salvataggio_della_modalita'));
-                return http.request('PUT', '/api/system/mode', { mode: mode }).then(function (r) {
-                    if (!r.ok) { setStatus(out, 'error', tx('settings.modalita_non_salvata') + errorText(r)); return; }
-                    setStatus(out, 'ok', tx('settings.modalita_salvata_come_configurata'));
-                    return load(true);
-                });
-            }
-
-            function chooseMode(m, mv, button) {
-                if (mv.configured === m.id) return;
-                if (m.id === 'managed') {
-                    askConfirm(choices, {
-                        title: tx('settings.impostare_managed'),
-                        text: tx('settings.managed_e_sperimentale_e_non') +
-                              tx('settings.rollback_scegli_legacy_e_riavvia'),
-                        confirmLabel: tx('settings.imposta_managed'), icon: 'check',
-                        onConfirm: function () { busy(button, function () { return put('managed'); }); }
-                    });
-                } else {
-                    busy(button, function () { return put('legacy'); });
-                }
-            }
-
-            function load(keep) {
-                if (!keep) setStatus(out, 'busy', tx('settings.lettura_in_corso'));
-                return http.request('GET', '/api/system/status').then(function (r) {
-                    if (gen !== loadGen) return;
-                    if (!r.ok || !r.body || !r.body.midi_mode) {
-                        infoBox.textContent = '';
-                        setStatus(out, 'error', tx('settings.stato_non_letto') + (r.ok ? tx('settings.risposta_senza_modalita_backend_pr') : errorText(r)));
-                        return;
-                    }
-                    if (!keep) setStatus(out, '', '');
-                    draw(r.body);
-                });
-            }
-            load();
-        }
-
         /* ── Scheda: Lingua ─────────────────────────────────────────────── */
         // Una sola lingua per tutto il dispositivo (anche per il pannello del synth Mug-73). Il server la salva e la
         // pagina si ricarica: i testi si leggono una volta sola all'avvio (/lang.js). La musica non si ferma.
@@ -1099,7 +986,7 @@
         }
 
         /* ── Schede e apertura ──────────────────────────────────────────── */
-        var RENDERERS = { connessione: renderConnessione, audio: renderAudio, midi: renderMidi, modalita: renderModalita, lingua: renderLingua };
+        var RENDERERS = { connessione: renderConnessione, audio: renderAudio, midi: renderMidi, lingua: renderLingua };
 
         function buildTabs() {
             tabsEl.textContent = '';

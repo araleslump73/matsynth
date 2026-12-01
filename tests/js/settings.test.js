@@ -55,18 +55,6 @@ test('deviceBody: from_port oppure null', () => {
     assert.deepEqual(S.deviceBody('output', ''), { output: null });
 });
 
-test('modeView: effettiva vs configurata e riavvio', () => {
-    const same = S.modeView({ effective: 'legacy', configured: 'legacy', restart_required: false });
-    assert.equal(same.restartRequired, false);
-    assert.equal(same.line, 'In uso: Legacy · Configurata: Legacy');
-    const diff = S.modeView({ effective: 'legacy', configured: 'managed', restart_required: true });
-    assert.equal(diff.restartRequired, true);
-    assert.match(diff.line, /Managed · riavvio necessario/);
-    const bad = S.modeView(null);
-    assert.equal(bad.effective, null);
-    assert.equal(bad.restartRequired, false);
-});
-
 test('networkView: indirizzi, URL e rete assente', () => {
     const v = S.networkView({ hostname: 'matsynth', ips: ['192.168.4.1', 'fe80::1', ''] }, { protocol: 'http:', port: '5000' });
     assert.equal(v.mdns, 'matsynth.local');
@@ -175,7 +163,7 @@ test('settings.js: ogni richiesta passa da MatSynth.api e nessun riavvio parte d
     assert.ok(!/window\.confirm|\balert\s*\(/.test(src));
     // /api/save_hardware (riavvio) e' raggiungibile solo da requestRestart, chiamata da onConfirm.
     assert.equal((src.match(/save_hardware/g) || []).length, 1);
-    assert.equal((src.match(/requestRestart\(/g) || []).length, 3);   // definizione + 2 usi, entrambi dentro onConfirm
+    assert.equal((src.match(/requestRestart\(/g) || []).length, 2);   // definizione + 1 uso, dentro onConfirm
 });
 
 test('engineView: predefiniti per campi assenti o non validi', () => {

@@ -17,7 +17,7 @@ Esempi JSON eseguibili: `docs/schemas/*.json`, verificati da `tests/test_contrac
 7. [Import/export MIDI (SMF)](#7-importexport-midi-smf)
 8. [API HTTP](#8-api-http)
 9. [Eventi Socket.IO](#9-eventi-socketio)
-10. [Modalita' di startup `legacy` / `managed`](#10-modalita-di-startup-legacy--managed)
+10. [Avvio e MIDI (ex `legacy` / `managed`)](#10-avvio-e-midi-ex-modalita-legacy--managed)
 11. [Fasi: ordine, ownership, interfacce; anomalie e test](#11-fasi-ordine-ownership-interfacce-anomalie-e-test)
 12. [Criteri di accettazione per fase](#12-criteri-di-accettazione-per-fase)
 13. [Deviazioni e punti da confermare con l'utente](#13-deviazioni-e-punti-da-confermare-con-lutente)
@@ -285,8 +285,7 @@ Stato di un alias in una direzione (`input`/`output`), calcolato a runtime dal r
 - Nessun fallback: con stato diverso da `available` il router NON DEVE inviare/leggere su un'altra porta.
 - Un solo lettore per input aperto, attivo anche fuori da Record (svuota la coda di continuo); il recorder si aggancia al flusso del router per le tracce armate. NON DEVE esistere un secondo consumatore `iter_pending()` della stessa porta (oggi `start_recording` e `_record_loop` leggono direttamente `self.midi_input`).
 - Polling porte: il router DOVREBBE rileggere l'elenco porte ogni 2 s (solo enumerazione, nessun I/O MIDI) ed emettere `ports_status` **solo se cambia**. Al ritorno di una porta, prima di nuovi invii, DEVE inviare il cleanup (note-off tracciati + CC64=0 + CC123) sulle rotte MatSynth di quella porta e mostrare lo stato di ripristino.
-- **Monitor** (`managed`): ogni evento canale ricevuto da un input disponibile viene confrontato con le parti (`input.device_alias` uguale e `input.channel` uguale o `null`); per ogni parte con `monitor: true` viene inviato **una volta** alla destinazione, con il canale rimappato su `destination.channel`. Monitor e registrazione sono indipendenti: si registra anche con monitor spento; mute/solo NON influenzano la registrazione e (da D35) silenziano anche il monitor della parte, rilasciando subito le note live tenute. Nessun invio di Local Control. Nessun inoltro di SysEx, clock o realtime.
-- **Monitor in `legacy`**: il router NON DEVE inoltrare nulla live (il monitoring interno e' il collegamento ALSA diretto: `midi.autoconnect=1` e blocco `aconnect` di `startfluid.sh`). Il campo `monitor` e' conservato ma inefficace: runtime `monitor_effective: false`, warning `MONITOR_HANDLED_BY_ALSA`. In legacy un input autoconnesso suona comunque su FluidSynth sul suo canale originale, qualunque sia la destinazione della parte: l'UI DEVE dirlo per le parti esterne o con `input.channel != destination.channel`.
+- **Monitor**: ogni evento canale ricevuto da un input disponibile viene confrontato con le parti (`input.device_alias` uguale e `input.channel` uguale o `null`); per ogni parte con `monitor: true` viene inviato **una volta** alla destinazione, con il canale rimappato su `destination.channel`. Monitor e registrazione sono indipendenti: si registra anche con monitor spento; mute/solo NON influenzano la registrazione e (da D35) silenziano anche il monitor della parte, rilasciando subito le note live tenute. Nessun invio di Local Control. Nessun inoltro di SysEx, clock o realtime.
 - Playback, preview note, CC/bank/program e monitor DEVONO passare dalla **stessa** risoluzione della destinazione (`midi_router`). Porte condivise tra tracce, una apertura per porta, invii serializzati (un lock per porta, mai tenuto durante attese di rete o caricamento SF2). Nessun thread per nota o per traccia.
 - I comandi sonori interni (bank/program/CC) continuano a passare dalla console 9800 come oggi oppure dalla porta MIDI interna: `ui-routing` sceglie e documenta UNA via per tipo di comando. In entrambi i casi l'esito e' "inviato", non "confermato" (`app.py:send_fluid` per `set/select/cc` ritorna `"OK"` senza leggere risposta; stringa vuota = errore di socket).
 - Il router traccia le note inviate per `(porta, canale, nota)`; il note-off DEVE raggiungere la destinazione originale anche se il routing e' cambiato nel frattempo.
@@ -749,7 +748,7 @@ Legenda colonna "Cambia": **=** invariata; **+** estensione additiva (campi nuov
 | GET `/set_effect/<type>/<val>` | S | routing | Whitelist `gain`, `reverb.level`, `chorus.level` (altro -> 400 testo), come `handle_effect_update` (anomalia A10a). |
 | GET `/cc/<chan>/<cc>/<val>` | S | routing | `chan` = ID parte, inviato alla destinazione della parte sul suo canale; persistenza debounced in `parts`. |
 | GET `/reset_channel/<chan>` | S | routing | Solo parti interne (esterna -> 409 testo). UI con conferma (`ui-live`). |
-| GET `/refresh_status`, `/get_state` | + | routing | `/get_state` aggiunge chiavi `parts`, `midi_mode`, `scene` (additivo). |
+| GET `/refresh_status`, `/get_state` | + | routing | `/get_state` aggiunge chiavi `parts`, `scene` (additivo). |
 | GET `/api/capture_current_config` | + | persistence | Aggiunge `pan` per canale. |
 | GET `/api/presets/list` | + | persistence | Include le scene v1 (`font` = `soundfont.file`); ignora `.legacy_backup/`. |
 | GET `/api/presets/load/<file>` | + | persistence | File v1 -> forma legacy (4.2); legacy -> verbatim. |
@@ -757,7 +756,7 @@ Legenda colonna "Cambia": **=** invariata; **+** estensione additiva (campi nuov
 | DELETE `/api/presets/delete/<file>` | = | — | |
 | POST `/api/presets/rename` | S | persistence | Nome file di destinazione esistente (diverso dall'origine) -> `409 NAME_EXISTS`, nessuna sovrascrittura (A10b). |
 | POST `/api/presets/apply` | S | persistence | Invia anche `pan` se presente; persiste lo stato effettivo; resto invariato (4.3). |
-| GET `/api/network`, `/api/midi_devices` | = | — | `/api/midi_devices` (`aconnect -i`) resta per `settings.html` legacy; il nuovo registro e' `/api/midi/*`. |
+| GET `/api/network` | = | — | Il vecchio `GET /api/midi_devices` (`aconnect -i`) e' stato rimosso con la modalita' `legacy`; il registro e' `/api/midi/*`. |
 | GET `/api/audio_devices`, POST `/api/save_hardware` | + | audio (Mug-73) | Schede per nome `plughw:CARD=<id>` (i numeri vengono convertiti), `devices[].channels`, campo `engine` (`jack`, `mug73`, `audio_rate`, `jack_period`, `jack_periods`, `mug73_outputs`, `available` = jackd installato, `mug73_available`; `mug73` implica `jack`). `save_hardware` accetta gli stessi campi di `engine`: un valore non valido -> `400 BAD_REQUEST` con `details.field`, nulla salvato, nessun riavvio. |
 | GET `/api/daw/state` | + | persistence | `data.revision` (6.6). |
 | POST `/api/daw/record/start` | S | routing | Preflight input (3.7): `503 PORT_UNAVAILABLE`; Play attivo -> `409 TRANSPORT_ACTIVE`; "nessun canale armato" resta 400. Accetta `return_to_start` (bool, default `true`): vedi "Ritorno al punto di partenza dopo Record" (implementato da `ui-studio`). |
@@ -817,8 +816,7 @@ Tutte con busta 2.1. `<t>` = ID traccia, `<id>` = ID scena/progetto, `<alias>` =
 
 | Metodo, path | Richiesta | Risposta (`200` salvo indicazione) |
 | --- | --- | --- |
-| GET `/api/system/status` | — | `{midi_mode: {effective, configured, restart_required}, synth: {console: "available"|"missing", midi_port: <stato 3.5>, click: <stato>}, soundfont: <stato 4.6>, revision}` |
-| PUT `/api/system/mode` | `{mode: "legacy"|"managed"}` | `{midi_mode: {effective, configured, restart_required: true|false}}`. Scrive solo la configurazione (sez. 10); NON riavvia. Valore diverso -> 400. |
+| GET `/api/system/status` | — | `{synth: {console: "available"|"missing", midi_port: <stato 3.5>, click: <stato>}, soundfont: <stato 4.6>, revision}` |
 
 **Lingua dell'interfaccia** (owner `ui-shell`; deviazione D39)
 
@@ -843,7 +841,7 @@ Tutte con busta 2.1. `<t>` = ID traccia, `<id>` = ID scena/progetto, `<alias>` =
 
 | Metodo, path | Richiesta | Risposta |
 | --- | --- | --- |
-| GET `/api/parts` | — | `{parts: [16 parti 3.1], runtime: [{part_id, input_status, destination_status, monitor_effective, warnings: [..]}], conflicts: [3.6], midi_mode}` |
+| GET `/api/parts` | — | `{parts: [16 parti 3.1], runtime: [{part_id, input_status, destination_status, monitor_effective, warnings: [..]}], conflicts: [3.6]}` |
 | GET `/api/parts/<t>` | — | `{part, runtime}` |
 | PATCH `/api/parts/<t>` | sottoinsieme di `{input, destination, monitor, sound, cc}`: `input`/`destination`/`sound` sostituiscono l'intero sotto-oggetto; `cc` fonde le chiavi; regole di default 3.2 al cambio di `kind` | `{part, runtime, conflicts, applied: {delivery: "sent"|"failed"|"skipped", sent: ["program","cc7",...], destination_status}}`. Parte risultante non valida -> `422 VALIDATION_FAILED`; cambio `input` in Record -> `409 RECORDING_ACTIVE`; destinazione non disponibile -> `200` con `applied.delivery: "skipped"` e config salvata (la destinazione configurata si conserva). |
 
@@ -922,7 +920,7 @@ Il fast path degli slider resta `cc_update` (Socket.IO, `chan` = ID parte). Per 
 | GET `/api/mug73/panel/state` | — | `{values, name, wheel, pattern}`: il suono che mug73d sta suonando. |
 | GET/PUT `/api/mug73/panel/user` | PUT `{presets: [voci del formato preset]}` | `{presets}` (senza posizioni vuote). Un nome già presente resta nella sua posizione, uno nuovo va in fondo, uno sparito lascia la posizione vuota (`null` nel file). Poi `{"t":"reload"}` a mug73d. Voce non valida -> 400. |
 
-Selezione esplicita: non serve una route; ogni operazione riceve l'oggetto nel body (6.8). Stato "dirty": `GET /api/projects/current`, `GET /api/scenes/current` + eventi 9.2. Modalita' managed/legacy: `GET /api/system/status`, `PUT /api/system/mode`.
+Selezione esplicita: non serve una route; ogni operazione riceve l'oggetto nel body (6.8). Stato "dirty": `GET /api/projects/current`, `GET /api/scenes/current` + eventi 9.2. Stato del sistema: `GET /api/system/status`.
 
 Esempi di richieste/risposte: `docs/schemas/api_examples.json` (verificati dal test per forma della busta e codici).
 
@@ -964,50 +962,16 @@ Regole: nessun evento nuovo periodico in assenza di cambiamenti; il client NON D
 
 ---
 
-## 10. Modalita' di startup `legacy` / `managed`
+## 10. Avvio e MIDI (ex modalita' `legacy` / `managed`)
 
-Owner: `ui-routing` (`startfluid.sh`, `app.py`, `midi_router.py`). Interfaccia di impostazione: `ui-offline-settings`.
+Owner: `ui-routing` (`startfluid.sh`, `app.py`, `midi_router.py`).
 
-### 10.1 Dove vive il flag
+La modalita' `legacy` (tastiera collegata a FluidSynth dal collegamento ALSA diretto, `midi.autoconnect=1` e `aconnect` allo startup) e' stata **rimossa**: resta solo il comportamento che prima si chiamava `managed`.
 
-- Chiave **`midi_mode`** in `/home/matteo/matsynth_web/last_state.json`, valori `"legacy"` | `"managed"`. Assente, illeggibile o diversa -> **`legacy`** (default; `managed` e' solo opt-in e NON DEVE diventare default in questo progetto prima delle prove hardware).
-- `startfluid.sh` (che gia' legge `last_state.json` con `jq`):
-
-```bash
-MIDI_MODE=$(jq -r '.midi_mode // "legacy"' "$STATE_FILE" 2>/dev/null)
-[ "$MIDI_MODE" = "managed" ] || MIDI_MODE="legacy"
-if [ "$MIDI_MODE" = "managed" ]; then AUTOCONNECT=0; else AUTOCONNECT=1; fi
-export MATSYNTH_MIDI_MODE="$MIDI_MODE"
-# fluidsynth ... -o midi.autoconnect=$AUTOCONNECT ...
-# blocco "aconnect $MIDI_DEVICE -> FLUID" eseguito SOLO se MIDI_MODE=legacy
-```
-
-- Backend: modalita' **effettiva** letta una sola volta all'avvio da `MATSYNTH_MIDI_MODE` (cio' che lo script ha davvero configurato); se la variabile manca (avvio manuale di `app.py`) -> chiave `midi_mode` di `last_state.json` -> `legacy`. Non cambia mai a processo avviato. `configured` = valore attuale della chiave; `restart_required = configured != effective`.
-- `PUT /api/system/mode` scrive solo la chiave (con il writer di stato sotto `STATE_LOCK`). Il riavvio resta un'azione esplicita separata (flusso esistente `POST /api/save_hardware` -> `sudo systemctl restart matsynth.service`, che rilancia `startfluid.sh` e quindi FluidSynth: le connessioni ALSA di FluidSynth non sopravvivono al suo riavvio).
-
-### 10.2 Differenze di comportamento
-
-| Aspetto | `legacy` (default) | `managed` |
-| --- | --- | --- |
-| FluidSynth `midi.autoconnect` | `1` (come oggi) | `0` |
-| `aconnect` tastiera -> FluidSynth in `startfluid.sh` | si' se `midi_device` impostato (come oggi) | mai |
-| Monitor live | ALSA diretto; il router non inoltra nulla (3.5) | router per parte (`monitor`) |
-| Lettura input (router, un lettore per porta) | si' (registrazione e indicatori) | si' |
-| Playback/preview/CC verso destinazioni interne ed esterne | via router | via router |
-| Rimozione connessioni | nessuna | solo connessioni create da MatSynth (startup o router); MAI `aconnect -x` o rimozione di connessioni altrui |
-
-In `managed` non possono coesistere collegamento ALSA diretto e software-thru della stessa tastiera (piano sez. 12): all'avvio in `managed` il router DOVREBBE verificare con `aconnect -l` (sola lettura) che non esista una connessione tastiera -> FluidSynth e, se esiste, segnalarlo in `/api/system/status` (`warnings: [{code: "MONITOR_HANDLED_BY_ALSA"}]`) **senza** rimuoverla se non e' stata creata da MatSynth.
-
-### 10.3 Rollback a `legacy`
-
-1. Da UI: Impostazioni > MIDI > modalita' `legacy` (`PUT /api/system/mode`), poi "Riavvia servizio".
-2. A mano sul Pi (se l'UI non e' raggiungibile): `jq '.midi_mode = "legacy"' last_state.json > /tmp/s.json && mv /tmp/s.json /home/matteo/matsynth_web/last_state.json` (oppure rimuovere la chiave), poi `sudo systemctl restart matsynth.service`.
-3. Se `last_state.json` e' corrotto: `startfluid.sh` (jq fallisce -> default) e `app.py:get_last_state` (rinomina il file corrotto, default senza `midi_mode`) ricadono entrambi su `legacy`.
-4. Verifica: `aconnect -l` mostra di nuovo la tastiera collegata a `FLUID Synth`; `GET /api/system/status` -> `effective: "legacy"`.
-
-Il rollback e le prove di `managed` al riavvio sono **da verificare su hardware** (fase `ui-acceptance`).
-
----
+- `startfluid.sh` avvia FluidSynth con `midi.autoconnect=0` e non esegue nessun `aconnect`. Le chiavi `midi_mode` e `midi_device` di `last_state.json`, se presenti, vengono ignorate (`/get_state` non restituisce piu' `midi_mode`).
+- Il monitor live e' sempre del router, per parte (`monitor`); `part_runtime.monitor_effective` = monitor acceso con ingresso e destinazione disponibili.
+- All'avvio il router controlla con `aconnect -l` (sola lettura) che non esista un collegamento ALSA diretto tastiera -> FluidSynth rimasto da fuori (per esempio fatto a mano): se c'e', lo segnala in `/api/system/status` (`warnings: [{code: "MONITOR_HANDLED_BY_ALSA"}]`) senza rimuoverlo. Rimosse: `GET /api/midi_devices`, `PUT /api/system/mode`, la scelta "Modalita'" e quella della tastiera ALSA nelle Impostazioni.
+- Il vecchio rollback a `legacy` non esiste piu': per tornare indietro serve il commit precedente a questa rimozione.
 
 ## 11. Fasi: ordine, ownership, interfacce; anomalie e test
 
@@ -1047,7 +1011,7 @@ ui-contracts
 **`ui-routing`** (backend)
 - Possiede: nuovo `midi_router.py` (registro porte, normalizzazione nomi, alias/registro `midi_devices.json`, lettori input, risoluzione destinazioni, invio serializzato, tracciamento note, cleanup, PANIC, monitor, polling porte), nuovo `api_common.py` (`ok(**payload)`, `err(code, message, http, details=None)`, mappa codice -> HTTP di 2.3, helper ack), in `daw_recorder.py`: `_init_midi_ports`, `start_recording`/`stop_recording` (precondizioni, chiusura note/sustain), `_record_loop`, `_collect_playback_events`/`_playback_loop` (mute/solo immediati), `_metronome_loop`, `_send_all_notes_off`, `panic`, `stop_*`; in `app.py`: `restore_settings`/`startup_init_once` (parti + modalita'), `save_part`, `select_prog`, `set_effect`, `control`, `reset_channel`, `daw_preview_note`, route record/play/stop/panic/seek/mute/solo, `handle_cc_update`, `handle_effect_update`, `handle_transport_cmd`, route nuove `/api/system/*`, `/api/midi/*`, `/api/parts*`; `startfluid.sh` (sez. 10); `tests/helpers.py` (estensioni porte finte).
 - Consuma: sez. 2, 3, 9, 10.
-- **DAW autonomo**: `MultiTrackDAW(bpm, socketio)` senza argomento router DEVE continuare a funzionare come oggi, creando un router di default **solo in memoria** (registro bootstrap in RAM dalle porte enumerate con le quattro funzioni mido che `tests/helpers.make_daw` intercetta, parti di default 3.2, modalita' `legacy`, nessuna scrittura su disco). `app.py` passa invece il router configurato (registro `midi_devices.json`, parti da `last_state.json`, modalita' effettiva). Cosi' i test "invariati" di 11.4 che istanziano il DAW direttamente restano validi.
+- **DAW autonomo**: `MultiTrackDAW(bpm, socketio)` senza argomento router DEVE continuare a funzionare come oggi, creando un router di default **solo in memoria** (registro bootstrap in RAM dalle porte enumerate con le quattro funzioni mido che `tests/helpers.make_daw` intercetta, parti di default 3.2, nessuna scrittura su disco). `app.py` passa invece il router configurato (registro `midi_devices.json`, parti da `last_state.json`). Cosi' i test "invariati" di 11.4 che istanziano il DAW direttamente restano validi.
 - Espone a `ui-persistence`: `midi_router` API Python `get_parts()`, `apply_part(part) -> report`, `release_part_notes(part_id)`, `port_status(alias, direction)`, `send_internal(msg)`, `send_track(track_id, msg)`; `app.save_part(part)`.
 - NON tocca: import/export, undo, clip, preset/scene/progetti, frontend.
 - Corregge: A3, A4, A5, A6, A10a, A23, A25.
@@ -1089,7 +1053,7 @@ ui-contracts
 | A2 | Preset: pan ignorato, canali non persistiti, SF non caricato, reload pagina | ui-persistence (backend), ui-live (no reload) | `test_DESIRED_apply_pan_sends_cc10` -> normale; `test_apply_pan_is_ignored_today` rimosso; `test_apply_persists_globals_but_not_channels_in_state_file` aggiornato (canali persistiti) |
 | A3 | Record/Play fittizi senza porte | ui-routing | `test_DESIRED_record_without_input_port_is_refused` -> normale; `test_record_without_input_port_sets_is_recording_but_records_nothing` e `test_playback_without_output_port_exits_leaving_is_playing_true` sostituiti dai test di rifiuto |
 | A4 | Porta ambigua: vince la prima | ui-routing | `test_input_selection_ambiguous_takes_first_no_error` -> stato `ambiguous`, nessuna apertura |
-| A5 | Nessun invio live in Record (monitor ALSA) | ui-routing (`managed`) | `test_record_does_not_thru_to_output` resta per `legacy`; nuovi test monitor ON/OFF in `managed` |
+| A5 | Nessun invio live in Record (monitor ALSA) | ui-routing | Risolta: il monitor e' del router. `test_record_monitor_goes_through_router` e i test monitor ON/OFF |
 | A6 | PANIC solo CC123 | ui-routing | `test_panic_sends_cc123_on_all_16_channels` aggiornato (filtrare `type == 'control_change'`: con note-off espliciti `m.control` non esiste) |
 | A7 | Import senza clip | ui-persistence | `test_import_does_not_create_clips` -> un clip per traccia importata |
 | A8 | "Cut Clip at Playhead" usa `dawState.current_beat` mai valorizzato | ui-studio | test browser/JS (beat = `timeline_position * bpm / 60`) |
@@ -1161,14 +1125,14 @@ Comando di test unico (brief): `python -m unittest discover -s tests -p "test_*.
 
 **ui-routing**
 - [ ] Traccia logica 0 -> una sola coppia note-on/off su FluidSynth canale 0; traccia 1 instradata a esterno canale 4 -> solo output esterno canale 4 (playback, preview, monitor).
-- [ ] `managed`, monitor esterno OFF: eventi registrati, zero reinvii; ON: un solo invio per evento. `legacy`: zero inoltri live.
+- [ ] Monitor esterno OFF: eventi registrati, zero reinvii; ON: un solo invio per evento.
 - [ ] Porta mancante/ambigua: stato corretto, nessun fallback, Record rifiutato prima di `is_recording` (`test_DESIRED_record_without_input_port_is_refused` normale), Play senza destinazioni rifiutato.
 - [ ] Stop/loop/seek/PANIC/cambio routing/mute in playback con note tenute e sustain: dopo l'operazione ogni note-on inviato ha il suo note-off sulla stessa porta/canale e CC64=0 inviato (contabilita' su `FakeMidiOutput`).
 - [ ] Click solo su destinazione interna canale 9 note 76/77, mai registrato, mai su esterni.
 - [ ] `normalize_port_name` sui nomi d'esempio di 3.4; bootstrap `keyboard-main` (unico / ambiguo / assente).
-- [ ] `startfluid.sh`: `bash -n`; con `midi_mode` assente/`legacy`/`managed`/JSON corrotto produce rispettivamente autoconnect 1/1/0/1 (test con `jq` se disponibile, altrimenti revisione manuale annotata).
+- [ ] `startfluid.sh`: `bash -n`; FluidSynth parte con `midi.autoconnect=0` e senza `aconnect`.
 - [ ] Busta 2.1 su route nuove e ack socket; `/set_effect` con whitelist (A10a).
-- Da verificare su hardware: nomi porte reali sul Pi, FANTOM-08 in input e output, Local ON + monitor OFF / Local OFF + monitor ON senza note doppie, scollegamento/ricollegamento con note e sustain attivi, `managed` dopo riavvio e rollback (sez. 10.3), jitter.
+- Da verificare su hardware: nomi porte reali sul Pi, FANTOM-08 in input e output, Local ON + monitor OFF / Local OFF + monitor ON senza note doppie, scollegamento/ricollegamento con note e sustain attivi, riavvio del servizio con la tastiera collegata, jitter.
 
 **ui-persistence**
 - [ ] Preset legacy: stessi bank/program, CC, globali, pan quando presente e decay CC75 (via route legacy e via migrazione v1: `scene_from_legacy_decay.json`); `test_DESIRED_apply_pan_sends_cc10` normale.
@@ -1209,7 +1173,7 @@ Comando di test unico (brief): `python -m unittest discover -s tests -p "test_*.
 - [ ] `/settings` e `/presets` aprono il pannello della shell; impostazione modalita' mostra effettiva/configurata e richiede riavvio esplicito.
 - Da verificare: app aperta dall'hotspot con tutte le richieste esterne bloccate; viewport di piano.
 
-**ui-acceptance**: checklist completa, prove hardware sez. 12 del piano (1-6), misura 16x500 su Pi con `tools/pi_baseline.sh` prima/dopo, documentazione utente/deployment/rollback. Non attivare `managed` come default.
+**ui-acceptance**: checklist completa, prove hardware sez. 12 del piano (1-6), misura 16x500 su Pi con `tools/pi_baseline.sh` prima/dopo, documentazione utente/deployment/rollback.
 
 ---
 
@@ -1228,7 +1192,7 @@ Ogni voce: scelta adottata in questo contratto (le fasi la implementano) e racco
 | D7 | Record con alcune tracce armate senza input: il piano chiede di fallire se *nessun* input e' utilizzabile. | Si rifiuta se **una qualsiasi** traccia armata non ha input utilizzabile (nessun take parziale silenzioso). **Confermato dall'utente** (implementato in `ui-routing`). |
 | D8 | Record premuto durante Play. | `409 TRANSPORT_ACTIVE` (nessun punch-in nella prima versione); oggi avvia un secondo playback (A23). |
 | D9 | Richiamo scena con SoundFont diverso. | Due passi lato client (carica SF con stato osservabile, poi richiama), non una transazione backend unica: piu' semplice, nessun lock lungo, esito di ciascun passo visibile. Tra i due passi i canali suonano col nuovo SF e i vecchi programmi. |
-| D10 | Flag `legacy/managed`. | Chiave `midi_mode` in `last_state.json` (gia' letto da `startfluid.sh` con `jq`); cambio solo con riavvio esplicito; default `legacy`. |
+| D10 | Flag `legacy/managed`. | Superata: la modalita' `legacy` e' stata rimossa, resta solo il router (sez. 10). |
 | D11 | Struttura CSS. | Un file per vista in `static/css/` invece di sezioni in un unico `style.css`, per permettere fasi frontend parallele senza conflitti. |
 | D12 | Import MIDI sostitutivo con progetto aperto. | Il progetto viene staccato dal file (`id = null`, nome = file MIDI): Salva non sovrascrive per errore il progetto originale. |
 | D13 | Compatibilita' con `index.html` attuale. | Campi nuovi assenti = comportamento legacy (`expected_revision`, `discard_changes`, `include_config`/`confirm_overwrite`) finche' la vecchia UI esiste; i client nuovi DEVONO inviarli. Comporta che la vecchia UI non riceve le nuove protezioni. |

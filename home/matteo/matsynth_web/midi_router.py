@@ -2,7 +2,7 @@
 midi_router.py - unico registro/dispatcher MIDI di MatSynth (fase `ui-routing`).
 
 Contratto: docs/contracts.md sez. 3 (parti, porte, monitor, trasporto) e 10
-(modalita' legacy/managed). Non e' un secondo motore DAW: tiene solo
+(avvio e monitor via router). Non e' un secondo motore DAW: tiene solo
 registro porte, risoluzione delle destinazioni, invio serializzato,
 tracciamento note e cleanup. La DAW (daw_recorder.py) gli passa playback,
 click e cleanup; app.py gli passa CC/bank/program, preview e configurazione.
@@ -74,8 +74,6 @@ CC_NAMES = {7: 'volume', 10: 'pan', 71: 'resonance', 72: 'release',
 ALIAS_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
 DEFAULT_INPUT_ALIAS = 'keyboard-main'
 DEFAULT_INPUT_LABEL = 'Tastiera principale'
-MODES = ('legacy', 'managed')
-DEFAULT_MODE = 'legacy'
 BOOTSTRAP_KEYWORDS = ('FANTOM', 'SINCO', 'USB')   # usate SOLO dal bootstrap
 INTERNAL_CLIENT_PREFIX = 'FLUID Synth'
 POLL_INTERVAL_S = 2.0
@@ -98,8 +96,6 @@ _CHANNEL_TYPES = frozenset(('note_on', 'note_off', 'polytouch', 'control_change'
 
 _ALSA_SUFFIX_RE = re.compile(r'\s\d+:\d+$')
 _PID_RE = re.compile(r'\s?\(\d+(:\d+)?\)')
-
-LEGACY_MONITOR_MESSAGE = "Modalita' legacy: il monitor e' il collegamento ALSA diretto"
 
 
 class RouterError(Exception):
@@ -600,22 +596,6 @@ def internal_console_commands(part, sf_id, include_sound=True, cc_keys=None):
     return cmds
 
 
-# ── Modalita' legacy/managed (sez. 10) ─────────────────────────────────
-
-def resolve_effective_mode(env_value, state):
-    """Modalita' effettiva, letta una volta all'avvio: MATSYNTH_MIDI_MODE
-    (cio' che startfluid.sh ha configurato), altrimenti `midi_mode` dello
-    stato, altrimenti legacy. Valori non riconosciuti -> legacy."""
-    if env_value is not None and env_value != '':
-        return env_value if env_value in MODES else DEFAULT_MODE
-    return configured_mode(state)
-
-
-def configured_mode(state):
-    v = state.get('midi_mode') if isinstance(state, dict) else None
-    return v if v in MODES else DEFAULT_MODE
-
-
 def parse_aconnect_list(text):
     """Connessioni da `aconnect -l` (sola lettura): [(client_sorgente, client_destinazione)].
     Formato ALSA da verificare su hardware."""
@@ -760,10 +740,9 @@ class MidiRouter:
     nessun thread di polling).
     """
 
-    def __init__(self, backend=None, parts=None, registry=None, mode=DEFAULT_MODE,
+    def __init__(self, backend=None, parts=None, registry=None,
                  devices_file=None, emit=None, console=None, sf_id=None):
         self.backend = backend or MidoBackend()
-        self.mode = mode if mode in MODES else DEFAULT_MODE
         self.devices_file = devices_file
         self._emit_fn = emit
         self._console = console            # callable(cmd) -> str ("" = errore socket)
@@ -845,7 +824,7 @@ class MidiRouter:
             self.started = True
         except Exception as e:
             print(f'[Router] Errore avvio: {e}')
-        if self.mode == 'managed' and check_alsa:
+        if check_alsa:
             self._check_direct_alsa()
         if poll and self._poll_thread is None:
             self._poll_thread = threading.Thread(target=self._poll_loop, name='midi-ports-poll', daemon=True)
@@ -1226,7 +1205,6 @@ class MidiRouter:
                 name = self._bound.get((d['device_alias'], 'output'))
             routes.append((self._outs.get(name) if name else None, d['channel']))
         self._routes = tuple(routes)
-        managed = self.mode == 'managed'
         for ip in self._ins.values():
             match = [[] for _ in range(16)]
             mon = [[] for _ in range(16)]
@@ -1236,7 +1214,7 @@ class MidiRouter:
                 chans = range(16) if p['input']['channel'] is None else (p['input']['channel'],)
                 for c in chans:
                     match[c].append(t)
-                    if managed and p['monitor']:
+                    if p['monitor']:
                         mon[c].append(t)
             ip.match = tuple(tuple(m) for m in match)
             ip.mon = tuple(tuple(m) for m in mon)
@@ -1292,21 +1270,9 @@ class MidiRouter:
         p = part if part is not None else self.get_part(t)
         in_st = self.input_status(p)
         dest_st = self.destination_status(p)
-        warnings = []
-        if self.mode == 'legacy':
-            if p['input']['device_alias'] is not None:
-                details = {}
-                if p['destination']['kind'] == 'external' or \
-                        p['input']['channel'] != p['destination']['channel']:
-                    # In legacy l'input autoconnesso suona comunque su FluidSynth sul suo canale.
-                    details = {'alsa_plays_on': {'kind': 'internal', 'channel': p['input']['channel']}}
-                warnings.append({'code': 'MONITOR_HANDLED_BY_ALSA',
-                                 'message': LEGACY_MONITOR_MESSAGE, 'details': details})
-            effective = False
-        else:
-            effective = bool(p['monitor']) and in_st == 'available' and dest_st == 'available'
+        effective = bool(p['monitor']) and in_st == 'available' and dest_st == 'available'
         return {'part_id': t, 'input_status': in_st, 'destination_status': dest_st,
-                'monitor_effective': effective, 'warnings': warnings}
+                'monitor_effective': effective, 'warnings': []}
 
     def record_preflight(self, tracks):
         """Tracce armate senza input utilizzabile (Record le rifiuta tutte, D7)."""

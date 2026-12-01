@@ -121,13 +121,21 @@ class RecordingTests(unittest.TestCase):
         self.assertEqual([b for _, b in daw.tracks[0]], [[0x90, 62, 90], [0x80, 62, 0]])
         self.assertEqual(len(daw.tracks[5]), 0)
 
-    def test_record_does_not_thru_to_output(self):
-        # Il monitoring live NON passa dalla DAW (aconnect/ALSA diretto): oggi
-        # nessun invio live a midi_output durante la registrazione, a parte
-        # l'All Notes Off di sicurezza dell'avvio (CC123 x16).
+    def test_record_monitor_goes_through_router(self):
+        # Il monitoring live passa dal router (monitor della parte): durante la registrazione le note
+        # arrivano alla destinazione una volta sola; con il monitor spento non esce niente (oltre
+        # all'All Notes Off di sicurezza dell'avvio, CC123 x16).
+        notes = [mido.Message('note_on', channel=0, note=60, velocity=90),
+                 mido.Message('note_off', channel=0, note=60, velocity=0)]
         daw, fi, fo = make_daw()
-        self._record(daw, fi, [mido.Message('note_on', channel=0, note=60, velocity=90),
-                               mido.Message('note_off', channel=0, note=60, velocity=0)])
+        self._record(daw, fi, notes)
+        self.assertEqual([(m.type, m.note) for m in fo.notes()], [('note_on', 60), ('note_off', 60)])
+
+        daw, fi, fo = make_daw()
+        part = daw.router.get_part(0)
+        part['monitor'] = False
+        daw.router.apply_part(part, send='none')
+        self._record(daw, fi, notes)
         self.assertEqual(fo.notes(), [])
         self.assertTrue(all(m.type == 'control_change' and m.control == 123 for m in fo.sent))
 

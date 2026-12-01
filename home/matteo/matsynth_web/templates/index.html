@@ -15,6 +15,7 @@
     <link rel="stylesheet" href="/static/css/studio.css">
     <link rel="stylesheet" href="/static/css/editor.css">
     <link rel="stylesheet" href="/static/css/settings.css">
+    <link rel="stylesheet" href="/static/css/routing.css">
     {# Testi della lingua scelta (Impostazioni > Lingua): window.MS_LANG e MS_STRINGS, letti da static/js/i18n.js. #}
     <script src="/lang.js?l={{ lang }}&amp;v={{ lang_version }}"></script>
     <script src="/static/vendor/socket.io/socket.io.min.js"></script>
@@ -79,6 +80,7 @@
                         <button type="button" class="ms-menu-item" role="menuitem" id="ms-new-project"><i class="fas fa-file" aria-hidden="true"></i><span>{{ t('shell.nuovo_progetto') }}</span></button>
                         <button type="button" class="ms-menu-item" role="menuitem" data-open-panel="library"><i class="fas fa-book" aria-hidden="true"></i><span>{{ t('shell.libreria') }}</span></button>
                         <button type="button" class="ms-menu-item" role="menuitem" data-open-panel="library" data-section="progetti"><i class="fas fa-folder-open" aria-hidden="true"></i><span>{{ t('shell.brani') }}</span></button>
+                        <button type="button" class="ms-menu-item" role="menuitem" data-open-panel="routing"><i class="fas fa-project-diagram" aria-hidden="true"></i><span>{{ t('routing.collegamenti') }}</span></button>
                         <button type="button" class="ms-menu-item" role="menuitem" data-open-panel="settings"><i class="fas fa-cog" aria-hidden="true"></i><span>{{ t('shell.impostazioni') }}</span></button>
                     </div>
                 </div>
@@ -126,6 +128,15 @@
     <div id="ms-panel-settings" class="ms-panel" role="dialog" aria-modal="true" aria-labelledby="ms-panel-settings-title" hidden>
         {% include 'partials/settings.html' %}
     </div>
+    <div id="ms-panel-routing" class="ms-panel" role="dialog" aria-modal="true" aria-labelledby="ms-panel-routing-title" hidden>
+        <div class="ms-panel-sheet">
+            <header class="ms-panel-head">
+                <h2 id="ms-panel-routing-title">{{ t('routing.collegamenti') }}</h2>
+                <button type="button" class="ms-icon-btn" data-close-panel aria-label="{{ t('routing.chiudi_i_collegamenti') }}"><i class="fas fa-times" aria-hidden="true"></i></button>
+            </header>
+            <div id="rt-body" class="ms-panel-body rt-body"></div>
+        </div>
+    </div>
 
 
     <div id="ms-toast" class="ms-toast" role="status" aria-live="polite" hidden></div>
@@ -143,6 +154,7 @@
 <script src="/static/js/editor_model.js"></script>
 <script src="/static/js/midi_editor.js"></script>
 <script src="/static/js/library_midi.js" defer></script>
+<script src="/static/js/routing_map.js" defer></script>
     <script src="/static/vendor/bootstrap/js/bootstrap.bundle.min.js"></script>
 </body>
 </html>

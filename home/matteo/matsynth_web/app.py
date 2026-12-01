@@ -210,19 +210,16 @@ def _console(command):
     return send_fluid(command)
 
 _boot_state = get_last_state()
-EFFECTIVE_MIDI_MODE = midi_router.resolve_effective_mode(os.environ.get('MATSYNTH_MIDI_MODE'), _boot_state)
 router = midi_router.MidiRouter(
     backend=midi_router.MidoBackend(),
     parts=midi_router.parts_from_state(_boot_state)[0],
     registry=midi_router.load_registry_file(DEVICES_FILE),
-    mode=EFFECTIVE_MIDI_MODE,
     devices_file=DEVICES_FILE,
     emit=lambda event, payload: socketio.emit(event, payload),
     console=_console,
     sf_id=lambda: sf_id,
 )
 router.start(poll=True)
-print(f"[Init] Modalita' MIDI effettiva: {EFFECTIVE_MIDI_MODE}")
 del _boot_state
 
 # Inizializza il sistema DAW Multi-Track
@@ -321,12 +318,6 @@ def save_part(part):
         state = get_last_state()
         _put_part_in_state(state, part)
         _write_state_atomic(state)
-
-
-def midi_mode_info():
-    configured = midi_router.configured_mode(get_last_state())
-    return {'effective': EFFECTIVE_MIDI_MODE, 'configured': configured,
-            'restart_required': configured != EFFECTIVE_MIDI_MODE}
 
 
 def _part_id_or_none(t):
@@ -572,7 +563,7 @@ def get_state():
     """Restituisce tutto lo stato salvato (font, volumi, ecc)"""
     state = get_last_state()
     state['parts'] = router.get_parts()
-    state['midi_mode'] = midi_mode_info()
+    state.pop('midi_mode', None)          # chiave di una vecchia versione (modalita' legacy/managed)
     state['scene'] = scene_state.public()
     return jsonify(state)
 
@@ -979,31 +970,6 @@ def api_audio():
     engine['mug73_available'] = engine['available'] and os.access(MUG73_BIN, os.X_OK)
     return jsonify({"devices": devices, "current": current, "engine": engine})
 
-@app.route('/api/midi_devices')
-def api_midi():
-    """Scansiona le tastiere MIDI collegate"""
-    devices = []
-    try:
-        # Lancia 'aconnect -i' per vedere le tastiere
-        out = subprocess.check_output(['aconnect', '-i']).decode('utf-8')
-        for line in out.split('\n'):
-            if line.startswith('client'):
-                # Estrae il numero client e il nome
-                # Esempio: "client 20: 'Fantom-08' [type=kernel,card=1]"
-                client_num = line.split(':')[0].replace('client', '').strip()
-                name = line.split("'")[1] if "'" in line else line
-                
-                # Ignoriamo i dispositivi di sistema interni di Linux
-                if "System" not in name and "Midi Through" not in name:
-                    devices.append({"id": client_num, "name": name})
-    except Exception as e:
-        print(f"[MIDI] Device scan error: {e}")
-
-    with STATE_LOCK:
-        state = get_last_state()
-    current = state.get('midi_device', '')
-    return jsonify({"devices": devices, "current": current})
-
 @app.route('/api/save_hardware', methods=['POST'])
 def save_hardware():
     """Salva le impostazioni e riavvia il servizio MatSynth"""
@@ -1026,9 +992,7 @@ def save_hardware():
             audio_device = audio_cards.by_name(audio_device, [])
         print(f"[Settings] Saving audio_device: {audio_device}")
         save_state('audio_device', audio_device)
-    if 'midi' in data and data['midi']: 
-        save_state('midi_device', data['midi'])
-    
+
     # Riavvia il servizio systemd in un thread separato dopo 1 secondo
     # per permettere alla risposta HTTP di arrivare al browser
     def delayed_restart():
@@ -2476,31 +2440,12 @@ def _console_available():
 def api_system_status():
     internal = router.internal_status()
     soundfont = sf_state.public()
-    return jsonify(ok(midi_mode=midi_mode_info(),
-                      synth={'console': 'available' if _console_available() else 'missing',
+    return jsonify(ok(synth={'console': 'available' if _console_available() else 'missing',
                              'midi_port': internal,
                              'click': 'available' if router.internal_available() else internal},
                       soundfont=soundfont,
                       revision=getattr(daw, 'revision', None),
                       warnings=list(router.startup_warnings)))
-
-
-@app.route('/api/system/mode', methods=['PUT'])
-def api_system_mode():
-    data = _json_body()
-    mode = data.get('mode') if data else None
-    if mode not in midi_router.MODES:
-        return _respond(err('BAD_REQUEST', "mode deve essere 'legacy' o 'managed'", {'field': 'mode'}))
-    try:
-        with STATE_LOCK:
-            state = get_last_state()
-            state['midi_mode'] = mode
-            _write_state_atomic(state)
-    except OSError as e:
-        return _respond(err('DISK_FULL' if getattr(e, 'errno', None) == 28 else 'DISK_ERROR', str(e)))
-    info = midi_mode_info()
-    msg = 'Riavvia il servizio per applicare la modalita' if info['restart_required'] else None
-    return jsonify(ok(msg, midi_mode=info))
 
 
 @app.route('/api/midi/ports')
@@ -2622,8 +2567,7 @@ def api_parts_list():
     parts = router.get_parts()
     return jsonify(ok(parts=parts,
                       runtime=[router.part_runtime(t, parts[t]) for t in range(16)],
-                      conflicts=midi_router.compute_conflicts(parts, set(daw.active_tracks())),
-                      midi_mode=midi_mode_info()))
+                      conflicts=midi_router.compute_conflicts(parts, set(daw.active_tracks()))))
 
 
 @app.route('/api/parts/<int:t>')

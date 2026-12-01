@@ -60,7 +60,7 @@ I preset legacy vengono letti tramite migrazione in memoria: la lettura non risc
 
 ### Routing MIDI e FANTOM
 
-La modalità MIDI predefinita è `legacy`: la tastiera può essere collegata direttamente a FluidSynth via ALSA; il controllo software **Monitor** delle parti non inoltra note live in questa modalità. `managed` è sperimentale e non va attivata come modalità predefinita prima delle prove hardware. Prima di abilitare il monitor software sulla FANTOM, verifica il suo **Local Control** per evitare note doppie. Non usare contemporaneamente Local Control e monitor senza aver verificato il routing.
+Tutto il MIDI passa dal router di MatSynth: FluidSynth parte senza `autoconnect` e la tastiera arriva ai synth solo attraverso le parti (ingresso, destinazione e **Monitor** di ciascuna). Prima di abilitare il monitor software sulla FANTOM, verifica il suo **Local Control** per evitare note doppie. Non usare contemporaneamente Local Control e monitor senza aver verificato il routing.
 
 ### Rete: Studio e Palco
 Gli script in `home/matteo/` usano NetworkManager e non contengono credenziali.

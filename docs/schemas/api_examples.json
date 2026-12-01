@@ -215,7 +215,7 @@
                    "error": {"code": "DISK_FULL", "message": "Spazio su disco esaurito: progetto non salvato", "details": {}}}
     },
     {
-      "name": "Stato di sistema e modalita'",
+      "name": "Stato di sistema",
       "method": "GET", "path": "/api/system/status", "http": 200,
       "request": null,
       "response": {"ok": true, "status": "ok",

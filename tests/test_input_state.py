@@ -50,7 +50,7 @@ class InputStateTest(unittest.TestCase):
         parts = mr.default_parts()
         parts[1]['destination'] = {'kind': 'external', 'device_alias': 'mug73', 'channel': 1}
         parts[1]['sound'] = mr.default_external_sound()
-        self.router, self.be = routing_fakes.make_routing_router(mode='managed', parts=parts)
+        self.router, self.be = routing_fakes.make_routing_router(parts=parts)
         self.addCleanup(routing_fakes.close_router, self.router, self.be)
         self.calls = []
         self.router.set_input_state_listener(lambda changed, sound: self.calls.append((changed, sound)))

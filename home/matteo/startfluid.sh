@@ -45,19 +45,10 @@ if [ "$CHORUS" == "null" ] || [ -z "$CHORUS" ]; then
     CHORUS="0.4"
 fi
 
-# 6. Recupera MIDI device (se specificato)
-MIDI_DEVICE=$(jq -r '.midi_device // ""' "$STATE_FILE" 2>/dev/null)
-if [ "$MIDI_DEVICE" == "null" ]; then
-    MIDI_DEVICE=""
-fi
+# 6. MIDI: il router di MatSynth (midi_router.py) collega tastiere e synth. FluidSynth non si collega da solo
+#    a nessuna porta (midi.autoconnect=0): la tastiera arriva a FluidSynth solo attraverso il router.
 
-# 7. Modalita' MIDI (contracts sez. 10): default legacy, managed solo opt-in
-MIDI_MODE=$(jq -r '.midi_mode // "legacy"' "$STATE_FILE" 2>/dev/null)
-[ "$MIDI_MODE" = "managed" ] || MIDI_MODE="legacy"
-if [ "$MIDI_MODE" = "managed" ]; then AUTOCONNECT=0; else AUTOCONNECT=1; fi
-export MATSYNTH_MIDI_MODE="$MIDI_MODE"
-
-# 8. JACK e synth Mug-73 (mug73d).
+# 7. JACK e synth Mug-73 (mug73d).
 #    "jack": true    FluidSynth esce tramite JACK: i collegamenti si scelgono nella matrice di
 #                    Impostazioni (audio_routes, applicati da jack_routes.py), per esempio uscite 3-4.
 #    "mug73": true   avvia anche Mug-73; richiede JACK, quindi lo accende anche senza "jack".
@@ -142,12 +133,7 @@ echo "Audio Device:  $AUDIO_DEVICE"
 echo "Master Gain:   $GAIN"
 echo "Reverb Level:  $REVERB"
 echo "Chorus Level:  $CHORUS"
-echo "MIDI Mode:     $MIDI_MODE"
-if [ -n "$MIDI_DEVICE" ]; then
-    echo "MIDI Device:   $MIDI_DEVICE"
-else
-    echo "MIDI Device:   Autoconnect"
-fi
+echo "MIDI:          router MatSynth (FluidSynth senza autoconnect)"
 if [ "$USE_JACK" = 1 ]; then
     echo "Audio:         JACK su $JACK_DEV ($JACK_RATE Hz, ${JACK_PERIOD}x$JACK_PERIODS), Mug-73: $MUG73"
 fi
@@ -160,7 +146,7 @@ fluidsynth -i -s \
   -o synth.dynamic-sample-loading=1 \
   "${AUDIO_OPTS[@]}" \
   -o synth.cpu-cores=3 \
-  -o midi.autoconnect=$AUTOCONNECT \
+  -o midi.autoconnect=0 \
   -o synth.reverb.active=yes \
   -o synth.reverb.level="$REVERB" \
   -o synth.reverb.room-size=0.9 \
@@ -175,17 +161,6 @@ fluidsynth -i -s \
 
 # Attendi che FluidSynth si avvii
 sleep 2
-
-# Connetti il dispositivo MIDI specifico se configurato (solo legacy: in managed il monitor e' del router)
-if [ "$MIDI_MODE" = "legacy" ] && [ -n "$MIDI_DEVICE" ]; then
-    echo "Connecting MIDI device $MIDI_DEVICE to FluidSynth..."
-    # Trova il port di FluidSynth (solitamente 128:0)
-    FLUID_PORT=$(aconnect -o | grep -i "FLUID Synth" | head -1 | cut -d' ' -f2 | cut -d':' -f1)
-    if [ -n "$FLUID_PORT" ]; then
-        aconnect "$MIDI_DEVICE:0" "$FLUID_PORT:0" 2>/dev/null
-        echo "MIDI connected: $MIDI_DEVICE -> $FLUID_PORT"
-    fi
-fi
 
 # Mug-73: porta MIDI "Mug-73" (destinazione per il router), uscita su JACK, controllo su 127.0.0.1:7373.
 # Non conserva lo stato: suono e tempo glieli rimanda MatSynth.

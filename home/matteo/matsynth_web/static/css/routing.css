@@ -1,0 +1,36 @@
+/* MatSynth - routing.css
+ * Pannello "Collegamenti": mappa del percorso ingressi -> tracce -> suono -> uscite audio. Token da css/style.css.
+ * Nomi prefissati rt- . Nessuna animazione (reflow costosi su Pi/tablet economico). */
+
+#ms-panel-routing .ms-panel-sheet { max-width: 1040px; }
+.rt-body { min-width: 0; }
+
+/* La mappa e' piu' larga di uno schermo stretto: scorre nel suo contenitore, mai la pagina. */
+.rt-scroll { overflow-x: auto; border: 1px solid var(--ms-border); border-radius: 14px; background: var(--ms-surface); padding: 6px; -webkit-overflow-scrolling: touch; }
+.rt-svg { display: block; max-width: none; }
+
+.rt-head { fill: var(--ms-text-dim); font-size: 10px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+
+.rt-edge { fill: none; stroke-width: 2; opacity: 0.75; }
+.rt-edge.rt-midi { stroke: var(--ms-accent); }
+.rt-edge.rt-audio { stroke: #b794ff; }
+.rt-edge.rt-warn { stroke: var(--ms-warn); stroke-dasharray: 6 4; opacity: 0.95; }
+.rt-edge.is-dim { opacity: 0.12; }
+
+.rt-node { cursor: pointer; outline: none; }
+.rt-node rect { fill: var(--ms-surface-2); stroke: var(--ms-border); stroke-width: 1; }
+.rt-node:hover rect, .rt-node:focus-visible rect { stroke: var(--ms-accent); stroke-width: 2; }
+.rt-node.rt-warn rect { stroke: var(--ms-warn); }
+.rt-node.rt-off rect { stroke-dasharray: 5 4; }
+.rt-node.rt-off { opacity: 0.65; }
+.rt-node.is-dim { opacity: 0.25; }
+.rt-label { fill: var(--ms-text); font-size: 13px; font-weight: 600; }
+.rt-sub { fill: var(--ms-text-dim); font-size: 10.5px; }
+.rt-flag { fill: var(--ms-warn); font-size: 15px; }
+
+.rt-hint { margin: 10px 0 6px; }
+.rt-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 0.8rem; color: var(--ms-text-dim); }
+.rt-lg::before { content: ""; display: inline-block; width: 18px; height: 3px; margin-right: 6px; vertical-align: middle; border-radius: 2px; }
+.rt-lg-midi::before { background: var(--ms-accent); }
+.rt-lg-audio::before { background: #b794ff; }
+.rt-lg-warn::before { background: var(--ms-warn); }

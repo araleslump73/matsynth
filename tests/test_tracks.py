@@ -11,7 +11,7 @@ from test_persistence_app import _AppCase
 
 
 def _daw():
-    daw = MultiTrackDAW(bpm=120, router=helpers.make_router(mode='managed')[0])
+    daw = MultiTrackDAW(bpm=120, router=helpers.make_router()[0])
     daw.load_session(daw.empty_session())
     return daw
 

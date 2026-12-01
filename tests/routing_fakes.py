@@ -172,13 +172,13 @@ class RoutingBackend(helpers.FakeBackend):
 
 
 def make_routing_router(inputs=(FANTOM_NAME,), outputs=(FLUID_NAME,), parts=None,
-                        mode='legacy', registry=None, devices_file=None, emit=None,
+                        registry=None, devices_file=None, emit=None,
                         start=True, backend=None):
     """MidiRouter su RoutingBackend. Ritorna (router, backend)."""
     import midi_router
     backend = backend or RoutingBackend(inputs, outputs)
     router = midi_router.MidiRouter(backend=backend, parts=parts, registry=registry,
-                                    mode=mode, devices_file=devices_file, emit=emit,
+                                    devices_file=devices_file, emit=emit,
                                     console=None, sf_id=lambda: 1)
     if start:
         router.start(poll=False, check_alsa=False)

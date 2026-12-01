@@ -367,8 +367,6 @@
         var stripList = $('lv-strips');
         var mixStatus = $('lv-mix-status');
         // Rec / Play / Stop stanno nella barra in alto (index.html, pilotati da studio.js) per Suona e Studio.
-        var modeNote = $('lv-mode-note');
-        var midiMode = null;                      // modalita' MIDI effettiva da /get_state (legacy | managed)
         var strips = [];
         var faderDrag = -1;                       // parte il cui fader e' sotto il dito (niente eco dal server)
         var flagBusy = {};                        // "t:flag" -> richiesta in corso
@@ -585,12 +583,9 @@
                     if (!r.ok) { mixSay(tx('live.parte') + (t + 1) + ': ' + pp.errorText(r), 'error'); return; }
                     if (r.body && r.body.part) state.mergePartsUpdate({ parts: [r.body.part], runtime: r.body.runtime ? [r.body.runtime] : undefined, conflicts: r.body.conflicts });
                     var dch = plan.patch.destination.channel + 1;
-                    var legacy = midiMode === 'legacy' && target !== 'pi';
-                    mixSay(target === 'keyboard' ? tx('live.parte') + (t + 1) + tx('live.suona_con_la_tastiera_canale') + dch + tx('live.il_pi_registra_e_in') +
-                        (legacy ? tx('live.in_modalita_legacy_dal_vivo') : '')
-                        : target === 'mug73' ? tx('live.parte') + (t + 1) + tx('live.suona_con_mug_73_canale') + dch + ').' +
-                        (legacy ? tx('live.in_modalita_legacy_dal_vivo_2') : '')
-                        : tx('live.parte') + (t + 1) + tx('live.suona_con_il_pi'), legacy ? 'warn' : 'ok');
+                    mixSay(target === 'keyboard' ? tx('live.parte') + (t + 1) + tx('live.suona_con_la_tastiera_canale') + dch + tx('live.il_pi_registra_e_in')
+                        : target === 'mug73' ? tx('live.parte') + (t + 1) + tx('live.suona_con_mug_73_canale') + dch + ').'
+                        : tx('live.parte') + (t + 1) + tx('live.suona_con_il_pi'), 'ok');
                 });
             }
             if (!pp.devices.loaded) pp.devices.load(false).then(go); else go();
@@ -796,9 +791,6 @@
                 if (!r.ok || !r.body || typeof r.body !== 'object') { masterSay(tx('live.valori_master_non_letti') + pp.errorText(r), 'warn'); return; }
                 masterValues = masterFromState(r.body);
                 drawMaster();
-                var mm = r.body.midi_mode;
-                midiMode = mm && typeof mm === 'object' ? mm.effective : (typeof mm === 'string' ? mm : null);
-                modeNote.hidden = midiMode !== 'legacy';
             });
         }
 

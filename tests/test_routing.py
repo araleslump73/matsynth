@@ -42,9 +42,9 @@ def _external_part(t, channel, alias='fantom', monitor=False):
     return p
 
 
-def _ext_router(mode='legacy', parts=None):
+def _ext_router(parts=None):
     return make_router(inputs=(FANTOM_NAME,), outputs=(FLUID_NAME, FANTOM_NAME),
-                       registry=_registry_with_fantom_out(), parts=parts, mode=mode)
+                       registry=_registry_with_fantom_out(), parts=parts)
 
 
 def _ccs(port):
@@ -92,19 +92,15 @@ class RoutingDawTests(unittest.TestCase):
         self.assertTrue(wait_until(lambda: len(fantom.notes()) == 2))
         self.assertEqual([(m.type, m.channel) for m in fantom.notes()], [('note_on', 5), ('note_off', 5)])
 
-    def test_managed_monitor_on_off_and_legacy_forwards_nothing(self):
+    def test_monitor_on_off(self):
         on = mido.Message('note_on', channel=0, note=60, velocity=90)
-        router, be = make_router(mode='managed')
+        router, be = make_router()
         be.inputs[FANTOM_NAME].feed(on)
         self.assertEqual([(m.type, m.channel) for m in be.outputs[FLUID_NAME].notes()], [('note_on', 0)])
         part = router.get_part(0)
         part['monitor'] = False
         router.apply_part(part, send='none')
         del be.outputs[FLUID_NAME].sent[:]
-        be.inputs[FANTOM_NAME].feed(on)
-        self.assertEqual(be.outputs[FLUID_NAME].sent, [])
-
-        router, be = make_router(mode='legacy')
         be.inputs[FANTOM_NAME].feed(on)
         self.assertEqual(be.outputs[FLUID_NAME].sent, [])
         self.assertFalse(router.part_runtime(0)['monitor_effective'])
@@ -174,7 +170,7 @@ class RoutingDawTests(unittest.TestCase):
 
     def test_d35_mute_and_solo_gate_live_monitor_and_release_held_note(self):
         on = mido.Message('note_on', channel=0, note=60, velocity=90)
-        router, be = make_router(mode='managed')
+        router, be = make_router()
         daw = MultiTrackDAW(router=router)
         out = be.outputs[FLUID_NAME]
         be.inputs[FANTOM_NAME].feed(on)                   # nota tenuta dal vivo sulla parte 0
@@ -196,7 +192,7 @@ class RoutingDawTests(unittest.TestCase):
         return [m.note for m in out.sent if m.type == 'note_on' and m.channel == midi_router.CLICK_CHANNEL and m.velocity]
 
     def test_d38_count_in_clicks_then_records(self):
-        router, be = make_router(mode='managed')
+        router, be = make_router()
         daw = MultiTrackDAW(bpm=600, router=router)            # 1 battito = 0.1 s
         daw.arm_track(0, True)
         out = be.outputs[FLUID_NAME]
@@ -215,7 +211,7 @@ class RoutingDawTests(unittest.TestCase):
             daw.stop_all()
 
     def test_d38_stop_during_count_in_cancels_record(self):
-        router, be = make_router(mode='managed')
+        router, be = make_router()
         daw = MultiTrackDAW(bpm=60, router=router)             # 8 battiti = 8 s
         daw.arm_track(0, True)
         self.assertTrue(daw.start_recording(0, count_in_beats=8))
@@ -229,7 +225,7 @@ class RoutingDawTests(unittest.TestCase):
         self.assertFalse(daw.is_recording)
 
     def test_d35_muted_part_still_records(self):
-        router, be = make_router(mode='managed')
+        router, be = make_router()
         daw = MultiTrackDAW(router=router)
         daw.mute_track(0, True)
         daw.arm_track(0, True)
@@ -341,7 +337,7 @@ class RoutingAppTests(unittest.TestCase):
         self.assertTrue(body['ok'])
         self.assertEqual(len(body['parts']), 16)
         self.assertEqual(len(body['runtime']), 16)
-        self.assertEqual(body['midi_mode']['effective'], 'legacy')
+        self.assertNotIn('midi_mode', body)
         self.assertEqual(self.client.get('/api/parts/16').status_code, 404)
 
     def test_patch_validation_failed_422(self):
@@ -407,11 +403,8 @@ class RoutingAppTests(unittest.TestCase):
         status = self.client.get('/api/system/status').get_json()
         self.assertTrue(status['ok'])
         self.assertEqual(status['synth']['midi_port'], 'available')
-        self.assertEqual(status['midi_mode']['effective'], 'legacy')
-        self.assertEqual(self.client.put('/api/system/mode', json={'mode': 'turbo'}).status_code, 400)
-        body = self.client.put('/api/system/mode', json={'mode': 'managed'}).get_json()
-        self.assertEqual(body['midi_mode'], {'effective': 'legacy', 'configured': 'managed',
-                                             'restart_required': True})
+        self.assertNotIn('midi_mode', status)
+        self.assertEqual(self.client.put('/api/system/mode', json={'mode': 'managed'}).status_code, 404)
 
     def test_daw_routes_envelope_and_refusals(self):
         daw = self.app.daw
@@ -444,7 +437,7 @@ class RouterConcurrencyTests(unittest.TestCase):
     def test_m5_poll_closing_input_while_callback_send_fails_no_deadlock(self):
         # Interleaving di M5: la callback e' dentro un invio che fallira'; il
         # polling chiude l'input (close() = join del thread della callback).
-        router, be = self._router(mode='managed')
+        router, be = self._router()
         inp, out = be.inputs[FANTOM_NAME], be.outputs[FLUID_NAME]
         out.fail = True
         out.block_next()
@@ -461,7 +454,7 @@ class RouterConcurrencyTests(unittest.TestCase):
         self.assertTrue(wait_until(lambda: router.internal_status() == 'offline'))
 
     def test_m5_router_close_while_callback_send_fails_no_deadlock(self):
-        router, be = self._router(mode='managed')
+        router, be = self._router()
         inp, out = be.inputs[FANTOM_NAME], be.outputs[FLUID_NAME]
         out.fail = True
         out.block_next()
@@ -478,8 +471,7 @@ class RouterConcurrencyTests(unittest.TestCase):
     def test_m5_no_cfg_lock_held_during_port_io(self):
         # Ogni apertura/chiusura porta prova a prendere _cfg_lock da un altro
         # thread: se il router lo tenesse durante l'I/O, il tentativo scadrebbe.
-        router, be = self._router(outputs=(FLUID_NAME, FANTOM_NAME), registry=_registry_with_fantom_out(),
-                                  mode='managed')
+        router, be = self._router(outputs=(FLUID_NAME, FANTOM_NAME), registry=_registry_with_fantom_out())
         probes = []
 
         def probe(kind, name):
@@ -508,7 +500,7 @@ class RouterConcurrencyTests(unittest.TestCase):
 
     def test_m4_lost_input_releases_held_monitor_note_and_reports(self):
         events = []
-        router, be = self._router(mode='managed', emit=lambda ev, p: events.append((ev, p)))
+        router, be = self._router(emit=lambda ev, p: events.append((ev, p)))
         inp, fluid = be.inputs[FANTOM_NAME], be.outputs[FLUID_NAME]
         inp.feed(mido.Message('control_change', channel=0, control=64, value=127), ON60)
         self.assertTrue(inp.wait_idle())
@@ -615,7 +607,7 @@ class RouterConcurrencyTests(unittest.TestCase):
     def _live_and_loop(self):
         """managed: l'utente tiene nota 60 e pedale su parte 0 (monitor ch0);
         il playback (traccia 0, stesso canale) ha una nota 62 a cavallo del loop."""
-        router, be = self._router(mode='managed')
+        router, be = self._router()
         inp, fluid = be.inputs[FANTOM_NAME], be.outputs[FLUID_NAME]
         inp.feed(mido.Message('control_change', channel=0, control=64, value=127), ON60)
         self.assertTrue(inp.wait_idle())

@@ -9,7 +9,7 @@
  *    come da contracts.md 9.1. `chan` di cc_update = ID PARTE (0-15).
  *  - Parte esterna: nome utente + Bank MSB/LSB/Program (vuoto = non inviato), e SOLO i CC dichiarati in
  *    `controls` del dispositivo (3.4); nessun nome FluidSynth mostrato come se fosse dello strumento.
- *  - Avvisi: conflitti (3.6), stato porte, MONITOR_HANDLED_BY_ALSA (legacy).
+ *  - Avvisi: conflitti (3.6), stato porte.
  * Perche' la struttura (righe di slider) si ridisegna SOLO quando cambia la "firma" (tipo di destinazione,
  * alias, controlli dichiarati, parte): `parts_update` arriva fino a 10 Hz e ricostruire il DOM a ogni evento
  * sarebbe reflow continuo; di norma si aggiornano solo testi/valori che sono davvero cambiati. */
@@ -284,14 +284,7 @@
             }
             (Array.isArray(runtime.warnings) ? runtime.warnings : []).forEach(function (w) {
                 if (!w) return;
-                if (w.code === 'MONITOR_HANDLED_BY_ALSA') {
-                    var plays = w.details && w.details.alsa_plays_on;
-                    if (plays) {
-                        notes.push({ level: 'warn', code: w.code, text: tx('part_panel.modalita_legacy_l_ingresso_e') + ((plays.channel | 0) + 1) + tx('part_panel.anche_se_la_destinazione_di') });
-                    } else {
-                        notes.push({ level: 'info', code: w.code, text: tx('part_panel.modalita_legacy_il_monitor_dell') });
-                    }
-                } else if (w.message) {
+                if (w.message) {
                     notes.push({ level: 'info', code: w.code || 'warning', text: w.message });
                 }
             });
@@ -806,57 +799,54 @@
             });
         }, THROTTLE_MS);
 
-        /* ── righe di slider ── */
-        function addRow(host, cc, big) {
-            var c = CC_DEF[cc];
-            var id = u + '-cc' + cc;
-            var isPan = cc === 10;
-            var range = el('input', { type: 'range', class: 'pp-range' + (big ? ' pp-range-xl' : ''), id: id, min: '0', max: '127', step: '1', value: String(c.def), 'data-cc': cc });
-            var num = el('input', { type: 'number', class: 'pp-num', id: id + '-num', min: '0', max: '127', step: '1', inputmode: 'numeric',
-                value: String(c.def), 'data-cc': cc, 'aria-label': c.label + tx('part_panel.valore_numerico_cc') + cc + ')' });
-            var hint = isPan ? el('span', { class: 'pp-hint', 'aria-hidden': 'true', text: 'C' }) : null;
-            var unsent = el('span', { class: 'pp-unsent', hidden: true, text: tx('part_panel.non_inviato') });
-            host.appendChild(el('div', { class: 'pp-row' + (big ? ' pp-row-xl' : ''), 'data-cc': cc }, [
-                el('label', { class: 'pp-label', for: id }, [c.label + ' ', el('span', { class: 'pp-cc', text: 'CC' + cc }), unsent]),
-                hint, num, range
-            ]));
-            controls[cc] = { range: range, num: num, hint: hint, unsent: unsent, def: c.def };
-        }
+        /* ── manopole ──
+         * Tutti i controlli sonori sono manopole (come GarageBand), raggruppate per funzione. Volume e Pan stanno nella
+         * testata (sempre visibili, anche con "Avanzate" aperta); inviluppo, filtro ed effetti nella scheda Suono. */
+        var KNOB_GROUPS = [
+            { id: 'mix', title: 'part_panel.gruppo_mix', ccs: [7, 10] },
+            { id: 'env', title: 'part_panel.gruppo_inviluppo', ccs: [73, 75, 72], color: '#5fd3a0' },
+            { id: 'filter', title: 'part_panel.gruppo_filtro', ccs: [74, 71], color: '#ffb454' },
+            { id: 'fx', title: 'part_panel.effetti', help: 'part_panel.mandate_effetti_aiuto', ccs: [91, 93], colors: { 91: '#7c9cff', 93: '#b388ff' } }
+        ];
+        function groupById(id) { return KNOB_GROUPS.filter(function (g) { return g.id === id; })[0]; }
 
-        // Mandate reverb/chorus della parte: due manopole grandi in una scheda "Effetti" (invece di due slider in riga).
-        function isFx(cc) { return cc === 91 || cc === 93; }
-        function addFxKnob(card, cc) {
+        function addKnob(host, cc, group) {
             var c = CC_DEF[cc];
-            var knob = createKnob({ label: c.short, ariaLabel: c.label + ' ' + tx('part_panel.della_parte') + ' (CC' + cc + ')', min: 0, max: 127, def: c.def,
-                size: 'lg', color: cc === 91 ? '#7c9cff' : '#b388ff',
+            var isPan = cc === 10;
+            var knob = createKnob({ label: c.label, ariaLabel: c.label + ' ' + tx('part_panel.della_parte') + ' (CC' + cc + ')', min: 0, max: 127, def: c.def,
+                size: 'lg', bipolar: isPan, format: isPan ? panLabel : undefined,
+                color: (group.colors && group.colors[cc]) || group.color,
                 onChange: function (v, final) { coal.push(String(cc), v, { part: partId }, !!final); },
                 onDrag: function (on) { dragging[cc] = on; } });
             var unsent = el('span', { class: 'pp-unsent kb-unsent', hidden: true, text: tx('part_panel.non_inviato') });
             knob.el.appendChild(unsent);
-            card.appendChild(knob.el);
+            knob.el.setAttribute('data-cc', cc);
+            host.appendChild(knob.el);
             controls[cc] = { range: knob.dial, num: null, hint: null, unsent: unsent, def: c.def, knob: knob };
         }
-        function buildFx(host, allowed) {
-            var list = [91, 93].filter(function (cc) { return allowed.indexOf(cc) >= 0; });
+        // Scheda di un gruppo con le sole manopole consentite; false se non ne resta nessuna.
+        function buildGroup(host, group, allowed) {
+            var list = group.ccs.filter(function (cc) { return allowed.indexOf(cc) >= 0; });
             if (!list.length) return false;
-            var card = el('div', { class: 'pp-fx' });
-            card.appendChild(el('div', { class: 'pp-fx-head' }, [el('span', { class: 'pp-fx-title', text: tx('part_panel.effetti') }),
-                el('small', { class: 'pp-fx-help', text: tx('part_panel.mandate_effetti_aiuto') })]));
-            var knobs = el('div', { class: 'pp-fx-knobs' });
-            list.forEach(function (cc) { addFxKnob(knobs, cc); });
-            card.appendChild(knobs);
-            host.appendChild(card);
+            var head = [el('span', { class: 'pp-kg-title', text: tx(group.title) })];
+            if (group.help) head.push(el('small', { class: 'pp-kg-help', text: tx(group.help) }));
+            var knobs = el('div', { class: 'pp-kg-knobs' });
+            list.forEach(function (cc) { addKnob(knobs, cc, group); });
+            host.appendChild(el('div', { class: 'pp-kg pp-kg-' + group.id }, [el('div', { class: 'pp-kg-head' }, head), knobs]));
             return true;
+        }
+        // Inviluppo, filtro, effetti: nell'ordine, solo quelli con almeno una manopola.
+        function buildSoundKnobs(host, allowed) {
+            var wrap = el('div', { class: 'pp-kgroups' });
+            var any = false;
+            ['env', 'filter', 'fx'].forEach(function (id) { if (buildGroup(wrap, groupById(id), allowed)) any = true; });
+            if (any) host.appendChild(wrap);
+            return any;
         }
 
         function show(cc, val) {
             var c = controls[cc];
-            if (!c) return;
-            if (c.knob) { c.knob.set(val); return; }
-            var s = String(val);
-            if (c.range.value !== s) c.range.value = s;
-            if (c.num.value !== s) c.num.value = s;
-            if (c.hint) setText(c.hint, panLabel(val));
+            if (c && c.knob) c.knob.set(val);
         }
 
         /* ── struttura (si ricostruisce solo se cambia la firma) ── */
@@ -898,13 +888,9 @@
                     var nm = nameIn.value.trim();
                     patchPart({ sound: { bank_msb: a.value, bank_lsb: b.value, program: c.value, name: nm ? nm.slice(0, 64) : null } }, tx('part_panel.suono_inviato'));
                 });
-                var any = false;
-                SOUND_CONTROLS.forEach(function (c2) { if (!isFx(c2.cc) && allowed.indexOf(c2.cc) >= 0) { addRow(host, c2.cc, false); any = true; } });
-                if (buildFx(host, allowed)) any = true;
-                if (!any) host.appendChild(note(tx('part_panel.questo_strumento_non_dichiara_cont')));
+                if (!buildSoundKnobs(host, allowed)) host.appendChild(note(tx('part_panel.questo_strumento_non_dichiara_cont')));
             } else {
-                SOUND_CONTROLS.forEach(function (c3) { if (!isFx(c3.cc)) addRow(host, c3.cc, false); });
-                buildFx(host, allowed);
+                buildSoundKnobs(host, allowed);
             }
         }
 
@@ -956,10 +942,12 @@
             volHost.textContent = '';
             delete controls[7];
             delete controls[10];
-            if (part && allowed.indexOf(7) >= 0) addRow(volHost, 7, true);
-            else if (part && isExternal(part)) volHost.appendChild(note(tx('part_panel.volume_cc7_non_dichiarato_da'), 'pp-note-small'));
-            if (part && allowed.indexOf(10) >= 0) addRow(volHost, 10, false);
-            else if (part && isExternal(part)) volHost.appendChild(note(tx('part_panel.pan_cc10_non_dichiarato_da'), 'pp-note-small'));
+            if (!part) return;
+            buildGroup(volHost, groupById('mix'), allowed);
+            if (isExternal(part)) {
+                if (allowed.indexOf(7) < 0) volHost.appendChild(note(tx('part_panel.volume_cc7_non_dichiarato_da'), 'pp-note-small'));
+                if (allowed.indexOf(10) < 0) volHost.appendChild(note(tx('part_panel.pan_cc10_non_dichiarato_da'), 'pp-note-small'));
+            }
         }
 
         function buildStructure(part) {
@@ -1156,7 +1144,7 @@
             var ext = isExternal(part);
             Object.keys(controls).forEach(function (cc) {
                 var c = controls[cc];
-                if (dragging[cc] || root.document.activeElement === c.range || (c.num && root.document.activeElement === c.num)) return;
+                if (dragging[cc] || root.document.activeElement === c.range) return;
                 var has = part && part.cc && part.cc[cc] !== undefined;
                 var v = has ? part.cc[cc] : c.def;
                 show(cc, v);
@@ -1557,38 +1545,7 @@
             if (name === 'routing' && !devicesStore.loaded) devicesStore.load(false);
         }
 
-        /* ── eventi (delegati sul contenitore: un listener per tipo, rimossi in destroy) ── */
-        function onInput(e) {
-            var t = e.target;
-            if (!t.dataset || t.dataset.cc === undefined) return;
-            var cc = t.dataset.cc;
-            if (t.type !== 'range') return;           // il campo numerico invia solo a conferma (change)
-            var val = clampCC(t.value);
-            show(cc, val);
-            coal.push(cc, val, { part: partId }, false);
-        }
-
-        function onChange(e) {
-            var t = e.target;
-            if (!t.dataset || t.dataset.cc === undefined) return;
-            var cc = t.dataset.cc;
-            if (t.type === 'number' && String(t.value).trim() === '') { refresh(); return; }   // vuoto non e' 0
-            var val = clampCC(t.value);
-            show(cc, val);
-            dragging[cc] = false;
-            coal.push(cc, val, { part: partId }, true);    // valore finale garantito al rilascio / conferma numerica
-        }
-
-        function onPointerDown(e) {
-            var t = e.target;
-            if (t && t.dataset && t.dataset.cc !== undefined && t.type === 'range') dragging[t.dataset.cc] = true;
-        }
-        function onPointerEnd(e) {
-            var t = e.target;
-            if (t && t.dataset && t.dataset.cc !== undefined) { dragging[t.dataset.cc] = false; }
-            else Object.keys(dragging).forEach(function (k) { dragging[k] = false; });
-        }
-
+        /* ── eventi (delegati sul contenitore: un listener per tipo, rimossi in destroy; le manopole hanno i propri) ── */
         function onClick(e) {
             var tab = e.target.closest ? e.target.closest('.pp-tab') : null;
             if (tab) { selectTab(tab.dataset.tab); return; }
@@ -1609,14 +1566,8 @@
             }
         }
 
-        container.addEventListener('input', onInput);
-        container.addEventListener('change', onChange);
         container.addEventListener('click', onClick);
         container.addEventListener('keydown', onKey);
-        container.addEventListener('pointerdown', onPointerDown);
-        container.addEventListener('pointerup', onPointerEnd);
-        container.addEventListener('pointercancel', onPointerEnd);
-        container.addEventListener('lostpointercapture', onPointerEnd);
 
         var unsub = state ? state.subscribe('parts', function (value, domain, meta) {
             readRuntime(value);
@@ -1665,14 +1616,8 @@
             destroy: function () {
                 dead = true;
                 coal.flush();
-                container.removeEventListener('input', onInput);
-                container.removeEventListener('change', onChange);
                 container.removeEventListener('click', onClick);
                 container.removeEventListener('keydown', onKey);
-                container.removeEventListener('pointerdown', onPointerDown);
-                container.removeEventListener('pointerup', onPointerEnd);
-                container.removeEventListener('pointercancel', onPointerEnd);
-                container.removeEventListener('lostpointercapture', onPointerEnd);
                 unsub(); unsubInst(); unsubDev();
                 mountedCount = Math.max(0, mountedCount - 1);
                 clearTimeout(statusTimer);
