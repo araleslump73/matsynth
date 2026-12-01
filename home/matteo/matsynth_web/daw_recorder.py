@@ -3,6 +3,7 @@ Micro-DAW Recorder Module
 Ottimizzato per Raspberry Pi Zero 2W con bassa latenza e CPU overhead minimo
 """
 
+import bisect
 import mido
 import io
 import time
@@ -581,6 +582,9 @@ class MultiTrackDAW:
         # NON resettare timeline position - registra dalla posizione corrente
         # (solo REWIND resetta a 0.0)
         initial_position = self.timeline_position
+        if any(self.has_data[ch] for ch in range(16)):
+            # Stesso motivo di start_playback: gli eventi si preparano prima di fissare il tempo del take.
+            self._warm_playback(initial_position, taking={ch: len(self.tracks[ch]) for ch in recording_channels})
 
         # Indici di partenza del take e is_recording nello STESSO lock delle
         # mutazioni (review L3): una modifica indicizzata o ne finisce prima
@@ -921,7 +925,11 @@ class MultiTrackDAW:
         
         # Assicura che non ci siano note bloccate prima di iniziare
         self._send_all_notes_off()
-        
+
+        # La preparazione degli eventi (~180 ms sul Pi con 16000 eventi) va fatta PRIMA che parta il tempo:
+        # dopo, le note dei primi istanti uscirebbero in raffica e sfasate rispetto al metronomo.
+        self._warm_playback(self.timeline_position)
+
         self.is_playing = True
         self.stop_event.clear()
         # NON resettare timeline_position - riprendi da dove sei
@@ -3519,12 +3527,51 @@ class MultiTrackDAW:
                 for ch, _idx in emitted:
                     self._rec_view.append([ch, round(beat_position, 4), msg.note, vel])
 
-    def _collect_playback_events(self, loop=True):
+    def _playback_events(self, loop=True, taking=None):
+        """(eventi di riproduzione ORDINATI, chiave di cache). La lista e' condivisa: va solo letta.
+        Preparare 16000 eventi costa ~180 ms sul Pi Zero 2 W: in cache finche' il contenuto, il tempo o il
+        loop non cambiano (`_cache_gen` sale a ogni modifica, lo stesso segnale della mappa delle note).
+        `taking`: indici del take in corso, da passare quando si scalda la cache PRIMA che il Record parta."""
+        if taking is None:
+            taking = self._record_start_event_index if self.is_recording else {}
+        looping = bool(loop and self.loop_enabled and self.loop_end > self.loop_start)
+        # Le tracce in registrazione crescono mentre si registra: per loro conta solo il prefisso del take
+        # (`taking`), non la lunghezza attuale ne' has_data.
+        shape = tuple(taking[ch] if ch in taking else (len(self.tracks[ch]) if self.has_data[ch] else -1)
+                      for ch in range(16))
+        key = (getattr(self, '_cache_gen', 0), self.beat_duration, looping, self.loop_start, self.loop_end, shape)
+        cache = self.__dict__.setdefault('_pb_events_cache', {})
+        hit = cache.get(key)
+        if hit is not None:
+            return hit, key
+        events = self._collect_playback_events(loop, taking)
+        events.sort(key=lambda x: x[0])
+        if len(cache) >= 4:
+            cache.clear()
+        cache[key] = events
+        return events, key
+
+    def _warm_playback(self, start_s, taking=None):
+        """Prepara in anticipo eventi e recupero manopole del punto di partenza (e del giro di loop): cosi' il
+        riferimento di tempo del playback si prende DOPO, e le prime note non escono schiacciate."""
+        try:
+            events, key = self._playback_events(taking=taking)
+            if self.loop_enabled and self.loop_end > self.loop_start:
+                full, fkey = self._playback_events(loop=False, taking=taking)
+                self._chase_todo(full, self.loop_start * self.beat_duration, fkey)
+            else:
+                full, fkey = events, key
+            self._chase_todo(full, start_s, fkey)
+        except Exception as e:
+            print(f"[DAW] Preparazione del playback non riuscita: {e}")
+
+    def _collect_playback_events(self, loop=True, taking=None):
         """Collect events from tracks with data within the loop range.
         Mute/solo non filtra qui: il gate `_audible` e' applicato all'invio
         (sotto il lock della porta) cosi' ha effetto immediato (A25)."""
         events = []
-        taking = self._record_start_event_index if self.is_recording else {}
+        if taking is None:
+            taking = self._record_start_event_index if self.is_recording else {}
         for channel in range(16):
             if not self.has_data[channel]:
                 continue
@@ -3557,13 +3604,9 @@ class MultiTrackDAW:
             while not self.stop_event.is_set():
                 start_time = time.time()
                 
-                all_events = self._collect_playback_events()
-                all_events.sort(key=lambda x: x[0])
-                
-                event_index = 0
-                while event_index < len(all_events) and all_events[event_index][0] < initial_position:
-                    event_index += 1
-                
+                all_events, ekey = self._playback_events()      # in cache: l'avvio lo ha gia' preparato
+                event_index = bisect.bisect_left(all_events, initial_position, key=lambda x: x[0])
+
                 if event_index >= len(all_events):
                     break
                 
@@ -3573,10 +3616,8 @@ class MultiTrackDAW:
                 # Le manopole automatizzate partono dal valore che avevano in questo punto (Play da meta' brano,
                 # salto, giro di loop), non da quello rimasto dall'ultima volta.
                 self._mug73_parts = self._mug73_part_ids()
-                full = self._collect_playback_events(loop=False) if loop_on else all_events
-                if full is not all_events:
-                    full.sort(key=lambda x: x[0])
-                self._chase_controllers(full, gate, initial_position)
+                full, fkey = self._playback_events(loop=False) if loop_on else (all_events, ekey)
+                self._chase_controllers(full, gate, initial_position, fkey)
 
                 print(f"[DAW] Riproduzione di {len(all_events) - event_index} eventi da {initial_position:.1f}s")
                 
@@ -3656,11 +3697,43 @@ class MultiTrackDAW:
         if dec is not None:
             sink({dec[0]: dec[1]})
 
-    def _chase_controllers(self, events, gate, start_s):
+    def _chase_todo(self, events, start_s, ekey=None):
+        """Le manopole da portare al valore del punto `start_s` (chiave (traccia, 'cc'|'M', controller) ->
+        valore). Funzione pura degli eventi: con `ekey` il risultato resta in cache (un giro di loop riparte
+        sempre dallo stesso punto)."""
+        cache = self.__dict__.setdefault('_chase_cache', {})
+        ckey = (ekey, start_s) if ekey is not None else None
+        if ckey is not None and ckey in cache:
+            return cache[ckey]
+        todo = self._compute_chase(events, start_s)
+        if ckey is not None:
+            if len(cache) >= 8:
+                cache.clear()
+            cache[ckey] = todo
+        return todo
+
+    def _chase_controllers(self, events, gate, start_s, ekey=None):
         """Porta le manopole automatizzate al valore che hanno nel punto di partenza: l'ultimo evento
         precedente; se l'automazione comincia piu' avanti, il valore del suo PRIMO punto (prima del primo
         punto la curva resta piatta, come negli altri DAW). `events` e' l'elenco COMPLETO ordinato
         (anche fuori dal loop): un giro di loop non deve ricadere sul valore degli slider."""
+        todo = self._chase_todo(events, start_s, ekey)
+        if not todo:
+            return
+        send_track = self.router.send_track
+        for (channel, kind, ctrl), value in todo.items():
+            if kind == 'M':
+                if (channel, ('M', ctrl)) not in self._rec_touched:
+                    self._send_mug73(channel, ctrl, value, gate)
+                continue
+            if (channel, ctrl) in self._rec_touched:
+                continue
+            self._played_cc.add((channel, ctrl))
+            send_track(channel, mido.Message('control_change', channel=channel, control=ctrl, value=value),
+                       mutable=True, gate=gate)
+
+    @staticmethod
+    def _compute_chase(events, start_s):
         last, first = {}, {}                         # chiave (traccia, 'cc'|'M', controller) -> valore
         for ts, channel, data in events:
             if data.__class__ is MugEvent:
@@ -3678,19 +3751,7 @@ class MultiTrackDAW:
         for key, (ts, value) in first.items():
             if key not in last and ts > start_s + 0.002:     # un punto proprio sulla partenza suona subito
                 todo[key] = value
-        if not todo:
-            return
-        send_track = self.router.send_track
-        for (channel, kind, ctrl), value in todo.items():
-            if kind == 'M':
-                if (channel, ('M', ctrl)) not in self._rec_touched:
-                    self._send_mug73(channel, ctrl, value, gate)
-                continue
-            if (channel, ctrl) in self._rec_touched:
-                continue
-            self._played_cc.add((channel, ctrl))
-            send_track(channel, mido.Message('control_change', channel=channel, control=ctrl, value=value),
-                       mutable=True, gate=gate)
+        return todo
 
     def _send_part_value(self, channel, cc, gate=None):
         """Rimanda alla destinazione il valore che la parte ha per `cc` (se lo conosce)."""

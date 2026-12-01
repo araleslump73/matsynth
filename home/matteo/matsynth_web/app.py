@@ -2245,6 +2245,9 @@ def daw_full_density_map():
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
+_lean_note_map_cache = {'src': None, 'rev': None, 'body': None}
+
+
 @app.route('/api/daw/full_note_map')
 def daw_full_note_map():
     """Return note-level data for piano-roll rendering.
@@ -2253,11 +2256,19 @@ def daw_full_note_map():
     try:
         note_map, rev = daw.get_full_note_map_with_revision()
         if request.args.get('lean') in ('1', 'true'):
-            note_map = dict(note_map)
-            note_map['tracks'] = {
+            # Costruire e serializzare la versione lean (migliaia di note) tiene il GIL per ~150 ms sul Pi e
+            # ritarda le note in riproduzione: il corpo gia' pronto si riusa finche' la mappa in cache e' la stessa.
+            cached = _lean_note_map_cache
+            if cached['src'] is note_map and cached['rev'] == rev:
+                return app.response_class(cached['body'], mimetype='application/json')
+            lean = dict(note_map)
+            lean['tracks'] = {
                 ch: {'notes': [[n[0], n[2], n[3]] for n in tr['notes']],
                      'min_note': tr['min_note'], 'max_note': tr['max_note']}
                 for ch, tr in note_map['tracks'].items()}
+            resp = jsonify(ok(map=lean, revision=rev))
+            _lean_note_map_cache.update(src=note_map, rev=rev, body=resp.get_data())
+            return resp
         return jsonify(ok(map=note_map, revision=rev))
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
