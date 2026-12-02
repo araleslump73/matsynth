@@ -25,6 +25,28 @@ test('snap: arrotonda e tronca alla griglia, libero = nessuno snap', () => {
     assert.equal(m.snapBeat(1.2345678, 0), 1.234568);
 });
 
+test('snapMoveDelta/snapResizeDelta: con snap la nota afferrata resta sulla griglia, anche ai limiti', () => {
+    const onGrid = (v, s) => Math.abs(v / s - Math.round(v / s)) < 1e-9;
+    // Selezione con due note fuori griglia: il limite del beat 0 non deve fermare la nota afferrata fra due punti.
+    const n = m.normalizeNotes([[60, 100, 1.1, 2, 0, 1, 0], [64, 100, 2.3, 3, 2, 3, 0]]);
+    for (let raw = -5; raw <= 5; raw += 0.13) {
+        const d = m.snapMoveDelta(n, [0, 1], 1, raw, 1);
+        const cl = m.clampMove(n, [0, 1], d, 0);
+        assert.ok(onGrid(n[1].start + cl.dBeat, 1), 'move ' + raw);
+        assert.ok(n[0].start + cl.dBeat >= 0, 'mai prima del beat 0');
+    }
+    assert.equal(m.snapMoveDelta(n, [0, 1], 1, 0.4, 0), 0.4, 'libero: delta grezzo');
+    // Ridimensionamento: fine sulla griglia e almeno un passo dopo l'inizio (inizio fuori griglia compreso).
+    for (let raw = -5; raw <= 5; raw += 0.11) {
+        const d = m.snapResizeDelta(n[1], raw, 1);
+        assert.ok(onGrid(n[1].end + d, 1), 'resize ' + raw);
+        assert.ok(n[1].end + d > n[1].start, 'resta dopo l\'inizio');
+    }
+    assert.equal(m.snapResizeDelta(n[1], -9, 1), 3 - n[1].end, 'minimo: primo punto dopo l\'inizio 2.3 (la fine e\' gia\' 3)');
+    assert.equal(m.snapResizeDelta({ start: 2.3, end: 5 }, -9, 1), 3 - 5, 'accorciando si ferma a 3, non a 2.3 + 1');
+    assert.equal(m.snapResizeDelta({ start: 1, end: 2 }, -9, 0), (1 + m.MIN_LEN) - 2, 'libero: durata minima');
+});
+
 test('geometria: beat/px e nota/riga inverse, nota 127 in alto', () => {
     const v = view({ scrollX: 50, scrollY: 100 });
     assert.equal(m.beatToX(v, 10), 50);

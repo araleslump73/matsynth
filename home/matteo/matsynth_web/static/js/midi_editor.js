@@ -644,14 +644,13 @@
         var beat = M.xToBeat(v, p.x), raw = beat - d.beat0;
         if (d.kind === 'move') {
             var a = ui.notes[d.idx];
-            var dB = ui.snap > 0 ? M.snapBeat(a.start + raw, ui.snap) - a.start : raw;
+            var dB = M.snapMoveDelta(ui.notes, ui.sel, d.idx, raw, ui.snap);
             var cl = M.clampMove(ui.notes, ui.sel, dB, M.yToNote(v, p.y) - d.pitch0);
             d.dBeat = cl.dBeat; d.dPitch = cl.dPitch;
             if (a.note + d.dPitch !== ui.lastPreviewPitch) { ui.lastPreviewPitch = a.note + d.dPitch; preview(ui.lastPreviewPitch, a.vel); }
         } else if (d.kind === 'resize') {
             var r = ui.notes[d.idx];
-            var end = ui.snap > 0 ? M.snapBeat(r.end + raw, ui.snap) : r.end + raw;
-            d.dBeat = Math.max(end, r.start + (ui.snap > 0 ? ui.snap : M.MIN_LEN)) - r.end;
+            d.dBeat = M.snapResizeDelta(r, raw, ui.snap);
         } else if (d.kind === 'draw') {
             var e2 = ui.snap > 0 ? M.snapBeat(beat, ui.snap) : beat;
             d.len = Math.max(ui.snap > 0 ? ui.snap : M.MIN_LEN, e2 - d.start);

@@ -1146,7 +1146,7 @@
                 var c = controls[cc];
                 if (dragging[cc] || root.document.activeElement === c.range) return;
                 var has = part && part.cc && part.cc[cc] !== undefined;
-                var v = has ? part.cc[cc] : c.def;
+                var v = has ? part.cc[cc] : (!ext && cc === '91' ? 0 : c.def);
                 show(cc, v);
                 if (c.unsent) c.unsent.hidden = !(ext && !has);
             });
@@ -1600,17 +1600,17 @@
             },
             getPart: function () { return partId; },
             step: function (dir) { stepSound(dir > 0 ? 1 : -1); },          // scorciatoie [ ] della vista Suona
-            // Scorciatoia "/": apre il browser (foglio su schermo stretto) e mette il fuoco sulla ricerca.
+            // Apre il menu dei suoni (scorciatoia "/" di Suona, riga del suono in Studio); fuoco sulla ricerca col mouse.
             openSearch: function () {
                 var part = curPart();
-                if (!part || isExternal(part)) return;
+                if (!part || (isExternal(part) && !isMug73(part))) return;
                 if (!docked) { if (!browserOpen) openBrowser(); }
                 else {
                     if (!browserOpen) openBrowser();
                     if (!dockHost.classList.contains('is-open')) { dockHost.classList.add('is-open'); changeBtn.setAttribute('aria-expanded', 'true'); }
                 }
                 var s = browserEl.querySelector('.pp-search');
-                if (s) s.focus();
+                if (s) focusSearchIfFine(s);
             },
             refresh: refresh,
             destroy: function () {

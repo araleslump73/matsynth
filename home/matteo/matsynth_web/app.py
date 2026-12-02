@@ -1202,6 +1202,7 @@ def api_mug73_panel_send():
         if m['t'] == 'p':
             daw.record_mug73_params(m.get('v'))      # una manopola girata durante il Record entra nel take
     if any(m['t'] == 'p' for m in msgs):
+        _sound_changed()                         # le manopole di Mug-73 si salvano con scene e brani
         # gli altri pannelli aperti si riallineano (al massimo ~3 volte al secondo)
         _mug73_params_origin[0] = origin[:40]
         _mug73_params_origin_ts[0] = time.time()
@@ -2911,8 +2912,11 @@ def _scene_renamed(old_id, new_id, new_name):
     """Aggiorna libreria e scena corrente dopo una rinomina (route legacy)."""
     if old_id != new_id:
         def rename(lib):
-            if old_id not in lib['scene_favorites'] and old_id not in lib['scene_order']:
+            placed = lib['folder_of']['scenes']
+            if old_id not in lib['scene_favorites'] and old_id not in lib['scene_order'] and old_id not in placed:
                 return None
+            if old_id in placed:
+                placed[new_id] = placed.pop(old_id)
             lib['scene_favorites'] = [new_id if x == old_id else x for x in lib['scene_favorites']]
             lib['scene_order'] = [new_id if x == old_id else x for x in lib['scene_order']]
             return lib
@@ -2949,17 +2953,89 @@ def _scene_meta(scene_id):
     return None
 
 
-def _capture_scene(scene_id, name, created=None):
-    """Cattura lo stato corrente (4.4). Ritorna (scena, warnings)."""
+# ── Mug-73 dentro scene e brani ─────────────────────────────────────────
+# mug73d non conserva nulla: le manopole si leggono al salvataggio ({"t":"get"}) e si rimandano al richiamo
+# ({"t":"preset"}), DOPO le parti, perche' il loro Program Change ricarica il preset di libreria.
+MUG73_PRESET_DELAY_S = 0.3
+
+
+def _mug73_warning(code, message):
+    return {'code': code, 'message': message, 'details': {}}
+
+
+def _mug73_capture(previous=None):
+    """-> (blocco `mug73` | None, warning | None). Se Mug-73 non risponde resta `previous`, quello gia'
+    salvato nel file: un salvataggio a synth spento non cancella il suono."""
+    if mug73 is None:
+        return previous, None
+    try:
+        reply = mug73_panel.request([{'t': 'get'}])[0]
+    except OSError:
+        reply = None
+    block = mug73_link.patch_from_state(reply, get_last_state().get('mug73_level_db', 0))
+    if block is None:
+        return previous, _mug73_warning(
+            'MUG73_NOT_SAVED', 'Mug-73 non risponde: le sue manopole non sono state lette'
+            + (' (restano quelle salvate prima).' if previous else ' e non sono nel file.'))
+    return block, None
+
+
+def _apply_mug73(block, parts):
+    """Manopole, sequencer e livello salvati -> mug73d. Ritorna un warning o None."""
+    if not block:
+        return None
+    if mug73 is None:
+        return _mug73_warning('MUG73_NOT_APPLIED', 'Mug-73 non e\' attivo: le sue manopole salvate non sono applicate.')
+    if 'level_db' in block:
+        save_state('mug73_level_db', block['level_db'])
+    if any(p['destination']['device_alias'] == mug73_link.MUG73_ALIAS for p in parts):
+        time.sleep(MUG73_PRESET_DELAY_S)         # il Program Change delle parti arriva via MIDI: prima lui
+    try:
+        replies = mug73_panel.request(mug73_link.restore_messages(block))
+    except OSError:
+        replies = None
+    if not replies or any(isinstance(r, dict) and r.get('ok') is False for r in replies):
+        return _mug73_warning('MUG73_NOT_APPLIED', 'Mug-73 non ha accettato il suono salvato.')
+    _mug73_params_origin[0] = ''
+    socketio.emit('mug73_changed', {'reason': 'sound'})
+    return None
+
+
+def _apply_internal_part(part, reset_controllers=False):
+    """Suono e controlli di una parte FluidSynth salvata. Le mandate reverb/chorus che il file non ha tornano
+    a 0 (valore di un canale FluidSynth appena avviato), altrimenti resterebbero quelle di prima.
+    `reset_controllers` (apertura di un brano, brano nuovo): prima il CC121 (modulazione, sustain, espressione,
+    pitch bend). Nel richiamo di una scena no: si fa suonando, e il pedale tenuto non deve mollare le note."""
+    ch = part['destination']['channel']
+    if reset_controllers:
+        send_fluid(f'cc {ch} 121 0')
+    report = router.apply_part(part, send='all')
+    for key in ('91', '93'):
+        if key not in part['cc']:
+            send_fluid(f'cc {ch} {key} 0')
+    return report
+
+
+def _capture_scene(scene_id, name, created=None, previous=None):
+    """Cattura lo stato corrente (4.4): suono, manopole di Mug-73, mixer delle tracce e tempo.
+    `previous` = scena che si sta riscrivendo. Ritorna (scena, warnings)."""
     snd = _current_sound()
     warnings = []
     if snd['soundfont'] is None:
         warnings.append({'code': 'SOUNDFONT_UNSPECIFIED',
                          'message': 'Nessun SoundFont verificato come caricato: scena salvata senza SoundFont',
                          'details': {'soundfont_state': sf_state.public()['state']}})
+    session = daw.snapshot_session()
+    extras = {'mix': ps.mix_from_session(session),
+              'transport': {'bpm': session['bpm'], 'beats_per_measure': session['beats_per_measure']}}
+    block, warning = _mug73_capture((previous or {}).get('mug73'))
+    if block:
+        extras['mug73'] = block
+    if warning:
+        warnings.append(warning)
     scene = ps.make_scene(scene_id, name, snd['parts'],
                           snd['soundfont']['file'] if snd['soundfont'] else None,
-                          snd['globals'], created=created)
+                          snd['globals'], created=created, extras=extras)
     return scene, warnings
 
 
@@ -2970,10 +3046,83 @@ def _scene_name_arg(data):
     return name.strip()
 
 
+def _with_folders(entries, lib, kind):
+    placed = lib['folder_of'][kind]
+    for e in entries:
+        e['folder'] = placed.get(e['id'], '')
+    return entries
+
+
+def _folder_target(data, kind):
+    """`folder` facoltativa di un salvataggio -> (percorso | None se assente, errore)."""
+    raw = data.get('folder')
+    if raw is None:
+        return None, None
+    folder = ps.normalize_folder(raw)
+    if folder is None:
+        return None, err('BAD_REQUEST', 'folder: percorso non valido', {'field': 'folder'})
+    if folder and folder not in _load_library()['folders'][kind]:
+        return None, err('NOT_FOUND', f'Cartella non trovata: {folder}', {'kind': 'folder'})
+    return folder, None
+
+
+def _place(kind, item_id, folder):
+    """Posizione in libreria dopo un salvataggio. Il file e' gia' scritto: un errore qui non lo annulla."""
+    if folder is None:
+        return
+    try:
+        _update_library(lambda lib: ps.place_item(lib, kind, item_id, folder))
+    except ps.StoreError as e:
+        print(f'[Libreria] posizione non salvata: {e.message}')
+
+
+def _library_item_ids(kind):
+    if kind == 'scenes':
+        return [e['id'] for e in _scene_entries()]
+    if not os.path.isdir(PROJECTS_DIR):
+        return []
+    return [fn[:-len(ps.PROJECT_SUFFIX)] for fn in os.listdir(PROJECTS_DIR) if fn.endswith(ps.PROJECT_SUFFIX)]
+
+
+def _folder_change(kind, change):
+    """Modifica le cartelle di `kind` e ritorna lo stato nuovo, o l'errore."""
+    if kind not in ps.LIB_KINDS:
+        return _respond(err('NOT_FOUND', 'Libreria non trovata', {'kind': 'library'}))
+    try:
+        _update_library(change)
+    except ps.StoreError as e:
+        return _respond(_store_error(e))
+    lib = _load_library()
+    return jsonify(ok(folders=lib['folders'][kind], folder_of=lib['folder_of'][kind]))
+
+
+@app.route('/api/library/<kind>/folders', methods=['POST', 'PATCH', 'DELETE'])
+def api_library_folders(kind):
+    data = _json_body() or {}
+    path = data.get('path')
+    if request.method == 'POST':
+        return _folder_change(kind, lambda lib: ps.folder_create(lib, kind, path))
+    if request.method == 'PATCH':
+        return _folder_change(kind, lambda lib: ps.folder_move(lib, kind, path, data.get('new_path')))
+    return _folder_change(kind, lambda lib: ps.folder_delete(lib, kind, path, _library_item_ids(kind)))
+
+
+@app.route('/api/library/<kind>/place', methods=['PUT'])
+def api_library_place(kind):
+    data = _json_body() or {}
+    item_id, folder = data.get('id'), ps.normalize_folder(data.get('folder'))
+    if folder is None:
+        return _respond(err('BAD_REQUEST', 'folder: percorso non valido', {'field': 'folder'}))
+    if kind in ps.LIB_KINDS and item_id not in _library_item_ids(kind):
+        return _respond(err('NOT_FOUND', 'Elemento non trovato', {'kind': kind}))
+    return _folder_change(kind, lambda lib: ps.place_item(lib, kind, item_id, folder))
+
+
 @app.route('/api/scenes')
 def api_scenes_list():
-    entries = ps.sort_scene_entries(_scene_entries(), _load_library())
-    return jsonify(ok(scenes=entries, current=scene_state.public()))
+    lib = _load_library()
+    entries = _with_folders(ps.sort_scene_entries(_scene_entries(), lib), lib, 'scenes')
+    return jsonify(ok(scenes=entries, current=scene_state.public(), folders=lib['folders']['scenes']))
 
 
 @app.route('/api/scenes/current')
@@ -3011,14 +3160,21 @@ def api_scene_save_as():
     taken = _scene_name_taken(name, exclude_id=overwrite_id)
     if taken:
         return _respond(err('NAME_EXISTS', f'Esiste gia\' una scena "{name}"', {'existing_id': taken}))
+    folder, error = _folder_target(data, 'scenes')
+    if error:
+        return _respond(error)
     scene_id = overwrite_id or ps.new_scene_id()
+    previous = None
+    if overwrite_id is not None and source == 'v1':
+        previous = _read_scene(overwrite_id)[0]
     try:
-        scene, warnings = _capture_scene(scene_id, name, created)
+        scene, warnings = _capture_scene(scene_id, name, created, previous=previous)
         if source == 'legacy':
             _backup_legacy(scene_id)
         ps.atomic_write_json(_scene_file(scene_id), scene)
     except (ps.ContractError, ps.StoreError) as e:
         return _respond(_store_error(e))
+    _place('scenes', scene_id, folder)
     scene_state.set(scene_id, name, False)
     return jsonify(ok('Scena salvata', warnings=warnings, scene=scene)), (200 if overwrite_id else 201)
 
@@ -3027,7 +3183,7 @@ def api_scene_save_as():
 def api_scene_save(scene_id):
     try:
         old, source, _, _ = _read_scene(scene_id)
-        scene, warnings = _capture_scene(scene_id, old['name'], old['created'])
+        scene, warnings = _capture_scene(scene_id, old['name'], old['created'], previous=old)
         if source == 'legacy':
             _backup_legacy(scene_id)
         ps.atomic_write_json(_scene_file(scene_id), scene)
@@ -3135,11 +3291,11 @@ def _sound_preflight(sound, allow_partial, sf_mode='require_match'):
     return pre, warnings, None
 
 
-def _apply_sound(sound, preflight, scene=None):
+def _apply_sound(sound, preflight, scene=None, reset_controllers=False):
     """Applicazione (4.5): globali, poi parti (rilascio note sulla vecchia
-    destinazione dentro router.apply_part), poi persistenza in UNA scrittura.
-    Nessun lock tenuto durante console/porte. Ritorna (risultati, ok_globali,
-    errore_disco | None)."""
+    destinazione dentro router.apply_part), manopole di Mug-73, persistenza in
+    UNA scrittura. Nessun lock tenuto durante console/porte. Ritorna (risultati,
+    ok_globali, errore_disco | None, warnings)."""
     g = sound['globals']
     globals_ok = True
     for cmd in (f"set synth.gain {g['gain']}", f"set synth.reverb.level {g['reverb_level']}",
@@ -3154,12 +3310,14 @@ def _apply_sound(sound, preflight, scene=None):
             results.append({'part_id': p['part_id'], 'result': 'skipped_unavailable', 'delivery': 'skipped'})
             continue
         try:
-            rep = router.apply_part(p, send='all')
+            rep = _apply_internal_part(p, reset_controllers) if p['destination']['kind'] == 'internal' \
+                else router.apply_part(p, send='all')
         except midi_router.RouterError:
             rep = {'delivery': 'failed'}
         delivery = rep.get('delivery', 'failed')
         results.append({'part_id': p['part_id'], 'result': 'failed' if delivery == 'failed' else 'sent',
                         'delivery': delivery})
+    warning = _apply_mug73(sound.get('mug73'), sound['parts'])
     disk = None
     try:
         _persist_sound(parts=sound['parts'], globals_=g, scene=scene)
@@ -3167,7 +3325,8 @@ def _apply_sound(sound, preflight, scene=None):
         disk = err('DISK_FULL' if getattr(e, 'errno', None) == 28 else 'DISK_ERROR',
                    f'Suono applicato ma stato non salvato: {e}')
     notify_parts_changed(list(range(16)), sound_change=False)
-    return results, globals_ok, disk
+    socketio.emit('sound_applied', {})           # i fader master e l'EQ delle pagine aperte si rileggono
+    return results, globals_ok, disk, [warning] if warning else []
 
 
 def _partial_error(results, globals_ok, what):
@@ -3205,7 +3364,14 @@ def _scene_flow(scene_id, do_apply):
     if not do_apply:
         return jsonify(ok(preflight=pre, warnings=warnings))
     clean = {'scene_id': scene_id, 'name': scene['name'], 'dirty': False}
-    results, globals_ok, disk = _apply_sound(scene, pre, scene=clean)
+    # Mixer e tempo prima del suono: le parti che la scena tiene mute non si sentono mentre cambiano.
+    if 'mix' in scene or 'transport' in scene:
+        try:
+            daw.apply_mix(scene.get('mix'), scene.get('transport'))
+        except DawError as e:
+            return _respond(_store_error(e))
+    results, globals_ok, disk, applied_warnings = _apply_sound(scene, pre, scene=clean)
+    warnings = list(warnings) + applied_warnings
     partial = _partial_error(results, globals_ok, 'Scena')
     if partial or disk:
         scene_state.set(scene_id, scene['name'], True)
@@ -3258,6 +3424,18 @@ def _project_meta(pid):
                          'details': e.details() if isinstance(e, ps.ContractError) else e.details}
     _project_meta_cache[path] = (st, meta)
     return dict(meta)
+
+
+def _stored_mug73(pid):
+    """Blocco `mug73` del brano gia' su disco (None se non c'e' o non e' leggibile)."""
+    if not _project_exists(pid):
+        return None
+    try:
+        block = ps.read_json_file(_project_file(pid), ps.MAX_PROJECT_BYTES)['sound']['mug73']
+        ps.validate_mug73(block)
+        return block
+    except (ps.ContractError, ps.StoreError, KeyError, TypeError, AttributeError):
+        return None
 
 
 def _project_list():
@@ -3327,12 +3505,20 @@ def _common_replace_checks(data):
     return None
 
 
-def _build_current_project_doc(pid, name, created, source_scene):
-    """Snapshot (sotto il lock DAW, copie superficiali) -> documento validato.
+def _build_current_project_doc(pid, name, created, source_scene, previous_pid=None):
+    """-> (documento, warnings). Snapshot (sotto il lock DAW, copie superficiali) -> documento validato.
     La validazione prima della scrittura garantisce che il file riapra
     (invariante salvataggio/caricamento, 5.3): se fallisce, nulla viene scritto."""
     session = daw.snapshot_session()
     sound = _current_sound()
+    # Il file si rilegge solo se serve (Mug-73 spento o muto): fino a 2 MB sul Pi.
+    block, warning = _mug73_capture()
+    if block is None:
+        block = _stored_mug73(previous_pid)
+        if block and warning:
+            warning = _mug73_warning('MUG73_NOT_SAVED', 'Mug-73 non risponde: restano le manopole salvate prima.')
+    if block:
+        sound['mug73'] = block
     cur_scene = scene_state.public()
     if cur_scene['scene_id'] and cur_scene['name']:
         source_scene = {'id': cur_scene['scene_id'], 'name': cur_scene['name'][:64]}
@@ -3341,7 +3527,7 @@ def _build_current_project_doc(pid, name, created, source_scene):
             'devices': ps.devices_for_parts(sound['parts'], router.devices_list())}
     doc = ps.build_project_doc(session, sound, meta)
     ps.validate_project(doc)
-    return doc
+    return doc, [warning] if warning else []
 
 
 def _write_project_doc(pid, doc):
@@ -3360,7 +3546,9 @@ def _write_project_doc(pid, doc):
 
 @app.route('/api/projects')
 def api_projects_list():
-    return jsonify(ok(projects=_project_list(), current=project_state.public()))
+    lib = _load_library()
+    return jsonify(ok(projects=_with_folders(_project_list(), lib, 'songs'), current=project_state.public(),
+                      folders=lib['folders']['songs']))
 
 
 @app.route('/api/projects/current')
@@ -3405,7 +3593,7 @@ def _reset_internal_parts():
         new['sound'] = midi_router.default_internal_sound(part['destination']['channel'])
         new['cc'] = dict(midi_router.DEFAULT_CC)
         if new != part:
-            router.apply_part(new, send='all')
+            _apply_internal_part(new, reset_controllers=True)
             save_part(new)
             changed.append(t)
     if changed:
@@ -3452,7 +3640,9 @@ def api_project_open():
         return _respond(_store_error(e))
     del content
     # 5. Applicazione del suono (fuori dal lock DAW).
-    results, globals_ok, disk = _apply_sound(doc['sound'], pre, scene={'scene_id': None, 'name': None, 'dirty': False})
+    results, globals_ok, disk, applied_warnings = _apply_sound(
+        doc['sound'], pre, scene={'scene_id': None, 'name': None, 'dirty': False}, reset_controllers=True)
+    warnings += applied_warnings
     partial = _partial_error(results, globals_ok, 'Suono del progetto') or disk
     # 6. Stato del progetto e della scena.
     project_state.set(pid, doc['name'], bool(partial), ps.file_stat(_project_file(pid)),
@@ -3479,13 +3669,14 @@ def api_project_save():
         return _respond(err('FILE_CHANGED', 'Il file del progetto e\' cambiato su disco',
                             {'expected': snap['file_stat'], 'found': current}))
     try:
-        doc = _build_current_project_doc(pid, snap['name'], snap['created'], snap['source_scene'])
+        doc, warnings = _build_current_project_doc(pid, snap['name'], snap['created'], snap['source_scene'],
+                                                   previous_pid=pid)
         st = _write_project_doc(pid, doc)
     except (ps.ContractError, ps.StoreError) as e:
         return _respond(_store_error(e))
     project_state.set(pid, snap['name'], False, st, created=doc['created'],
                       source_scene=doc.get('source_scene'), if_gen=snap['gen'])
-    return jsonify(_project_payload(message='Progetto salvato'))
+    return jsonify(_project_payload(message='Progetto salvato', warnings=warnings))
 
 
 @app.route('/api/projects/save_as', methods=['POST'])
@@ -3509,17 +3700,21 @@ def api_project_save_as():
     taken = _project_name_taken(name, exclude_id=overwrite_id)
     if taken:
         return _respond(err('NAME_EXISTS', f'Esiste gia\' un progetto "{name}"', {'existing_id': taken}))
+    folder, error = _folder_target(data, 'songs')
+    if error:
+        return _respond(error)
     snap = project_state.snapshot()
     pid = overwrite_id or ps.new_project_id()
     try:
-        doc = _build_current_project_doc(pid, name, created if isinstance(created, str) else None,
-                                         snap['source_scene'])
+        doc, warnings = _build_current_project_doc(pid, name, created if isinstance(created, str) else None,
+                                                   snap['source_scene'], previous_pid=snap['id'])
         st = _write_project_doc(pid, doc)
     except (ps.ContractError, ps.StoreError) as e:
         return _respond(_store_error(e))
     project_state.set(pid, name, False, st, created=doc['created'],
                       source_scene=doc.get('source_scene'), if_gen=snap['gen'])
-    return jsonify(_project_payload(message='Progetto salvato')), 201
+    _place('songs', pid, folder)
+    return jsonify(_project_payload(message='Progetto salvato', warnings=warnings)), 201
 
 
 @app.route('/api/projects/<pid>', methods=['PATCH'])
@@ -3558,6 +3753,10 @@ def api_project_delete(pid):
         os.remove(_project_file(pid))
     except OSError as e:
         return _respond(err('DISK_ERROR', f'Eliminazione fallita: {e}'))
+    try:
+        _update_library(lambda lib: ps.place_item(lib, 'songs', pid, ''))
+    except ps.StoreError as e:
+        print(f'[Libreria] posizione non rimossa: {e.message}')
     snap = project_state.snapshot()
     if snap['id'] == pid:
         # Il contenuto in memoria resta, ma non ha piu' un file.
@@ -3599,12 +3798,16 @@ def api_project_upload():
     taken = _project_name_taken(name)
     if taken:
         return _respond(err('NAME_EXISTS', f'Esiste gia\' un progetto "{name}"', {'existing_id': taken}))
+    folder, error = _folder_target(request.form, 'songs')
+    if error:
+        return _respond(error)
     pid = ps.new_project_id()                 # sempre un nuovo id: mai sovrascrivere
     doc['id'], doc['name'] = pid, name
     try:
         _write_project_doc(pid, doc)
     except ps.StoreError as e:
         return _respond(_store_error(e))
+    _place('songs', pid, folder)
     return jsonify(ok('Progetto caricato', project_meta=_project_meta(pid))), 201
 
 

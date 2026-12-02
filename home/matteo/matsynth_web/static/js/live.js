@@ -274,11 +274,15 @@
         };
         var keys = { results: '', favs: '' };
         var POP_MAX = 30;
+        var popFolder = '';             // cartella aperta nel selettore rapido
+        var ex = MS.explorer;
         var pickBtn = $('lv-scene-pick'), pop = $('lv-scenepop');
         function openPop(open) {
             pop.hidden = !open;
             pickBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
             if (open) {
+                var sc = scenes.byId((state.get('scene') || {}).scene_id);      // si apre nella cartella della scena in uso
+                popFolder = sc && sc.folder ? sc.folder : '';
                 drawScenes();
                 // Su tablet/telefono la tastiera a schermo coprirebbe l'elenco: la ricerca prende il fuoco solo col mouse.
                 if (!(root.matchMedia && root.matchMedia('(pointer: coarse)').matches)) els.search.focus();
@@ -300,6 +304,11 @@
                 isCur ? h('small', { text: tx('live.attuale') }) : null])]);
         }
 
+        function folderButton(path, label, iconName) {
+            return h('li', null, [h('button', { type: 'button', class: 'lv-btn lv-scenebtn lv-scenefolder', 'data-folder': path }, [
+                h('i', { class: 'fas fa-' + iconName, 'aria-hidden': 'true' }), h('span', { class: 'lv-scenebtn-name', text: label })])]);
+        }
+
         function drawScenes() {
             var cur = state.get('scene') || {};
             var tr = state.get('transport');
@@ -314,13 +323,19 @@
             els.prev.disabled = busy || !prev;
             els.next.disabled = busy || !next;
             var q = els.search.value.trim();
-            // Popover scene: senza ricerca mostra le prime POP_MAX scene (2 tocchi per richiamarne una), con ricerca le corrispondenze.
-            var matches = q ? tools.filterScenes(list, q) : list;
+            // Popover scene: senza ricerca mostra cartelle e scene della cartella aperta (al massimo POP_MAX scene),
+            // con ricerca le corrispondenze in tutte le cartelle.
+            var folders = scenes.folders();
+            if (popFolder && folders.indexOf(popFolder) < 0 && scenes.isLoaded()) popFolder = '';
+            var subfolders = q ? [] : ex.childFolders(folders, popFolder);
+            var matches = q ? tools.filterScenes(list, q) : ex.itemsIn(list, popFolder);
             var shown = matches.slice(0, POP_MAX);
-            var rk = q + '|' + sceneKey(shown, cur.scene_id, false);
+            var rk = q + '|' + popFolder + '|' + subfolders.join(',') + '|' + sceneKey(shown, cur.scene_id, false);
             if (rk !== keys.results) {
                 keys.results = rk;
                 els.results.textContent = '';
+                if (!q && popFolder) els.results.appendChild(folderButton(ex.parentOf(popFolder), tx('explorer.su'), 'arrow-up'));
+                subfolders.forEach(function (f) { els.results.appendChild(folderButton(f, ex.baseName(f), 'folder')); });
                 shown.forEach(function (s) { els.results.appendChild(sceneButton(s, cur)); });
             }
             var favs = tools.favoriteScenes(list);
@@ -351,6 +366,7 @@
             var t = e.target.closest ? e.target.closest('button') : null;
             if (!t) return;
             if (t.hasAttribute('data-scene')) { recallScene(t.getAttribute('data-scene')); openPop(false); return; }
+            if (t.hasAttribute('data-folder')) { popFolder = t.getAttribute('data-folder'); drawScenes(); return; }
             if (t === els.save) { scenes.saveCurrent(); return; }
             if (t === els.saveAs) { scenes.saveAs(''); return; }
             if (t === els.stop) { scenes.stopTransport(); return; }
@@ -801,6 +817,8 @@
             drawScenes(); drawParts(); drawMaster();
             panel.refresh();
         }
+
+        if (api.on) api.on('sound_applied', function () { loadMaster(); });
 
         // Iscrizioni: una sola volta, per tutta la vita della pagina (la vista Suona non viene mai distrutta).
         state.subscribe('scene', function () { if (visible()) drawScenes(); else stale = true; });

@@ -4136,6 +4136,39 @@ class MultiTrackDAW:
             active[0] = True
         return active
 
+    def apply_mix(self, mix=None, transport=None):
+        """Mixer e tempo di una scena richiamata (trasporto fermo): tracce in uso, muto, solo, BPM e metro.
+        Una traccia con note resta in uso e tiene nome e colore, e con delle note in Studio BPM e metro non
+        cambiano: appartengono al brano, non alla scena."""
+        before = bytes(self._audible)
+        with self._edit():
+            if self.is_playing or self.is_recording:
+                raise DawError('TRANSPORT_ACTIVE', 'Ferma Play/Record prima di richiamare',
+                               {'is_playing': self.is_playing, 'is_recording': self.is_recording})
+            if mix:
+                for ch, m in enumerate(mix):
+                    has = bool(self.tracks[ch] or self.clips[ch])
+                    on = bool(m['active']) or has
+                    self.track_active[ch] = on
+                    if not has:
+                        self.track_names[ch] = m['name']
+                        self.track_colors[ch] = m['color']
+                    self.muted[ch] = on and bool(m['mute'])
+                    self.solo[ch] = on and bool(m['solo'])
+                    if not on:
+                        self.armed[ch] = False
+                if not any(self.track_active.values()):
+                    self.track_active[0] = True
+            if transport and not any(self.tracks[ch] or self.clips[ch] for ch in range(16)):
+                self.bpm = max(30, min(300, transport['bpm']))
+                self.beat_duration = 60.0 / self.bpm
+                self.beats_per_measure = transport['beats_per_measure']
+            self._update_audible()
+            self.revision += 1
+            self._emit_state_change()
+        self._release_silenced(before)
+        self._content_changed()
+
     def reset_active_tracks(self, active=(0,)):
         """Parte con le sole tracce `active` (avvio dell'app: una sola traccia, come un progetto nuovo)."""
         with self._edit_lock:

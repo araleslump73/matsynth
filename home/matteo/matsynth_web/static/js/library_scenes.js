@@ -113,6 +113,7 @@
         var errText = env.errorText || function (r) { return r && r.error ? r.error.message : tx('library_scenes.errore_2'); };
 
         var scenes = [];
+        var folders = [];
         var loaded = false;
         var loadError = null;
         var busy = false;
@@ -137,6 +138,7 @@
                 pendingRefresh = null;
                 if (r.ok && r.body && Array.isArray(r.body.scenes)) {
                     scenes = r.body.scenes;
+                    folders = Array.isArray(r.body.folders) ? r.body.folders : [];
                     loaded = true;
                     loadError = null;
                     if (isObj(r.body.current) && !sameScene(r.body.current, state.get('scene'))) state.set('scene', r.body.current);
@@ -238,16 +240,21 @@
             else ui.notify(what + '.', 'ok');
         }
 
-        function saveAs(initialName) {
-            return ui.prompt({ title: tx('library_scenes.salva_scena_come'), label: tx('library_scenes.nome_della_scena_max_64'), value: initialName || '', maxLength: 64, confirmLabel: tx('library_scenes.salva') }).then(function (name) {
-                if (name === null) return { ok: false, cancelled: true };
-                return postScene(name, null);
+        // Con la pagina: l'esplora risorse (nome e cartella). Senza (test): la sola richiesta del nome.
+        function saveAs(initialName, initialFolder) {
+            var ask = ui.saveScene ? ui.saveScene(initialName || '', initialFolder)
+                : ui.prompt({ title: tx('library_scenes.salva_scena_come'), label: tx('library_scenes.nome_della_scena_max_64'), value: initialName || '', maxLength: 64, confirmLabel: tx('library_scenes.salva') })
+                    .then(function (name) { return name === null ? null : { name: name }; });
+            return ask.then(function (a) {
+                if (!a) return { ok: false, cancelled: true };
+                return postScene(a.name, null, a.folder);
             });
         }
 
-        function postScene(name, overwriteId) {
+        function postScene(name, overwriteId, folder) {
             var body = { name: name };
             if (overwriteId) body.overwrite_id = overwriteId;
+            if (typeof folder === 'string') body.folder = folder;
             return api.request('POST', '/api/scenes', body).then(function (r) {
                 if (r.ok) {
                     reportSaved(r, overwriteId ? tx('library_scenes.scena') + name + tx('library_scenes.sovrascritta') : tx('library_scenes.scena') + name + tx('library_scenes.salvata'));
@@ -262,8 +269,8 @@
                         actions: [{ id: 'overwrite', label: tx('library_scenes.sovrascrivi'), kind: 'danger' }, { id: 'rename', label: tx('library_scenes.cambia_nome'), kind: 'primary' }, { id: 'cancel', label: tx('library_scenes.annulla') }],
                         dismissId: 'cancel'
                     }).then(function (id) {
-                        if (id === 'overwrite') return postScene(name, existing);
-                        if (id === 'rename') return saveAs(name);
+                        if (id === 'overwrite') return postScene(name, existing, folder);
+                        if (id === 'rename') return saveAs(name, folder);
                         return { ok: false, cancelled: true };
                     });
                 }
@@ -453,6 +460,7 @@
 
         return {
             subscribe: subscribe, refresh: refresh, list: function () { return scenes; }, byId: byId,
+            folders: function () { return folders; },
             isLoaded: function () { return loaded; }, loadError: function () { return loadError; }, isBusy: function () { return busy; },
             recall: recall, saveCurrent: saveCurrent, saveAs: saveAs, toggleFavorite: toggleFavorite, rename: rename, remove: remove,
             loadSoundfont: loadSoundfont, stopTransport: stopTransport, resyncState: resyncState
@@ -587,7 +595,21 @@
             };
         }
 
-        return { choice: choice, prompt: prompt, progress: progress, notify: toast };
+        // Contenuto libero (esplora risorse di "Salva come"): build(done) -> {body, actions, focus, dismiss}.
+        function custom(o) {
+            chain = chain.then(function () {
+                return new Promise(function (resolve) {
+                    var inst = null;
+                    var parts = o.build(function (v) { close(inst); resolve(v); });
+                    inst = open(o.title, parts.body, parts.actions, parts.dismiss);
+                    if (o.wide) inst.dialog.classList.add('lv-dlg-wide');
+                    if (parts.focus) parts.focus.focus();
+                });
+            });
+            return chain;
+        }
+
+        return { choice: choice, prompt: prompt, progress: progress, custom: custom, notify: toast };
     }
 
     /* ══════════════════ DOM: sezioni della Libreria ══════════════════ */
@@ -600,6 +622,34 @@
         var ui = createDialogUi(doc, root, toast);
         MS.dialogs = ui;            // dialoghi in pagina condivisi (Brani MIDI di Studio)
         var service = createSceneService({ api: api, state: state, ui: ui, errorText: partPanel ? partPanel.errorText : null });
+        var explorer = MS.explorer;
+        var folderOps = explorer.folderOps(api, 'scenes', function (r) { return partPanel ? partPanel.errorText(r) : tx('library_scenes.errore'); }, service.refresh);
+
+        function sceneData() {
+            var cur = state.get('scene') || {};
+            return {
+                folders: service.folders(), loading: !service.isLoaded() && !service.loadError(), error: service.loadError(),
+                items: service.list().map(function (sc) {
+                    var sf = sc.soundfont && sc.soundfont.file ? sc.soundfont.file : (typeof sc.soundfont === 'string' && sc.soundfont ? sc.soundfont : tx('library_scenes.non_specificato'));
+                    var badges = [];
+                    if (cur.scene_id === sc.id) badges.push({ text: tx('library_scenes.attuale') });
+                    if (sc.favorite) badges.push({ text: '★', title: tx('library_scenes.preferita_2'), tone: 'warn' });
+                    if (sc.source === 'legacy') badges.push({ text: tx('library_scenes.preset_legacy'), title: tx('library_scenes.preset_del_vecchio_formato_al'), tone: 'dim' });
+                    return { id: sc.id, name: sc.name, folder: sc.folder || '', current: cur.scene_id === sc.id, invalid: sc.valid === false, badges: badges,
+                        favorite: !!sc.favorite,
+                        meta: sc.valid === false ? tx('library_scenes.non_valida') + (sc.error && sc.error.message ? sc.error.message : tx('library_scenes.file_illeggibile'))
+                            : [tx('library_scenes.soundfont') + sf, sc.modified].filter(Boolean).join(' · ') };
+                })
+            };
+        }
+        ui.saveScene = function (name, folder) {
+            var cur = service.byId((state.get('scene') || {}).scene_id);
+            service.refresh();
+            return explorer.saveDialog(ui, {
+                title: tx('library_scenes.salva_scena_come'), label: tx('library_scenes.nome_della_scena_max_64'), confirmLabel: tx('library_scenes.salva'),
+                value: name, folder: typeof folder === 'string' ? folder : (cur ? cur.folder || '' : ''),
+                rootLabel: tx('library_scenes.scene_2'), icon: 'sliders-h', data: sceneData, ops: folderOps, subscribe: service.subscribe });
+        };
 
         function h(tag, attrs, kids) {
             var n = doc.createElement(tag);
@@ -614,8 +664,8 @@
         function icon(name) { return h('i', { class: 'fas fa-' + name, 'aria-hidden': 'true' }); }
         function setText(n, t) { if (n && n.textContent !== t) n.textContent = t; }
 
-        /* ── Sezione Scene ── */
-        var sceneView = null;       // {box, draw, query} della sezione aperta (una sola alla volta)
+        /* ── Sezione Scene: esplora risorse ── */
+        var sceneView = null;       // {box, draw} della sezione aperta (una sola alla volta)
 
         function drawScenes() {
             if (!sceneView) return;
@@ -627,23 +677,36 @@
             // Contenitore proprio per ogni apertura: i listener si perdono con lui (il corpo della Libreria e' condiviso).
             var box = h('div', { class: 'lb-root' });
             host.appendChild(box);
-            var view = { box: box, query: '' };
             var cur = h('p', { class: 'lv-curline' });
-            var searchIn = h('input', { type: 'search', class: 'lv-input', id: 'lb-scene-search', placeholder: tx('library_scenes.cerca_scena_per_nome_o'), 'aria-label': tx('library_scenes.cerca_scena'), autocomplete: 'off' });
-            var saveB = h('button', { type: 'button', class: 'lv-btn lv-btn-primary' }, [icon('save'), tx('library_scenes.salva_scena_attuale')]);
+            var saveB = h('button', { type: 'button', class: 'lv-btn lv-btn-primary' }, [icon('save'), ' ']);
             var saveAsB = h('button', { type: 'button', class: 'lv-btn' }, [icon('plus'), tx('library_scenes.salva_come_nuova')]);
-            var info = h('p', { class: 'ms-note', role: 'status' });
-            var list = h('ul', { class: 'lb-list' });
             var stopRow = h('div', { class: 'lv-notice', role: 'status', hidden: true });
-            box.appendChild(cur);
-            box.appendChild(h('div', { class: 'lv-actions' }, [saveB, saveAsB]));
+            box.appendChild(h('div', { class: 'lb-head' }, [cur, h('div', { class: 'lb-headbtns' }, [saveB, saveAsB])]));
             box.appendChild(stopRow);
-            box.appendChild(h('label', { class: 'lv-label', for: 'lb-scene-search', text: tx('library_scenes.cerca') }));
-            box.appendChild(searchIn);
-            box.appendChild(info);
-            box.appendChild(list);
 
-            view.draw = function () {
+            function recall(id) { service.recall(id).then(function (r) { if (r && r.ok && MS.shell) MS.shell.closePanel(); }); }
+            var view = explorer.create(box, {
+                rootLabel: tx('library_scenes.scene_2'), icon: 'sliders-h', data: sceneData, ops: folderOps,
+                emptyText: tx('library_scenes.nessuna_scena_salvata_salva_lo'),
+                actions: function (it) {
+                    var wait = service.isBusy();
+                    return [
+                        { id: 'recall', label: tx('library_scenes.richiama'), icon: 'play', kind: 'primary', disabled: it.invalid || wait },
+                        { id: 'fav', label: it.favorite ? tx('library_scenes.preferita_2') : tx('library_scenes.preferita_3'), icon: 'star' },
+                        { id: 'rename', label: tx('library_scenes.rinomina_2'), icon: 'pen', disabled: it.invalid || wait },
+                        { id: 'move', label: tx('explorer.sposta_in'), icon: 'folder-open' },
+                        { id: 'delete', label: tx('library_scenes.elimina_2'), icon: 'trash', kind: 'danger', disabled: wait }];
+                },
+                onAction: function (act, it) {
+                    if (act === 'recall') recall(it.id);
+                    else if (act === 'fav') service.toggleFavorite(it.id);
+                    else if (act === 'rename') service.rename(it.id);
+                    else if (act === 'delete') service.remove(it.id);
+                },
+                onActivate: function (it) { if (!it.invalid && !service.isBusy()) recall(it.id); }
+            });
+
+            function draw() {
                 var s = state.get('scene') || {};
                 var tr = state.get('transport');
                 cur.textContent = '';
@@ -654,59 +717,17 @@
                 saveB.lastChild.textContent = ' ' + (s.scene_id ? tx('library_scenes.salva_2') + s.name + '»' : tx('library_scenes.salva_scena_attuale_2'));
                 stopRow.hidden = !transportBusy(tr);
                 if (!stopRow.hidden && !stopRow.firstChild) {
-                    var b = h('button', { type: 'button', class: 'lv-btn lv-btn-danger', 'data-act': 'stop' }, [icon('stop'), tx('library_scenes.stop_2')]);
+                    var b = h('button', { type: 'button', class: 'lv-btn lv-btn-danger' }, [icon('stop'), tx('library_scenes.stop_2')]);
+                    b.addEventListener('click', function () { service.stopTransport(); });
                     stopRow.appendChild(h('span', { text: tx('library_scenes.play_o_record_sono_attivi') }));
                     stopRow.appendChild(b);
                 }
-                var all = service.list();
-                var shown = filterScenes(all, searchIn.value);
-                info.textContent = service.loadError() ? service.loadError() :
-                    !service.isLoaded() ? tx('library_scenes.lettura_delle_scene') :
-                    !all.length ? tx('library_scenes.nessuna_scena_salvata_salva_lo') :
-                    !shown.length ? tx('library_scenes.nessuna_scena_corrisponde_alla_ric') : shown.length + (shown.length === 1 ? tx('library_scenes.scena_2') : tx('library_scenes.scene'));
-                list.textContent = '';
-                shown.forEach(function (sc) { list.appendChild(sceneRow(sc, s)); });
-            };
-            function sceneRow(sc, curScene) {
-                var isCur = curScene && curScene.scene_id === sc.id;
-                var li = h('li', { class: 'lb-item' + (isCur ? ' is-current' : '') + (sc.valid === false ? ' is-invalid' : ''), 'data-id': sc.id });
-                var name = h('span', { class: 'lb-name' }, [
-                    isCur ? h('span', { class: 'lb-mark', 'aria-hidden': 'true', text: '▶' }) : null,
-                    h('strong', { text: sc.name }),
-                    isCur ? h('span', { class: 'lv-pill', text: tx('library_scenes.attuale') }) : null,
-                    sc.source === 'legacy' ? h('span', { class: 'lv-pill lv-pill-dim', title: tx('library_scenes.preset_del_vecchio_formato_al'), text: tx('library_scenes.preset_legacy') }) : null]);
-                var star = h('button', { type: 'button', class: 'lv-btn lb-star', 'data-act': 'fav', 'aria-pressed': sc.favorite ? 'true' : 'false',
-                    'aria-label': tx('library_scenes.preferita') + sc.name }, [icon('star'), ' ' + (sc.favorite ? tx('library_scenes.preferita_2') : tx('library_scenes.preferita_3'))]);
-                var meta = h('small', { class: 'lb-meta', text: sc.valid === false ? tx('library_scenes.non_valida') + (sc.error && sc.error.message ? sc.error.message : tx('library_scenes.file_illeggibile')) :
-                    tx('library_scenes.soundfont') + (sc.soundfont && sc.soundfont.file ? sc.soundfont.file : (typeof sc.soundfont === 'string' && sc.soundfont ? sc.soundfont : tx('library_scenes.non_specificato'))) });
-                var recall = h('button', { type: 'button', class: 'lv-btn lv-btn-primary', 'data-act': 'recall', disabled: sc.valid === false || service.isBusy() }, [icon('play'), tx('library_scenes.richiama')]);
-                var ren = h('button', { type: 'button', class: 'lv-btn', 'data-act': 'rename', disabled: sc.valid === false || service.isBusy() }, [icon('pen'), tx('library_scenes.rinomina_2')]);
-                var del = h('button', { type: 'button', class: 'lv-btn', 'data-act': 'delete', disabled: service.isBusy() }, [icon('trash'), tx('library_scenes.elimina_2')]);
-                li.appendChild(name);
-                li.appendChild(meta);
-                li.appendChild(h('div', { class: 'lv-actions' }, [recall, star, ren, del]));
-                return li;
+                view.draw();
             }
-            searchIn.addEventListener('input', function () { view.draw(); });
-            box.addEventListener('click', function (e) {
-                var b = e.target.closest ? e.target.closest('[data-act]') : null;
-                if (!b) return;
-                var act = b.getAttribute('data-act');
-                var li = b.closest('.lb-item');
-                var id = li ? li.getAttribute('data-id') : null;
-                if (act === 'stop') { service.stopTransport(); return; }
-                if (act === 'fav') { b.disabled = true; service.toggleFavorite(id).then(view.draw); return; }
-                if (act === 'recall') {
-                    service.recall(id).then(function (r) { if (r && r.ok && MS.shell) MS.shell.closePanel(); });
-                    return;
-                }
-                if (act === 'rename') { service.rename(id); return; }
-                if (act === 'delete') { service.remove(id); }
-            });
             saveB.addEventListener('click', function () { service.saveCurrent(); });
             saveAsB.addEventListener('click', function () { service.saveAs(''); });
-            sceneView = view;
-            view.draw();
+            sceneView = { box: box, draw: draw };
+            draw();
             service.refresh();            // dati freschi a ogni apertura della Libreria
         }
 

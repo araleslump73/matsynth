@@ -95,15 +95,30 @@ test('dragMove/dragResize: snap, niente beat negativi, durata minima', () => {
     assert.equal(m.dragMove(c, 1.3, 1), 5);
     assert.equal(m.dragMove(c, -10, 1), 0);
     assert.equal(m.dragResize(c, 2.2, 0.5), 10);
-    assert.equal(m.dragResize(c, -9, 1), 4 + m.MIN_CLIP_BEATS);
+    assert.equal(m.dragResize(c, -9, 1), 5, 'con lo snap la durata minima cade sulla griglia');
+    assert.equal(m.dragResize(c, -9, 0), 4 + m.MIN_CLIP_BEATS, 'snap libero: durata minima esatta');
+    assert.equal(m.dragResize(c, -9, 0.0625), 4 + m.MIN_CLIP_BEATS);
     assert.deepEqual(m.normalizeRange(6, 2), { start_beat: 2, end_beat: 6 });
+});
+
+test('dragMove/dragResize/dragResizeStart: con snap il risultato e\' sempre un multiplo del passo', () => {
+    const onGrid = (v, s) => Math.abs(v / s - Math.round(v / s)) < 1e-9;
+    [1, 0.5, 0.25, 0.125].forEach(s => {
+        const c = { start_beat: 4, end_beat: 8.4 };
+        for (let d = -12; d <= 12; d += 0.07) {
+            assert.ok(onGrid(m.dragMove(c, d, s), s), 'move ' + d + ' @' + s);
+            assert.ok(onGrid(m.dragResize(c, d, s), s), 'resize ' + d + ' @' + s);
+            assert.ok(onGrid(m.dragResizeStart(c, d, s), s), 'resize_start ' + d + ' @' + s);
+        }
+    });
 });
 
 test('dragResizeStart: snap, mai sotto 0 ne\' oltre fine - durata minima', () => {
     const c = { start_beat: 4, end_beat: 8 };
     assert.equal(m.dragResizeStart(c, -1.3, 1), 3);
     assert.equal(m.dragResizeStart(c, -10, 1), 0);
-    assert.equal(m.dragResizeStart(c, 9, 1), 8 - m.MIN_CLIP_BEATS);
+    assert.equal(m.dragResizeStart(c, 9, 1), 7, 'con lo snap il limite cade sulla griglia');
+    assert.equal(m.dragResizeStart(c, 9, 0), 8 - m.MIN_CLIP_BEATS, 'snap libero: durata minima esatta');
     const req = m.buildRequest('resize_start', { revision: 3, clips: { 0: [{ id: 1, start_beat: 4, end_beat: 8 }] } },
         { kind: 'clip', track: 0, clip_ids: [1] }, { target: 2 });
     assert.equal(req.url, '/api/daw/clip/resize_start');
@@ -274,7 +289,7 @@ test('fase 2: gesti e menu contestuale cablati', () => {
 
 const songs = require('../../home/matteo/matsynth_web/static/js/library_midi.js');
 
-test('library_midi: nome brano, elenco normalizzato (recenti prima), ricerca e dimensioni', () => {
+test('library_midi: nome brano, elenco normalizzato (recenti prima), dimensioni e tipo di file', () => {
     assert.equal(songs.songName('Ballata_2.mid'), 'Ballata_2');
     assert.equal(songs.songName('X.MIDI'), 'X');
     const l = songs.normalizeList([
@@ -283,11 +298,10 @@ test('library_midi: nome brano, elenco normalizzato (recenti prima), ricerca e d
         { name: 'senza file' }, null]);
     assert.deepEqual(l.map((f) => f.filename), ['b.mid', 'a.mid']);
     assert.equal(l[0].name, 'b');
-    assert.deepEqual(songs.filterSongs(l, 'alba').map((f) => f.filename), ['a.mid']);
-    assert.equal(songs.filterSongs(l, '').length, 2);
     assert.equal(songs.sizeText(2048), '2.0 KB');
     assert.equal(songs.sizeText(10), '10 B');
     assert.deepEqual(songs.normalizeList({ data: [] }), []);
+    assert.ok(songs.isMidiName('a.MID') && !songs.isMidiName('a.matsynth.json'));
 });
 
 test('Studio: Quantizza e Brani MIDI al posto della vista classica', () => {
@@ -324,15 +338,90 @@ test('Studio (S1/S2/S3/S5/S7): barra unica, barra flottante per tipo di selezion
     assert.ok(!/function buildMixer|function renderMixer/.test(js));
 });
 
-test('library_midi: conferma prima di sovrascrivere un brano', () => {
-    assert.equal(songs.needsOverwriteConfirm(false, null, 'A'), true);      // prima volta in questa pagina
-    assert.equal(songs.needsOverwriteConfirm(true, 'A', 'A'), false);
-    assert.equal(songs.needsOverwriteConfirm(true, 'A', 'B'), true);        // un altro dispositivo ha aperto altro
-    assert.equal(songs.needsOverwriteConfirm(true, null, 'B'), false);
-    assert.equal(songs.needsOverwriteConfirm(true, 'A', null), false);
-    const src = fs.readFileSync(path.join(WEB_DIR_S4, 'static/js/library_midi.js'), 'utf8');
-    assert.match(src, /box\.addEventListener\('click'/);                   // listener sul contenitore della singola apertura
-    assert.ok(!/host\.addEventListener/.test(src));
+// Servizio brani con rete, stato e dialoghi finti: `replies` = risposte alle sole richieste che cambiano qualcosa.
+function songHarness(project, replies, answers) {
+    const calls = [], dialogs = [], notes = [];
+    let current = project;
+    const ok = (body) => ({ ok: true, body: body || {}, warnings: [] });
+    const svc = songs.createSongService({
+        api: { request(method, url, body) {
+            if (method === 'GET' && url === '/api/projects') return Promise.resolve(ok({ projects: [], folders: [], current }));
+            if (method === 'GET') return Promise.resolve(ok([]));
+            calls.push([method, url, body]);
+            return Promise.resolve(replies.shift() || ok());
+        } },
+        state: { get: () => current, set: (_k, v) => { current = v; } },
+        ui: {
+            choice(o) { dialogs.push(o.title); return Promise.resolve(answers.shift()); },
+            prompt(o) { dialogs.push(o.title); return Promise.resolve(answers.shift()); },
+            notify(m, kind) { notes.push([m, kind]); }
+        },
+        loadSoundfont(file) { calls.push(['SF', file]); return Promise.resolve({ ok: true }); },
+        stopTransport() { calls.push(['STOP']); return Promise.resolve(); }
+    });
+    return { svc, calls, dialogs, notes };
+}
+const fail = (code, details) => ({ ok: false, error: { code, message: code, details: details || {} }, warnings: [] });
+
+test('brani: Salva scrive il progetto completo, senza nome chiede Salva come', async () => {
+    let h = songHarness({ id: 'p-1', name: 'Alba' }, [], []);
+    assert.equal((await h.svc.save()).ok, true);
+    assert.deepEqual(h.calls[0], ['POST', '/api/projects/save', {}]);
+    h = songHarness({ id: null, name: 'Senza titolo' }, [], ['Nuova']);
+    assert.equal((await h.svc.save()).ok, true);
+    assert.deepEqual(h.calls[0], ['POST', '/api/projects/save_as', { name: 'Nuova' }]);
+});
+
+test('brani: file cambiato altrove o nome gia usato = si chiede prima di sovrascrivere', async () => {
+    let h = songHarness({ id: 'p-1', name: 'Alba' }, [fail('FILE_CHANGED')], ['ow']);
+    assert.equal((await h.svc.save()).ok, true);
+    assert.deepEqual(h.calls[1], ['POST', '/api/projects/save', { overwrite: true }]);
+    h = songHarness({ id: null }, [fail('NAME_EXISTS', { existing_id: 'p-9' })], ['Alba', 'ow']);
+    assert.equal((await h.svc.saveAs('')).ok, true);
+    assert.deepEqual(h.calls[1], ['POST', '/api/projects/save_as', { name: 'Alba', overwrite_id: 'p-9' }]);
+    h = songHarness({ id: null }, [fail('NAME_EXISTS', { existing_id: 'p-9' })], ['Alba', 'no']);
+    assert.equal((await h.svc.saveAs('')).ok, false);
+    assert.equal(h.calls.length, 1);
+});
+
+test('brani: Apri passa da modifiche non salvate, SoundFont diverso e strumenti scollegati', async () => {
+    const h = songHarness({ id: null, dirty: true }, [
+        fail('UNSAVED_CHANGES'), fail('SOUNDFONT_CHANGE_REQUIRED', { required: 'a.sf2' }),
+        fail('PORTS_UNAVAILABLE', { parts: [{ part_id: 2, alias: 'fantom' }] })], ['discard', 'load', 'ok']);
+    assert.equal((await h.svc.open('p-2', 'Alba')).ok, true);
+    const opens = h.calls.filter((c) => c[1] === '/api/projects/open').map((c) => c[2]);
+    assert.deepEqual(opens[0], { id: 'p-2', discard_changes: false, allow_partial: false, soundfont: 'require_match' });
+    assert.equal(opens[1].discard_changes, true);
+    assert.deepEqual(opens[3], { id: 'p-2', discard_changes: true, allow_partial: true, soundfont: 'require_match' });
+    assert.ok(h.calls.some((c) => c[0] === 'SF' && c[1] === 'a.sf2'));
+    assert.equal(h.svc.isBusy(), false);
+});
+
+test('brani: annullare non apre nulla; "salva e apri" salva prima di riprovare', async () => {
+    let h = songHarness({ id: 'p-1', name: 'Alba', dirty: true }, [fail('UNSAVED_CHANGES')], ['no']);
+    assert.equal((await h.svc.open('p-2', 'B')).ok, false);
+    assert.equal(h.calls.length, 1);
+    h = songHarness({ id: 'p-1', name: 'Alba', dirty: true }, [fail('UNSAVED_CHANGES')], ['save']);
+    assert.equal((await h.svc.open('p-2', 'B')).ok, true);
+    assert.deepEqual(h.calls.map((c) => c[1]), ['/api/projects/open', '/api/projects/save', '/api/projects/open']);
+});
+
+test('esplora risorse: cartelle, percorso, conteggio, ricerca e nomi validi', () => {
+    const ex = require('../../home/matteo/matsynth_web/static/js/explorer.js');
+    const folders = ['Live', 'Live/Estate', 'Bozze'];
+    const items = [{ name: 'Alba', folder: 'Live/Estate' }, { name: 'Sera', folder: '' }, { name: 'Notte', folder: 'Live', meta: 'jazz' }];
+    assert.deepEqual(ex.childFolders(folders, ''), ['Bozze', 'Live']);
+    assert.deepEqual(ex.childFolders(folders, 'Live'), ['Live/Estate']);
+    assert.deepEqual(ex.crumbs('Live/Estate'), ['', 'Live', 'Live/Estate']);
+    assert.equal(ex.parentOf('Live/Estate'), 'Live');
+    assert.equal(ex.baseName('Live/Estate'), 'Estate');
+    assert.equal(ex.joinPath('', 'A'), 'A');
+    assert.equal(ex.countIn(items, 'Live'), 2);
+    assert.deepEqual(ex.itemsIn(items, '').map((i) => i.name), ['Sera']);
+    assert.deepEqual(ex.searchItems(items, 'JAZZ').map((i) => i.name), ['Notte']);
+    assert.deepEqual(ex.treeOf(folders).map((n) => [n.path, n.depth]), [['', 0], ['Bozze', 1], ['Live', 1], ['Live/Estate', 2]]);
+    assert.equal(ex.validName('  Set A '), 'Set A');
+    ['', '..', 'a/b', 'a\\b', 'x'.repeat(41)].forEach((n) => assert.equal(ex.validName(n), null, n));
 });
 
 test('D38 preconteggio: preferenza condivisa, inviata con record_start, annullabile dal Rec', () => {

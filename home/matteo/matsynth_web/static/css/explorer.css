@@ -1,0 +1,74 @@
+/* MatSynth - explorer.css
+ * Libreria come un esplora risorse (static/js/explorer.js): barra del percorso, albero delle cartelle, elenco dei file,
+ * azioni in basso. Token e pulsanti (.lv-btn, .lv-input, .lv-pill) arrivano da css/style.css e css/live.css. */
+
+/* La Libreria e' larga come un gestore di file, e alta uguale in tutte le sezioni (non salta aprendo cartelle). */
+#ms-panel-library .ms-panel-sheet { max-width: 960px; height: 92vh; height: 92dvh; }
+@media (min-width: 768px) { #ms-panel-library .ms-panel-sheet { height: 85vh; height: 85dvh; } }
+#ms-panel-library .lb-root { display: flex; flex-direction: column; gap: 8px; min-height: 100%; }
+.lv-dlg.lv-dlg-wide { max-width: 760px; }
+
+.lb-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.lb-head .lv-curline { margin: 0; }
+.lb-headbtns { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.fx { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; border: 1px solid #33334a; border-radius: var(--ms-radius); background: var(--ms-surface); }
+.fx [hidden] { display: none !important; }
+.fx-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px; border-bottom: 1px solid #33334a; }
+.fx-crumbs {
+    display: flex; flex-wrap: wrap; align-items: center; flex: 1 1 180px; min-width: 0; min-height: var(--ms-touch);
+    padding: 0 4px; border: 1px solid #33334a; border-radius: var(--ms-radius); background: var(--ms-surface-2);
+}
+.fx-crumb { min-height: 40px; padding: 0 8px; border: 0; background: transparent; color: var(--ms-text-dim); font-weight: 600; cursor: pointer; overflow-wrap: anywhere; }
+.fx-crumb[aria-current] { color: #fff; font-weight: 800; }
+.fx-sep { color: var(--ms-text-dim); }
+.fx .fx-search { flex: 1 1 160px; width: auto; min-width: 0; }
+.fx-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.fx > .fx-inline { padding: 6px; border-bottom: 1px solid #33334a; }
+.fx-inline .lv-input, .fx-actions .lv-input { flex: 1 1 180px; width: auto; min-width: 0; }
+.fx-info { margin: 0; padding: 6px 10px; }
+.fx-info:empty { display: none; }
+.fx-info[data-kind="error"] { color: #ff8a80; font-weight: 700; }
+
+.fx-body { display: flex; flex: 1 1 auto; min-height: 180px; }
+.fx-tree { display: none; flex: 0 0 210px; overflow-y: auto; border-right: 1px solid #33334a; padding: 4px 0; }
+@media (min-width: 768px) { .fx-tree { display: block; } }
+.fx-node {
+    display: flex; align-items: center; gap: 8px; width: 100%; min-height: var(--ms-touch); padding: 0 8px; text-align: left;
+    border: 0; background: transparent; color: var(--ms-text); cursor: pointer; touch-action: manipulation;
+}
+.fx-node span { min-width: 0; overflow-wrap: anywhere; }
+.fx-node i { color: #e0c46a; }
+.fx-node[aria-current] { background: rgba(0, 212, 255, 0.16); color: #fff; font-weight: 700; }
+
+.fx-list { list-style: none; margin: 0; padding: 0; flex: 1 1 0; min-width: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.fx-row {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; width: 100%; min-height: 48px; padding: 6px 10px; text-align: left;
+    border: 0; border-bottom: 1px solid rgba(255, 255, 255, 0.07); border-left: 3px solid transparent;
+    background: transparent; color: var(--ms-text); cursor: pointer; touch-action: manipulation;
+}
+.fx-row:hover { background: #1d1d30; }
+.fx-row > i { flex: 0 0 1.3em; text-align: center; color: var(--ms-accent); }
+.fx-folder > i { color: #e0c46a; }
+.fx-name { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+.fx-meta { color: var(--ms-text-dim); font-size: 0.78rem; overflow-wrap: anywhere; }
+.fx-row.is-current { border-left-color: var(--ms-accent); }
+.fx-row.is-invalid { opacity: 0.6; }
+.fx-row[aria-pressed="true"] { background: rgba(0, 212, 255, 0.18); color: #fff; }
+
+.fx-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px; border-top: 1px solid #33334a; background: var(--ms-surface-2); }
+.fx-selname { flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; }
+.fx-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+.fx-inline > .lv-btn, .fx-btns > .lv-btn, .fx-actions > .lv-btn { flex: 0 0 auto; }
+
+/* Dentro la finestra "Salva come" l'elenco ha un'altezza fissa: nome e pulsanti restano visibili. */
+.fx[data-mode="save"] .fx-body { height: 34vh; height: 34dvh; min-height: 140px; flex: 0 0 auto; }
+.lv-dlg .fx-savename { width: 100%; }
+
+@media (max-width: 600px) {
+    .fx-new span, .lb-headbtns .lv-btn { font-size: 0.82rem; }
+}
+
+/* Selettore rapido delle scene in Suona: le cartelle prima delle scene. */
+.lv-scenefolder { border-style: solid; border-color: #6a5a20; flex-direction: row !important; gap: 8px !important; }
+.lv-scenefolder i { color: #e0c46a; }

@@ -36,6 +36,34 @@
         if (!(s > 0)) return r6(b);
         return r6(Math.floor(b / s + 1e-9) * s);
     }
+    function snapCeil(beat, snap) {
+        var b = num(beat, 0), s = num(snap, 0);
+        if (!(s > 0)) return r6(b);
+        return r6(Math.ceil(b / s - 1e-9) * s);
+    }
+
+    // Spostamento in beat di una selezione trascinata per la nota `idx`: con lo snap acceso la nota afferrata
+    // atterra SEMPRE su un punto della griglia, anche quando il limite (beat 0, fine del progetto) la fermerebbe
+    // fra due punti. Snap libero (0): il delta grezzo, il limite lo applica clampMove.
+    function snapMoveDelta(notes, sel, idx, raw, snap) {
+        var s = num(snap, 0), a = notes[idx];
+        if (!(s > 0) || !a) return raw;
+        var minS = Infinity, maxE = -Infinity;
+        sel.forEach(function (i) { var n = notes[i]; if (n) { minS = Math.min(minS, n.start); maxE = Math.max(maxE, n.end); } });
+        var d = snapBeat(a.start + raw, s) - a.start;
+        if (minS === Infinity) return r6(d);
+        if (d < -minS) d = snapCeil(a.start - minS, s) - a.start;
+        if (d > MAX_BEAT - maxE) d = snapFloor(a.start + MAX_BEAT - maxE, s) - a.start;
+        return r6(d);
+    }
+
+    // Fine della nota trascinata dal bordo destro: sulla griglia e almeno un passo dopo l'inizio. Libero: durata minima.
+    function snapResizeDelta(note, raw, snap) {
+        var s = num(snap, 0);
+        if (!(s > 0)) return Math.max(note.end + raw, note.start + MIN_LEN) - note.end;
+        var end = Math.max(snapBeat(note.end + raw, s), snapFloor(note.start, s) + s);
+        return r6(end - note.end);
+    }
 
     function noteName(n) { return NOTE_NAMES[((n % 12) + 12) % 12] + (Math.floor(n / 12) - 1); }
     function isBlack(n) { var k = ((n % 12) + 12) % 12; return k === 1 || k === 3 || k === 6 || k === 8 || k === 10; }
@@ -372,7 +400,7 @@
     return {
         MAX_BEAT: MAX_BEAT, MIN_LEN: MIN_LEN, ZOOM_X: ZOOM_X, ZOOM_Y: ZOOM_Y, DEFAULT_X: DEFAULT_X, DEFAULT_Y: DEFAULT_Y,
         TRANSPOSE_MAX: TRANSPOSE_MAX,
-        snapBeat: snapBeat, snapFloor: snapFloor, noteName: noteName, isBlack: isBlack, zoomStep: zoomStep,
+        snapBeat: snapBeat, snapFloor: snapFloor, snapCeil: snapCeil, snapMoveDelta: snapMoveDelta, snapResizeDelta: snapResizeDelta, noteName: noteName, isBlack: isBlack, zoomStep: zoomStep,
         normalizeNotes: normalizeNotes, maxLength: maxLength, visibleIndices: visibleIndices,
         beatToX: beatToX, xToBeat: xToBeat, noteToY: noteToY, yToNote: yToNote, noteRect: noteRect,
         hitTest: hitTest, rectSelect: rectSelect, toggleIndex: toggleIndex, union: union,

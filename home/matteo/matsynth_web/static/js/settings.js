@@ -991,10 +991,32 @@
         function buildTabs() {
             tabsEl.textContent = '';
             SECTIONS.forEach(function (s) {
-                var b = h('button', { type: 'button', class: 'ms-tab', id: 'st-tab-' + s.id, role: 'tab', 'aria-controls': 'st-body',
+                var b = h('button', { type: 'button', class: 'set-tab', id: 'st-tab-' + s.id, role: 'tab', 'aria-controls': 'st-body',
                     'aria-selected': s.id === active ? 'true' : 'false', tabindex: s.id === active ? '0' : '-1', 'data-section': s.id, text: s.title });
                 tabsEl.appendChild(b);
             });
+        }
+
+        // Titolo della categoria in testa alla colonna di destra; sotto la categoria aperta, a sinistra, le sue voci
+        // (i titoli delle schede appena disegnate): un tocco porta li'.
+        function buildOutline(section) {
+            var cards = bodyEl.querySelectorAll('.st-card');
+            bodyEl.insertBefore(h('h2', { class: 'set-title', text: section.title }), bodyEl.firstChild);
+            if (cards.length < 2) return;
+            var subs = h('div', { class: 'set-subs', role: 'presentation' });
+            Array.prototype.forEach.call(cards, function (card) {
+                var title = card.querySelector('.ms-card-title');
+                if (!title) return;
+                var b = h('button', { type: 'button', class: 'set-sub', text: title.textContent });
+                b.addEventListener('click', function () {
+                    Array.prototype.forEach.call(subs.children, function (n) { n.removeAttribute('aria-current'); });
+                    b.setAttribute('aria-current', 'true');
+                    bodyEl.scrollTop += card.getBoundingClientRect().top - bodyEl.getBoundingClientRect().top - 8;
+                });
+                subs.appendChild(b);
+            });
+            var tab = tabsEl.querySelector('#st-tab-' + section.id);
+            tabsEl.insertBefore(subs, tab.nextSibling);
         }
 
         function show(id) {
@@ -1007,17 +1029,20 @@
             buildTabs();
             bodyEl.setAttribute('aria-labelledby', 'st-tab-' + id);
             bodyEl.textContent = '';
+            bodyEl.scrollTop = 0;
             RENDERERS[id](bodyEl, loadGen);
+            buildOutline(SECTIONS.filter(function (s) { return s.id === id; })[0]);
         }
 
         tabsEl.addEventListener('click', function (e) {
-            var t = e.target.closest ? e.target.closest('.ms-tab') : null;
+            var t = e.target.closest ? e.target.closest('.set-tab') : null;
             if (t) show(t.getAttribute('data-section'));
         });
         tabsEl.addEventListener('keydown', function (e) {
-            if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+            var next = e.key === 'ArrowRight' || e.key === 'ArrowDown';
+            if (!next && e.key !== 'ArrowLeft' && e.key !== 'ArrowUp') return;
             var i = SECTIONS.map(function (s) { return s.id; }).indexOf(active);
-            i = (i + (e.key === 'ArrowRight' ? 1 : SECTIONS.length - 1)) % SECTIONS.length;
+            i = (i + (next ? 1 : SECTIONS.length - 1)) % SECTIONS.length;
             show(SECTIONS[i].id);
             var el = doc.getElementById('st-tab-' + SECTIONS[i].id);
             if (el) el.focus();

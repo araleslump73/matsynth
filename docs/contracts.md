@@ -149,6 +149,7 @@ Regole di compatibilita':
 | `FILE_CHANGED` | 409 | Salva: il file su disco e' cambiato dall'apertura/ultimo salvataggio. Riprovare con `overwrite: true`. |
 | `NO_CURRENT_FILE` | 409 | Salva senza progetto su file: usare Salva come. |
 | `DEVICE_IN_USE` | 409 | Eliminazione alias usato da parti. `details.parts`. |
+| `FOLDER_NOT_EMPTY` | 409 | Eliminazione di una cartella di Libreria con file o sottocartelle. `details.path`. |
 | `EMPTY_CLIPBOARD` | 409 | Incolla con appunti vuoti. |
 | `NOT_INTERNAL_PART` | 409 | Comando solo-FluidSynth (route legacy `/select_prog`, `/reset_channel`) su parte esterna. |
 | `OPERATION_IN_PROGRESS` | 409 | Un'altra operazione di sessione e' in corso (Salva, Salva come, Apri, Nuovo, Import MIDI sostitutivo/Aggiungi, richiamo scena, PATCH/DELETE/upload progetto: sez. 5.6). Nessuna attesa lato server; stato invariato; il client mostra un avviso breve e NON riprova da solo. |
@@ -167,7 +168,7 @@ Regole di compatibilita':
 
 ### 2.4 Codici di warning (`warnings[].code`)
 
-`SOUNDFONT_UNSPECIFIED` (scena senza SoundFont: applicata sul SoundFont caricato), `PART_UNAVAILABLE` (parte saltata con consenso `allow_partial`), `SHARED_DESTINATION`, `SHARED_INPUT`, `DOUBLE_MONITOR` (sez. 3.6), `MONITOR_HANDLED_BY_ALSA` (modalita' legacy, sez. 10), `UNPAIRED_NOTE_ON` (note-on senza note-off nel documento), `CLIP_OVERLAP_PRESENT` (progetto aperto con clip sovrapposti ed eventi senza `clip_id`: assegnati con la migrazione di 6.4), `BANK_NOT_REPRESENTABLE` (export SMF, sez. 7.3), `IMPORT_DROPPED_EVENTS` (SysEx/realtime scartati all'import, con conteggi), `IMPORT_CONVERTED` (import con `convert: true` o con `convert` assente, D26; `details.issues`), `PLAYBACK_TRACKS_UNAVAILABLE` (Play avviato ma alcune tracce hanno destinazione non disponibile), `LEGACY_FIELD_DEFAULTED` (scena legacy con campi assenti riempiti dai default, sez. 4.3).
+`SOUNDFONT_UNSPECIFIED` (scena senza SoundFont: applicata sul SoundFont caricato), `PART_UNAVAILABLE` (parte saltata con consenso `allow_partial`), `SHARED_DESTINATION`, `SHARED_INPUT`, `DOUBLE_MONITOR` (sez. 3.6), `MONITOR_HANDLED_BY_ALSA` (modalita' legacy, sez. 10), `UNPAIRED_NOTE_ON` (note-on senza note-off nel documento), `CLIP_OVERLAP_PRESENT` (progetto aperto con clip sovrapposti ed eventi senza `clip_id`: assegnati con la migrazione di 6.4), `BANK_NOT_REPRESENTABLE` (export SMF, sez. 7.3), `IMPORT_DROPPED_EVENTS` (SysEx/realtime scartati all'import, con conteggi), `IMPORT_CONVERTED` (import con `convert: true` o con `convert` assente, D26; `details.issues`), `PLAYBACK_TRACKS_UNAVAILABLE` (Play avviato ma alcune tracce hanno destinazione non disponibile), `LEGACY_FIELD_DEFAULTED` (scena legacy con campi assenti riempiti dai default, sez. 4.3), `MUG73_NOT_SAVED` (Mug-73 non risponde al salvataggio: restano le manopole gia' nel file, se c'erano), `MUG73_NOT_APPLIED` (richiamo/apertura: manopole salvate non applicate).
 
 ### 2.5 Socket.IO: ack
 
@@ -341,6 +342,18 @@ Chiavi esatte (extra -> `VALIDATION_FAILED`):
 Favoriti e ordine NON stanno nella scena: file `home/matteo/matsynth_web/library.json` `{"schema_version":1,"scene_favorites":[id...],"scene_order":[id...]}` (owner `ui-persistence`, scrittura atomica). Fuori da `PRESETS_DIR` per non comparire nell'elenco legacy (`app.py:api_presets_list` elenca ogni `*.json` di `PRESETS_DIR`).
 
 Esempio completo: `docs/schemas/scene_v1.json`.
+
+**Chiavi facoltative (2026-12-02, "salvare tutto")**. Assenti nei file precedenti: il richiamo allora non tocca la cosa corrispondente. Una versione precedente di MatSynth rifiuta i file che le hanno (`VALIDATION_FAILED`).
+
+| Campo | Dove | Contenuto |
+| --- | --- | --- |
+| `mug73` | scena, e `sound` del progetto | `{values: {id: numero}, wheel?, pattern?, name?, level_db?}`: risposta di mug73d a `{"t":"get"}` piu' il livello rispetto a FluidSynth (-12..12 dB). |
+| `mix` | solo scena | 16 voci `{active, mute, solo, name, color}`. |
+| `transport` | solo scena | `{bpm, beats_per_measure}`. |
+
+Richiamo/apertura: per ogni parte FluidSynth suono e CC, e `91`/`93` a 0 se la parte non li ha. Solo all'apertura di un progetto (e in Nuovo) si invia prima `cc <ch> 121 0`: nel richiamo di una scena no, per non rilasciare le note tenute col pedale. `mix` e `transport` si applicano prima del suono; una traccia con note resta attiva e tiene nome e colore, e se in Studio ci sono note `transport` non si applica. Il richiamo non crea una voce di Annulla. Le manopole di Mug-73 si mandano (`{"t":"preset"}`) dopo le parti, con 0,3 s di attesa se una parte suona con Mug-73 (il suo Program Change ricarica il preset). Una manopola girata nel pannello di Mug-73 segna scena e progetto modificati; mute, solo e tempo segnano modificato il progetto ma non la scena. L'EQ del main resta dell'impianto: non e' in scene ne' progetti.
+
+**Cartelle di Libreria**: virtuali, in `library.json` (`folders: {scenes: [percorso], songs: [percorso]}`, `folder_of: {scenes: {id: percorso}, songs: {...}}`). I file non si spostano e gli ID non cambiano. Percorso `A/B`, al massimo 6 livelli, nomi `1..40` senza `/` e `\\`.
 
 ### 4.2 File, ID e coesistenza con i preset legacy
 
@@ -862,7 +875,9 @@ Il fast path degli slider resta `cc_update` (Socket.IO, `chan` = ID parte). Per 
 | GET `/api/scenes` | — | `{scenes: [{id, name, created, modified, soundfont, source: "v1"|"legacy", favorite, order, valid, error?}], current: <scene_state>}`, ordinate per `order` poi nome. |
 | GET `/api/scenes/current` | — | `{scene_state}` |
 | GET `/api/scenes/<id>` | — | `{scene: <v1, migrata se legacy>, source, warnings}` |
-| POST `/api/scenes` | `{name, overwrite_id?}` | Salva come (cattura 4.4): `201 {scene}`; `409 NAME_EXISTS`. |
+| POST/PATCH/DELETE `/api/library/<kind>/folders` (`kind` = `scenes` o `songs`) | `{path}`; PATCH `{path, new_path}` (rinomina/sposta con il contenuto) | `{folders, folder_of}`; `409 NAME_EXISTS`/`FOLDER_NOT_EMPTY`, `404 NOT_FOUND`. |
+| PUT `/api/library/<kind>/place` | `{id, folder}` (`''` = radice) | `{folders, folder_of}` |
+| POST `/api/scenes` | `{name, overwrite_id?, folder?}` | Salva come (cattura 4.4): `201 {scene}`; `409 NAME_EXISTS`. |
 | PUT `/api/scenes/<id>` | `{}` | Salva (sovrascrive con lo stato corrente, conserva id/nome/created; backup se legacy): `{scene}`. |
 | PATCH `/api/scenes/<id>` | `{name?, favorite?, order?}` | `{scene_meta}`; nome esistente -> `409 NAME_EXISTS`. `favorite`/`order` in `library.json`. |
 | DELETE `/api/scenes/<id>` | — | `{}`; se era la corrente -> `scene_state.scene_id = null`, `dirty = true`. |
@@ -873,7 +888,7 @@ Il fast path degli slider resta `cc_update` (Socket.IO, `chan` = ID parte). Per 
 
 | Metodo, path | Richiesta | Risposta |
 | --- | --- | --- |
-| GET `/api/projects` | — | `{projects: [{id, name, modified, size_bytes, valid, error?}], current: <project_state>}` |
+| GET `/api/projects` | — | `{projects: [{id, name, modified, size_bytes, valid, error?, folder}], current: <project_state>, folders}` (anche GET `/api/scenes` da' `folder` per voce e `folders`; `save_as` e `upload` accettano `folder?`) |
 | GET `/api/projects/current` | — | `{project_state, revision}` |
 | POST `/api/projects/new` | `{discard_changes?, reset_parts?}` | `{project_state, revision}` |
 | POST `/api/projects/open` | `{id, discard_changes?, allow_partial?, soundfont?: "require_match"|"keep_current"}` | `{project_state, revision, sound: <come recall 4.5>, warnings}`; errori 5.6. |
@@ -954,6 +969,7 @@ Un solo socket per pagina (`io()` una volta, owner `static/js/api.js`/`state.js`
 | `soundfont_status` | stato 4.6 | a ogni transizione | persistence |
 | `scene_state` | `{scene_id, name, dirty}` | quando un campo cambia | persistence |
 | `project_state` | `{id, name, dirty, file_stat}` | quando un campo cambia | persistence |
+| `sound_applied` | `{}` | dopo un richiamo scena o l'apertura di un progetto: i fader master e l'EQ delle pagine si rileggono | persistence |
 | `mug73_changed` | `{reason: "sound"}` · `{reason: "volume", vol: 0..10}` · `{reason: "params", origin}` | suono o CC7 di una parte che suona con Mug-73 cambiati (nel flush di `parts_update`), oppure manopole girate in un pannello (max ~3 Hz, `origin` = id del pannello). Lo ascolta il pannello di Mug-73 | audio (Mug-73) |
 
 Controlli girati sulla tastiera (CC 7, 10, 71-75; per le parti esterne anche Bank Select + Program Change) aggiornano le parti che ricevono da quell'ingresso e canale, raccolti a 10 Hz: `parts_update` come per gli slider, parte salvata. Il Program Change di una parte interna non cambia il suono mostrato (il banco dipende dallo stile di Bank Select di FluidSynth). Una PATCH che cambia il suono di una parte interna senza `cc` riporta i controlli del suono (CC 71-75) a 64; volume e pan restano.

@@ -6,7 +6,10 @@
         <h2 id="ms-panel-settings-title">{{ t('settings.impostazioni') }}</h2>
         <button type="button" class="ms-icon-btn" data-close-panel aria-label="{{ t('settings.chiudi_le_impostazioni') }}"><i class="fas fa-times" aria-hidden="true"></i></button>
     </header>
-    <div id="st-tabs" class="ms-tabs" role="tablist" aria-label="{{ t('settings.sezioni_delle_impostazioni') }}"></div>
-    <div id="st-body" class="ms-panel-body st-body" role="tabpanel"></div>
+    {# Due colonne come nelle applicazioni comuni: categorie a sinistra, impostazioni a destra (telefono: categorie in alto). #}
+    <div class="set-layout">
+        <div id="st-tabs" class="set-nav" role="tablist" aria-orientation="vertical" aria-label="{{ t('settings.sezioni_delle_impostazioni') }}"></div>
+        <div id="st-body" class="ms-panel-body st-body" role="tabpanel"></div>
+    </div>
 </div>
 <script src="/static/js/settings.js" defer></script>

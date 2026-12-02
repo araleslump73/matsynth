@@ -61,6 +61,42 @@ def ensure_device(router):
     return True
 
 
+def _is_number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and abs(v) != float('inf')
+
+
+def patch_from_state(reply, level_db=0):
+    """Risposta di mug73d a {"t":"get"} -> blocco `mug73` di scene e brani; None se non e' uno stato."""
+    values = reply.get('values') if isinstance(reply, dict) else None
+    if not isinstance(values, dict):
+        return None
+    clean = {k: v for k, v in values.items() if isinstance(k, str) and len(k) <= 32 and _is_number(v)}
+    if not clean:
+        return None
+    out = {'values': clean}
+    wheel = reply.get('wheel')
+    if _is_number(wheel):
+        out['wheel'] = max(0.0, min(1.0, float(wheel)))
+    pattern = reply.get('pattern')
+    if isinstance(pattern, list) and len(pattern) <= 64 and \
+            all(isinstance(r, list) and len(r) <= 4 and all(_is_number(x) for x in r) for r in pattern):
+        out['pattern'] = pattern
+    if isinstance(reply.get('name'), str):
+        out['name'] = reply['name'][:60]
+    if _is_number(level_db):
+        out['level_db'] = max(-12, min(12, level_db))
+    return out
+
+
+def restore_messages(block):
+    """Blocco `mug73` salvato -> messaggi per mug73d: {"t":"preset"} carica tutte le manopole tranne il volume
+    (il preset conserva quello attuale), che si rimanda quindi a parte."""
+    preset = {'t': 'preset'}
+    preset.update({k: block[k] for k in ('values', 'wheel', 'pattern', 'name') if k in block})
+    vol = block['values'].get('vol')
+    return [preset] if vol is None else [preset, {'t': 'p', 'v': {'vol': vol}}]
+
+
 class Mug73Link:
     # Riallineamento della griglia dei passi mentre il trasporto gira: all'avvio subito, poi ogni BEAT_RESYNC_S
     # (l'orologio audio di mug73d e quello del sistema divergono di pochi millisecondi al minuto).

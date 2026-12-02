@@ -594,12 +594,21 @@
         var s = sel();
         if (s.kind === 'none' || !MS.partPanel) return;
         if (!ui.partPanel) {
-            try { ui.partPanel = MS.partPanel.mount(el.soundHost, { partId: s.track }); } catch (e) { ui.partPanel = null; return; }
+            // `browserHost`: il menu dei suoni e' quello di Suona (pannello a destra / a tutto schermo).
+            try { ui.partPanel = MS.partPanel.mount(el.soundHost, { partId: s.track, browserHost: el.soundBrowser }); } catch (e) { ui.partPanel = null; return; }
             ui.partPanelTrack = s.track;
         } else if (ui.partPanelTrack !== s.track) {
             ui.partPanel.setPart(s.track);
             ui.partPanelTrack = s.track;
         }
+    }
+
+    // Suono della traccia selezionata: dettagli sulla scheda Suono e, sopra, il menu dei suoni.
+    function openSounds() {
+        setTab('sound');
+        if (!ui.inspector) setInspector(true);
+        mountSound();
+        if (ui.partPanel) ui.partPanel.openSearch();
     }
 
     function partVolume(t) {
@@ -1570,8 +1579,7 @@
                 return simple(btn, api.request('POST', '/api/daw/track/' + tf + '/' + fl, body), function () { refreshIfNoUpdate(); });
             }
             case 'track-sound':
-                setInspector(true);
-                return setTab('sound');
+                return openSounds();
             case 'track-edit':
                 setInspector(true);
                 return setTab('track');
@@ -1775,10 +1783,9 @@
             if (b.hasAttribute('data-st-tab')) return setTab(b.getAttribute('data-st-tab'));
             if (b.hasAttribute('data-st-show-track')) return showTrack(Number(b.getAttribute('data-st-show-track')));
             if (b.hasAttribute('data-st-sound-track')) {
-                // Riga "sorgente · suono" dell'intestazione: seleziona la traccia e apre i dettagli sul Suono.
+                // Riga "sorgente · suono" dell'intestazione: seleziona la traccia e apre il menu dei suoni.
                 state.setSelection({ kind: 'track', track: Number(b.getAttribute('data-st-sound-track')) });
-                setTab('sound');
-                if (!ui.inspector) setInspector(true);
+                openSounds();
                 return;
             }
             if (b.hasAttribute('data-st-select-track')) {
@@ -1952,7 +1959,7 @@
         el.trackSize = $('st-track-size'); el.hiddenBar = $('st-hidden-bar'); el.hiddenTracks = $('st-hidden-tracks');
         el.dupDest = $('st-dup-dest'); el.dupConfig = $('st-dup-config');
         el.tempoBtn = $('st-tempo-btn'); el.tempoBpm = $('st-tempo-bpm'); el.tempoMeter = $('st-tempo-meter');
-        el.soundEmpty = $('st-sound-empty'); el.soundHost = $('st-sound-host');
+        el.soundEmpty = $('st-sound-empty'); el.soundHost = $('st-sound-host'); el.soundBrowser = $('st-browser-host');
         HEAD_W = headWidth();
         el.root.style.setProperty('--st-head', HEAD_W + 'px');
         el.root.style.setProperty('--st-row', ROW_H + 'px');

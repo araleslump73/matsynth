@@ -167,17 +167,23 @@
         return Math.max(0, target);
     }
 
+    // Con lo snap acceso anche il limite della durata minima cade sulla griglia (il primo punto che la rispetta):
+    // il bordo trascinato non si ferma mai fra due punti.
     function dragResize(clip, deltaBeats, snap) {
         var start = num(clip.start_beat, 0);
         var end = snapBeat(num(clip.end_beat, start) + num(deltaBeats, 0), snap);
-        return round6(Math.max(start + MIN_CLIP_BEATS, end));
+        var s = num(snap, 0);
+        var minEnd = s > 0 ? Math.ceil((start + MIN_CLIP_BEATS) / s - 1e-9) * s : start + MIN_CLIP_BEATS;
+        return round6(Math.max(minEnd, end));
     }
 
     // Bordo sinistro: l'inizio segue il dito (con snap), mai prima del beat 0 ne' oltre fine - durata minima.
     function dragResizeStart(clip, deltaBeats, snap) {
         var end = num(clip.end_beat, 0);
         var start = snapBeat(num(clip.start_beat, 0) + num(deltaBeats, 0), snap);
-        return round6(Math.max(0, Math.min(end - MIN_CLIP_BEATS, start)));
+        var s = num(snap, 0);
+        var maxStart = s > 0 ? Math.floor((end - MIN_CLIP_BEATS) / s + 1e-9) * s : end - MIN_CLIP_BEATS;
+        return round6(Math.max(0, Math.min(maxStart, start)));
     }
 
     function selectedClips(daw, sel) {

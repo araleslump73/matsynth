@@ -229,7 +229,35 @@ def default_part(n):
 
 # ── Corpo sonoro comune a scena e progetto (sez. 4.1) ───────────────────
 
+def validate_mug73(m, path='mug73'):
+    """Suono di Mug-73 (manopole, rotella, sequencer, livello) dentro una scena o un brano. Facoltativo."""
+    _keys(m, path, ('values',), ('wheel', 'pattern', 'name', 'level_db'))
+    vp = _join(path, 'values')
+    values = m['values']
+    if not isinstance(values, dict) or not 1 <= len(values) <= 256:
+        _fail(vp, 'oggetto con 1..256 parametri atteso')
+    for k, v in values.items():
+        if len(k) > 32 or not _is_num(v):
+            _fail(_join(vp, k), 'numero atteso')
+    if 'wheel' in m:
+        _num_range(m['wheel'], 0, 1, _join(path, 'wheel'))
+    if 'pattern' in m:
+        pp = _join(path, 'pattern')
+        _list(m['pattern'], pp)
+        if len(m['pattern']) > 64:
+            _fail(pp, 'al massimo 64 passi')
+        for i, row in enumerate(m['pattern']):
+            if not isinstance(row, list) or len(row) > 4 or not all(_is_num(x) for x in row):
+                _fail(_join(pp, i), 'passo [nota, gate, accento, slide] atteso')
+    if 'name' in m:
+        _str(m['name'], _join(path, 'name'), 0, 60)
+    if 'level_db' in m:
+        _num_range(m['level_db'], -12, 12, _join(path, 'level_db'))
+
+
 def _validate_sound_body(doc, path):
+    if 'mug73' in doc:
+        validate_mug73(doc['mug73'], _join(path, 'mug73'))
     sfp = _join(path, 'soundfont')
     sf = doc['soundfont']
     if sf is not None:
@@ -266,11 +294,43 @@ def _check_format_version(doc, fmt, supported):
 
 SCENE_KEYS = ('format', 'schema_version', 'id', 'name', 'created', 'modified',
               'soundfont', 'globals', 'parts')
+# Assenti nelle scene salvate prima: il richiamo allora non tocca Mug-73, mixer e tempo.
+SCENE_OPTIONAL_KEYS = ('mug73', 'mix', 'transport')
+MIX_KEYS = ('active', 'mute', 'solo', 'name', 'color')
+
+
+def mix_from_session(session):
+    """Mixer delle 16 tracce (in uso, muto, solo, nome, colore) da MultiTrackDAW.snapshot_session()."""
+    active = session.get('track_active') or {}
+    return [{'active': bool(active.get(t, True)), 'mute': bool(session['muted'].get(t)),
+             'solo': bool(session['solo'].get(t)),
+             'name': str(session['track_names'].get(t) or f'Track {t + 1}')[:32],
+             'color': int(session['track_colors'].get(t, t))} for t in range(16)]
+
+
+def _validate_scene_extras(doc):
+    if 'mix' in doc:
+        _list(doc['mix'], 'mix', 16)
+        for i, m in enumerate(doc['mix']):
+            mp = _join('mix', i)
+            _keys(m, mp, MIX_KEYS)
+            for k in ('active', 'mute', 'solo'):
+                if not isinstance(m[k], bool):
+                    _fail(_join(mp, k), 'bool atteso')
+            _str(m['name'], _join(mp, 'name'), 1, 32)
+            _int_range(m['color'], 0, 15, _join(mp, 'color'))
+    if 'transport' in doc:
+        t = doc['transport']
+        _keys(t, 'transport', ('bpm', 'beats_per_measure'))
+        _num_range(t['bpm'], 30, 300, 'transport.bpm')
+        if t['beats_per_measure'] not in (3, 4) or isinstance(t['beats_per_measure'], bool):
+            _fail('transport.beats_per_measure', '3 o 4 atteso')
 
 
 def validate_scene(doc):
     _check_format_version(doc, SCENE_FORMAT, SUPPORTED_SCENE_VERSION)
-    _keys(doc, '', SCENE_KEYS)
+    _keys(doc, '', SCENE_KEYS, SCENE_OPTIONAL_KEYS)
+    _validate_scene_extras(doc)
     if not isinstance(doc['id'], str) or not ID_RE.match(doc['id']):
         _fail('id', 'ID non valido')
     _str(doc['name'], 'name', 1, 64)
@@ -430,7 +490,7 @@ def validate_project(doc):
     if lp['enabled'] and lp['end_beat'] <= lp['start_beat']:
         _fail('transport.loop.end_beat', 'end_beat > start_beat con loop attivo')
 
-    _keys(doc['sound'], 'sound', ('soundfont', 'globals', 'parts'))
+    _keys(doc['sound'], 'sound', ('soundfont', 'globals', 'parts'), ('mug73',))
     _validate_sound_body(doc['sound'], 'sound')
 
     src = doc.get('source_scene')
@@ -755,7 +815,7 @@ def scene_to_legacy_preset(scene):
                                 'chorus_level': g['chorus_level']}}
 
 
-def make_scene(scene_id, name, parts, soundfont_file, globals_, created=None):
+def make_scene(scene_id, name, parts, soundfont_file, globals_, created=None, extras=None):
     """Scena v1 dallo stato corrente (cattura 4.4). Valida prima di ritornare."""
     ts = now_str()
     scene = {'format': SCENE_FORMAT, 'schema_version': SUPPORTED_SCENE_VERSION,
@@ -765,6 +825,7 @@ def make_scene(scene_id, name, parts, soundfont_file, globals_, created=None):
              'globals': {'gain': globals_['gain'], 'reverb_level': globals_['reverb_level'],
                          'chorus_level': globals_['chorus_level']},
              'parts': parts}
+    scene.update(extras or {})
     validate_scene(scene)
     return scene
 
@@ -933,8 +994,15 @@ def safe_file_name(name, fallback):
 
 # ── Libreria (preferiti/ordine scene, sez. 4.1) ─────────────────────────
 
+# Cartelle di Libreria: virtuali (in library.json). I file di scene e brani non si spostano e i loro ID non cambiano.
+LIB_KINDS = ('scenes', 'songs')
+MAX_FOLDER_DEPTH = 6
+MAX_FOLDER_NAME = 40
+
+
 def default_library():
-    return {'schema_version': 1, 'scene_favorites': [], 'scene_order': []}
+    return {'schema_version': 1, 'scene_favorites': [], 'scene_order': [],
+            'folders': {k: [] for k in LIB_KINDS}, 'folder_of': {k: {} for k in LIB_KINDS}}
 
 
 def load_library(path):
@@ -951,6 +1019,116 @@ def load_library(path):
             v = doc.get(k)
             if isinstance(v, list):
                 lib[k] = [x for x in v if isinstance(x, str) and ID_RE.match(x)]
+        for kind in LIB_KINDS:
+            _load_folders(doc, lib, kind)
+    return lib
+
+
+def _load_folders(doc, lib, kind):
+    """Cartelle e posizioni valide di `kind`; le cartelle madri mancanti si ricreano, il resto si scarta."""
+    raw = doc.get('folders')
+    raw = raw.get(kind) if isinstance(raw, dict) else None
+    found = set()
+    for f in raw if isinstance(raw, list) else []:
+        path = normalize_folder(f)
+        if path:
+            segs = path.split('/')
+            found.update('/'.join(segs[:i + 1]) for i in range(len(segs)))
+    lib['folders'][kind] = sorted(found, key=str.casefold)
+    placed = doc.get('folder_of')
+    placed = placed.get(kind) if isinstance(placed, dict) else None
+    if isinstance(placed, dict):
+        lib['folder_of'][kind] = {i: f for i, f in placed.items() if ID_RE.match(i) and f in found}
+
+
+def normalize_folder(path):
+    """"Live / Set A" -> "Live/Set A"; '' = radice; None se il percorso non e' valido."""
+    if not isinstance(path, str):
+        return None
+    if not path.strip():
+        return ''
+    segs = [s.strip() for s in path.split('/')]
+    if len(segs) > MAX_FOLDER_DEPTH:
+        return None
+    for s in segs:
+        if not s or s in ('.', '..') or len(s) > MAX_FOLDER_NAME or '\\' in s or not s.isprintable():
+            return None
+    return '/'.join(segs)
+
+
+def _parent(path):
+    return path.rpartition('/')[0]
+
+
+def _folder_arg(path, field='path'):
+    norm = normalize_folder(path)
+    if not norm:
+        raise StoreError('VALIDATION_FAILED', 'Nome di cartella non valido', {'field': field})
+    return norm
+
+
+def _need_folder(lib, kind, path):
+    if path and path not in lib['folders'][kind]:
+        raise StoreError('NOT_FOUND', f'Cartella non trovata: {path}', {'kind': 'folder'})
+
+
+def _folder_taken(lib, kind, path, ignore=None):
+    key = path.casefold()
+    if any(f != ignore and f.casefold() == key for f in lib['folders'][kind]):
+        raise StoreError('NAME_EXISTS', f'Esiste gia\' la cartella "{path}"', {'path': path})
+
+
+def folder_create(lib, kind, path):
+    path = _folder_arg(path)
+    _need_folder(lib, kind, _parent(path))
+    _folder_taken(lib, kind, path)
+    lib['folders'][kind] = sorted(lib['folders'][kind] + [path], key=str.casefold)
+    return lib
+
+
+def folder_move(lib, kind, path, new_path):
+    """Rinomina o sposta una cartella con tutto il suo contenuto."""
+    path, new_path = _folder_arg(path), _folder_arg(new_path, 'new_path')
+    _need_folder(lib, kind, path)
+    if new_path == path:
+        return lib
+    if new_path.startswith(path + '/'):
+        raise StoreError('VALIDATION_FAILED', 'Una cartella non puo\' stare dentro se stessa', {'field': 'new_path'})
+    _need_folder(lib, kind, _parent(new_path))
+    _folder_taken(lib, kind, new_path, ignore=path)
+
+    def moved(f):
+        if f == path:
+            return new_path
+        return new_path + f[len(path):] if f.startswith(path + '/') else f
+    folders = [moved(f) for f in lib['folders'][kind]]
+    if any(normalize_folder(f) != f for f in folders):
+        raise StoreError('VALIDATION_FAILED', 'Troppe cartelle una dentro l\'altra', {'field': 'new_path'})
+    lib['folders'][kind] = sorted(folders, key=str.casefold)
+    lib['folder_of'][kind] = {i: moved(f) for i, f in lib['folder_of'][kind].items()}
+    return lib
+
+
+def folder_delete(lib, kind, path, item_ids):
+    """Elimina una cartella vuota. `item_ids` = elementi che esistono davvero (le posizioni orfane non contano)."""
+    path = _folder_arg(path)
+    _need_folder(lib, kind, path)
+    existing = set(item_ids)
+    if any(f.startswith(path + '/') for f in lib['folders'][kind]) \
+            or any(f == path and i in existing for i, f in lib['folder_of'][kind].items()):
+        raise StoreError('FOLDER_NOT_EMPTY', 'La cartella non e\' vuota', {'path': path})
+    lib['folders'][kind] = [f for f in lib['folders'][kind] if f != path]
+    lib['folder_of'][kind] = {i: f for i, f in lib['folder_of'][kind].items() if f != path}
+    return lib
+
+
+def place_item(lib, kind, item_id, folder):
+    """Mette un elemento in una cartella ('' = radice)."""
+    _need_folder(lib, kind, folder)
+    if folder:
+        lib['folder_of'][kind][item_id] = folder
+    else:
+        lib['folder_of'][kind].pop(item_id, None)
     return lib
 
 
@@ -967,6 +1145,7 @@ def library_set_meta(lib, scene_id, favorite=None, order=None):
 
 
 def library_remove(lib, scene_id):
+    lib['folder_of']['scenes'].pop(scene_id, None)
     lib['scene_favorites'] = [x for x in lib['scene_favorites'] if x != scene_id]
     lib['scene_order'] = [x for x in lib['scene_order'] if x != scene_id]
     return lib
