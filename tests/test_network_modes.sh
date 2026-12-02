@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP_DIR="$(mktemp -d)"
-trap 'rm -f -- "$TMP_DIR/nmcli" "$TMP_DIR/sudo" "$TMP_DIR/calls"; rmdir -- "$TMP_DIR"' EXIT
+trap 'rm -f -- "$TMP_DIR/nmcli" "$TMP_DIR/sudo" "$TMP_DIR/calls" "$TMP_DIR/boot-mode"; rmdir -- "$TMP_DIR"' EXIT
 
 cat > "$TMP_DIR/nmcli" <<'MOCK'
 #!/bin/bash
@@ -84,7 +84,7 @@ case "$*" in
 esac
 exit 0
 MOCK
-export MATSYNTH_WIFI_WAIT=0 MOCK_PROFILE_EXISTS=1
+export MATSYNTH_WIFI_WAIT=0 MOCK_PROFILE_EXISTS=1 MATSYNTH_BOOT_FLAG="$TMP_DIR/boot-mode"
 AUTO="$ROOT/home/matteo/auto_network.sh"
 
 # Fuori casa: nessuna rete attiva -> hotspot
@@ -104,6 +104,47 @@ fi
 : > "$CALLS_FILE"
 if MOCK_PROFILE_EXISTS=0 MOCK_ACTIVE_NT= bash "$AUTO" >/dev/null 2>&1; then
     echo "Profilo hotspot assente non segnalato" >&2
+    exit 1
+fi
+
+# --- scelta di rete per un solo avvio (flag scritto da matsynth-net set-boot) ---
+export MATSYNTH_BOOT_FLAG="$TMP_DIR/boot-mode" MOCK_PROFILE_EXISTS=1 MATSYNTH_WIFI_WAIT=0
+
+: > "$CALLS_FILE"
+printf 'hotspot\n\n' > "$MATSYNTH_BOOT_FLAG"
+MOCK_ACTIVE_NT=Casa:802-11-wireless bash "$AUTO" >/dev/null
+grep -Fx 'connection up Profilo_Palco' "$CALLS_FILE" >/dev/null     # anche con la rete di casa presente
+[[ ! -e "$MATSYNTH_BOOT_FLAG" ]]                                     # vale una volta sola
+
+: > "$CALLS_FILE"
+printf 'wifi\nCasa nuova\n' > "$MATSYNTH_BOOT_FLAG"
+MATSYNTH_WIFI_POLL=0 bash "$AUTO" >/dev/null
+grep -Fx -- '--wait 20 connection up id Casa nuova' "$CALLS_FILE" >/dev/null
+if grep -F 'Profilo_Palco' "$CALLS_FILE" | grep -F 'up' >/dev/null; then
+    echo "Hotspot attivato dopo il collegamento alla rete scelta" >&2
+    exit 1
+fi
+
+# --- matsynth-net.sh (aiutante root dell'interfaccia web) ---
+NET="$ROOT/home/matteo/matsynth-net.sh"
+
+: > "$CALLS_FILE"
+MOCK_PROFILE_EXISTS=1 bash "$NET" hotspot-password <<< 'password-nuova'
+grep -Fx 'connection modify id Profilo_Palco wifi-sec.key-mgmt wpa-psk wifi-sec.psk password-nuova' "$CALLS_FILE" >/dev/null
+
+: > "$CALLS_FILE"
+if bash "$NET" hotspot-password <<< 'corta' 2>/dev/null; then
+    echo "Password troppo corta accettata" >&2
+    exit 1
+fi
+[[ ! -s "$CALLS_FILE" ]]
+
+printf 'hotspot\n' > /dev/null
+bash "$NET" set-boot hotspot
+[[ "$(head -n 1 "$MATSYNTH_BOOT_FLAG")" == hotspot ]]
+rm -f -- "$MATSYNTH_BOOT_FLAG"
+if bash "$NET" set-boot altro 2>/dev/null; then
+    echo "Modalita' sconosciuta accettata" >&2
     exit 1
 fi
 

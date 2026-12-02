@@ -65,18 +65,25 @@
 .st-work { flex: 1 1 auto; display: flex; min-height: 0; min-width: 0; }
 .st-main { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .st-ruler-wrap { display: flex; flex: 0 0 auto; height: 32px; border-bottom: 1px solid var(--ms-border); background: #0f0f18; }
-.st-ruler-head { flex: 0 0 var(--st-head); display: flex; align-items: center; padding: 0 10px; font-size: 0.72rem; color: var(--ms-text-dim); text-transform: uppercase; letter-spacing: 0.8px; border-right: 1px solid var(--ms-border); }
+.st-ruler-head { flex: 0 0 var(--st-head); display: flex; align-items: center; gap: 8px; box-sizing: border-box; margin: 0; padding: 0 6px 0 10px; font-size: 0.72rem; color: var(--ms-text-dim); text-transform: uppercase; letter-spacing: 0.8px; border-right: 1px solid var(--ms-border); }
+.st-ruler-head select {
+    flex: 1 1 0; min-width: 0; height: 30px; padding: 0 6px; border-radius: 8px; cursor: pointer;
+    border: 1px solid var(--ms-border); background: var(--ms-surface-2); color: var(--ms-text); font-size: 0.85rem; font-weight: 600;
+}
 .st-ruler { position: relative; flex: 1 1 auto; overflow: hidden; cursor: pointer; touch-action: manipulation; }
 .st-ruler canvas { display: block; height: 32px; }
 .st-ruler-playhead, .st-playhead, .st-cursor { position: absolute; top: 0; left: 0; width: 2px; pointer-events: none; will-change: transform; }
 .st-ruler-playhead { height: 32px; background: var(--ms-danger); }
 
+/* Sopra il fondo della timeline (sopra la panoramica), fuori dal flusso: comparendo non sposta le tracce. */
 .st-hidden-bar {
-    display: flex; flex: 0 0 auto; align-items: center; gap: 8px; min-height: 48px;
-    padding: 2px 8px; border-bottom: 1px solid var(--ms-border); background: var(--ms-surface);
+    position: absolute; left: 0; right: 0; bottom: 41px; z-index: 20;
+    display: flex; align-items: center; gap: 8px; min-height: 48px;
+    padding: 2px 8px; border-top: 1px solid var(--ms-border); background: var(--ms-surface);
     color: var(--ms-text-dim); font-size: 0.78rem;
 }
 .st-hidden-bar[hidden] { display: none !important; }
+.st-main:has(> .st-hidden-bar:not([hidden])) .st-content::after { content: ""; display: block; height: 56px; }   /* l'ultima riga resta raggiungibile */
 .st-hidden-tracks { display: flex; align-items: center; gap: 4px; overflow-x: auto; min-width: 0; }
 .st-hidden-track { min-width: var(--ms-touch); min-height: var(--ms-touch); }
 .st-hidden-bar > .st-btn { flex: 0 0 auto; }
@@ -118,10 +125,12 @@
 
 .st-lane {
     position: relative; flex: 0 0 auto; height: 100%; z-index: 1; touch-action: pan-x pan-y;
-    /* battute (piu' marcate) e movimenti: --st-measure e --st-beat li imposta studio.js in base allo zoom */
+    /* battute (piu' marcate), movimenti e suddivisioni della griglia: --st-measure, --st-beat e --st-sub li imposta
+       studio.js in base allo zoom e allo snap (suddivisioni solo se piu' fitte del movimento e larghe almeno 8 px) */
     background-image: linear-gradient(to right, rgba(255, 255, 255, 0.10) 1px, transparent 1px),
-                      linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
-    background-size: var(--st-measure, 256px) 100%, var(--st-beat, 64px) 100%;
+                      linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+                      linear-gradient(to right, var(--st-sub-color, transparent) 1px, transparent 1px);
+    background-size: var(--st-measure, 256px) 100%, var(--st-beat, 64px) 100%, var(--st-sub, 64px) 100%;
 }
 #st-rows .st-row:nth-child(even) .st-lane { background-color: rgba(255, 255, 255, 0.018); }
 .st-root[data-tool="select"] .st-lane { touch-action: pan-y; }
@@ -359,7 +368,6 @@
 .st-rec-ci[hidden] { display: none; }
 .st-btn-rec.is-counting { background: #6b5200; border-color: var(--ms-warn); color: #fff; }
 .st-btn-rec.is-counting i { color: var(--ms-warn); }
-.st-btn-rec.is-counting .st-btn-label { display: inline; }
 
 /* Registrazione che si compone (studio.js renderRecGrow): larga 1000 px e scalata con transform a ogni fotogramma,
  * cosi' crescere non ricalcola la pagina. Sotto la barra di riproduzione, sopra il fondo delle corsie. */

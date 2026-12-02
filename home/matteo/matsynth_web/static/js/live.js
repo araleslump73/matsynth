@@ -391,6 +391,7 @@
         function mixSay(msg, kind) {
             mixStatus.setAttribute('data-kind', kind || 'info');
             mixStatus.textContent = msg ? (kind === 'error' ? tx('live.errore') : kind === 'warn' ? tx('live.attenzione') : '') + msg : '';
+                mixStatus.title = mixStatus.textContent;   // su una riga sola: il testo intero resta consultabile
             root.clearTimeout(mixTimer);
             if (msg && kind !== 'error' && kind !== 'warn') mixTimer = root.setTimeout(function () { mixStatus.textContent = ''; }, 4000);
         }

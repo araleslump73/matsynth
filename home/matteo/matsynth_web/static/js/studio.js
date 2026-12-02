@@ -282,6 +282,9 @@
         el.content.style.width = (HEAD_W + width) + 'px';
         el.content.style.setProperty('--st-beat', ui.ppb + 'px');
         el.content.style.setProperty('--st-measure', (ui.ppb * (d.beats_per_measure || 4)) + 'px');
+        var subGrid = ui.snap > 0 && ui.snap < 1 && ui.snap * ui.ppb >= 8;        // stessa soglia dell'editor note
+        el.content.style.setProperty('--st-sub', (subGrid ? ui.snap * ui.ppb : ui.ppb) + 'px');
+        el.content.style.setProperty('--st-sub-color', subGrid ? 'rgba(255, 255, 255, 0.025)' : 'transparent');
         for (var t = 0; t < 16; t++) {
             var row = el.rowEls[t];
             var rowHeight = geometry.heights[t];
@@ -433,8 +436,8 @@
         var u = d.can_undo ? (d.undo_label || tx('studio.modifica')) : '', r = d.can_redo ? (d.redo_label || tx('studio.modifica')) : '';
         el.undo.disabled = active || !d.can_undo || ui.busy;
         el.redo.disabled = active || !d.can_redo || ui.busy;
-        setText($('st-undo-what'), u);
-        setText($('st-redo-what'), r);
+        setText($('st-undo-what'), u || tx('shell.annulla'));   // mai vuoto: il pulsante non cambia aspetto
+        setText($('st-redo-what'), r || tx('shell.ripeti'));
         el.undo.title = u ? tx('studio.annulla') + u + tx('studio.ctrl_z') : tx('studio.niente_da_annullare');
         el.redo.title = r ? tx('studio.ripeti') + r + tx('studio.ctrl_y') : tx('studio.niente_da_ripetere');
         el.undo.classList.toggle('has-action', !!u);
@@ -1846,6 +1849,7 @@
         el.snap.addEventListener('change', function () {
             ui.snap = Number(el.snap.value);
             state.setPref('studio.snap', ui.snap);
+            renderTracks();
             renderInspector();
         });
         var ciSel = $('st-countin');

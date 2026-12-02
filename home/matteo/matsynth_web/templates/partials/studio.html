@@ -8,7 +8,6 @@
     <div id="st-more" class="st-pop st-pop-more" role="dialog" aria-label="{{ t('studio.altre_opzioni') }}" hidden>
         <h3 class="st-pop-title">{{ t('studio.vista') }}</h3>
         <div class="st-pop-row">
-            <label class="ms-field"><span>{{ t('studio.snap') }}</span><select id="st-snap" class="ms-select"></select></label>
             <div class="ms-field"><span>{{ t('studio.zoom') }}</span>
                 <div class="st-group">
                     <button type="button" class="st-btn st-icon" data-st-cmd="zoom-out" aria-label="{{ t('studio.riduci_zoom') }}"><i class="fas fa-search-minus" aria-hidden="true"></i></button>
@@ -57,7 +56,8 @@
     <div class="st-work">
         <div class="st-main">
             <div class="st-ruler-wrap">
-                <div class="st-ruler-head" id="st-ruler-head">{{ t('studio.tracce') }}</div>
+                {# Griglia/snap sempre in vista sopra le tracce (come nell'editor note): cambia le linee e l'aggancio. #}
+                <label class="st-ruler-head" id="st-ruler-head"><span>{{ t('studio.griglia') }}</span><select id="st-snap" title="{{ t('studio.snap') }}"></select></label>
                 <div class="st-ruler" id="st-ruler" title="{{ t('studio.tocca_per_spostare_la_posizione') }}">
                     <canvas id="st-ruler-canvas" height="32"></canvas>
                     <div class="st-ruler-playhead" id="st-ruler-playhead"></div>

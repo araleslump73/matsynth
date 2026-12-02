@@ -11,11 +11,13 @@ import copy
 import functools
 import shutil
 import audio_cards
+import audio_export
 import eq_link
 import jack_routes
 import mug73_link
 import mug73_presets
 import midi_router
+import net_config
 import ui_lang
 import project_store as ps
 from api_common import ok, err, ack_ok, ack_err, from_router_error
@@ -32,6 +34,8 @@ STATE_FILE = '/home/matteo/matsynth_web/last_state.json'
 MUG73_BIN = '/home/matteo/mug73/mug73d'   # synth Mug-73, avviato da startfluid.sh insieme a JACK
 PRESETS_DIR = '/home/matteo/matsynth_web/presets/'  # Directory per i preset salvati
 MIDI_DIR = '/home/matteo/matsynth_web/midi/'  # Directory per i file MIDI salvati
+AUDIO_DIR = '/home/matteo/matsynth_web/audio/'  # WAV esportati (audio_export.py)
+MATREC_BIN = '/home/matteo/mateq/matrec'  # registratore JACK dell'esportazione (home/matteo/mateq/build.sh)
 DEVICES_FILE = '/home/matteo/matsynth_web/midi_devices.json'  # Registro alias dispositivi MIDI (ui-routing)
 PROJECTS_DIR = '/home/matteo/matsynth_web/projects/'  # Progetti nativi .matsynth.json (ui-persistence)
 LIBRARY_FILE = '/home/matteo/matsynth_web/library.json'  # Preferiti/ordine scene, fuori da PRESETS_DIR
@@ -940,6 +944,54 @@ def api_network():
         ips = []
         hostname = "matsynth"
     return jsonify({"ips": ips, "hostname": hostname})
+
+# Modalita' di rete (hotspot / Wi-Fi), nuova rete e password dell'hotspot: tutta la logica in net_config.py.
+# Le richieste che cambiano qualcosa accettano solo un corpo JSON (una pagina estranea non puo' inviarlo senza CORS).
+def _net_call(fn):
+    try:
+        return jsonify(ok(**(fn() or {})))
+    except net_config.NetError as e:
+        return _respond(err(e.code, str(e)))
+
+def _net_action(fn):
+    data = _json_body()
+    if data is None:
+        return _respond(err('BAD_REQUEST', 'corpo JSON atteso'))
+    return _net_call(lambda: fn(data))
+
+@app.route('/api/net/status')
+def api_net_status():
+    return _net_call(net_config.status)
+
+@app.route('/api/net/scan')
+def api_net_scan():
+    return _net_call(lambda: {'networks': net_config.scan(net_config.status()['hotspot']['ssid'])})
+
+@app.route('/api/net/wifi', methods=['POST'])
+def api_net_wifi():
+    return _net_action(lambda d: net_config.save_wifi(d.get('ssid'), d.get('password') or '', d.get('hidden') is True))
+
+@app.route('/api/net/hotspot_password', methods=['POST'])
+def api_net_hotspot_password():
+    return _net_action(lambda d: net_config.set_hotspot_password(d.get('password')))
+
+@app.route('/api/net/reboot', methods=['POST'])
+def api_net_reboot():
+    """Riavvia il dispositivo nella modalita' scelta, valida per quel solo avvio."""
+    if daw.is_playing or daw.is_recording:
+        return _respond(err('TRANSPORT_ACTIVE', 'Ferma Play o Record prima di riavviare'))
+
+    def run(d):
+        net_config.set_boot(d.get('mode'), d.get('profile') or '')    # errori (permessi, hotspot assente) subito
+
+        def delayed_reboot():
+            time.sleep(1)                                             # la risposta deve arrivare al browser
+            try:
+                net_config.reboot()
+            except net_config.NetError as e:
+                print(f"[Net] Riavvio non eseguito: {e.code}")
+        threading.Thread(target=delayed_reboot, daemon=True).start()
+    return _net_action(run)
 
 @app.route('/api/audio_devices')
 def api_audio():
@@ -4147,6 +4199,75 @@ def daw_midi_upload():
         return jsonify({"status": "error", "message": str(e)}), 409
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
+
+
+# ── Esportazione audio in WAV (audio_export.py) ──────────────────────
+
+exporter = audio_export.AudioExporter(
+    daw, directory=lambda: AUDIO_DIR, binary=lambda: MATREC_BIN, start_play=_transport_start_play,
+    emit=lambda status: socketio.emit('audio_export', status, namespace='/'))
+
+
+@app.route('/api/audio_export', methods=['GET'])
+def audio_export_status():
+    return jsonify(ok(export=exporter.status()))
+
+
+@app.route('/api/audio_export', methods=['POST'])
+@_session_op
+def audio_export_start():
+    """Suona il brano dall'inizio e lo registra in WAV. Corpo: {name}."""
+    data = request.get_json(silent=True)
+    name = data.get('name') if isinstance(data, dict) else None
+    try:
+        return jsonify(ok(export=exporter.start(name)))
+    except audio_export.ExportError as e:
+        return _respond(err(e.code, e.message, e.details))
+    except OSError as e:
+        return _respond(err('DISK_FULL' if e.errno == 28 else 'DISK_ERROR', f'Esportazione non avviata: {e}'))
+
+
+@app.route('/api/audio_export/cancel', methods=['POST'])
+def audio_export_cancel():
+    exporter.cancel()
+    return jsonify(ok(export=exporter.status()))
+
+
+@app.route('/api/audio_files')
+def audio_files():
+    return jsonify(ok(files=exporter.files()))
+
+
+@app.route('/api/audio_files/<filename>')
+def audio_file_download(filename):
+    path = exporter.path_of(filename)
+    if not path:
+        return _respond(err('NOT_FOUND', 'File non trovato'))
+    return send_file(path, mimetype=audio_export.mime_of(path), as_attachment=True,
+                     download_name=os.path.basename(path))
+
+
+@app.route('/api/audio_files/<filename>/mp3', methods=['POST'])
+def audio_file_to_mp3(filename):
+    """Crea l'MP3 di un WAV esportato (sul Pi, con lame)."""
+    try:
+        return jsonify(ok(export=exporter.convert(filename)))
+    except audio_export.ExportError as e:
+        return _respond(err(e.code, e.message, e.details))
+    except OSError as e:
+        return _respond(err('DISK_FULL' if e.errno == 28 else 'DISK_ERROR', f'Conversione non avviata: {e}'))
+
+
+@app.route('/api/audio_files/<filename>', methods=['DELETE'])
+def audio_file_delete(filename):
+    path = exporter.path_of(filename)
+    if not path:
+        return _respond(err('NOT_FOUND', 'File non trovato'))
+    try:
+        os.remove(path)
+    except OSError as e:
+        return _respond(err('DISK_ERROR', f'Eliminazione non riuscita: {e}'))
+    return jsonify(ok())
 
 
 if __name__ == '__main__':

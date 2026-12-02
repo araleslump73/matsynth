@@ -10,7 +10,7 @@
 }
 .ed-pane { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; min-width: 0; position: relative; }
 .ed-pane[hidden], .ed-pop[hidden] { display: none !important; }
-.ed-title { font-size: 0.85rem; color: var(--ms-text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 32ch; }
+.ed-title { width: 18ch; font-size: 0.85rem; color: var(--ms-text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }   /* larghezza fissa: il nome non sposta i comandi */
 .ed-axis { font-size: 0.75rem; margin-left: 2px; }
 .ed-tools .st-field input[type="number"] { width: 72px; }
 

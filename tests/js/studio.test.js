@@ -340,7 +340,7 @@ test('Studio (S1/S2/S3/S5/S7): barra unica, barra flottante per tipo di selezion
 
 // Servizio brani con rete, stato e dialoghi finti: `replies` = risposte alle sole richieste che cambiano qualcosa.
 function songHarness(project, replies, answers) {
-    const calls = [], dialogs = [], notes = [];
+    const calls = [], dialogs = [], notes = [], downloads = [];
     let current = project;
     const ok = (body) => ({ ok: true, body: body || {}, warnings: [] });
     const svc = songs.createSongService({
@@ -357,9 +357,10 @@ function songHarness(project, replies, answers) {
             notify(m, kind) { notes.push([m, kind]); }
         },
         loadSoundfont(file) { calls.push(['SF', file]); return Promise.resolve({ ok: true }); },
-        stopTransport() { calls.push(['STOP']); return Promise.resolve(); }
+        stopTransport() { calls.push(['STOP']); return Promise.resolve(); },
+        download(url, filename) { downloads.push([url, filename]); }
     });
-    return { svc, calls, dialogs, notes };
+    return { svc, calls, dialogs, notes, downloads };
 }
 const fail = (code, details) => ({ ok: false, error: { code, message: code, details: details || {} }, warnings: [] });
 
@@ -370,6 +371,36 @@ test('brani: Salva scrive il progetto completo, senza nome chiede Salva come', a
     h = songHarness({ id: null, name: 'Senza titolo' }, [], ['Nuova']);
     assert.equal((await h.svc.save()).ok, true);
     assert.deepEqual(h.calls[0], ['POST', '/api/projects/save_as', { name: 'Nuova' }]);
+});
+
+test('brani: esportazione audio, si scarica solo il file chiesto da questa pagina', async () => {
+    const h = songHarness({ id: 'p-1', name: 'Alba' }, [{ ok: true, body: { export: { state: 'recording', job: 3, filename: 'Alba.wav' } }, warnings: [] }], ['Alba']);
+    assert.equal((await h.svc.exportAudio()).ok, true);
+    assert.deepEqual(h.calls[0], ['POST', '/api/audio_export', { name: 'Alba' }]);
+    assert.equal(h.svc.audioJob().state, 'recording');
+    h.svc.audioStatus({ state: 'done', job: 2, filename: 'altro.wav', warnings: [] });      // di un'altra pagina
+    assert.deepEqual(h.downloads, []);
+    h.svc.audioStatus({ state: 'done', job: 3, filename: 'Alba.wav', warnings: [{ code: 'AUDIO_CLIPPED' }] });
+    h.svc.audioStatus({ state: 'done', job: 3, filename: 'Alba.wav', warnings: [] });       // ripetuto: una volta sola
+    assert.deepEqual(h.downloads, [['/api/audio_files/Alba.wav', 'Alba.wav']]);
+    assert.equal(h.notes[h.notes.length - 1][1], 'warn');
+    assert.equal(songs.timeText(75.4), '1:15');
+    assert.equal(songs.sizeText(3 * 1048576), '3.0 MB');
+});
+
+test('brani: MP3 da un WAV, scaricato a conversione finita', async () => {
+    const h = songHarness({ id: null }, [{ ok: true, body: { export: { state: 'converting', kind: 'convert', job: 4, filename: 'Alba.mp3' } }, warnings: [] }], []);
+    assert.equal((await h.svc.convertAudio({ filename: 'Alba.wav' })).ok, true);
+    assert.deepEqual(h.calls[0].slice(0, 2), ['POST', '/api/audio_files/Alba.wav/mp3']);
+    assert.deepEqual(h.downloads, []);
+    h.svc.audioStatus({ state: 'done', kind: 'convert', job: 4, filename: 'Alba.mp3', warnings: [] });
+    assert.deepEqual(h.downloads, [['/api/audio_files/Alba.mp3', 'Alba.mp3']]);
+});
+
+test('brani: esportazione audio rifiutata = si dice perche', async () => {
+    const h = songHarness({ id: null }, [fail('AUDIO_UNAVAILABLE')], ['x', 'close']);
+    assert.equal((await h.svc.exportAudio()).ok, false);
+    assert.equal(h.dialogs.length, 2);
 });
 
 test('brani: file cambiato altrove o nome gia usato = si chiede prima di sovrascrivere', async () => {

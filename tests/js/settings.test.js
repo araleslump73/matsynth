@@ -261,3 +261,15 @@ test('nessun foglio di stile di altre viste ridefinisce .st-body (contenuto del 
         assert.ok(!/(^|[\s,}])\.st-body/.test(fs2.readFileSync(path2.join(dir, f), 'utf8')), f);
     });
 });
+
+test('rete: password e nuova rete (stessi limiti del server), indirizzi dopo il riavvio', () => {
+    assert.equal(S.wifiPasswordError('12345678'), null);
+    for (const bad of ['corta', 'x'.repeat(64), 'passwòrd1', '']) assert.ok(S.wifiPasswordError(bad), bad);
+    const nets = [{ ssid: 'Bar', secured: false }, { ssid: 'Casa', secured: true }];
+    assert.equal(S.wifiFormError('Bar', '', nets), null);
+    assert.ok(S.wifiFormError('Casa', '', nets), 'rete protetta senza password');
+    assert.ok(S.wifiFormError('Scritta a mano', '', nets));
+    assert.ok(S.wifiFormError('', '12345678', nets));
+    assert.deepEqual(S.netUrls({ protocol: 'http:', port: '5000' }, 'matsynth', '10.42.0.1'),
+        { home: 'http://matsynth.local:5000/', hotspot: 'http://10.42.0.1:5000/' });
+});

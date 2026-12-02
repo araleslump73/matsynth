@@ -52,7 +52,7 @@
 ## Uso di Suona, Studio ed Editor
 
 - **Suona** gestisce le 16 parti, i suoni, il mixer e le scene preferite.
-- **Studio** mostra la timeline. Usa `+`/`−` per lo zoom orizzontale; seleziona una traccia e, nell'inspector **Traccia**, cambia l'altezza o nascondila. Le tracce nascoste si ripristinano dai pulsanti sopra la timeline.
+- **Studio** mostra la timeline. Usa `+`/`−` per lo zoom orizzontale; seleziona una traccia e, nell'inspector **Traccia**, cambia l'altezza o nascondila. Le tracce nascoste si ripristinano dalla barra in fondo alla timeline.
 - **Editor note** apre il piano roll della traccia o del clip selezionato. I controlli `↔` e `↕` regolano lo zoom orizzontale e verticale; **Adatta** inquadra il clip o le note.
 - La **scena** salva suoni, parti e controlli del synth; il **progetto MatSynth** salva la sessione DAW (note, clip, tracce, tempo e routing); un file **MIDI** contiene eventi musicali portabili ma non conserva tutti i dati MatSynth, per esempio i confini dei clip e gli alias delle porte. Importa/esporta MIDI e salva/apri progetto sono operazioni diverse.
 
@@ -88,6 +88,22 @@ Manuale:
 - `bash home/matteo/mode_studio.sh "nome rete o profilo"` attiva un profilo
   salvato oppure chiede le credenziali per una nuova rete.
 
+**Dall'interfaccia:** *Impostazioni → Connessione* permette di riavviare in
+Wi-Fi o in hotspot (la scelta vale solo per quel riavvio), salvare una nuova
+rete Wi-Fi (provata al riavvio; se fallisce si apre l'hotspot) e cambiare la
+password dell'hotspot. Serve una installazione una tantum sul Pi: copiare in
+`/home/matteo/` i file `install_network.sh`, `matsynth-net.sh`,
+`auto_network.sh` e `matsynth-network.service` (`deploy.sh` non li copia) e poi
+
+```bash
+cd /home/matteo && sudo bash install_network.sh
+```
+
+Installa `/usr/local/sbin/matsynth-net` (l'unica cosa che l'app esegue come
+root, via `sudo -n`; le password passano da standard input) e il relativo
+permesso in `/etc/sudoers.d/matsynth-net`. L'interfaccia non ha autenticazione:
+chiunque sia sulla stessa rete può usare questi comandi.
+
 Il cambio di rete può interrompere la sessione SSH; per i prompt interattivi
 via SSH usare un terminale con `ssh -t`. Queste versioni senza credenziali non
 vengono installate automaticamente sul Pi.
@@ -103,7 +119,7 @@ vengono installate automaticamente sul Pi.
 Debian/Raspberry Pi OS:
 ```bash
 sudo apt-get update
-sudo apt-get install -y fluidsynth alsa-utils jq
+sudo apt-get install -y fluidsynth alsa-utils jq lame
 ```
 
 ### Hardware (consigliato)

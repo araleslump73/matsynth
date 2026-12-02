@@ -114,6 +114,25 @@
         };
     }
 
+    // Stessi limiti di net_config.py: 8-63 caratteri ASCII stampabili. null = valida.
+    function wifiPasswordError(pw) {
+        if (typeof pw !== 'string' || pw.length < 8 || pw.length > 63) return tx('settings.net_password_lunghezza');
+        if (!/^[ -~]+$/.test(pw)) return tx('settings.net_password_caratteri');
+        return null;
+    }
+    // Nuova rete: la password puo' mancare solo se la ricerca ha visto quella rete aperta.
+    function wifiFormError(ssid, pw, networks) {
+        if (!ssid) return tx('settings.net_manca_il_nome');
+        if (!pw && (networks || []).some(function (n) { return n.ssid === ssid && !n.secured; })) return null;
+        return wifiPasswordError(pw);
+    }
+    // Indirizzi da aprire dopo un riavvio di rete: in casa con il nome .local, in hotspot con l'indirizzo fisso.
+    function netUrls(loc, hostname, address) {
+        var proto = (loc && loc.protocol) || 'http:', port = loc && loc.port ? ':' + loc.port : '';
+        return { home: proto + '//' + (hostname || 'matsynth') + '.local' + port + '/',
+                 hotspot: proto + '//' + (address || '10.42.0.1') + port + '/' };
+    }
+
     // Elenco schede (/api/audio_devices): forma {devices:[{id,name}], current}.
     function deviceListView(body) {
         var options = [];
@@ -322,6 +341,7 @@
         routesSummary: routesSummary, liveMismatch: liveMismatch, validPair: validPair,
         validateAlias: validateAlias, portStatusInfo: portStatusInfo, descriptorLabel: descriptorLabel,
         portChoices: portChoices, deviceBody: deviceBody, networkView: networkView,
+        wifiPasswordError: wifiPasswordError, wifiFormError: wifiFormError, netUrls: netUrls,
         deviceListView: deviceListView, restartGuard: restartGuard, evaluateRestart: evaluateRestart,
         isServiceDown: isServiceDown, errorText: errorText
     };
@@ -475,6 +495,162 @@
             return btn(tx('settings.ricarica_la_pagina'), 'ms-btn-secondary', 'sync-alt', { 'data-act': 'reload' });
         }
 
+        /* ── Modalita' di rete, nuova rete Wi-Fi, password hotspot ──────── */
+        // Tutti i messaggi stanno DOPO i comandi della loro scheda: comparendo non spostano cio' che si sta toccando.
+        function netCards(host, gen) {
+            var info = null, networks = [], hostname = '', ips = [];
+            function input(id, type) {
+                return h('input', { id: id, type: type, class: 'ms-select', maxlength: id === 'st-net-ssid' ? '32' : '63',
+                    autocomplete: type === 'password' ? 'new-password' : 'off', autocapitalize: 'none', spellcheck: 'false' });
+            }
+            function check(label) {
+                var box = h('input', { type: 'checkbox', class: 'pp-check' });
+                return { input: box, row: h('label', { class: 'pp-checkrow' }, [box, h('span', { text: label })]) };
+            }
+            function showToggle(fields) {
+                var c = check(tx('settings.net_mostra_password'));
+                c.input.addEventListener('change', function () { fields.forEach(function (f) { f.type = c.input.checked ? 'text' : 'password'; }); });
+                return c.row;
+            }
+            function hotspotName() { return info ? info.hotspot.ssid : 'MatSynth'; }
+
+            // Riavvio nella modalita' scelta: dopo, il tablet e' (o puo' essere) su un'altra rete, quindi non si aspetta
+            // il ritorno del servizio: si dice dove ricollegarsi.
+            function askReboot(mode, profile, box, out) {
+                var g = snapshotGuard();
+                var u = netUrls(root.location, hostname, info && info.hotspot.address);
+                askConfirm(box, {
+                    title: mode === 'hotspot' ? tx('settings.net_titolo_hotspot') : tx('settings.net_titolo_wifi'),
+                    text: mode === 'hotspot' ? tx('settings.net_conferma_hotspot', { ssid: hotspotName() })
+                        : profile ? tx('settings.net_conferma_rete', { rete: profile, ssid: hotspotName() })
+                        : tx('settings.net_conferma_wifi', { ssid: hotspotName() }),
+                    warnings: g.warnings, blocked: g.blocked ? g.reason : '',
+                    confirmLabel: tx('settings.conferma_riavvio'),
+                    onConfirm: function () {
+                        setBusy(true);
+                        setStatus(out, 'busy', tx('settings.invio_della_richiesta_di_riavvio'));
+                        http.request('POST', '/api/net/reboot', { mode: mode, profile: profile || '' }).then(function (r) {
+                            if (!r.ok && !r.unknown_outcome) { setBusy(false); setStatus(out, 'error', tx('settings.riavvio_non_richiesto') + errorText(r)); return; }
+                            // Il nome .local non si risolve su tutti i tablet: se si torna sulla rete di adesso vale anche l'IP.
+                            var sameNet = !profile && info && info.active && info.active.mode === 'wifi' && ips.length;
+                            setStatus(out, 'warn', mode === 'hotspot' ? tx('settings.net_dopo_hotspot', { ssid: hotspotName(), url: u.hotspot })
+                                : tx('settings.net_dopo_wifi', { url: u.home, ssid: hotspotName(), hotspot: u.hotspot }) +
+                                  (sameNet ? tx('settings.net_dopo_ip', { url: netUrls(root.location, hostname, ips[0]).hotspot }) : ''));
+                        });
+                    }
+                });
+            }
+
+            /* Modalita' */
+            var modeVal = h('span', { class: 'st-val', text: tx('settings.lettura') });
+            var toWifi = btn(tx('settings.net_riavvia_in_wifi'), 'ms-btn-secondary', 'wifi');
+            var toHot = btn(tx('settings.net_riavvia_in_hotspot'), 'ms-btn-secondary', 'broadcast-tower');
+            var modeOut = status(), modeBox = h('div');
+            host.appendChild(card(tx('settings.net_modalita'), [
+                note(tx('settings.net_modalita_nota')),
+                h('p', { class: 'st-line' }, [h('span', { class: 'st-key', text: tx('settings.net_adesso') }), modeVal]),
+                h('div', { class: 'ms-actions' }, [toWifi, toHot]), modeOut, modeBox]));
+            toWifi.addEventListener('click', function () { askReboot('wifi', '', modeBox, modeOut); });
+            toHot.addEventListener('click', function () { askReboot('hotspot', '', modeBox, modeOut); });
+
+            /* Nuova rete */
+            var scanB = btn(tx('settings.net_cerca_reti'), 'ms-btn-secondary', 'search');
+            var list = h('select', { id: 'st-net-list', class: 'ms-select' }, [h('option', { value: '', text: tx('settings.net_elenco_vuoto') })]);
+            var ssid = input('st-net-ssid', 'text');
+            var pw = input('st-net-pw', 'password');
+            var hidden = check(tx('settings.net_rete_nascosta'));
+            var saveB = btn(tx('settings.net_salva_rete'), 'st-primary', 'save');
+            var wifiOut = status(), wifiBox = h('div');
+            host.appendChild(card(tx('settings.net_nuova_rete'), [
+                note(tx('settings.net_nuova_rete_nota')),
+                h('div', { class: 'ms-actions' }, [scanB]),
+                field(tx('settings.net_reti_trovate'), list, 'st-net-list'),
+                field(tx('settings.net_nome_rete'), ssid, 'st-net-ssid'),
+                field(tx('settings.net_password'), pw, 'st-net-pw'),
+                showToggle([pw]), hidden.row,
+                h('div', { class: 'ms-actions' }, [saveB]), wifiOut, wifiBox]));
+            list.addEventListener('change', function () { if (list.value) { ssid.value = list.value; pw.value = ''; pw.focus(); } });
+            scanB.addEventListener('click', function () {
+                busy(scanB, function () {
+                    setStatus(wifiOut, 'busy', tx('settings.net_ricerca_in_corso'));
+                    return http.request('GET', '/api/net/scan', null, { timeout: 60000 }).then(function (r) {
+                        if (gen !== loadGen) return;
+                        if (!r.ok) { setStatus(wifiOut, 'error', errorText(r)); return; }
+                        networks = (r.body && r.body.networks) || [];
+                        list.textContent = '';
+                        list.appendChild(h('option', { value: '', text: networks.length ? tx('settings.net_scegli') : tx('settings.net_nessuna_trovata') }));
+                        networks.forEach(function (n) {
+                            list.appendChild(h('option', { value: n.ssid, text: n.ssid + ' · ' + n.signal + '%' + (n.secured ? '' : tx('settings.net_aperta')) }));
+                        });
+                        setStatus(wifiOut, networks.length ? 'ok' : 'warn',
+                            networks.length ? tx('settings.net_trovate', { n: networks.length }) : tx('settings.net_nessuna_trovata_aiuto'));
+                    });
+                });
+            });
+            saveB.addEventListener('click', function () {
+                var name = ssid.value, bad = wifiFormError(name, pw.value, networks);
+                if (bad) { setStatus(wifiOut, 'error', bad); return; }
+                busy(saveB, function () {
+                    setStatus(wifiOut, 'busy', tx('settings.net_salvataggio'));
+                    return http.request('POST', '/api/net/wifi', { ssid: name, password: pw.value, hidden: hidden.input.checked }).then(function (r) {
+                        if (!r.ok) { setStatus(wifiOut, 'error', errorText(r)); return; }
+                        pw.value = '';
+                        setStatus(wifiOut, 'ok', tx('settings.net_rete_salvata', { rete: name }));
+                        askReboot('wifi', name, wifiBox, wifiOut);
+                    });
+                });
+            });
+
+            /* Password hotspot */
+            var hp1 = input('st-net-hp1', 'password');
+            var hp2 = input('st-net-hp2', 'password');
+            var hpSave = btn(tx('settings.net_cambia_password'), 'st-primary', 'key');
+            var hpOut = status();
+            var hpName = h('span', { class: 'st-val', text: '—' });
+            host.appendChild(card(tx('settings.net_password_hotspot'), [
+                note(tx('settings.net_password_hotspot_nota')),
+                h('p', { class: 'st-line' }, [h('span', { class: 'st-key', text: tx('settings.net_nome_rete') }), hpName]),
+                field(tx('settings.net_nuova_password'), hp1, 'st-net-hp1'),
+                field(tx('settings.net_ripeti_password'), hp2, 'st-net-hp2'),
+                showToggle([hp1, hp2]),
+                h('div', { class: 'ms-actions' }, [hpSave]), hpOut]));
+            hpSave.addEventListener('click', function () {
+                var bad = wifiPasswordError(hp1.value) || (hp1.value !== hp2.value ? tx('settings.net_password_diverse') : null);
+                if (bad) { setStatus(hpOut, 'error', bad); return; }
+                busy(hpSave, function () {
+                    setStatus(hpOut, 'busy', tx('settings.net_salvataggio'));
+                    return http.request('POST', '/api/net/hotspot_password', { password: hp1.value }).then(function (r) {
+                        if (!r.ok) { setStatus(hpOut, 'error', errorText(r)); return; }
+                        hp1.value = hp2.value = '';
+                        setStatus(hpOut, 'ok', tx('settings.net_password_cambiata'));
+                    });
+                });
+            });
+
+            var actions = [toWifi, toHot, scanB, saveB, hpSave];
+            function setBusy(on) { actions.forEach(function (b) { b.disabled = on; }); }
+            setBusy(true);
+
+            Promise.all([http.request('GET', '/api/net/status'), http.request('GET', '/api/network')]).then(function (res) {
+                if (gen !== loadGen) return;
+                var r = res[0];
+                hostname = res[1].ok && res[1].body ? res[1].body.hostname : '';
+                ips = res[1].ok && res[1].body ? cleanIps(res[1].body.ips).filter(function (ip) { return /^\d+(\.\d+){3}$/.test(ip); }) : [];
+                if (!r.ok || !r.body || !r.body.hotspot) { modeVal.textContent = '—'; setStatus(modeOut, 'error', errorText(r)); return; }
+                info = r.body;
+                var a = info.active || {};
+                modeVal.textContent = a.mode === 'hotspot' ? tx('settings.net_attivo_hotspot', { ssid: info.hotspot.ssid })
+                    : a.mode === 'wifi' ? tx('settings.net_attivo_wifi', { rete: a.name }) : tx('settings.net_attivo_nessuno');
+                hpName.textContent = info.hotspot.ssid;
+                if (!info.available || !info.helper) {
+                    setStatus(modeOut, 'warn', info.available ? tx('settings.net_manca_installazione') : tx('settings.net_non_disponibile'));
+                    scanB.disabled = !info.available;
+                    return;
+                }
+                setBusy(false);
+            });
+        }
+
         /* ── Scheda: Connessione ────────────────────────────────────────── */
         function renderConnessione(host, gen) {
             var out = status();
@@ -492,6 +668,7 @@
             var refresh = btn(tx('settings.aggiorna'), 'ms-btn-secondary', 'sync-alt');
             refresh.addEventListener('click', function () { busy(refresh, function () { return load(); }); });
             host.appendChild(card(tx('settings.rete'), [live, netBox, h('div', { class: 'ms-actions' }, [refresh]), out]));
+            netCards(host, gen);
             host.appendChild(card(tx('settings.aprire_matsynth_da_un_altro'), [
                 note(tx('settings.collega_telefono_o_tablet_alla') +
                      tx('settings.gli_indirizzi_sono_quelli_dichiara'))]));

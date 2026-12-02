@@ -5,6 +5,9 @@
  * parti (ingresso, uscita, suono, controlli) e il suono di Mug-73. Route /api/projects/* (contracts.md 5).
  * I file MIDI (.mid) restano per lo scambio con altri programmi: contengono solo le note e sono nella cartella
  * "File MIDI" (route /api/daw/midi/*).
+ * L'audio si esporta in WAV registrando il brano in tempo reale sul Pi (route /api/audio_export, evento socket
+ * `audio_export`); i file stanno nella cartella "File audio" (route /api/audio_files), da dove si scaricano, si
+ * eliminano e (i WAV) si convertono in MP3 sul Pi.
  *
  * Regole come per le scene: ogni azione attende l'esito, nessuna finestra nativa, dipendenze iniettate nel servizio
  * (provato con `node --test tests/js`). */
@@ -22,6 +25,7 @@
 
     var tx = (typeof module === 'object' && module.exports ? require('./i18n.js') : window.MatSynth.i18n).t;    // testi: cartella static/lang
     var MIDI_FOLDER = '\u0001midi';       // cartella di sola lettura dei .mid (carattere non digitabile: nessun conflitto)
+    var AUDIO_FOLDER = '\u0001audio';     // cartella dei .wav e .mp3 esportati
     var MAX_STEPS = 6;
 
     /* ══════════════════ Parte pura ══════════════════ */
@@ -39,15 +43,33 @@
             .sort(function (a, b) { return a.modified < b.modified ? 1 : a.modified > b.modified ? -1 : a.name.localeCompare(b.name); });
     }
 
-    function sizeText(bytes) { return bytes >= 1024 ? (bytes / 1024).toFixed(1) + ' KB' : bytes + ' B'; }
+    function sizeText(bytes) {
+        if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + ' MB';
+        return bytes >= 1024 ? (bytes / 1024).toFixed(1) + ' KB' : bytes + ' B';
+    }
+    function timeText(seconds) {
+        var s = Math.max(0, Math.round(Number(seconds) || 0));
+        return Math.floor(s / 60) + ':' + (s % 60 < 10 ? '0' : '') + (s % 60);
+    }
+    function audioWarningText(w) {
+        var d = w.details || {};
+        if (w.code === 'AUDIO_EXTERNAL_TRACKS') return tx('library_midi.audio_tracce_esterne', { list: (d.tracks || []).map(function (t) { return t + 1; }).join(', ') });
+        if (w.code === 'AUDIO_DROPPED') return tx('library_midi.audio_con_buchi');
+        if (w.code === 'AUDIO_CLIPPED') return tx('library_midi.audio_distorto');
+        if (w.code === 'AUDIO_SILENT') return tx('library_midi.audio_muto');
+        return w.message || '';
+    }
     function isMidiName(name) { return /\.midi?$/i.test(String(name || '')); }
+    function isWavName(name) { return /\.wav$/i.test(String(name || '')); }
+    function audioBusy(s) { return !!s && (s.state === 'recording' || s.state === 'converting'); }
     function warningText(r) { return (r && r.warnings || []).map(function (w) { return w.message; }).join(' '); }
 
     /* ══════════════════ Servizio (dipendenze iniettate) ══════════════════
-     * env = {api, state, ui:{choice, prompt, notify, saveSong?}, errorText, loadSoundfont(file), stopTransport(), refreshDaw()} */
+     * env = {api, state, ui:{choice, prompt, notify, saveSong?}, errorText, loadSoundfont(file), stopTransport(), refreshDaw(), download(url, filename)} */
     function createSongService(env) {
         var api = env.api, state = env.state, ui = env.ui;
-        var projects = [], folders = [], midi = [];
+        var projects = [], folders = [], midi = [], audio = [];
+        var job = null, myJob = null;        // esportazione audio: stato dal server e numero di quella avviata da questa pagina
         var loaded = false, loadError = null, busy = false;
         var listeners = [];
 
@@ -69,7 +91,8 @@
         }
 
         function refresh() {
-            return Promise.all([api.request('GET', '/api/projects'), api.request('GET', '/api/daw/midi/list')]).then(function (rs) {
+            return Promise.all([api.request('GET', '/api/projects'), api.request('GET', '/api/daw/midi/list'),
+                api.request('GET', '/api/audio_files'), api.request('GET', '/api/audio_export')]).then(function (rs) {
                 var r = rs[0];
                 if (r.ok && r.body && Array.isArray(r.body.projects)) {
                     projects = r.body.projects;
@@ -81,6 +104,8 @@
                     loadError = tx('library_midi.elenco_non_letto', { error: errText(r) });
                 }
                 if (rs[1].ok) midi = normalizeList(rs[1].body);
+                if (rs[2] && rs[2].ok) audio = normalizeList(rs[2].body && rs[2].body.files);
+                if (rs[3] && rs[3].ok && rs[3].body) audioStatus(rs[3].body.export);
                 emit();
             });
         }
@@ -228,13 +253,13 @@
                 });
             });
         }
-        function removeAt(url, name) {
+        function removeAt(url, name, doneKey) {
             return confirmBox(tx('library_midi.eliminare_nome', { name: name }), tx('library_midi.il_file_viene_cancellato_dal'), tx('library_midi.elimina'), true).then(function (yes) {
                 if (!yes) return { ok: false, cancelled: true };
                 return api.request('DELETE', url).then(function (r) {
                     if (!r.ok) { ui.notify(tx('library_midi.non_eliminato', { error: errText(r) }), 'error'); return { ok: false }; }
                     setProject(r);
-                    ui.notify(tx('library_midi.brano_eliminato'), 'ok');
+                    ui.notify(tx(doneKey || 'library_midi.brano_eliminato', { name: name }), 'ok');
                     return refresh().then(function () { return { ok: true }; });
                 });
             });
@@ -278,6 +303,57 @@
             });
         }
 
+        /* ── Audio (WAV): registrazione in tempo reale sul Pi ── */
+        function exportAudio() {
+            return ui.prompt({ title: tx('library_midi.esporta_audio'), label: tx('library_midi.nome_del_file_audio'), value: current().name || '', maxLength: 60, confirmLabel: tx('library_midi.registra') }).then(function (name) {
+                if (name === null) return { ok: false, cancelled: true };
+                return api.request('POST', '/api/audio_export', { name: name }, { timeout: 30000 }).then(function (r) {
+                    if (!r.ok) return problem(tx('library_midi.audio_non_esportato'), errText(r)).then(function () { return { ok: false, error: r.error }; });
+                    myJob = r.body.export.job;
+                    ui.notify(tx('library_midi.audio_avviato'), 'ok');
+                    audioStatus(r.body.export);
+                    return { ok: true };
+                });
+            });
+        }
+        function cancelAudio() {
+            return api.request('POST', '/api/audio_export/cancel').then(function (r) {
+                if (!r.ok) ui.notify(errText(r), 'error');
+                return { ok: r.ok };
+            });
+        }
+        function convertAudio(f) {
+            return api.request('POST', '/api/audio_files/' + enc(f.filename) + '/mp3').then(function (r) {
+                if (!r.ok) return problem(tx('library_midi.mp3_non_creato'), errText(r)).then(function () { return { ok: false, error: r.error }; });
+                myJob = r.body.export.job;
+                ui.notify(tx('library_midi.mp3_avviato'), 'ok');
+                audioStatus(r.body.export);
+                return { ok: true };
+            });
+        }
+        // Stato dal server (risposta o evento). L'esito si annuncia, e il file si scarica, solo nella pagina che l'ha chiesta.
+        function audioStatus(s) {
+            if (!s || !s.state) return;
+            var was = job;
+            if (was && was.job === s.job && audioBusy(s) && !audioBusy(was)) return;     // risposta arrivata dopo l'esito
+            job = s;
+            emit();
+            // Appena finita: l'elenco dei file si rilegge in ogni pagina che la stava seguendo (una volta sola).
+            if (s.state === 'done' && audioBusy(was) && was.job === s.job) refresh();
+            if (myJob === null || s.job !== myJob || audioBusy(s)) return;
+            myJob = null;
+            if (s.state === 'done') {
+                var warns = (s.warnings || []).map(audioWarningText).filter(Boolean).join(' ');
+                ui.notify(tx('library_midi.esportato', { name: s.filename }) + (warns ? ' ' + warns : ''), warns ? 'warn' : 'ok');
+                if (env.download) env.download('/api/audio_files/' + enc(s.filename), s.filename);
+            } else if (s.state === 'error') {
+                ui.notify(tx(s.kind === 'convert' ? 'library_midi.mp3_non_creato' : 'library_midi.audio_non_esportato') + ': ' + ((s.error && s.error.message) || tx('library_midi.errore')), 'error');
+            } else if (s.state === 'cancelled') {
+                ui.notify(tx('library_midi.audio_annullato'), 'warn');
+            }
+        }
+        function removeAudio(f) { return removeAt('/api/audio_files/' + enc(f.filename), f.filename, 'library_midi.file_eliminato'); }
+
         /* ── Importa dal PC: .mid (solo note) oppure un brano .matsynth.json (tutto) ── */
         function importFile(file, folder, makeForm) {
             if (!file) return Promise.resolve({ ok: false, cancelled: true });
@@ -305,6 +381,8 @@
         return {
             subscribe: subscribe, refresh: refresh, current: current, save: function () { return save(); }, saveAs: saveAs, open: open,
             rename: rename, remove: remove, removeMidi: removeMidi, openMidi: openMidi, exportMidi: exportMidi, importFile: importFile,
+            exportAudio: exportAudio, cancelAudio: cancelAudio, audioStatus: audioStatus, removeAudio: removeAudio, convertAudio: convertAudio,
+            audio: function () { return audio; }, audioJob: function () { return job; },
             projects: function () { return projects; }, folders: function () { return folders; }, midi: function () { return midi; },
             isLoaded: function () { return loaded; }, loadError: function () { return loadError; }, isBusy: function () { return busy; }
         };
@@ -336,11 +414,12 @@
 
         var ui = { choice: dialogs.choice, prompt: dialogs.prompt, notify: toast };
         var service = createSongService({
-            api: api, state: state, ui: ui, errorText: errText, refreshDaw: refreshDaw,
+            api: api, state: state, ui: ui, errorText: errText, refreshDaw: refreshDaw, download: download,
             loadSoundfont: function (file) { return MS.scenes.loadSoundfont(file); },
             stopTransport: function () { return MS.scenes.stopTransport(); }
         });
         var ops = explorer.folderOps(api, 'songs', errText, service.refresh);
+        if (api.on) api.on('audio_export', service.audioStatus);
 
         function data() {
             var cur = service.current();
@@ -350,6 +429,9 @@
                     meta: p.valid === false ? tx('library_midi.file_non_valido') : [p.modified, sizeText(p.size_bytes || 0)].filter(Boolean).join(' · ') };
             }).concat(service.midi().map(function (f) {
                 return { id: 'midi:' + f.filename, kind: 'midi', name: f.name, filename: f.filename, folder: MIDI_FOLDER, icon: 'file-audio',
+                    meta: [f.modified, sizeText(f.size)].filter(Boolean).join(' · ') };
+            })).concat(service.audio().map(function (f) {
+                return { id: 'audio:' + f.filename, kind: 'audio', name: f.name, filename: f.filename, folder: AUDIO_FOLDER, icon: 'file-audio',
                     meta: [f.modified, sizeText(f.size)].filter(Boolean).join(' · ') };
             }));
             return { items: items, folders: service.folders(), loading: !service.isLoaded() && !service.loadError(), error: service.loadError() };
@@ -429,18 +511,30 @@
                 h('button', { type: 'button', class: 'lv-btn', 'data-song': 'saveas' }, [icon('plus'), tx('library_midi.salva_come_2')]),
                 h('button', { type: 'button', class: 'lv-btn', 'data-song': 'new' }, [icon('file'), tx('library_midi.nuovo_brano_3')]),
                 h('button', { type: 'button', class: 'lv-btn', 'data-song': 'import' }, [icon('upload'), tx('library_midi.importa_dal_pc')]),
-                h('button', { type: 'button', class: 'lv-btn', 'data-song': 'export' }, [icon('file-audio'), tx('library_midi.esporta_midi_2')])]);
+                h('button', { type: 'button', class: 'lv-btn', 'data-song': 'export' }, [icon('file-audio'), tx('library_midi.esporta_midi_2')]),
+                h('button', { type: 'button', class: 'lv-btn', 'data-song': 'audio' }, [icon('wave-square'), tx('library_midi.esporta_audio_2')])]);
             box.appendChild(h('div', { class: 'lb-head' }, [cur, buttons]));
+            var recText = h('span', { role: 'status' });
+            var rec = h('p', { class: 'lv-curline', hidden: true }, [recText,
+                h('button', { type: 'button', class: 'lv-btn', 'data-song': 'audio-cancel' }, [icon('times'), tx('library_midi.annulla')])]);
+            box.appendChild(rec);
 
             function open(it) {
+                if (it.kind === 'audio') { download('/api/audio_files/' + encodeURIComponent(it.filename), it.filename); return; }
                 (it.kind === 'midi' ? service.openMidi(it) : service.open(it.id, it.name)).then(function (r) { if (r && r.ok && MS.shell) MS.shell.closePanel(); });
             }
             var ex = explorer.create(box, {
                 rootLabel: tx('library_midi.brani_midi'), icon: 'music', data: data, ops: ops,
-                virtual: [{ path: MIDI_FOLDER, name: tx('library_midi.file_midi') }],
+                virtual: [{ path: MIDI_FOLDER, name: tx('library_midi.file_midi') }, { path: AUDIO_FOLDER, name: tx('library_midi.file_audio') }],
                 emptyText: tx('library_midi.nessun_brano_salvato_sul_pi'),
                 actions: function (it) {
                     var wait = service.isBusy();
+                    if (it.kind === 'audio') {
+                        var list = [{ id: 'download', label: tx('library_midi.scarica'), icon: 'download', kind: 'primary' }];
+                        if (isWavName(it.filename)) list.push({ id: 'mp3', label: tx('library_midi.converti_mp3'), icon: 'file-audio', disabled: wait || audioBusy(service.audioJob()) });
+                        list.push({ id: 'delete', label: tx('library_midi.elimina_2'), icon: 'trash', kind: 'danger', disabled: wait });
+                        return list;
+                    }
                     var out = [{ id: 'open', label: tx('library_midi.apri_2'), icon: 'folder-open', kind: 'primary', disabled: wait || it.invalid }];
                     if (it.kind === 'project') {
                         out.push({ id: 'rename', label: tx('library_midi.rinomina'), icon: 'pen', disabled: wait || it.invalid });
@@ -452,6 +546,10 @@
                 },
                 onAction: function (act, it) {
                     var isMidi = it.kind === 'midi';
+                    if (it.kind === 'audio') {
+                        if (act === 'delete') service.removeAudio(it); else if (act === 'mp3') service.convertAudio(it); else open(it);
+                        return;
+                    }
                     if (act === 'open') open(it);
                     else if (act === 'rename') service.rename(it);
                     else if (act === 'delete') { if (isMidi) service.removeMidi(it); else service.remove(it); }
@@ -469,7 +567,16 @@
                 cur.appendChild(h('span', { class: 'lv-scenepick-label', text: tx('library_midi.brano_aperto_2') }));
                 cur.appendChild(h('strong', { text: p.id ? p.name : tx('library_midi.senza_nome_non_ancora_salvato') }));
                 if (p.dirty) cur.appendChild(h('span', { class: 'lv-pill lv-pill-warn' }, [icon('pen'), tx('library_midi.modificato')]));
-                Array.prototype.forEach.call(buttons.querySelectorAll('button'), function (b) { b.disabled = service.isBusy(); });
+                var job = service.audioJob(), working = audioBusy(job), recording = working && job.state === 'recording';
+                rec.hidden = !working;
+                recText.textContent = !working ? ''
+                    : recording ? tx('library_midi.audio_in_corso', { name: job.filename || '', time: timeText(job.elapsed), total: timeText(job.duration) })
+                        : tx('library_midi.mp3_in_corso', { name: job.filename || '' });
+                // Mentre registra il trasporto e' occupato (resta solo Salva); mentre converte si blocca solo un'altra esportazione.
+                Array.prototype.forEach.call(buttons.querySelectorAll('button'), function (b) {
+                    var what = b.getAttribute('data-song');
+                    b.disabled = service.isBusy() || (recording && what !== 'save') || (working && what === 'audio');
+                });
                 ex.draw();
             }
             box.addEventListener('click', function (e) {
@@ -481,6 +588,8 @@
                 else if (act === 'new') newProject();
                 else if (act === 'import') pickAndImport(ex.folder());
                 else if (act === 'export') service.exportMidi();
+                else if (act === 'audio') service.exportAudio();
+                else if (act === 'audio-cancel') service.cancelAudio();
             });
             view = { box: box, draw: draw };
             draw();
@@ -496,5 +605,5 @@
     }
 
     return { init: init, createSongService: createSongService, songName: songName, normalizeList: normalizeList, sizeText: sizeText,
-        isMidiName: isMidiName, MIDI_FOLDER: MIDI_FOLDER };
+        isMidiName: isMidiName, timeText: timeText, audioWarningText: audioWarningText, MIDI_FOLDER: MIDI_FOLDER, AUDIO_FOLDER: AUDIO_FOLDER };
 });

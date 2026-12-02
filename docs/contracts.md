@@ -158,6 +158,10 @@ Regole di compatibilita':
 | `IMPORT_NEEDS_CONVERSION` | 422 | SMF con tempo map, metro non 3/4-4/4, metri multipli o BPM fuori da 30..300, con `convert: false` esplicito (assente = conversione, D26). `details.issues`. |
 | `PAYLOAD_TOO_LARGE` | 413 | `details.limit_bytes`. |
 | `SYNTH_UNAVAILABLE` | 503 | Console FluidSynth non raggiungibile o porta MIDI interna assente. |
+| `AUDIO_UNAVAILABLE` | 503 | Esportazione audio impossibile: JACK spento, nessun synth collegato alle uscite, `matrec` non installato o non partito. |
+| `NET_NO_HOTSPOT` | 409 | Riavvio in hotspot senza profilo hotspot: va prima impostata la password. |
+| `NET_UNAVAILABLE` | 503 | Gestione della rete assente (`nmcli`, aiutante `matsynth-net` o permesso sudo). |
+| `NET_FAILED` | 500 | `nmcli`/aiutante non riuscito o in timeout. |
 | `PORT_UNAVAILABLE` | 503 | Record senza input utilizzabile, Play senza alcuna destinazione disponibile, invio su porta assente. `details.tracks`/`details.alias`. |
 | `PARTIAL_APPLY` | 503 | Sequenza interrotta a meta' (es. FluidSynth caduto durante un richiamo). `details.committed` (bool: la parte non sonora e' stata applicata?), `details.applied_parts`, `details.failed_parts`. MAI presentato come successo. |
 | `DISK_FULL` | 500 | `ENOSPC` in scrittura; file precedente intatto. |
@@ -169,6 +173,8 @@ Regole di compatibilita':
 ### 2.4 Codici di warning (`warnings[].code`)
 
 `SOUNDFONT_UNSPECIFIED` (scena senza SoundFont: applicata sul SoundFont caricato), `PART_UNAVAILABLE` (parte saltata con consenso `allow_partial`), `SHARED_DESTINATION`, `SHARED_INPUT`, `DOUBLE_MONITOR` (sez. 3.6), `MONITOR_HANDLED_BY_ALSA` (modalita' legacy, sez. 10), `UNPAIRED_NOTE_ON` (note-on senza note-off nel documento), `CLIP_OVERLAP_PRESENT` (progetto aperto con clip sovrapposti ed eventi senza `clip_id`: assegnati con la migrazione di 6.4), `BANK_NOT_REPRESENTABLE` (export SMF, sez. 7.3), `IMPORT_DROPPED_EVENTS` (SysEx/realtime scartati all'import, con conteggi), `IMPORT_CONVERTED` (import con `convert: true` o con `convert` assente, D26; `details.issues`), `PLAYBACK_TRACKS_UNAVAILABLE` (Play avviato ma alcune tracce hanno destinazione non disponibile), `LEGACY_FIELD_DEFAULTED` (scena legacy con campi assenti riempiti dai default, sez. 4.3), `MUG73_NOT_SAVED` (Mug-73 non risponde al salvataggio: restano le manopole gia' nel file, se c'erano), `MUG73_NOT_APPLIED` (richiamo/apertura: manopole salvate non applicate).
+
+Esportazione audio (`audio_export.py`): `AUDIO_EXTERNAL_TRACKS` (tracce su strumenti esterni, non nel file), `AUDIO_DROPPED` (disco lento: buchi), `AUDIO_CLIPPED` (volume oltre il massimo), `AUDIO_SILENT` (file muto). `AUDIO_FAILED` non e' un codice HTTP: sta in `export.error.code` quando la registrazione fallisce a meta'.
 
 ### 2.5 Socket.IO: ack
 
@@ -925,6 +931,21 @@ Il fast path degli slider resta `cc_update` (Socket.IO, `chan` = ID parte). Per 
 | GET `/api/audio_routes` | — | `{routes: {fluidsynth: ["1,2"], mug73: ["3,4"]}, saved, sources: [{id, label}], mug73, jack: {running, rate, buffer, outputs, live: {<sorgente>: {present, pairs, irregular}}}}`. `routes` = salvati in `audio_routes`, con i predefiniti (FluidSynth 1-2, Mug-73 su `mug73_outputs`) per le sorgenti mancanti. |
 | POST `/api/audio_routes` | `{routes: {<sorgente>: ["a,a+1", ...]}}` (solo le sorgenti da cambiare; coppie con `a` dispari, massimo 8) | Come GET, piu' `applied: {running, applied, missing, errors}`. Salva e, se JACK gira, applica subito (Mug-73 solo se attivo). Nessun riavvio. Valore non valido -> `400 BAD_REQUEST`, nulla salvato. |
 
+**Esportazione audio in WAV e MP3** (owner audio, `audio_export.py`; registratore JACK `home/matteo/mateq/matrec.c`; MP3 con `lame`)
+
+| Metodo, path | Richiesta | Risposta |
+| --- | --- | --- |
+| GET `/api/audio_export` | — | `{export: {state: "idle"\|"recording"\|"converting"\|"done"\|"error"\|"cancelled", kind: "export"\|"convert", job, filename, elapsed, duration, warnings, error}}`. |
+| POST `/api/audio_export` | `{name}` | Suona il brano dall'inizio (senza loop e metronomo) e lo registra; `{export}`. Rifiuti: `AUDIO_UNAVAILABLE`, `TRANSPORT_ACTIVE`, `NOTHING_TO_PLAY`, `DISK_FULL`, `OPERATION_IN_PROGRESS`. Errore durante la registrazione: `export.error.code = AUDIO_FAILED`. Stop, salto o Rec = `cancelled`. Avvisi: `PLAYBACK_TRACKS_UNAVAILABLE`, `AUDIO_EXTERNAL_TRACKS`, `AUDIO_DROPPED`, `AUDIO_CLIPPED`, `AUDIO_SILENT`. |
+| GET `/api/net/status`, GET `/api/net/scan` | — | `{available, helper, active:{mode,name}, hotspot:{exists,ssid,address}, saved}`; `{networks:[{ssid,signal,secured,in_use}]}`. |
+| POST `/api/net/wifi` | `{ssid, password, hidden}` | Salva la rete senza collegarsi. La password non torna mai al client. |
+| POST `/api/net/hotspot_password` | `{password}` | 8–63 caratteri ASCII; vale dal prossimo avvio dell'hotspot. |
+| POST `/api/net/reboot` | `{mode: "hotspot"\|"wifi", profile?}` | Riavvia il dispositivo; la modalità vale per quel solo avvio. Rifiuto `TRANSPORT_ACTIVE` in Play/Record. |
+| POST `/api/audio_export/cancel` | — | `{export}`; annulla e scarta il file (se registrava, ferma il trasporto). |
+| GET `/api/audio_files` | — | `{files: [{filename, name, size, modified}]}`. |
+| GET, DELETE `/api/audio_files/<filename>` | — | Scarica (`audio/wav`, `audio/mpeg`) o elimina; `NOT_FOUND`. |
+| POST `/api/audio_files/<filename>/mp3` | — | Crea l'MP3 (192 kbit/s) di un WAV, che resta; `{export}`. Rifiuti: `NOT_FOUND`, `AUDIO_UNAVAILABLE` (manca `lame`), `TRANSPORT_ACTIVE`, `DISK_FULL`, `OPERATION_IN_PROGRESS` (una sola operazione audio alla volta). |
+
 **Synth Mug-73** (`mug73_presets.py`, `mug73_link.py`; numerazione dei suoni = mug73d `crates/headless/src/library.rs`)
 
 | Metodo, path | Richiesta | Risposta |
@@ -971,6 +992,7 @@ Un solo socket per pagina (`io()` una volta, owner `static/js/api.js`/`state.js`
 | `project_state` | `{id, name, dirty, file_stat}` | quando un campo cambia | persistence |
 | `sound_applied` | `{}` | dopo un richiamo scena o l'apertura di un progetto: i fader master e l'EQ delle pagine si rileggono | persistence |
 | `mug73_changed` | `{reason: "sound"}` · `{reason: "volume", vol: 0..10}` · `{reason: "params", origin}` | suono o CC7 di una parte che suona con Mug-73 cambiati (nel flush di `parts_update`), oppure manopole girate in un pannello (max ~3 Hz, `origin` = id del pannello). Lo ascolta il pannello di Mug-73 | audio (Mug-73) |
+| `audio_export` | lo stesso oggetto `export` di GET `/api/audio_export` | avvio, circa una volta al secondo durante la registrazione, esito | audio |
 
 Controlli girati sulla tastiera (CC 7, 10, 71-75; per le parti esterne anche Bank Select + Program Change) aggiornano le parti che ricevono da quell'ingresso e canale, raccolti a 10 Hz: `parts_update` come per gli slider, parte salvata. Il Program Change di una parte interna non cambia il suono mostrato (il banco dipende dallo stile di Bank Select di FluidSynth). Una PATCH che cambia il suono di una parte interna senza `cc` riporta i controlli del suono (CC 71-75) a 64; volume e pan restano.
 

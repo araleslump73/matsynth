@@ -268,7 +268,7 @@ body.daw-app { height: 100vh; height: 100dvh; min-height: 0; }
 .ms-tbar::-webkit-scrollbar { display: none; }
 .ms-tbar .st-btn { min-height: 48px; min-width: 48px; }
 .ms-tbar .st-btn i { font-size: 1.1rem; }
-.ms-tbar .st-btn-play, .ms-tbar .st-btn-rec { min-width: 84px; font-size: 0.95rem; }
+.ms-tbar .st-btn-play, .ms-tbar .st-btn-rec { font-size: 0.95rem; }
 .ms-tbar .st-chip { min-height: 48px; }
 .ms-gb-end { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; margin-left: auto; }
 .ms-conn[data-state="online"] { display: none; }    /* collegato: nessun segnale; compare solo quando c'e' un problema */
@@ -291,7 +291,7 @@ body[data-view="studio"] .ms-globalbar .ms-viewtools { display: flex; }
 .ms-viewtools .st-btn { min-width: 48px; min-height: 48px; padding: 0; }
 .ms-viewtools .st-btn i { font-size: 1.1rem; }
 .ms-viewtools .st-btn-label { display: none; }
-/* Sotto i 1400 px: Click e Loop solo icona, "Non salvato" solo pallino (testo nel title): la barra sta su una riga. */
+/* Sotto i 1400 px: Click e Loop solo icona: la barra sta su una riga. */
 @media (max-width: 1400px) {
     .ms-gb-row { column-gap: 6px; }
     .ms-viewnav .ms-nav-btn { padding: 0 10px; }
@@ -299,8 +299,6 @@ body[data-view="studio"] .ms-globalbar .ms-viewtools { display: flex; }
     .ms-tbar .st-chip { padding: 0 10px; }
     .ms-tbar .st-chip .st-chip-unit { display: none; }               /* "120 · 4/4" senza la parola BPM */
     .ms-tbar #st-click .st-btn-label, .ms-tbar #st-loop .st-btn-label { display: none; }
-    #ms-dirty-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-    #ms-dirty { padding: 2px 8px; }
 }
 /* Schermo non abbastanza largo per una riga: il trasporto va sulla seconda riga, intera. */
 @media (max-width: 1100px) {
@@ -311,7 +309,6 @@ body[data-view="studio"] .ms-globalbar .ms-viewtools { display: flex; }
 @media (max-width: 600px) {
     .ms-viewnav .ms-nav-btn span, .ms-tbar .st-btn-label { display: none; }
     .ms-viewnav .ms-nav-btn { padding: 0 12px; }
-    .ms-tbar .st-btn-play, .ms-tbar .st-btn-rec { min-width: 56px; }
     /* telefono: vista, strumenti, menu e PANIC su una riga; il trasporto sulla seconda */
     .ms-panic span { display: none; }
     .ms-panic { min-width: 52px; padding: 0 10px; }
@@ -320,11 +317,25 @@ body[data-view="studio"] .ms-globalbar .ms-viewtools { display: flex; }
     .ms-gb-end { gap: 6px; }
 }
 
-/* Annulla / Ripeti in evidenza nella barra: icona + nome dell'ultima azione */
-.ms-tbar .st-hist { display: inline-flex; align-items: center; gap: 8px; padding: 0 12px; min-width: 0; }
-.st-hist-txt { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.1; text-align: left; }
-.st-hist-txt b { font-size: 0.85rem; font-weight: 600; }
-.st-hist-txt small { font-size: 0.7rem; opacity: 0.75; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: 0.8em; }
+/* ══ Barra stabile ═══════════════════════════════════════════════════════════════════════════════════════════
+ * Nessun comando cambia misura con lo stato (Play/Pausa, Rec, nome dell'azione, BPM): cosi' la barra va a capo
+ * solo in base allo schermo. Gli avvisi (collegamento, non salvato) stanno fuori dal flusso e non spingono nulla. */
+.ms-tbar .st-btn-play, .ms-tbar .st-btn-rec { width: 92px; padding: 0 6px; }
+.ms-tbar .st-btn-rec { position: relative; width: 108px; }
+.ms-tbar .st-btn-play .st-btn-label, .ms-tbar .st-btn-rec .st-btn-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ms-tbar .st-rec-ci { position: absolute; top: 2px; right: 2px; }
+#st-tempo-bpm { display: inline-block; min-width: 3ch; text-align: right; }
+
+/* Annulla / Ripeti: icona sopra, sotto il nome dell'ultima azione (o "Annulla"/"Ripeti"), a larghezza fissa. */
+.ms-tbar .st-hist { flex-direction: column; justify-content: center; gap: 2px; width: 76px; min-width: 0; padding: 0 4px; }
+.st-hist-txt { display: block; width: 100%; }
+.st-hist-txt small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.7rem; line-height: 1.2; text-align: center; }
 .ms-tbar .st-hist.has-action:not(:disabled) { border-color: var(--ms-accent, currentColor); }
-@media (max-width: 1199px) { .st-hist-txt b { display: none; } .st-hist-txt small { max-width: 64px; font-size: 0.72rem; opacity: 0.9; } }
-@media (max-width: 767px) { .st-hist-txt { display: none; } .ms-tbar .st-hist { padding: 0; min-width: 48px; justify-content: center; } }
+
+#ms-conn { position: absolute; top: calc(100% + 4px); right: 8px; z-index: 3050; pointer-events: none; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55); }
+#ms-dirty { position: absolute; top: -4px; right: -4px; z-index: 1; min-height: 0; padding: 3px; pointer-events: none; }
+#ms-dirty-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+@media (max-width: 1199px) { .ms-tbar .st-hist { width: 64px; } }
+@media (max-width: 800px) { .st-hist-txt { display: none; } .ms-tbar .st-hist { width: 48px; padding: 0; } }
+@media (max-width: 600px) { .ms-tbar .st-btn-play, .ms-tbar .st-btn-rec { width: 56px; } }

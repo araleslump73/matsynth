@@ -57,8 +57,8 @@
                     <button type="button" class="st-btn st-toggle" data-st-cmd="loop" id="st-loop" aria-pressed="false" title="{{ t('shell.loop_l') }}"><i class="fas fa-retweet" aria-hidden="true"></i><span class="st-btn-label">{{ t('shell.loop') }}</span></button>
                 </div>
                 <div class="st-group">
-                    <button type="button" class="st-btn st-hist" data-st-cmd="undo" id="st-undo" aria-label="{{ t('shell.annulla') }}" title="{{ t('shell.annulla_ctrl_z') }}"><i class="fas fa-undo" aria-hidden="true"></i><span class="st-hist-txt"><b>{{ t('shell.annulla') }}</b><small id="st-undo-what"></small></span></button>
-                    <button type="button" class="st-btn st-hist" data-st-cmd="redo" id="st-redo" aria-label="{{ t('shell.ripeti') }}" title="{{ t('shell.ripeti_ctrl_y') }}"><i class="fas fa-redo" aria-hidden="true"></i><span class="st-hist-txt"><b>{{ t('shell.ripeti') }}</b><small id="st-redo-what"></small></span></button>
+                    <button type="button" class="st-btn st-hist" data-st-cmd="undo" id="st-undo" aria-label="{{ t('shell.annulla') }}" title="{{ t('shell.annulla_ctrl_z') }}"><i class="fas fa-undo" aria-hidden="true"></i><span class="st-hist-txt"><small id="st-undo-what">{{ t('shell.annulla') }}</small></span></button>
+                    <button type="button" class="st-btn st-hist" data-st-cmd="redo" id="st-redo" aria-label="{{ t('shell.ripeti') }}" title="{{ t('shell.ripeti_ctrl_y') }}"><i class="fas fa-redo" aria-hidden="true"></i><span class="st-hist-txt"><small id="st-redo-what">{{ t('shell.ripeti') }}</small></span></button>
                 </div>
             </div>
             {# Strumenti di Studio (note, quantizza, dettagli, altre opzioni): visibili solo in Studio, li pilota studio.js #}
@@ -72,10 +72,11 @@
                 <span id="ms-conn" class="ms-pill ms-conn" data-state="connecting" role="status" title="{{ t('shell.collegamento_a_matsynth') }}">
                     <span class="ms-dot" aria-hidden="true"></span><span id="ms-conn-text">{{ t('shell.connessione') }}</span>
                 </span>
-                <span id="ms-dirty" class="ms-pill ms-pill-warn" role="status" title="{{ t('shell.modifiche_non_salvate') }}" hidden>
-                    <span class="ms-dot" aria-hidden="true"></span><span id="ms-dirty-text">{{ t('shell.non_salvato') }}</span>
-                </span>
                 <div class="ms-menu">
+                    {# "Non salvato": pallino sull'angolo del menu, fuori dal flusso (la barra non si sposta quando compare). #}
+                    <span id="ms-dirty" class="ms-pill ms-pill-warn" role="status" title="{{ t('shell.modifiche_non_salvate') }}" hidden>
+                        <span class="ms-dot" aria-hidden="true"></span><span id="ms-dirty-text">{{ t('shell.non_salvato') }}</span>
+                    </span>
                     <button type="button" class="st-btn st-icon ms-menu-btn" id="ms-menu-btn" aria-haspopup="true" aria-expanded="false" aria-controls="ms-menu" aria-label="{{ t('shell.menu') }}" title="{{ t('shell.libreria_impostazioni') }}"><i class="fas fa-bars" aria-hidden="true"></i></button>
                     <div class="ms-menu-pop" id="ms-menu" role="menu" hidden>
                         <button type="button" class="ms-menu-item" role="menuitem" id="ms-new-project"><i class="fas fa-file" aria-hidden="true"></i><span>{{ t('shell.nuovo_progetto') }}</span></button>

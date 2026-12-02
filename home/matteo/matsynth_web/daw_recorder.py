@@ -63,7 +63,11 @@ class MultiTrackDAW:
     Gestisce registrazione e riproduzione multi-traccia MIDI
     con sincronizzazione automatica e routing intelligente
     """
-    
+
+    # True mentre audio_export registra il brano: il Play ignora loop e metronomo (il click finirebbe nel file)
+    # senza toccare le impostazioni del progetto.
+    exporting = False
+
     def __init__(self, bpm=120, socketio=None, router=None):
         """
         Inizializza il sistema DAW
@@ -3361,6 +3365,8 @@ class MultiTrackDAW:
     
     def _start_metronome(self):
         """Avvia il thread del metronomo"""
+        if self.exporting:
+            return
         if self.metronome_thread is None or not self.metronome_thread.is_alive():
             self.metronome_stop_event.clear()
             self.last_beat = -1
@@ -3527,6 +3533,23 @@ class MultiTrackDAW:
                 for ch, _idx in emitted:
                     self._rec_view.append([ch, round(beat_position, 4), msg.note, vel])
 
+    def _loop_active(self):
+        """Il loop vale per il Play in corso (acceso, con punti validi, e non si sta esportando l'audio)."""
+        return bool(self.loop_enabled and self.loop_end > self.loop_start and not self.exporting)
+
+    def begin_export(self):
+        """Dal prossimo Play: niente loop e niente metronomo (vedi `exporting`)."""
+        self.exporting = True
+        self._stop_metronome()          # puo' girare anche a trasporto fermo: un salto a 0 darebbe un click
+
+    def end_export(self):
+        self.exporting = False
+
+    def song_end_seconds(self):
+        """Istante dell'ultimo evento del brano suonato per intero (senza loop), o None se non c'e' niente."""
+        events, _key = self._playback_events(loop=False, taking={})
+        return events[-1][0] if events else None
+
     def _playback_events(self, loop=True, taking=None):
         """(eventi di riproduzione ORDINATI, chiave di cache). La lista e' condivisa: va solo letta.
         Preparare 16000 eventi costa ~180 ms sul Pi Zero 2 W: in cache finche' il contenuto, il tempo o il
@@ -3534,7 +3557,7 @@ class MultiTrackDAW:
         `taking`: indici del take in corso, da passare quando si scalda la cache PRIMA che il Record parta."""
         if taking is None:
             taking = self._record_start_event_index if self.is_recording else {}
-        looping = bool(loop and self.loop_enabled and self.loop_end > self.loop_start)
+        looping = bool(loop and self._loop_active())
         # Le tracce in registrazione crescono mentre si registra: per loro conta solo il prefisso del take
         # (`taking`), non la lunghezza attuale ne' has_data.
         shape = tuple(taking[ch] if ch in taking else (len(self.tracks[ch]) if self.has_data[ch] else -1)
@@ -3556,7 +3579,7 @@ class MultiTrackDAW:
         riferimento di tempo del playback si prende DOPO, e le prime note non escono schiacciate."""
         try:
             events, key = self._playback_events(taking=taking)
-            if self.loop_enabled and self.loop_end > self.loop_start:
+            if self._loop_active():
                 full, fkey = self._playback_events(loop=False, taking=taking)
                 self._chase_todo(full, self.loop_start * self.beat_duration, fkey)
             else:
@@ -3578,7 +3601,7 @@ class MultiTrackDAW:
             track = self.tracks[channel]
             if channel in taking:
                 track = track[:taking[channel]]      # il take in corso non si riascolta (il suo loop riparte)
-            looping = loop and self.loop_enabled and self.loop_end > self.loop_start
+            looping = loop and self._loop_active()
             i, n = 0, len(track)
             while i < n:
                 beat_position, msg_bytes = track[i]
@@ -3610,7 +3633,7 @@ class MultiTrackDAW:
                 if event_index >= len(all_events):
                     break
                 
-                loop_on = self.loop_enabled and self.loop_end > self.loop_start
+                loop_on = self._loop_active()
                 loop_end_sec = (self.loop_end * self.beat_duration) if loop_on else float('inf')
 
                 # Le manopole automatizzate partono dal valore che avevano in questo punto (Play da meta' brano,
@@ -3664,7 +3687,7 @@ class MultiTrackDAW:
                 
                 if self.stop_event.is_set():
                     break
-                if not self.loop_enabled or self.loop_end <= self.loop_start:
+                if not self._loop_active():
                     break
                 # Restart from loop_start: rilascio note/sustain del giro (sez. 3.7)
                 self.router.release_tracks(range(16))

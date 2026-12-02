@@ -116,10 +116,11 @@
 .pp { min-width: 0; }
 .pp, .pp * { overflow-wrap: anywhere; }
 .pp-head { display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
-.pp-titlerow { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
-.pp-title { font-size: 1.05rem; font-weight: 800; color: #fff; }
-.pp-dest { flex: 1 1 0; min-width: 0; color: var(--ms-text-dim); font-size: 0.8rem; }
-.pp-titlerow .pp-alert { align-self: center; }
+/* Riga del titolo sempre alta una riga: il pulsante "avvisi" (44 px) sborda con margini negativi invece di allargarla. */
+.pp-titlerow { display: flex; flex-wrap: nowrap; align-items: baseline; gap: 10px; }
+.pp-title { flex: 0 0 auto; font-size: 1.05rem; font-weight: 800; color: #fff; white-space: nowrap; }
+.pp-dest { flex: 1 1 0; min-width: 0; color: var(--ms-text-dim); font-size: 0.8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pp-titlerow .pp-alert { flex: 0 0 auto; align-self: center; margin: -10px 0; white-space: nowrap; }
 .pp-alert {
     min-height: var(--ms-touch); padding: 0 12px; background: rgba(255, 193, 7, 0.1); color: var(--ms-warn);
     border: 2px solid var(--ms-warn); border-radius: var(--ms-radius); font-weight: 700; cursor: pointer; touch-action: manipulation;
@@ -328,7 +329,15 @@
 .lv-favchips .lv-scenebtn small { display: none; }               /* la corrente e' gia' marcata da bordo e ▶ */
 .lv-sceneacts { display: flex; gap: 6px; flex: 0 0 auto; margin-left: auto; }
 .lv-sceneacts .lv-btn { min-height: var(--ms-touch-primary); white-space: nowrap; }
-.lv-scenebar .lv-notice { flex: 1 1 100%; margin: 0; padding: 6px 10px; }
+/* Avviso "scene bloccate": etichetta sul bordo basso della barra, fuori dal flusso (a ogni Play il mixer non si sposta).
+   Lo Stop e' quello della barra in alto, sempre visibile. */
+.lv-scenebar .lv-notice {
+    position: absolute; z-index: 30; top: calc(100% - 4px); right: 10px; max-width: calc(100% - 20px); margin: 0; padding: 3px 12px;
+    flex-wrap: nowrap; background: #2a2410; pointer-events: none; font-size: 0.8rem;
+}
+.lv-scenebar .lv-notice > span { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lv-scenebar .lv-notice > .lv-btn { display: none; }
+.lv-sceneacts #lv-save[hidden] { display: inline-flex !important; visibility: hidden; }   /* senza scena il posto resta */
 .lv-scenepop {
     position: absolute; z-index: 3500; top: calc(100% + 6px); left: 10px; width: min(460px, calc(100vw - 32px));
     max-height: min(70vh, 560px); overflow-y: auto; overscroll-behavior: contain; padding: 10px;
@@ -349,14 +358,14 @@
  * Ogni bersaglio resta >= 44 px: la strip e' larga 100 px e il mixer scorre in orizzontale (con aggancio) quando
  * le 16 strip non entrano. Il fader e' un div con ruolo slider: touch-action none, cosi' trascinarlo non scorre la pagina. */
 .lv-mixer-card { padding: 8px 10px 10px; }
-.lv-mixer-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 8px; }
+.lv-mixer-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 8px; min-height: 20px; }
 .lv-mixer-head .ms-card-title { margin: 0; }
 .lv-tport { display: flex; gap: 6px; margin-left: auto; }
 .lv-tbtn { min-height: var(--ms-touch); padding: 4px 14px; font-size: 0.85rem; }
 .lv-tbtn[aria-pressed="true"] { border: 2px solid var(--ms-ok); color: #fff; background: rgba(0, 230, 118, 0.12); }
 .lv-tbtn-rec[aria-pressed="true"] { border-color: #ff8a80; background: var(--ms-danger-bg); }
-.lv-mix-status { flex: 1 1 100%; margin: 0; min-height: 0; }
-.lv-mix-status:empty { display: none; }
+/* Stato del mixer: sulla riga del titolo, una riga sola (testo intero nel title). */
+.lv-mix-status { flex: 1 1 0; min-width: 0; margin: 0; min-height: 0; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .lv-strips {
     list-style: none; margin: 0; padding: 0 0 6px; display: flex; gap: 6px;
@@ -454,7 +463,12 @@
 .lv-master-lbl { font-size: 0.72rem; font-weight: 700; color: var(--ms-text-dim); }
 .lv-fader-master { width: 48px; height: auto; flex: 1 1 auto; min-height: 104px; }
 .lv-fader-master .lv-fader-fill { background: #e0c46a; }
-.lv-master-status { max-width: 160px; margin: 0; min-height: 0; font-size: 0.72rem; }
+/* Stato del master: sopra il fondo della strip, cosi' non la allarga. */
+.lv-master { position: relative; }
+.lv-master-status {
+    position: absolute; z-index: 5; left: 2px; right: 2px; bottom: 2px; margin: 0; min-height: 0; padding: 2px 4px; border-radius: 6px;
+    background: rgba(10, 10, 18, 0.95); font-size: 0.72rem; pointer-events: none;
+}
 .lv-master-status:empty { display: none; }
 @media (max-width: 767px) {
     .lv-mixrow { flex-direction: column; }
@@ -462,7 +476,6 @@
     .lv-master-title { writing-mode: vertical-rl; transform: rotate(180deg); }
     .lv-master-rows { justify-content: space-around; }
     .lv-fader-master { flex: none; height: 88px; min-height: 0; }
-    .lv-master-status { max-width: none; }
 }
 
 /* Pannello parte: Volume e Pan in testata, controlli del suono in griglia compatta quando c'e' spazio. */
@@ -553,7 +566,7 @@
 .lv-add i { font-size: 1.4rem; }
 .lv-add:hover:not(:disabled) { background: #12283a; border-color: var(--ms-accent); }
 .lv-add:disabled { opacity: 0.4; cursor: default; }
-.lv-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.lv-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }   /* spazio per "avvisi", che sborda dalla riga del titolo */
 .lv-detail-head .ms-card-title { margin: 0; }
 
 /* ── Manopole (pan nella strip, effetti nel pannello parte; stesso componente di part_panel.js) ─────────────────
