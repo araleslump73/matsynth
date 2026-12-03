@@ -26,6 +26,7 @@ import secrets
 import threading
 import time
 from array import array
+import audio_tracks
 
 # ── Costanti di contratto ────────────────────────────────────────────────
 
@@ -425,7 +426,7 @@ def migrate_event_clips(events, clips):
 
 PROJECT_KEYS = ('format', 'schema_version', 'id', 'name', 'created', 'modified',
                 'transport', 'sound', 'tracks', 'next_clip_id')
-PROJECT_OPTIONAL_KEYS = ('devices', 'source_scene', 'event_clip_ids')
+PROJECT_OPTIONAL_KEYS = ('devices', 'source_scene', 'event_clip_ids', 'audio')
 TRACK_KEYS = ('id', 'name', 'color', 'mute', 'solo', 'events', 'clips')
 TRACK_OPTIONAL_KEYS = ('active',)     # traccia in uso (aggiungi/togli traccia); assente nei progetti vecchi
 CLIP_KEYS = ('id', 'start_beat', 'end_beat', 'name', 'created_at')
@@ -460,6 +461,22 @@ def _validate_event(ev, path):
 
 def _warning(code, message, details):
     return {'code': code, 'message': message, 'details': details}
+
+
+def _validate_audio(tracks):
+    """Tracce audio (audio_tracks.py). Il campo c'e' solo nei progetti che ne hanno."""
+    if not isinstance(tracks, list) or len(tracks) > audio_tracks.MAX_TRACKS:
+        _fail('audio', f'lista di al massimo {audio_tracks.MAX_TRACKS} tracce attesa')
+    seen = set()
+    for i, tr in enumerate(tracks):
+        path = _join('audio', i)
+        _keys(tr, path, audio_tracks.KEYS)
+        bad = audio_tracks.invalid_field(tr)
+        if bad:
+            _fail(_join(path, bad), 'valore non valido')
+        if tr['id'] in seen:
+            _fail(_join(path, 'id'), 'traccia audio duplicata')
+        seen.add(tr['id'])
 
 
 def validate_project(doc):
@@ -513,6 +530,9 @@ def validate_project(doc):
                     _keys(desc, _join(dp, direction), ('client', 'port'))
                     _str(desc['client'], _join(_join(dp, direction), 'client'), 1, 128)
                     _str(desc['port'], _join(_join(dp, direction), 'port'), 0, 128)
+
+    if 'audio' in doc:
+        _validate_audio(doc['audio'])
 
     marker = doc.get('event_clip_ids')
     if marker is not None and not isinstance(marker, bool):
@@ -640,6 +660,7 @@ def project_to_session(doc):
         'loop_enabled': tp['loop']['enabled'],
         'loop_start': float(tp['loop']['start_beat']), 'loop_end': float(tp['loop']['end_beat']),
         'next_clip_id': doc['next_clip_id'],
+        'audio': [dict(t) for t in doc.get('audio', [])],
     }
 
 
@@ -696,6 +717,8 @@ def build_project_doc(session, sound, meta):
     }
     if meta.get('devices'):
         doc['devices'] = meta['devices']
+    if session.get('audio'):
+        doc['audio'] = [dict(t) for t in session['audio']]
     return doc
 
 

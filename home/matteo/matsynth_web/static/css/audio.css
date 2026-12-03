@@ -1,0 +1,24 @@
+/* MatSynth - audio.css
+ * Pannello "Tracce audio". Token da css/style.css. Nomi prefissati au- . */
+
+#ms-panel-audio .ms-panel-sheet { max-width: 760px; }
+.au-body { min-width: 0; }
+.au-transport { display: flex; gap: 6px; margin-left: auto; margin-right: 8px; }
+.au-transport .st-btn { min-width: 56px; min-height: 44px; }
+
+/* Riga fissa per gli avvisi: compaiono senza spostare i comandi. */
+.au-status { min-height: 2.8em; margin: 0; padding: 4px 16px; font-size: 0.85rem; line-height: 1.35; color: var(--ms-text-dim); overflow: hidden; }
+
+.au-card { border: 1px solid var(--ms-border); border-radius: 14px; background: var(--ms-surface); padding: 10px; margin-bottom: 10px; }
+.au-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.au-row + .au-row { margin-top: 8px; }
+.au-row .st-btn { min-height: 44px; padding: 0 12px; }
+.au-name { flex: 1 1 180px; min-width: 0; min-height: 44px; }
+.au-mute[aria-pressed="true"] { background: #7a5c00; border-color: var(--ms-warn); color: #fff; }
+.au-info { flex: 1 1 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.85rem; color: var(--ms-text-dim); }
+.au-field { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 0.85rem; }
+.au-field:has(.au-volume) { flex: 1 1 220px; }
+.au-volume { flex: 1 1 auto; min-width: 140px; min-height: 44px; }
+.au-volume-text { width: 3em; text-align: right; font-variant-numeric: tabular-nums; }
+.au-num { width: 6em; min-height: 44px; }
+.au-add { min-height: 48px; padding: 0 16px; }

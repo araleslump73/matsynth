@@ -203,11 +203,11 @@ const ROUTES_BODY = {
 
 test('routesView: coppie valide e ordinate, stato JACK', () => {
     const v = S.routesView(ROUTES_BODY);
-    assert.deepEqual(v.routes, { fluidsynth: ['1,2'], mug73: ['3,4', '5,6'] });
+    assert.deepEqual(v.routes, { fluidsynth: ['1,2'], mug73: ['3,4', '5,6'], matape: [] });
     assert.equal(v.jack.outputs, 18);
-    assert.deepEqual(v.sources.map(s => s.label), ['FluidSynth', 'Mug-73']);
+    assert.deepEqual(v.sources.map(s => s.label), ['FluidSynth', 'Mug-73', 'Tracce audio']);
     const empty = S.routesView({});
-    assert.deepEqual(empty.routes, { fluidsynth: [], mug73: [] });
+    assert.deepEqual(empty.routes, { fluidsynth: [], mug73: [], matape: [] });
     assert.equal(empty.jack.running, false);
 });
 
@@ -233,7 +233,7 @@ test('routesSummary: cosa esce da ogni coppia e sorgenti mute', () => {
     const v = S.routesView(ROUTES_BODY);
     const s = S.routesSummary({ fluidsynth: ['1,2'], mug73: ['1,2', '5,6'] }, v.sources);
     assert.deepEqual(s.lines, [{ pair: '1,2', labels: ['FluidSynth', 'Mug-73'] }, { pair: '5,6', labels: ['Mug-73'] }]);
-    assert.deepEqual(S.routesSummary({ fluidsynth: [], mug73: ['3,4'] }, v.sources).silent, ['FluidSynth']);
+    assert.deepEqual(S.routesSummary({ fluidsynth: [], mug73: ['3,4'], matape: ['1,2'] }, v.sources).silent, ['FluidSynth']);
 });
 
 test('liveMismatch: collegamenti reali diversi dai salvati', () => {

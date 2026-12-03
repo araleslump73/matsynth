@@ -132,6 +132,7 @@
 
         if (body !== undefined && body !== null && init.method !== 'GET' && init.method !== 'HEAD') {
             if (env.FormData && body instanceof env.FormData) init.body = body;   // il browser imposta il boundary
+            else if (opts.raw) init.body = body;                                   // file inviato cosi' com'e'
             else if (typeof body === 'string') { init.body = body; init.headers['Content-Type'] = 'application/json'; }
             else { init.body = JSON.stringify(body); init.headers['Content-Type'] = 'application/json'; }
         }

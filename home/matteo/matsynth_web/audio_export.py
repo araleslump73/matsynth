@@ -215,7 +215,7 @@ class AudioExporter:
             raise ExportError('AUDIO_UNAVAILABLE', 'Registratore audio (matrec) non installato sul Pi.')
         self._check_transport('Ferma Play/Record prima di esportare.')
         inside, outside = split_tracks(daw.has_data, daw.router.get_parts())
-        if not inside:
+        if not inside and not daw.audio_active():
             raise ExportError('NOTHING_TO_PLAY', 'Nessuna traccia con dati suona con FluidSynth o Mug-73.')
         left, right, rate = self._capture()
 

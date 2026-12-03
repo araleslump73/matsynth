@@ -79,10 +79,10 @@ class AudioSettingsApiTest(unittest.TestCase):
     def test_routes_get_without_jack(self):
         self._write_state({'mug73': True, 'mug73_outputs': '3,4'})
         body = self.client.get('/api/audio_routes').get_json()
-        self.assertEqual(body['routes'], {'fluidsynth': ['1,2'], 'mug73': ['3,4']})
+        self.assertEqual(body['routes'], {'fluidsynth': ['1,2'], 'mug73': ['3,4'], 'matape': ['1,2']})
         self.assertFalse(body['saved'])
         self.assertFalse(body['jack']['running'])           # niente libjack qui
-        self.assertEqual([s['id'] for s in body['sources']], ['fluidsynth', 'mug73'])
+        self.assertEqual([s['id'] for s in body['sources']], ['fluidsynth', 'mug73', 'matape'])
 
     def test_routes_post_saves_merges_and_applies_without_restart(self):
         self._write_state({'mug73': True, 'audio_device': 'plughw:CARD=F08'})
@@ -92,10 +92,10 @@ class AudioSettingsApiTest(unittest.TestCase):
             r = self.client.post('/api/audio_routes', json={'routes': {'mug73': ['5,6', '3,4']}})
         self.assertEqual(r.status_code, 200)
         s = self._state()
-        self.assertEqual(s['audio_routes'], {'fluidsynth': ['1,2'], 'mug73': ['3,4', '5,6']})
+        self.assertEqual(s['audio_routes'], {'fluidsynth': ['1,2'], 'mug73': ['3,4', '5,6'], 'matape': ['1,2']})
         self.assertEqual(s['mug73_outputs'], '3,4')
-        self.assertEqual(calls, [{'fluidsynth': ['1,2'], 'mug73': ['3,4', '5,6']}])
-        self.assertEqual(r.get_json()['applied']['applied'], ['fluidsynth', 'mug73'])
+        self.assertEqual(calls, [{'fluidsynth': ['1,2'], 'mug73': ['3,4', '5,6'], 'matape': ['1,2']}])
+        self.assertEqual(r.get_json()['applied']['applied'], ['fluidsynth', 'mug73', 'matape'])
         time.sleep(1.3)
         self.run.assert_not_called()
 
@@ -104,7 +104,7 @@ class AudioSettingsApiTest(unittest.TestCase):
         calls = []
         with mock.patch.object(self.app.jack_routes, 'apply', lambda r, **kw: calls.append(r) or {'running': False}):
             self.client.post('/api/audio_routes', json={'routes': {'mug73': ['3,4']}})
-        self.assertEqual(calls, [{'fluidsynth': ['1,2']}])
+        self.assertEqual(calls, [{'fluidsynth': ['1,2'], 'matape': ['1,2']}])
         self.assertEqual(self._state()['audio_routes']['mug73'], ['3,4'])
 
     def test_routes_post_bad_value_saves_nothing(self):

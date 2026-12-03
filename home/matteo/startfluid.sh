@@ -82,7 +82,7 @@ USE_JACK=0
 sudo killall -9 fluidsynth 2>/dev/null
 sudo killall -9 python3 2>/dev/null
 pkill -f mateq_run.sh 2>/dev/null
-killall -9 mug73d mateq jackd 2>/dev/null
+killall -9 mug73d mateq matape jackd 2>/dev/null
 # i log della sessione precedente restano leggibili (xrun, limitatore di Mug-73) dopo un riavvio
 for LOG in /tmp/jackd.log /tmp/mug73d.log; do [ -s "$LOG" ] && mv -f "$LOG" "${LOG%.log}.prev.log"; done
 

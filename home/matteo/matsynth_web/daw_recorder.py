@@ -18,6 +18,7 @@ import midi_router
 import mug73_link
 import mug73_params
 import project_store
+from audio_tracks import AudioTracksMixin
 
 TICK_S = 0.25           # daw_tick in Play/Rec: correzione dell'orologio dei client (state.js)
 REC_VIEW_MAX = 256      # note registrate mostrate per tick (vista in Studio durante il Record)
@@ -58,7 +59,7 @@ def _ids_zero(n):
     return array('H', bytes(2 * n))
 
 
-class MultiTrackDAW:
+class MultiTrackDAW(AudioTracksMixin):
     """
     Gestisce registrazione e riproduzione multi-traccia MIDI
     con sincronizzazione automatica e routing intelligente
@@ -141,6 +142,8 @@ class MultiTrackDAW:
         # Tracce "in uso" (aggiungi/togli traccia): uno slot inattivo e' inerte (niente suono, monitor, registrazione).
         # Qui tutte attive (compatibilita'); l'app parte con una sola (`reset_active_tracks`).
         self.track_active = {i: True for i in range(16)}
+        # Tracce audio (audio_tracks.py): lista di dict, sostituita (mai modificata in place) a ogni cambio.
+        self.audio_tracks = []
 
         # Stato del trasporto
         self.is_recording = False
@@ -316,6 +319,7 @@ class MultiTrackDAW:
         state = None
         content = False
         outer = False
+        changed = False
         try:
             yield
         finally:
@@ -326,6 +330,7 @@ class MultiTrackDAW:
                 self._emit_pending = self._content_pending = False
                 self._edit_owner = None
                 self._tls.revision = self.revision
+                changed = emit
                 if emit and self.socketio:
                     try:
                         state = self.get_state()
@@ -333,6 +338,8 @@ class MultiTrackDAW:
                         print(f"[DAW] get_state fallito: {e}")
             self._edit_lock.release()
             if outer:
+                if changed:
+                    self._audio_sync()
                 if state is not None:
                     try:
                         self.socketio.emit('daw_state_update', state, namespace='/')
@@ -439,6 +446,7 @@ class MultiTrackDAW:
         if self._in_edit():
             self._emit_pending = True
             return
+        self._audio_sync()
         if self.socketio:
             state = self.get_state()
             self.socketio.emit('daw_state_update', state, namespace='/')
@@ -589,6 +597,11 @@ class MultiTrackDAW:
         if any(self.has_data[ch] for ch in range(16)):
             # Stesso motivo di start_playback: gli eventi si preparano prima di fissare il tempo del take.
             self._warm_playback(initial_position, taking={ch: len(self.tracks[ch]) for ch in recording_channels})
+        # Le tracce audio si preparano prima di fissare il tempo del take: se matape deve rileggere dalla SD si
+        # aspetta qui, poi MIDI registrato e audio partono dallo stesso istante.
+        ready_at = self._audio_prepare(initial_position)
+        if ready_at is not None:
+            time.sleep(max(0.0, ready_at - time.monotonic() - 0.03))
 
         # Indici di partenza del take e is_recording nello STESSO lock delle
         # mutazioni (review L3): una modifica indicizzata o ne finisce prima
@@ -603,7 +616,7 @@ class MultiTrackDAW:
             # Se qualche traccia ha dati si riproduce anche durante il Record. Vale pure per le tracce in
             # registrazione: le loro note precedenti al take suonano (overdub: si girano le manopole
             # sentendo la traccia); gli eventi del take in corso restano fuori dal playback.
-            has_other_tracks = any(self.has_data[ch] for ch in range(16))
+            has_other_tracks = any(self.has_data[ch] for ch in range(16)) or self.audio_active()
             self._rec_touched = {}
             self._rec_mug73_last = {}
             self._rec_mug73_part = self._first_mug73_part(recording_channels)
@@ -616,6 +629,7 @@ class MultiTrackDAW:
             # Gli eventi arrivano dalla callback del router (_on_router_input);
             # il thread di Record fa solo avanzare la timeline.
             self._rec_start_time = time.time()
+            anchor = time.monotonic() if ready_at is not None else None    # lo stesso istante, orologio monotono
             self._rec_initial_pos = initial_position
             self._rec_tracks = frozenset(recording_channels)
         
@@ -632,7 +646,7 @@ class MultiTrackDAW:
             self.is_playing = True
             self.playback_thread = threading.Thread(
                 target=self._playback_loop,
-                args=(initial_position,),
+                args=(initial_position, anchor),
                 daemon=True
             )
             self.playback_thread.start()
@@ -716,6 +730,7 @@ class MultiTrackDAW:
         pb = self.playback_thread
         if pb is not None and pb.is_alive() and pb is not threading.current_thread():
             pb.join(timeout=1.0)
+        self._audio_stop()
         if self.is_playing:
             self.is_playing = False
             self._send_all_notes_off()
@@ -910,16 +925,18 @@ class MultiTrackDAW:
         if self.is_playing or self.is_recording or self.is_counting_in:
             return self._fail('NOTHING_TO_PLAY', "Riproduzione o registrazione gia' in corso")
         
-        # Verifica che ci siano tracce da riprodurre
-        if not any(self.has_data.values()):
+        # Verifica che ci sia qualcosa da riprodurre (note o audio)
+        self._audio_sync()
+        audio = self.audio_active()
+        if not any(self.has_data.values()) and not audio:
             return self._fail('NOTHING_TO_PLAY', 'Nessuna traccia da riprodurre')
 
         # Preflight (A3): nessuna destinazione disponibile -> rifiuto; alcune -> warning.
         self._update_audible()
         tracks = [ch for ch in range(16) if self.has_data[ch] and self._audible[ch]] \
             or [ch for ch in range(16) if self.has_data[ch]]
-        problems = self.router.playback_preflight(tracks)
-        if len(problems) == len(tracks):
+        problems = self.router.playback_preflight(tracks) if tracks else []
+        if tracks and len(problems) == len(tracks) and not audio:
             return self._fail('PORT_UNAVAILABLE', 'Nessuna destinazione MIDI disponibile per la riproduzione',
                               {'tracks': problems})
         if problems:
@@ -933,6 +950,7 @@ class MultiTrackDAW:
         # La preparazione degli eventi (~180 ms sul Pi con 16000 eventi) va fatta PRIMA che parta il tempo:
         # dopo, le note dei primi istanti uscirebbero in raffica e sfasate rispetto al metronomo.
         self._warm_playback(self.timeline_position)
+        anchor = self._audio_prepare(self.timeline_position)       # None senza audio
 
         self.is_playing = True
         self.stop_event.clear()
@@ -941,10 +959,11 @@ class MultiTrackDAW:
         
         self.playback_thread = threading.Thread(
             target=self._playback_loop,
+            args=(None, anchor),
             daemon=True
         )
         self.playback_thread.start()
-        
+
         # Avvia metronomo se abilitato
         if self.metronome_enabled:
             self._start_metronome()
@@ -960,10 +979,11 @@ class MultiTrackDAW:
         
         self.is_playing = False
         self.stop_event.set()
-        
+
         if self.playback_thread:
             self.playback_thread.join(timeout=1.0)
-        
+        self._audio_stop()
+                
         # Invia "All Notes Off" a tutti i canali
         self._send_all_notes_off()
         self._restore_controllers()
@@ -1185,6 +1205,7 @@ class MultiTrackDAW:
             for ch in range(16):
                 self._set_track(ch, [], array('H'))
                 self.clips[ch] = []
+            self.audio_tracks = []
             self._density_dirty = True
             print("[DAW] Tutte le tracce cancellate")
             self._emit_state_change()
@@ -1262,7 +1283,8 @@ class MultiTrackDAW:
                 'has_data': self.has_data.copy(),
                 'track_names': self.track_names.copy(),
                 'track_colors': self.track_colors.copy(),
-                'track_active': self.track_active.copy()
+                'track_active': self.track_active.copy(),
+                'audio': list(self.audio_tracks)
             }
             if transport:
                 snap['transport'] = (self.bpm, self.beats_per_measure)
@@ -1328,6 +1350,8 @@ class MultiTrackDAW:
         if 'track_active' in snapshot:
             self.track_active = snapshot['track_active'].copy()
             self._update_audible()
+        if 'audio' in snapshot:
+            self.audio_tracks = list(snapshot['audio'])
         if 'transport' in snapshot:
             self.bpm, self.beats_per_measure = snapshot['transport']
             self.beat_duration = 60.0 / self.bpm
@@ -2396,7 +2420,11 @@ class MultiTrackDAW:
             else:
                 track_durations[ch] = 0.0
         
+        if self.audio_tracks:
+            max_duration = max(max_duration, self.audio_end_seconds())
+
         return {
+            'audio': self.audio_state(),
             'is_recording': self.is_recording,
             'is_playing': self.is_playing,
             'is_counting_in': self.is_counting_in,
@@ -3548,7 +3576,10 @@ class MultiTrackDAW:
     def song_end_seconds(self):
         """Istante dell'ultimo evento del brano suonato per intero (senza loop), o None se non c'e' niente."""
         events, _key = self._playback_events(loop=False, taking={})
-        return events[-1][0] if events else None
+        ends = [events[-1][0]] if events else []
+        if self.audio_active():
+            ends.append(self.audio_end_seconds())
+        return max(ends) if ends else None
 
     def _playback_events(self, loop=True, taking=None):
         """(eventi di riproduzione ORDINATI, chiave di cache). La lista e' condivisa: va solo letta.
@@ -3615,26 +3646,45 @@ class MultiTrackDAW:
                 events.append((beat_position * self.beat_duration, channel, msg_bytes))
         return events
 
-    def _playback_loop(self, start_position=None):
+    def _playback_loop(self, start_position=None, anchor=None):
         """Loop di riproduzione con supporto solo/mute e loop points. `start_position` (secondi): nel Record
         e' il punto di partenza gia' fissato, perche' il thread del Record aggiorna `timeline_position` e
-        un evento esattamente sul punto di partenza (beat 0) verrebbe saltato."""
+        un evento esattamente sul punto di partenza (beat 0) verrebbe saltato.
+
+        `anchor` (time.monotonic): l'istante a cui suona `start_position`, condiviso con le tracce audio e con il
+        tempo del Record. Con l'audio il giro di loop avviene alla fine del loop (non dopo l'ultima nota) e
+        l'istante del giro successivo si CALCOLA dal precedente, cosi' MIDI e audio non si allontanano."""
         send_track = self.router.send_track
         gate = self._audible
         initial_position = self.timeline_position if start_position is None else start_position
         
+        audio = self.audio_active()
+        start_time = anchor
+        audio_loop = False                       # loop con cui matape sta suonando (False = non ancora partito)
+
         try:
             while not self.stop_event.is_set():
-                start_time = time.time()
-                
+                if start_time is None:
+                    start_time = time.monotonic()
+                                
                 all_events, ekey = self._playback_events()      # in cache: l'avvio lo ha gia' preparato
                 event_index = bisect.bisect_left(all_events, initial_position, key=lambda x: x[0])
 
-                if event_index >= len(all_events):
+                if event_index >= len(all_events) and not audio:
                     break
-                
+
                 loop_on = self._loop_active()
                 loop_end_sec = (self.loop_end * self.beat_duration) if loop_on else float('inf')
+                audio_end = 0.0
+                if audio:
+                    if loop_on and initial_position >= loop_end_sec:
+                        initial_position = self.loop_start * self.beat_duration
+                        event_index = bisect.bisect_left(all_events, initial_position, key=lambda x: x[0])
+                    audio_end = self.audio_end_seconds()
+                    loop_key = self.audio_loop()
+                    if loop_key != audio_loop:              # primo giro, o il loop e' cambiato mentre suonava
+                        audio_loop = loop_key
+                        self.audio_engine.play(start_time, initial_position, loop_key)
 
                 # Le manopole automatizzate partono dal valore che avevano in questo punto (Play da meta' brano,
                 # salto, giro di loop), non da quello rimasto dall'ultima volta.
@@ -3644,10 +3694,16 @@ class MultiTrackDAW:
 
                 print(f"[DAW] Riproduzione di {len(all_events) - event_index} eventi da {initial_position:.1f}s")
                 
-                while not self.stop_event.is_set() and event_index < len(all_events):
-                    current_time = initial_position + (time.time() - start_time)
-                    self.timeline_position = current_time
-                    
+                current_time = initial_position
+                while not self.stop_event.is_set():
+                    current_time = initial_position + (time.monotonic() - start_time)
+                    if event_index >= len(all_events):
+                        # finite le note: senza audio si chiude il giro; con l'audio si aspetta la sua fine
+                        # (o quella del loop)
+                        if not audio or (not loop_on and current_time >= audio_end):
+                            break
+                    self.timeline_position = max(initial_position, current_time)
+
                     if current_time >= loop_end_sec:
                         break
                     
@@ -3683,7 +3739,8 @@ class MultiTrackDAW:
                         sleep_time = min(0.001, max(0, next_timestamp - current_time))
                         time.sleep(sleep_time)
                     else:
-                        time.sleep(0.001)
+                        # solo audio fino alla fine: non serve svegliarsi mille volte al secondo
+                        time.sleep(0.005 if audio and not loop_on else 0.001)
                 
                 if self.stop_event.is_set():
                     break
@@ -3691,9 +3748,16 @@ class MultiTrackDAW:
                     break
                 # Restart from loop_start: rilascio note/sustain del giro (sez. 3.7)
                 self.router.release_tracks(range(16))
+                if audio and current_time >= loop_end_sec:
+                    start_time += loop_end_sec - initial_position       # matape ha gia' girato al campione
+                else:
+                    start_time, audio_loop = None, False                # riparte adesso, anche l'audio
                 initial_position = self.loop_start * self.beat_duration
                 self.timeline_position = initial_position
-            
+
+            if audio and not self.is_recording:
+                self._audio_stop()
+                        
             if not self.is_recording:
                 self.is_playing = False
                 self.router.release_tracks(range(16))
@@ -4045,6 +4109,7 @@ class MultiTrackDAW:
                                {'path': 'clips', 'reason': 'max_clip_id'})
             self._push_undo(transport=True)        # UN livello per l'intero import (A13)
             if not merge:
+                self.audio_tracks = []          # brano nuovo: le tracce audio del precedente non restano
                 for ch in range(16):
                     self._set_track(ch, [], array('H'))
                     self.clips[ch] = []
@@ -4100,6 +4165,7 @@ class MultiTrackDAW:
                 'clips': {ch: [dict(c) for c in self.clips[ch]] for ch in range(16)},
                 'track_names': dict(self.track_names), 'track_colors': dict(self.track_colors),
                 'track_active': dict(self.track_active),
+                'audio': [dict(t) for t in self.audio_tracks],
                 'muted': dict(self.muted), 'solo': dict(self.solo),
                 'bpm': self.bpm, 'beats_per_measure': self.beats_per_measure,
                 'loop_enabled': self.loop_enabled, 'loop_start': self.loop_start,
@@ -4130,6 +4196,7 @@ class MultiTrackDAW:
                 self.solo[ch] = bool(content['solo'].get(ch, False))
                 self.armed[ch] = False
             self.track_active = self._session_active(content)
+            self.audio_tracks = [dict(t) for t in content.get('audio', [])]
             self.bpm = max(30, min(300, content['bpm']))
             self.beat_duration = 60.0 / self.bpm
             self.beats_per_measure = content['beats_per_measure']
@@ -4202,6 +4269,7 @@ class MultiTrackDAW:
     def empty_session():
         """Contenuto di Nuovo progetto (sez. 5.6): una sola traccia."""
         return {'track_active': {ch: ch == 0 for ch in range(16)},
+                'audio': [],
                 'tracks': {ch: [] for ch in range(16)},
                 'event_clips': {ch: array('H') for ch in range(16)},
                 'clips': {ch: [] for ch in range(16)},

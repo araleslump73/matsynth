@@ -248,7 +248,8 @@
 
     // Matrice dei collegamenti audio (GET/POST /api/audio_routes, jack_routes.py). Una riga per coppia di
     // uscite, una colonna per sorgente; {fluidsynth: ["1,2"], mug73: ["3,4"]}.
-    var ROUTE_SOURCES = [{ id: 'fluidsynth', label: 'FluidSynth' }, { id: 'mug73', label: 'Mug-73' }];
+    var ROUTE_SOURCES = [{ id: 'fluidsynth', label: 'FluidSynth' }, { id: 'mug73', label: 'Mug-73' },
+        { id: 'matape', label: tx('audio.tracce_audio') }];
     var PAIR_RE = /^(\d{1,2}),(\d{1,2})$/;
 
     function validPair(p) {
@@ -737,9 +738,10 @@
                 var hr = h('tr', null, [h('th', { scope: 'col', class: 'st-mx-corner', text: tx('settings.uscite') })]);
                 view.sources.forEach(function (s) {
                     var off = s.id === 'mug73' && !view.mug73;
-                    var sub = !j.running ? '' : off ? tx('settings.spento') : !s.present ? tx('settings.non_avviato') : mism.indexOf(s.id) >= 0
+                    var idle = s.id === 'matape' && !s.present;       // gira solo con le tracce audio: assente e' normale
+                    var sub = !j.running || idle ? '' : off ? tx('settings.spento') : !s.present ? tx('settings.non_avviato') : mism.indexOf(s.id) >= 0
                         ? tx('settings.in_uso_3') + (s.live.map(pairLabel).join(', ') || tx('settings.nessuna')) + (s.irregular ? tx('settings.altri') : '') : '';
-                    hr.appendChild(h('th', { scope: 'col', 'data-off': off || (j.running && !s.present) ? 'true' : null }, [
+                    hr.appendChild(h('th', { scope: 'col', 'data-off': off || (j.running && !s.present && !idle) ? 'true' : null }, [
                         h('span', { text: s.label }), sub ? h('small', { text: sub }) : null]));
                 });
                 table.appendChild(h('thead', null, [hr]));

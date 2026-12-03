@@ -495,9 +495,12 @@ File `PROJECTS_DIR/<id>.matsynth.json`, con `PROJECTS_DIR = /home/matteo/matsynt
 | `tracks[i].clips` | array di `{"id", "start_beat", "end_beat", "name", "created_at"}` | `id` int >= 1 unico nel progetto; `0 <= start_beat < end_beat`; `name` stringa `<= 64`; `created_at` numero (epoch s, come oggi). |
 | `next_clip_id` | int | `>` di ogni `clips[].id`. |
 | `event_clip_ids` | bool | Facoltativo (D27). `true` = documento con ownership per ID (D3): gli eventi senza terzo elemento sono liberi e la migrazione per intervalli di 6.4 NON si applica. Il writer lo scrive sempre `true`; assente o `false` = documento pre-D3 (migrato se nessun evento ha il terzo elemento). Tipo diverso da bool -> `VALIDATION_FAILED`. |
+| `audio` | array di al massimo 8 tracce audio | Facoltativo: presente solo se il progetto ne ha (una versione precedente del codice lo rifiuta con `VALIDATION_FAILED`). Ogni elemento ha esattamente le chiavi `id` (int `0..7`, unico), `name` (`1..32`), `file` (`null` o nome `<32 cifre esadecimali>.wav` nella cartella comune `matsynth_web/audio_tracks/`), `source` (nome del file caricato, `<= 64`), `channels` (1 o 2), `seconds`, `start_beat` (la traccia segue la griglia), `offset_ms` (spostamento fine, `-60000..60000`), `volume` (`0..127`, 100 = invariato), `mute` (bool), `bpm` (tempo al caricamento, o `null`). I file non sono nel documento: un file assente non invalida il progetto (la traccia risulta `missing`). |
 | `devices` | oggetto alias -> `{"label", "input", "output"}` | Facoltativo, informativo: descrittori (3.4) degli alias usati, per proporre l'associazione su un altro Pi. MAI associazione automatica. |
 
 Esempio: `docs/schemas/project_v1.json`.
+
+**Tracce audio** (`audio_tracks.py`, proposta in `docs/proposte/traccia-audio.md`). Lo stato DAW ha `audio = {tracks, max, error, underruns}`; ogni traccia ha le chiavi del documento piu' `missing` e `start_seconds`. Route: `GET /api/audio_tracks`; `POST /api/audio_tracks` `{name?, expected_revision?}` -> 201 `{id}`; `PATCH /api/audio_tracks/<id>` (`name`, `volume`, `mute` sempre; `start_beat`, `offset_ms` a trasporto fermo); `DELETE /api/audio_tracks/<id>`; `PUT /api/audio_tracks/<id>/file?name=` con il file come corpo (non multipart), a trasporto fermo -> 202, poi evento `audio_import` `{state: converting|done|error|cancelled, track, name, error}`; `DELETE /api/audio_tracks/<id>/file`; `POST /api/audio_tracks/upload/cancel`. Il file scaricato di un progetto non contiene l'audio.
 
 ### 5.2 Eventi
 

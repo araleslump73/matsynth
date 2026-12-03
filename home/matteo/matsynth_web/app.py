@@ -12,6 +12,8 @@ import functools
 import shutil
 import audio_cards
 import audio_export
+import audio_import
+import audio_tracks
 import eq_link
 import jack_routes
 import mug73_link
@@ -35,6 +37,8 @@ MUG73_BIN = '/home/matteo/mug73/mug73d'   # synth Mug-73, avviato da startfluid.
 PRESETS_DIR = '/home/matteo/matsynth_web/presets/'  # Directory per i preset salvati
 MIDI_DIR = '/home/matteo/matsynth_web/midi/'  # Directory per i file MIDI salvati
 AUDIO_DIR = '/home/matteo/matsynth_web/audio/'  # WAV esportati (audio_export.py)
+AUDIO_TRACKS_DIR = '/home/matteo/matsynth_web/audio_tracks/'  # file delle tracce audio (audio_tracks.py)
+MATAPE_BIN = '/home/matteo/mateq/matape'  # lettore JACK delle tracce audio (home/matteo/mateq/build.sh)
 MATREC_BIN = '/home/matteo/mateq/matrec'  # registratore JACK dell'esportazione (home/matteo/mateq/build.sh)
 DEVICES_FILE = '/home/matteo/matsynth_web/midi_devices.json'  # Registro alias dispositivi MIDI (ui-routing)
 PROJECTS_DIR = '/home/matteo/matsynth_web/projects/'  # Progetti nativi .matsynth.json (ui-persistence)
@@ -3548,6 +3552,8 @@ def _common_replace_checks(data):
     busy = _transport_busy()
     if busy:
         return busy
+    if importer.busy():               # finirebbe nella traccia con lo stesso numero del progetto nuovo
+        return err('OPERATION_IN_PROGRESS', "C'e' un file audio in conversione: attendi.")
     try:
         discard = _bool_field(data, 'discard_changes')
     except ValueError:
@@ -3629,6 +3635,7 @@ def api_project_new():
     if reset_parts:
         _reset_internal_parts()
     project_state.set(None, ps.UNTITLED_PROJECT, False)
+    _audio_cleanup()
     return jsonify(_project_payload(revision=daw.last_revision))
 
 
@@ -3700,6 +3707,7 @@ def api_project_open():
     project_state.set(pid, doc['name'], bool(partial), ps.file_stat(_project_file(pid)),
                       created=doc['created'], source_scene=doc.get('source_scene'))
     scene_state.set(None, None, False)
+    _audio_cleanup()
     if partial:
         return _respond(partial)
     return jsonify(_project_payload(revision=rev, sound={'parts': results}, warnings=warnings))
@@ -3809,6 +3817,7 @@ def api_project_delete(pid):
         _update_library(lambda lib: ps.place_item(lib, 'songs', pid, ''))
     except ps.StoreError as e:
         print(f'[Libreria] posizione non rimossa: {e.message}')
+    _audio_cleanup()
     snap = project_state.snapshot()
     if snap['id'] == pid:
         # Il contenuto in memoria resta, ma non ha piu' un file.
@@ -3905,6 +3914,8 @@ def _midi_import(midi_bytes, merge, convert, discard, source_name):
     controllo dirty, D13). `convert` None = client legacy: conversione
     automatica con warning IMPORT_CONVERTED (D26); solo `false` esplicito da'
     422 IMPORT_NEEDS_CONVERSION. Ritorna (body, http)."""
+    if not merge and importer.busy():
+        return err('OPERATION_IN_PROGRESS', "C'e' un file audio in conversione: attendi.")
     if discard is not None and not merge and project_state.public()['dirty'] and not discard:
         return err('UNSAVED_CHANGES', 'Il progetto ha modifiche non salvate', {'scope': 'project'})
     try:
@@ -4201,6 +4212,135 @@ def daw_midi_upload():
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
+# ── Tracce audio (audio_tracks.py, audio_import.py) ──────────────────
+
+def _matape_connect():
+    """matape e' appena partito: le sue uscite vanno dove dice la matrice (passando dall'EQ come le altre)."""
+    def run():
+        with STATE_LOCK:
+            state = get_last_state()
+        routes = {'matape': jack_routes.routes_view(state)['matape']}
+        eq_pair = jack_routes.eq_pair_of(state)
+        with JACK_LOCK:
+            res = jack_routes.apply(routes, eq_pair=eq_pair)
+        if res.get('errors'):
+            print(f"[audio_tracks] collegamenti: {res['errors']}")
+    # in un thread: il motore puo' partire da dentro un'operazione che tiene gia' altri lock
+    threading.Thread(target=run, daemon=True).start()
+
+
+daw.audio_dir = AUDIO_TRACKS_DIR
+daw.audio_engine = audio_tracks.AudioEngine(lambda: MATAPE_BIN, on_start=_matape_connect)
+
+
+def _jack_rate():
+    try:
+        with JACK_LOCK, jack_routes.Jack() as j:
+            return j.rate()
+    except jack_routes.JackUnavailable:
+        raise audio_import.ImportRefused('AUDIO_UNAVAILABLE',
+                                         'Le tracce audio richiedono JACK (Impostazioni > Audio e hardware).')
+
+
+def _attach_audio(track_id, file, source, channels, seconds):
+    return daw.audio_set_file(track_id, file, source, channels, seconds) is not None
+
+
+importer = audio_import.AudioImporter(
+    lambda: AUDIO_TRACKS_DIR, _jack_rate, _attach_audio,
+    emit=lambda status: socketio.emit('audio_import', status, namespace='/'))
+
+
+def _audio_cleanup():
+    """Cancella i file audio che nessun progetto, la sessione o l'annulla nominano piu'. Nel dubbio (un progetto
+    che non si legge, un caricamento in corso) non cancella niente."""
+    if importer.busy() or daw.is_playing or daw.is_recording or daw.is_counting_in:
+        return
+    try:
+        # Leggere tutti i progetti costa (CPU, GIL): lo si fa solo se c'e' almeno un file che potrebbe essere
+        # di troppo, e ci si ferma appena sono tutti di qualcuno.
+        if not os.path.isdir(AUDIO_TRACKS_DIR):
+            return
+        present = {n for n in os.listdir(AUDIO_TRACKS_DIR) if audio_tracks.FILE_RE.match(n)}
+        referenced = daw.audio_referenced_files()
+        unused = present - referenced
+        for pid in (_library_item_ids('songs') if unused else []):
+            doc = ps.read_json_file(_project_file(pid), ps.MAX_PROJECT_BYTES)
+            unused -= {t.get('file') for t in doc.get('audio', [])}
+            if not unused:
+                break
+        if not unused:
+            return
+        removed = audio_tracks.cleanup(AUDIO_TRACKS_DIR, present - unused)
+        if removed:
+            print(f'[audio_tracks] rimossi {len(removed)} file non piu\' usati')
+    except Exception as e:
+        print(f'[audio_tracks] pulizia saltata: {e}')
+
+
+@app.route('/api/audio_tracks')
+def api_audio_tracks():
+    return jsonify(ok(audio=daw.audio_state(), upload=importer.status(), revision=daw.revision))
+
+
+@app.route('/api/audio_tracks', methods=['POST'])
+def api_audio_track_add():
+    data = _studio_json()
+    rev, bad = _expected_revision(data)
+    if bad:
+        return _respond(bad)
+    return _studio_result(daw.audio_add_track(data.get('name'), expected_revision=rev),
+                          'Traccia audio non aggiunta', http_ok=201)
+
+
+@app.route('/api/audio_tracks/<int:track_id>', methods=['DELETE'])
+def api_audio_track_remove(track_id):
+    rev, bad = _expected_revision(_studio_json())
+    if bad:
+        return _respond(bad)
+    return _studio_result(daw.audio_remove_track(track_id, expected_revision=rev), 'Traccia audio non tolta')
+
+
+@app.route('/api/audio_tracks/<int:track_id>', methods=['PATCH'])
+def api_audio_track_update(track_id):
+    """Corpo: uno o piu' fra name, volume, mute, start_beat, offset_ms."""
+    track = daw.audio_update_track(track_id, _studio_json())
+    return _studio_result(None if track is None else {'track': track}, 'Traccia audio non aggiornata')
+
+
+@app.route('/api/audio_tracks/<int:track_id>/file', methods=['PUT'])
+def api_audio_track_upload(track_id):
+    """Corpo = il file (non multipart), ?name=nome originale. La conversione prosegue in un thread: lo stato
+    arriva con l'evento `audio_import` e da GET /api/audio_tracks."""
+    if daw.is_playing or daw.is_recording or daw.is_counting_in:
+        return _respond(err('TRANSPORT_ACTIVE', 'Ferma Play/Record prima di caricare un file audio.'))
+    if exporter.busy() or importer.busy():
+        return _respond(err('OPERATION_IN_PROGRESS', "C'e' gia' un'operazione audio in corso."))
+    if not any(t['id'] == track_id for t in daw.audio_tracks):
+        return _respond(err('NOT_FOUND', 'Traccia audio inesistente', {'kind': 'audio_track', 'id': track_id}))
+    source = os.path.basename(str(request.args.get('name') or 'audio'))[:audio_tracks.MAX_SOURCE_NAME]
+    try:
+        path = audio_import.receive(request.stream, request.content_length, AUDIO_TRACKS_DIR)
+        status = importer.start(track_id, path, source)
+    except audio_import.ImportRefused as e:
+        return _respond(err(e.code, e.message, e.details))
+    except OSError as e:
+        return _respond(err('DISK_FULL' if e.errno == 28 else 'DISK_ERROR', f'Caricamento non riuscito: {e}'))
+    return jsonify(ok(upload=status)), 202
+
+
+@app.route('/api/audio_tracks/<int:track_id>/file', methods=['DELETE'])
+def api_audio_track_clear(track_id):
+    track = daw.audio_set_file(track_id, None)
+    return _studio_result(None if track is None else {'track': track}, 'Audio non tolto')
+
+
+@app.route('/api/audio_tracks/upload/cancel', methods=['POST'])
+def api_audio_track_upload_cancel():
+    importer.cancel()
+    return jsonify(ok(upload=importer.status()))
+
+
 # ── Esportazione audio in WAV (audio_export.py) ──────────────────────
 
 exporter = audio_export.AudioExporter(
@@ -4219,6 +4359,8 @@ def audio_export_start():
     """Suona il brano dall'inizio e lo registra in WAV. Corpo: {name}."""
     data = request.get_json(silent=True)
     name = data.get('name') if isinstance(data, dict) else None
+    if importer.busy():
+        return _respond(err('OPERATION_IN_PROGRESS', "C'e' un file audio in conversione: attendi."))
     try:
         return jsonify(ok(export=exporter.start(name)))
     except audio_export.ExportError as e:
@@ -4271,5 +4413,7 @@ def audio_file_delete(filename):
 
 
 if __name__ == '__main__':
+    audio_import.remove_leftovers(AUDIO_TRACKS_DIR)
+    _audio_cleanup()
     print("Starting server with WebSocket support...")
     socketio.run(app, host='0.0.0.0', port=5000, debug=False, allow_unsafe_werkzeug=True)

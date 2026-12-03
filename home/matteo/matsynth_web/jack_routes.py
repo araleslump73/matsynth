@@ -1,4 +1,4 @@
-"""Collegamenti audio JACK: sorgenti (FluidSynth, Mug-73) -> coppie di uscite della scheda.
+"""Collegamenti audio JACK: sorgenti (FluidSynth, Mug-73, tracce audio) -> coppie di uscite della scheda.
 
 Formato salvato in last_state.json, chiave `audio_routes`:
     {"fluidsynth": ["1,2"], "mug73": ["3,4", "5,6"]}
@@ -30,7 +30,11 @@ import time
 SOURCES = {
     'fluidsynth': ('FluidSynth', 'fluidsynth'),
     'mug73': ('Mug-73', 'Mug-73'),
+    'matape': ('Tracce audio', 'matape'),
 }
+# matape gira solo quando il progetto ha tracce audio (lo collega app.py appena parte): all'avvio la sua
+# assenza e' normale e non va aspettata.
+ON_DEMAND = ('matape',)
 EQ_CLIENT = 'mateq'
 EQ_IN_L, EQ_IN_R = 1001, 1002          # "uscite" speciali: gli ingressi di mateq (le fisiche vanno da 1 a 64)
 DEFAULT_EQ_PAIR = '1,2'
@@ -59,7 +63,7 @@ def default_routes(state):
     (FluidSynth su 1-2 con l'autoconnect, Mug-73 sulla coppia `mug73_outputs`)."""
     state = state if isinstance(state, dict) else {}
     m = state.get('mug73_outputs')
-    return {'fluidsynth': ['1,2'], 'mug73': [m if valid_pair(m) else '1,2']}
+    return {'fluidsynth': ['1,2'], 'mug73': [m if valid_pair(m) else '1,2'], 'matape': ['1,2']}
 
 
 def routes_view(state):
@@ -341,7 +345,8 @@ def apply(routes, jack_factory=Jack, eq_pair=None):
                     continue
                 ports = j.source_ports(SOURCES[k][1])
                 if not ports:
-                    res['missing'].append(k)
+                    if k not in ON_DEMAND:
+                        res['missing'].append(k)
                     continue
                 ok = True
                 usable, absent = usable_pairs(pairs, n_out)

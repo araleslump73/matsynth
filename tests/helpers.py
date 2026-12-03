@@ -273,6 +273,8 @@ def redirect_app_paths(app_module, tmp_dir):
     app_module.MIDI_DIR = midis
     app_module.AUDIO_DIR = os.path.join(tmp_dir, 'audio') + os.sep
     app_module.MATREC_BIN = os.path.join(tmp_dir, 'matrec')
+    app_module.AUDIO_TRACKS_DIR = app_module.daw.audio_dir = os.path.join(tmp_dir, 'audio_tracks') + os.sep
+    app_module.MATAPE_BIN = os.path.join(tmp_dir, 'matape')
     app_module.STATE_FILE = os.path.join(tmp_dir, 'last_state.json')
     app_module.DEVICES_FILE = os.path.join(tmp_dir, 'midi_devices.json')
     # ui-persistence: progetti, libreria scene, cartella SoundFont.

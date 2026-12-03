@@ -95,10 +95,19 @@
             edge(tn.id, dn.id, 'midi', warn);
         });
 
+        // Tracce audio con un file: le suona matape, che ha le sue uscite.
+        var audio = inp.daw && inp.daw.audio && Array.isArray(inp.daw.audio.tracks) ? inp.daw.audio.tracks : [];
+        audio.forEach(function (a) {
+            if (!a || !a.file) return;
+            var tn = node('a' + a.id, 1, 'track', a.name, { sub: a.source || '', warn: !!a.missing, open: { type: 'panel', name: 'audio' } });
+            var dn = node('d:matape', 2, 'audio', tx('audio.tracce_audio'), { open: { type: 'panel', name: 'audio' } });
+            edge(tn.id, dn.id, 'audio', !!a.missing);
+        });
+
         // Audio: solo le sorgenti che qualche traccia usa davvero.
         var routes = isObj(inp.routes) ? inp.routes : null;
         if (routes) {
-            [['d:pi', 'fluidsynth'], ['d:mug73', 'mug73']].forEach(function (pair) {
+            [['d:pi', 'fluidsynth'], ['d:mug73', 'mug73'], ['d:matape', 'matape']].forEach(function (pair) {
                 var src = byId[pair[0]];
                 if (!src || src.off) return;
                 var list = Array.isArray(routes[pair[1]]) ? routes[pair[1]] : [];
@@ -242,6 +251,8 @@
                 MS.shell.closePanel();
                 MS.shell.showView('live');
                 if (MS.live && MS.live.selectPart) MS.live.selectPart(o.part);
+            } else if (o.type === 'panel') {
+                MS.shell.openPanel(o.name);
             } else {
                 MS.shell.openPanel('settings', o.section);
             }
@@ -264,7 +275,7 @@
             if (!force && sig === lastSig) return;
             lastSig = sig;
             body.textContent = '';
-            if (!g.nodes.some(function (n) { return n.kind === 'track'; })) {
+            if (!g.nodes.some(function (n) { return n.col === 1; })) {
                 body.appendChild(h('p', { class: 'ms-note' }, tx('routing.nessuna_traccia')));
                 return;
             }
