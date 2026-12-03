@@ -1,11 +1,10 @@
-"""Tracce audio: modello, motore (matape finto), operazioni sul DAW, trasporto e progetto."""
+"""Tracce audio: modello e clip, motore (matape finto), strumenti sul DAW, trasporto, registrazione e progetto."""
 
-import io
 import os
 import queue
-import threading
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 import wave
@@ -28,6 +27,15 @@ def write_wav(path, seconds=1.0, rate=48000, channels=1):
     w.close()
 
 
+def clip(cid, start, dur, offset=0.0, file=NAME, file_s=10.0):
+    return {'id': cid, 'file': file, 'name': 'c', 'channels': 2, 'file_s': file_s, 'start_s': start,
+            'offset_s': offset, 'dur_s': dur}
+
+
+def spans(clips):
+    return [(round(c['start_s'], 3), round(c['offset_s'], 3), round(c['dur_s'], 3)) for c in clips]
+
+
 class _Out:
     """Lo standard output del finto matape: righe in coda, lette come da una pipe."""
 
@@ -43,15 +51,18 @@ class _Out:
 
 
 class FakeTape:
-    """Finto processo matape: registra le righe ricevute e conferma gli "arm" (dopo `ack_delay` secondi)."""
+    """Finto processo matape: registra le righe ricevute, conferma gli "arm" (dopo `ack_delay` secondi) e allo
+    stop di una registrazione scrive il file e risponde "recorded"."""
 
     ack_delay = 0.0
+    take = (96000, 480, 48000)                       # fotogrammi, latenza, frequenza della ripresa
 
     def __init__(self, *args, **kwargs):
         self.lines = []
         self.code = None
         self.stdin = self
         self.stdout = _Out()
+        self.rec = None
 
     def write(self, text):
         if self.code is not None:
@@ -64,6 +75,13 @@ class FakeTape:
                 threading.Timer(self.ack_delay, self.stdout.queue.put, (reply,)).start()
             else:
                 self.stdout.queue.put(reply)
+        elif line.startswith('rec '):
+            self.rec = line.split(' ', 2)[2]
+        elif line == 'stop' and self.rec:
+            frames, latency, rate = self.take
+            write_wav(self.rec, frames / rate, rate)
+            self.rec = None
+            self.stdout.queue.put(f'recorded {frames} {latency} {rate} 0.5 0\n')
         elif line == 'quit':
             self.stdout.queue.put(None)
 
@@ -117,44 +135,56 @@ class EngineTest(unittest.TestCase, _Engine):
         self.setup_engine()
         self.path = os.path.join(self.dir, NAME)
 
-    def test_no_tracks_no_process(self):
+    def one(self, start=0.0, gain=1.0, path=None):
+        return {0: (((path or self.path, start, 0.0, 1.0),), gain)}
+
+    def test_no_content_no_process(self):
         self.engine.sync({}, 0.0)
         self.assertEqual(self.procs, [])
-        self.engine.sync({0: (self.path, 0.0, 1.0)}, 0.0)
+        self.engine.sync(self.one(), 0.0)
         self.assertEqual(len(self.procs), 1)
-        self.engine.sync({}, 0.0)                          # tolta l'ultima traccia: il processo si chiude
+        self.engine.sync({}, 0.0)                          # tolta l'ultima clip: il processo si chiude
         self.assertFalse(self.engine.alive())
         self.assertEqual(self.procs[0].verbs()[-1], 'quit')
 
+    def test_armed_track_keeps_it_running_to_measure_the_input(self):
+        self.engine.sync({}, 0.0, monitor=True)
+        self.assertIn('monitor 1', self.procs[0].lines)
+        self.engine.sync({}, 0.0)
+        self.assertFalse(self.engine.alive())
+
     def test_sync_sends_only_changes(self):
-        self.engine.sync({0: (self.path, 1.5, 1.0)}, 2.0, loop=(1.0, 3.0))
+        wanted = {0: (((self.path, 1.5, 0.25, 1.0), (self.path, 4.0, 0.0, 2.0)), 1.0)}
+        self.engine.sync(wanted, 2.0, loop=(1.0, 3.0))
         tape = self.procs[0]
-        self.assertEqual(tape.lines, [f'load 0 1.500000 {self.path}', 'gain 0 1.0000',
+        self.assertEqual(tape.lines, ['clear 0', f'clip 0 1.500000 0.250000 1.000000 {self.path}',
+                                      f'clip 0 4.000000 0.000000 2.000000 {self.path}', 'gain 0 1.0000',
                                       'loop 1.000000 3.000000', 'arm 2.000000'])
         n = len(tape.lines)
-        self.engine.sync({0: (self.path, 1.5, 1.0)}, 2.0, loop=(1.0, 3.0))
+        self.engine.sync(wanted, 2.0, loop=(1.0, 3.0))
         self.assertEqual(tape.lines[n:], [])
-        self.engine.sync({0: (self.path, 2.5, 0.5)}, 2.0, loop=(1.0, 3.0))
-        self.assertEqual(tape.lines[n:], ['move 0 2.500000', 'gain 0 0.5000', 'arm 2.000000'])
+        self.engine.sync({0: (((self.path, 1.5, 0.25, 1.0),), 0.5)}, 2.0, loop=(1.0, 3.0))
+        self.assertEqual(tape.lines[n:], ['clear 0', f'clip 0 1.500000 0.250000 1.000000 {self.path}',
+                                          'gain 0 0.5000', 'arm 2.000000'])
 
     def test_while_playing_only_gains(self):
-        self.engine.sync({0: (self.path, 0.0, 1.0)}, 0.0)
-        self.assertEqual(self.engine.prepare(4.0), audio_tracks.LEAD)
+        self.engine.sync(self.one(), 0.0)
+        self.engine.prepare(4.0)
         self.engine.play(100.0, 4.0)
         tape = self.procs[0]
         n = len(tape.lines)
-        other = os.path.join(self.dir, OTHER)
-        self.engine.sync({0: (other, 9.0, 0.0)}, 5.0, loop=(0.0, 1.0))
+        other = self.one(9.0, 0.0, os.path.join(self.dir, OTHER))
+        self.engine.sync(other, 5.0, loop=(0.0, 1.0))
         self.assertEqual(tape.lines[n:], ['gain 0 0.0000'])
         self.engine.stop()
-        self.engine.sync({0: (other, 9.0, 0.0)}, 5.0)
-        self.assertEqual(tape.verbs(n), ['gain', 'stop', 'load', 'arm'])
+        self.engine.sync(other, 5.0)
+        self.assertEqual(tape.verbs(n), ['gain', 'stop', 'clear', 'clip', 'arm'])
 
     def test_prepare_waits_for_the_buffer_even_if_arm_was_already_sent(self):
         # esportazione, Stop e subito Play, Riavvolgi: l'arm e' gia' partito ma matape sta ancora leggendo
-        self.engine.sync({0: (self.path, 0.0, 1.0)}, 30.0)
+        self.engine.sync(self.one(), 30.0)
         self.procs[0].ack_delay = 0.25
-        self.engine.sync({0: (self.path, 0.0, 1.0)}, 0.0)
+        self.engine.sync(self.one(), 0.0)
         n = len(self.procs[0].lines)
         started = time.monotonic()
         self.engine.prepare(0.0)
@@ -164,68 +194,115 @@ class EngineTest(unittest.TestCase, _Engine):
         self.engine.prepare(0.0)                                       # gia' confermato: subito
         self.assertLess(time.monotonic() - started, 0.1)
 
+    def test_record_returns_what_matape_reports(self):
+        target = os.path.join(self.dir, 'c' * 32 + '.wav')
+        self.assertTrue(self.engine.record(target, 1))
+        self.engine.play(1.0, 0.0)
+        result = self.engine.stop()
+        self.assertEqual((result['frames'], result['latency'], result['rate']), (96000, 480, 48000))
+        self.assertTrue(os.path.isfile(target))
+        self.assertIsNone(self.engine.stop())
+
     def test_missing_binary_does_not_raise_and_waits_before_retrying(self):
         engine = audio_tracks.AudioEngine(lambda: os.path.join(self.tmp, 'manca'), clock=lambda: 50.0)
-        engine.sync({0: (self.path, 0.0, 1.0)}, 0.0)
+        engine.sync(self.one(), 0.0)
         self.assertFalse(engine.alive())
         self.assertIn('matape', engine.error)
         engine.sync({}, 0.0)
         self.assertIsNone(engine.error)
 
     def test_dead_process_is_restarted_with_everything(self):
-        wanted = {0: (self.path, 0.0, 1.0)}
-        self.engine.sync(wanted, 0.0)
+        self.engine.sync(self.one(), 0.0)
         self.procs[0].code = 3                              # JACK riavviato
-        self.engine.sync(wanted, 0.0)
-        self.assertEqual(self.procs[1].verbs(), ['load', 'gain', 'arm'])
+        self.engine.sync(self.one(), 0.0)
+        self.assertEqual(self.procs[1].verbs(), ['clear', 'clip', 'gain', 'arm'])
 
 
 class ModelTest(unittest.TestCase):
-    def test_new_track_is_valid_and_bad_values_are_named(self):
-        t = audio_tracks.new_track(3)
-        self.assertIsNone(audio_tracks.invalid_field(t))
-        for key, value in (('id', 8), ('name', ''), ('file', '../x.wav'), ('volume', 128), ('mute', 1),
-                           ('offset_ms', 1.5), ('start_beat', -1), ('seconds', float('nan')), ('bpm', 10)):
-            self.assertEqual(audio_tracks.invalid_field(dict(t, **{key: value})), key, key)
+    def ids(self):
+        counter = iter(range(100, 200))
+        return lambda: next(counter)
 
-    def test_position_gain_and_end(self):
-        t = dict(audio_tracks.new_track(0), file=NAME, seconds=10.0, start_beat=4, offset_ms=-250)
-        self.assertEqual(audio_tracks.start_seconds(t, 0.5), 1.75)
-        self.assertEqual(audio_tracks.end_seconds([t, audio_tracks.new_track(1)], 0.5), 11.75)
+    def test_carve_trims_splits_and_removes(self):
+        clips = [clip(1, 0, 4), clip(2, 6, 2)]
+        out = audio_tracks.carve(clips, 1, 2, self.ids())          # in mezzo alla prima: due pezzi
+        self.assertEqual(spans(out), [(0, 0, 1), (2, 2, 2), (6, 0, 2)])
+        self.assertEqual([c['id'] for c in out], [1, 100, 2])
+        self.assertEqual(spans(audio_tracks.carve(clips, 3, 7, self.ids())), [(0, 0, 3), (7, 1, 1)])
+        self.assertEqual(spans(audio_tracks.carve(clips, 0, 8, self.ids())), [])
+        self.assertEqual(spans(clips), [(0, 0, 4), (6, 0, 2)])     # l'originale non cambia
+
+    def test_place_overwrites_and_free_start_does_not(self):
+        clips = [clip(1, 0, 4)]
+        out = audio_tracks.place(clips, [clip(9, 1, 2, file=OTHER)], self.ids())
+        self.assertEqual([(c['file'] == OTHER, c['start_s'], c['dur_s']) for c in out],
+                         [(False, 0, 1), (True, 1, 2), (False, 3, 1)])
+        self.assertEqual(audio_tracks.free_start(clips, 4.0, 2), 4.0)
+        self.assertEqual(audio_tracks.free_start(clips, 1.0, 2), 4.0)
+        self.assertEqual(audio_tracks.free_start([], 3.0, 2), 3.0)
+
+    def test_join_only_contiguous_pieces_of_the_same_file(self):
+        a, b = clip(1, 0, 1), clip(2, 1, 1, offset=1)
+        self.assertTrue(audio_tracks.can_join(a, b))
+        self.assertFalse(audio_tracks.can_join(a, dict(b, file=OTHER)))
+        self.assertFalse(audio_tracks.can_join(a, dict(b, start_s=1.5)))
+        self.assertFalse(audio_tracks.can_join(a, dict(b, offset_s=2)))
+
+    def test_take_position_compensates_the_latency(self):
+        self.assertEqual(audio_tracks.take_position(10.0, 96000, 480, 48000), (9.99, 0.0, 2.0))
+        # dall'inizio del brano la parte anticipata si salta
+        self.assertEqual(audio_tracks.take_position(0.0, 96000, 480, 48000, correction_ms=10), (0.0, 0.02, 1.98))
+        self.assertIsNone(audio_tracks.take_position(0.0, 400, 480, 48000))
+
+    def test_validation_gain_and_end(self):
+        t = dict(audio_tracks.new_track(3), clips=[clip(1, 2, 3)])
+        self.assertIsNone(audio_tracks.invalid_field(t))
+        for key, value in (('id', 8), ('name', ''), ('volume', 128), ('mute', 1), ('solo', 'no')):
+            self.assertEqual(audio_tracks.invalid_field(dict(t, **{key: value})), key, key)
+        for key, value in (('file', '../x.wav'), ('start_s', -1), ('dur_s', 0), ('dur_s', 20.0), ('id', 0)):
+            self.assertEqual(audio_tracks.invalid_field(dict(t, clips=[dict(clip(1, 2, 3), **{key: value})])),
+                             f'clips.0.{key}')
+        self.assertEqual(audio_tracks.end_seconds([t, audio_tracks.new_track(1)]), 5)
         self.assertEqual(audio_tracks.gain(t), 1.0)
         self.assertEqual(audio_tracks.gain(dict(t, volume=50)), 0.25)
         self.assertEqual(audio_tracks.gain(dict(t, mute=True)), 0.0)
         self.assertEqual(audio_tracks.gain(t, any_solo=True), 0.0)
+        self.assertEqual(audio_tracks.gain(dict(t, solo=True, mute=True), any_solo=True), 1.0)
 
     def test_cleanup_removes_only_unreferenced_pool_files(self):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)
-        for name in (NAME, OTHER, 'mio.wav', '.up_abc'):
+        for name in (NAME, OTHER, OTHER + '.peaks', 'mio.wav', '.up_abc'):
             open(os.path.join(tmp, name), 'w').close()
-        self.assertEqual(audio_tracks.cleanup(tmp, {NAME}), [OTHER])
+        week = 7 * 24 * 3600
+        self.assertEqual(audio_tracks.cleanup(tmp, {NAME}, min_age=week), [])      # appena registrato: resta
+        self.assertEqual(audio_tracks.cleanup(tmp, {NAME}, min_age=week, now=time.time() + week + 60), [OTHER])
         self.assertEqual(sorted(os.listdir(tmp)), ['.up_abc', NAME, 'mio.wav'])
 
 
-class DawTest(unittest.TestCase, _Engine):
+class _DawCase(unittest.TestCase, _Engine):
     def setUp(self):
         self.setup_engine()
         self.daw = helpers.make_daw()[0]
         self.daw.audio_dir = self.dir
         self.daw.audio_engine = self.engine
+        self.daw.audio_input = lambda: 1
         self.addCleanup(self.daw.stop_all)
+        self.daw.set_bpm(120)                                # 1 battito = 0,5 s
 
-    def add(self, seconds=0.4, **changes):
-        tid = self.daw.audio_add_track()['id']
-        self.daw.audio_set_file(tid, NAME, 'base.mp3', 2, seconds)
-        if changes:
-            self.daw.audio_update_track(tid, changes)
-        return tid
+    def track(self):
+        return self.daw.audio_add_track()['id']
+
+    def add(self, tid=None, seconds=4.0, beat=0.0, name=NAME):
+        tid = self.track() if tid is None else tid
+        cid = self.daw.audio_add_clip(tid, name, 'base.mp3', 2, seconds, beat=beat)['new_clip_id']
+        return tid, cid
+
+    def clips(self, tid=0):
+        return next(t for t in self.daw.audio_tracks if t['id'] == tid)['clips']
 
     def tape(self):
         return self.procs[-1]
-
-    def play_lines(self):
-        return [line.split() for line in self.tape().lines if line.startswith('play ')]
 
     def wait(self, condition, timeout=5.0):
         deadline = time.time() + timeout
@@ -233,86 +310,164 @@ class DawTest(unittest.TestCase, _Engine):
             self.assertLess(time.time(), deadline, 'attesa scaduta')
             time.sleep(0.01)
 
-    def test_add_limit_remove_undo(self):
+
+class ToolsTest(_DawCase):
+    def test_tracks_limit_remove_undo(self):
         for _ in range(audio_tracks.MAX_TRACKS):
             self.assertIsNotNone(self.daw.audio_add_track())
         self.assertIsNone(self.daw.audio_add_track())
         self.assertEqual(self.daw.last_error['code'], 'TRACK_LIMIT')
         self.assertTrue(self.daw.audio_remove_track(3))
-        self.assertEqual(len(self.daw.audio_tracks), 7)
         self.assertTrue(self.daw.undo())
         self.assertEqual([t['id'] for t in self.daw.audio_tracks], list(range(8)))
 
-    def test_state_and_engine_follow_changes(self):
-        tid = self.add(start_beat=2, offset_ms=100)
-        state = self.daw.get_state()['audio']
-        self.assertEqual((state['max'], state['tracks'][0]['start_seconds'], state['tracks'][0]['missing']),
-                         (8, 1.1, False))
-        self.assertIn(f'move {tid} 1.100000', self.tape().lines)
-        self.daw.set_bpm(60)                                    # la traccia resta sulla griglia
-        self.assertIn(f'move {tid} 2.100000', self.tape().lines)
+    def test_clips_are_in_state_as_beats_and_do_not_cover_each_other_when_loaded(self):
+        tid, first = self.add(seconds=4.0, beat=2)
+        self.add(tid, seconds=1.0, beat=3)                     # occupato: si accoda
+        state = self.daw.get_state()
+        got = state['clips'][audio_tracks.AUDIO_BASE + tid]
+        self.assertEqual([(c['start_beat'], c['end_beat']) for c in got], [(2.0, 10.0), (10.0, 12.0)])
+        self.assertNotEqual(got[0]['id'], got[1]['id'])
+        self.assertGreaterEqual(state['max_duration'], 6.0)
+        self.daw.add_note(0, 60, 100, 0.0, 1.0)
+        midi_ids = [c['id'] for c in self.daw.get_clips(0)]
+        self.assertFalse(set(midi_ids) & {c['id'] for c in got})
+
+    def test_split_survives_a_tempo_change_and_merges_back(self):
+        tid, cid = self.add(seconds=4.0)
+        new = self.daw.audio_split_clip(tid, cid, 2.0)['new_clip_id']
+        self.assertEqual(spans(self.clips()), [(0, 0, 1), (1, 1, 3)])
+        self.daw.set_bpm(60)                                   # l'audio resta dov'e', in secondi
+        self.assertEqual(spans(self.clips()), [(0, 0, 1), (1, 1, 3)])
+        self.assertIsNotNone(self.daw.audio_merge_clips(tid, [cid, new]))
+        self.assertEqual(spans(self.clips()), [(0, 0, 4)])
+        self.assertTrue(self.daw.undo())
+        self.assertEqual(len(self.clips()), 2)
+
+    def test_merge_refuses_pieces_that_are_not_contiguous(self):
+        tid, a = self.add(seconds=1.0)
+        _, b = self.add(tid, seconds=1.0, beat=2)              # stesso file, ma ricomincia da capo
+        self.assertIsNone(self.daw.audio_merge_clips(tid, [a, b]))
+        self.assertEqual(self.daw.last_error['code'], 'BAD_REQUEST')
+
+    def test_resize_stays_inside_the_file(self):
+        tid, cid = self.add(seconds=4.0, beat=4)               # 2 s .. 6 s
+        self.daw.audio_resize_clip(tid, cid, start_beat=6)
+        self.assertEqual(spans(self.clips()), [(3, 1, 3)])
+        self.daw.audio_resize_clip(tid, cid, start_beat=0)     # non prima dell'inizio del file
+        self.assertEqual(spans(self.clips()), [(2, 0, 4)])
+        self.daw.audio_resize_clip(tid, cid, end_beat=100)
+        self.assertEqual(spans(self.clips()), [(2, 0, 4)])
+        self.daw.audio_resize_clip(tid, cid, end_beat=6)
+        self.assertEqual(spans(self.clips()), [(2, 0, 1)])
+
+    def test_move_overwrites_what_is_under(self):
+        tid, a = self.add(seconds=4.0)
+        _, b = self.add(tid, seconds=1.0, beat=20)
+        self.daw.audio_move_clip(tid, b, 2)
+        self.assertEqual(spans(self.clips()), [(0, 0, 1), (1, 0, 1), (2, 2, 2)])
+        other = self.track()
+        self.daw.audio_move_clip(tid, b, 0, target_track=other)
+        self.assertEqual((len(self.clips(tid)), spans(self.clips(other))), (2, [(0, 0, 1)]))
+        self.assertTrue(self.daw.undo())
+        self.assertEqual((len(self.clips(tid)), len(self.clips(other))), (3, 0))
+
+    def test_duplicate_delete_clear_range(self):
+        tid, cid = self.add(seconds=2.0)
+        self.daw.audio_duplicate_clip(tid, cid)
+        self.assertEqual(spans(self.clips()), [(0, 0, 2), (2, 0, 2)])
+        self.daw.audio_clear_range(tid, 2, 6)                  # 1 s .. 3 s
+        self.assertEqual(spans(self.clips()), [(0, 0, 1), (3, 1, 1)])
+        self.daw.audio_delete_clip(tid, cid)
+        self.assertEqual(spans(self.clips()), [(3, 1, 1)])
+        self.daw.audio_clear_track(tid)
+        self.assertEqual(self.clips(), [])
+
+    def test_copy_cut_paste_and_separate_clipboards(self):
+        tid, cid = self.add(seconds=4.0)
+        self.assertIsNotNone(self.daw.audio_cut(tid, start_beat=2, end_beat=4))      # 1 s .. 2 s
+        self.assertEqual(spans(self.clips()), [(0, 0, 1), (2, 2, 2)])
+        self.assertTrue(self.daw.get_state()['clipboard']['audio'])
+        self.assertIsNone(self.daw.paste_at(0, 0.0))                                  # non su una traccia MIDI
+        other = self.track()
+        self.daw.audio_paste(other, 8)
+        self.assertEqual(spans(self.clips(other)), [(4, 1, 1)])
+        self.assertIn(NAME, self.daw.audio_referenced_files())
+        self.daw.add_note(0, 60, 100, 0.0, 1.0)
+        self.daw.copy_selection(0, 0.0, 1.0)
+        self.assertIsNone(self.daw.audio_paste(other, 0))
+        self.assertEqual(self.daw.last_error['code'], 'EMPTY_CLIPBOARD')
+
+    def test_tools_are_locked_while_playing_but_mixing_is_not(self):
+        tid, cid = self.add(seconds=5.0)
+        self.assertTrue(self.daw.start_playback(), self.daw.last_error)
+        self.assertIsNone(self.daw.audio_split_clip(tid, cid, 2.0))
+        self.assertEqual(self.daw.last_error['code'], 'TRANSPORT_ACTIVE')
+        self.assertEqual(self.daw.audio_update_track(tid, {'volume': 50})['volume'], 50)
+        self.assertEqual(self.tape().lines[-1], f'gain {tid} 0.2500')
+
+    def test_audio_solo_silences_midi_and_the_other_way_round(self):
+        tid, _cid = self.add()
+        self.daw.add_note(0, 60, 100, 0.0, 1.0)
+        self.daw.audio_update_track(tid, {'solo': True})
+        self.assertEqual(self.daw._audible[0], 0)
+        self.assertTrue(self.daw.get_state()['any_solo'])
+        self.daw.audio_update_track(tid, {'solo': False})
+        self.assertEqual(self.daw._audible[0], 1)
         self.daw.solo_track(0, True)
         self.assertEqual(self.tape().lines[-1], f'gain {tid} 0.0000')
 
-    def test_remove_file_and_referenced_files_survive_in_undo(self):
-        tid = self.add()
-        self.daw.audio_set_file(tid, None)
-        self.assertIsNone(self.daw.audio_tracks[0]['file'])
-        self.assertIn(NAME, self.daw.audio_referenced_files())
-        self.assertFalse(self.engine.alive())
-        self.daw.undo()
-        self.assertEqual(self.daw.audio_tracks[0]['file'], NAME)
-        self.assertTrue(self.engine.alive())
-
-    def test_clear_all_and_new_session_drop_tracks(self):
+    def test_clear_all_keeps_the_tracks_and_undo_brings_clips_back(self):
         self.add()
         self.daw.clear_all_tracks()
-        self.assertEqual(self.daw.audio_tracks, [])
+        self.assertEqual(self.clips(), [])
+        self.assertFalse(self.engine.alive())
         self.daw.undo()
-        self.assertEqual(len(self.daw.audio_tracks), 1)
+        self.assertEqual(len(self.clips()), 1)
         self.daw.load_session(self.daw.empty_session())
         self.assertEqual(self.daw.audio_tracks, [])
 
     def test_missing_file_is_flagged_and_not_loaded(self):
-        tid = self.daw.audio_add_track()['id']
-        self.daw.audio_set_file(tid, 'c' * 32 + '.wav', 'x', 2, 3.0)
-        self.assertTrue(self.daw.audio_state()['tracks'][0]['missing'])
+        self.add(name='d' * 32 + '.wav')
+        self.assertTrue(self.daw.audio_state()['tracks'][0]['clips'][0]['missing'])
         self.assertEqual(self.procs, [])
         self.assertFalse(self.daw.start_playback())
-        self.assertEqual(self.daw.last_error['code'], 'NOTHING_TO_PLAY')
+
+    def test_project_roundtrip_with_clip_ids(self):
+        tid, cid = self.add(seconds=2.5)
+        self.daw.audio_split_clip(tid, cid, 1.0)
+        self.daw.audio_update_track(tid, {'volume': 80, 'mute': True})
+        doc = project_store.build_project_doc(self.daw.snapshot_session(), {}, {'id': 'x', 'name': 'x'})
+        ids = [c['id'] for c in doc['audio'][0]['clips']]
+        self.assertGreater(doc['next_clip_id'], max(ids))
+        self.assertEqual(project_store._validate_audio(doc['audio']), set(ids))
+        content = project_store.project_to_session(dict(doc, transport={
+            'bpm': 120, 'beats_per_measure': 4, 'loop': {'enabled': False, 'start_beat': 0, 'end_beat': 0}}))
+        self.daw.load_session(self.daw.empty_session())
+        self.daw.load_session(content)
+        self.assertEqual((len(self.clips()), self.daw.audio_tracks[0]['volume']), (2, 80))
+
+
+class TransportTest(_DawCase):
+    def play_lines(self):
+        return [line.split() for line in self.tape().lines if line.startswith('play ')]
 
     def test_audio_only_play_lasts_as_long_as_the_audio(self):
         self.add(seconds=0.4)
         started = time.monotonic()
         self.assertTrue(self.daw.start_playback(), self.daw.last_error)
         self.wait(lambda: self.play_lines())
-        _verb, anchor, position = self.play_lines()[0]
-        self.assertGreaterEqual(float(anchor), started)
-        self.assertEqual(float(position), 0.0)
-        self.assertTrue(self.daw.is_playing)
+        self.assertGreaterEqual(float(self.play_lines()[0][1]), started)
         self.wait(lambda: not self.daw.is_playing)
         self.assertGreaterEqual(time.monotonic() - started, 0.4)
-        self.wait(lambda: self.tape().lines[-1] == 'stop' or 'stop' in self.tape().verbs())
-        self.assertFalse(self.engine.playing)
-
-    def test_structure_is_locked_while_playing_but_mixing_is_not(self):
-        tid = self.add(seconds=5.0)
-        self.daw.start_playback()
-        self.assertIsNone(self.daw.audio_add_track())
-        self.assertEqual(self.daw.last_error['code'], 'TRANSPORT_ACTIVE')
-        self.assertIsNone(self.daw.audio_update_track(tid, {'start_beat': 4}))
-        self.assertEqual(self.daw.audio_update_track(tid, {'volume': 50})['volume'], 50)
-        self.assertEqual(self.tape().lines[-1], f'gain {tid} 0.2500')
-        self.daw.stop_playback()
-        self.assertIn('stop', self.tape().verbs())
-        self.assertFalse(self.engine.playing)
+        self.wait(lambda: not self.engine.playing)
 
     def test_loop_wraps_once_per_loop_without_restarting_audio(self):
         """Il loop vale alla sua fine (non dopo l'ultima nota) e l'istante dei giri successivi si calcola: il
         MIDI non scivola rispetto all'audio, che gira da solo dentro matape."""
         self.daw.set_bpm(300)                                   # 1 beat = 0,2 s
         self.daw.add_note(0, 60, 100, 0.0, 0.25)
-        self.add(seconds=3.0)
+        self.add(seconds=1.0)
         self.daw.set_loop_points(0.0, 2.0)
         self.daw.loop_enabled = True
         sent = []
@@ -327,8 +482,7 @@ class DawTest(unittest.TestCase, _Engine):
         self.daw.start_playback()
         self.wait(lambda: len(sent) >= 5)
         self.daw.stop_playback()
-        self.assertEqual(len(self.play_lines()), 1)             # un solo play: il giro lo fa matape
-        self.assertIn('loop 0.000000 0.400000', self.tape().lines)
+        self.assertEqual(len(self.play_lines()), 1)
         anchor = float(self.play_lines()[0][1])
         for i, when in enumerate(sent[:5]):
             self.assertAlmostEqual(when - anchor, i * 0.4, delta=0.05)
@@ -339,44 +493,75 @@ class DawTest(unittest.TestCase, _Engine):
         self.wait(lambda: not self.daw.is_playing)
         self.assertEqual(self.procs, [])
 
-    def test_record_plays_the_audio_from_the_take_anchor(self):
-        self.add(seconds=5.0)
-        self.daw.arm_track(0, True)
-        before = time.monotonic()
+    def record(self, tid, seconds=0.2):
+        self.assertTrue(self.daw.audio_arm(tid))
         self.assertTrue(self.daw.start_recording(), self.daw.last_error)
-        self.wait(lambda: self.play_lines())
-        self.assertGreaterEqual(float(self.play_lines()[0][1]), before)
+        time.sleep(seconds)
+        self.assertTrue(self.daw.stop_recording())
+
+    def test_arm_needs_an_input(self):
+        tid = self.track()
+        self.daw.audio_input = lambda: 0
+        self.assertIsNone(self.daw.audio_arm(tid))
+        self.assertEqual(self.daw.last_error['code'], 'AUDIO_UNAVAILABLE')
+        self.assertFalse(self.daw.start_recording())
+
+    def test_audio_only_record_makes_a_clip_one_undo(self):
+        tid = self.track()
+        self.daw.set_position(2.0)
+        self.record(tid)
+        self.assertEqual(spans(self.clips()), [(1.99, 0, 2)])           # anticipata di 480 campioni di latenza
+        clip_ = self.clips()[0]
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, clip_['file'])))
+        verbs = self.tape().verbs()
+        self.assertLess(verbs.index('rec'), verbs.index('play'))
+        self.assertTrue(self.daw.undo())
+        self.assertEqual(self.clips(), [])
+        self.assertIn(clip_['file'], self.daw.audio_referenced_files())  # "ripeti" lo rivuole
+
+    def test_recording_overwrites_what_is_under(self):
+        tid, _cid = self.add(seconds=10.0)
+        self.daw.set_position(3.0)
+        self.record(tid)
+        self.assertEqual(spans(self.clips()), [(0, 0, 2.99), (2.99, 0, 2), (4.99, 4.99, 5.01)])
+
+    def test_midi_and_audio_record_together_undo_together(self):
+        tid = self.track()
+        self.daw.arm_track(0, True)
+        self.daw.audio_arm(tid)
+        self.assertTrue(self.daw.start_recording(), self.daw.last_error)
+        time.sleep(0.15)
+        import mido
+        self.daw._on_router_input([0], mido.Message('note_on', note=60, velocity=90), time.time())
+        self.daw._on_router_input([0], mido.Message('note_off', note=60), time.time() + 0.01)
         self.daw.stop_recording()
-        self.assertFalse(self.engine.playing)
+        self.assertEqual(len(self.clips()), 1)
+        self.assertTrue(self.daw.has_data[0])
+        self.assertTrue(self.daw.undo())
+        self.assertEqual((self.daw.has_data[0], self.clips()), (False, []))
+
+    def test_record_ignores_the_loop(self):
+        tid = self.track()
+        self.daw.set_loop_points(0.0, 1.0)
+        self.daw.loop_enabled = True
+        self.daw.audio_arm(tid)
+        self.daw.start_recording()
+        self.assertIsNone(self.daw.audio_loop())
+        self.daw.stop_recording()
+        self.assertTrue(self.daw._loop_active())
 
     def test_song_end_includes_audio(self):
-        self.add(seconds=7.0, start_beat=2)
+        self.add(seconds=7.0, beat=2)
         self.assertEqual(self.daw.song_end_seconds(), 8.0)
-        self.assertGreaterEqual(self.daw.get_state()['max_duration'], 8.0)
-
-    def test_project_roundtrip(self):
-        tid = self.add(seconds=2.5, volume=80, mute=True, offset_ms=20)
-        session = self.daw.snapshot_session()
-        doc = project_store.build_project_doc(session, {'soundfont': {'file': 'x.sf2', 'sha256': None}},
-                                              {'id': 'x', 'name': 'x'})
-        self.assertEqual(doc['audio'][0]['file'], NAME)
-        content = project_store.project_to_session(dict(doc, transport={
-            'bpm': 120, 'beats_per_measure': 4, 'loop': {'enabled': False, 'start_beat': 0, 'end_beat': 0}}))
-        self.daw.load_session(self.daw.empty_session())
-        self.daw.load_session(content)
-        track = self.daw.audio_tracks[0]
-        self.assertEqual((track['id'], track['volume'], track['mute'], track['offset_ms']), (tid, 80, True, 20))
-        self.daw.load_session(self.daw.empty_session())
-        self.assertNotIn('audio', project_store.build_project_doc(
-            self.daw.snapshot_session(), {}, {'id': 'x', 'name': 'x'}))
 
 
 class ProjectValidationTest(unittest.TestCase):
     def test_audio_entries_are_strict(self):
-        good = dict(audio_tracks.new_track(0), file=NAME, seconds=1.0)
+        good = dict(audio_tracks.new_track(0), clips=[clip(1, 0, 1)])
         project_store._validate_audio([good])
-        for bad in ([dict(good, extra=1)], [good, good], [dict(good, file='/etc/passwd')],
-                    [dict(good, id=9)], 'x', [good] * 9):
+        for bad in ([dict(good, extra=1)], [good, good], [dict(good, clips=[clip(1, 0, 1, file='/etc/passwd')])],
+                    [dict(good, id=9)], 'x', [good] * 9,
+                    [dict(good, clips=[clip(1, 0, 1), clip(1, 2, 1)])]):
             with self.assertRaises(project_store.ContractError):
                 project_store._validate_audio(bad)
 
@@ -385,28 +570,57 @@ class AppTest(_AppCase):
     def setUp(self):
         super().setUp()
         self.app.daw.load_session(self.app.daw.empty_session())
+        self.app.daw._audio_clipboard = ((), 0.0)          # gli appunti sono dell'app, condivisa fra i test
         self.dir = self.app.AUDIO_TRACKS_DIR
         os.makedirs(self.dir, exist_ok=True)
 
-    def test_routes_add_patch_remove(self):
+    def test_routes_add_patch_clip_tools_remove(self):
         r = self.client.post('/api/audio_tracks', json={'name': 'Base'})
         self.assertEqual(r.status_code, 201, r.get_json())
-        tid = r.get_json()['id']
-        r = self.client.patch(f'/api/audio_tracks/{tid}', json={'volume': 70, 'start_beat': 4})
+        tid, channel = r.get_json()['id'], r.get_json()['channel']
+        r = self.client.patch(f'/api/audio_tracks/{tid}', json={'volume': 70, 'solo': True})
         self.assertEqual(r.get_json()['track']['volume'], 70)
-        self.assertEqual(self.client.patch(f'/api/audio_tracks/{tid}', json={'file': NAME}).status_code, 400)
+        self.assertEqual(self.client.patch(f'/api/audio_tracks/{tid}', json={'clips': []}).status_code, 400)
         self.assertEqual(self.client.patch('/api/audio_tracks/7', json={'volume': 1}).status_code, 404)
+        cid = self.app.daw.audio_add_clip(tid, NAME, 'x', 2, 4.0)['new_clip_id']
+        r = self.client.post('/api/audio_clips/split', json={'channel': channel, 'clip_id': cid, 'split_beat': 2})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        new = r.get_json()['new_clip_id']
+        for op, body in (('copy', {'clip_id': cid}), ('paste', {'beat': 20}), ('duplicate', {'clip_id': new}),
+                         ('move', {'clip_id': new, 'target_start_beat': 40}),
+                         ('resize', {'clip_id': new, 'new_end_beat': 41}),
+                         ('resize_start', {'clip_id': new, 'new_start_beat': 40.5}),
+                         ('clear_range', {'start_beat': 0, 'end_beat': 1}), ('delete', {'clip_id': new}),
+                         ('clear_track', {})):
+            r = self.client.post(f'/api/audio_clips/{op}', json=dict(body, channel=channel))
+            self.assertEqual(r.status_code, 200, (op, r.get_json()))
+        self.assertEqual(self.client.post('/api/audio_clips/split', json={'channel': 3, 'clip_id': 1}).status_code, 400)
+        self.assertEqual(self.client.post('/api/audio_clips/boh', json={'channel': channel}).status_code, 404)
         body = self.client.get('/api/audio_tracks').get_json()
         self.assertEqual(body['audio']['tracks'][0]['name'], 'Base')
-        self.assertEqual(body['upload']['state'], 'idle')
         self.assertEqual(self.client.delete(f'/api/audio_tracks/{tid}', json={}).status_code, 200)
         self.assertEqual(self.app.daw.audio_tracks, [])
 
+    def test_input_setting_is_saved_and_enables_arming(self):
+        tid = self.client.post('/api/audio_tracks', json={}).get_json()['id']
+        r = self.client.post(f'/api/audio_tracks/{tid}/arm', json={'armed': True})
+        self.assertEqual(r.get_json()['error']['code'], 'AUDIO_UNAVAILABLE')
+        self.assertEqual(self.client.post('/api/audio_input', json={'channels': [3, 5]}).status_code, 400)
+        r = self.client.post('/api/audio_input', json={'channels': [1], 'latency_ms': 5})
+        self.assertEqual((r.status_code, r.get_json()['channels'], r.get_json()['restart_needed']), (200, [1], True))
+        self.assertEqual(self.client.post(f'/api/audio_tracks/{tid}/arm', json={'armed': True}).status_code, 200)
+        self.assertEqual(self.app.daw.get_state()['audio']['armed'], tid)
+        self.client.post('/api/audio_input', json={'channels': []})
+        self.assertIsNone(self.app.daw.audio_armed)
+
     def test_save_open_and_cleanup(self):
+        keep = self.app.AUDIO_KEEP_S
+        self.addCleanup(setattr, self.app, 'AUDIO_KEEP_S', keep)
+        self.app.AUDIO_KEEP_S = 0
         write_wav(os.path.join(self.dir, NAME))
         write_wav(os.path.join(self.dir, OTHER))
         tid = self.app.daw.audio_add_track()['id']
-        self.app.daw.audio_set_file(tid, NAME, 'base.wav', 1, 1.0)
+        self.app.daw.audio_add_clip(tid, NAME, 'base.wav', 1, 1.0)
         r = self.client.post('/api/projects/save_as', json={'name': 'Con audio'})
         self.assertEqual(r.status_code, 201, r.get_json())
         pid = r.get_json()['project_state']['id']
@@ -415,7 +629,7 @@ class AppTest(_AppCase):
         self.assertEqual(os.listdir(self.dir), [NAME])          # OTHER non era di nessuno
         r = self.client.post('/api/projects/open', json={'id': pid, 'discard_changes': True,
                                                           'allow_partial': True, 'soundfont': 'keep_current'})
-        self.assertEqual(self.app.daw.audio_tracks[0]['file'], NAME, r.get_json())
+        self.assertEqual(self.app.daw.audio_tracks[0]['clips'][0]['file'], NAME, r.get_json())
         self.client.post('/api/projects/new', json={'discard_changes': True})
         self.client.delete(f'/api/projects/{pid}')
         self.assertEqual(os.listdir(self.dir), [])

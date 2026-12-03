@@ -39,6 +39,7 @@ MIDI_DIR = '/home/matteo/matsynth_web/midi/'  # Directory per i file MIDI salvat
 AUDIO_DIR = '/home/matteo/matsynth_web/audio/'  # WAV esportati (audio_export.py)
 AUDIO_TRACKS_DIR = '/home/matteo/matsynth_web/audio_tracks/'  # file delle tracce audio (audio_tracks.py)
 MATAPE_BIN = '/home/matteo/mateq/matape'  # lettore JACK delle tracce audio (home/matteo/mateq/build.sh)
+AUDIO_KEEP_S = 7 * 24 * 3600  # un file audio non piu' nominato si cancella solo dopo una settimana
 MATREC_BIN = '/home/matteo/mateq/matrec'  # registratore JACK dell'esportazione (home/matteo/mateq/build.sh)
 DEVICES_FILE = '/home/matteo/matsynth_web/midi_devices.json'  # Registro alias dispositivi MIDI (ui-routing)
 PROJECTS_DIR = '/home/matteo/matsynth_web/projects/'  # Progetti nativi .matsynth.json (ui-persistence)
@@ -1423,7 +1424,7 @@ def _transport_start_record(channel, return_to_start=None, count_in_beats=None):
     elif not isinstance(return_to_start, bool):
         return err('BAD_REQUEST', 'return_to_start: booleano atteso', {'field': 'return_to_start'})
     armed_channels = [ch for ch in range(16) if daw.armed.get(ch)]
-    if not armed_channels:
+    if not armed_channels and not (channel is None and daw.audio_record_ready()):
         return err('NO_ARMED_TRACK', "Nessun canale armato. Attiva ARM su almeno un canale.")
     if channel is not None:
         if not isinstance(channel, int) or not 0 <= channel <= 15:
@@ -1436,6 +1437,8 @@ def _transport_start_record(channel, return_to_start=None, count_in_beats=None):
         success = daw.start_recording(return_to_start=return_to_start, count_in_beats=count_in_beats)
     if success:
         _mug73_kick()
+        if not armed_channels:
+            return ok('Registrazione audio avviata', **({'count_in_beats': count_in_beats} if count_in_beats else {})), 200
         if count_in_beats:
             return ok(f"Preconteggio di {count_in_beats} battiti, poi registrazione su canali {armed_channels}",
                       count_in_beats=count_in_beats), 200
@@ -4214,23 +4217,71 @@ def daw_midi_upload():
 
 # ── Tracce audio (audio_tracks.py, audio_import.py) ──────────────────
 
+def _audio_state_file():
+    with STATE_LOCK:
+        return get_last_state()
+
+
 def _matape_connect():
-    """matape e' appena partito: le sue uscite vanno dove dice la matrice (passando dall'EQ come le altre)."""
+    """matape e' appena partito: le uscite vanno dove dice la matrice (passando dall'EQ come le altre) e
+    l'ingresso di registrazione scelto va ai suoi ingressi."""
     def run():
-        with STATE_LOCK:
-            state = get_last_state()
+        state = _audio_state_file()
         routes = {'matape': jack_routes.routes_view(state)['matape']}
         eq_pair = jack_routes.eq_pair_of(state)
         with JACK_LOCK:
             res = jack_routes.apply(routes, eq_pair=eq_pair)
         if res.get('errors'):
             print(f"[audio_tracks] collegamenti: {res['errors']}")
+        _link_audio_input(state)
     # in un thread: il motore puo' partire da dentro un'operazione che tiene gia' altri lock
     threading.Thread(target=run, daemon=True).start()
 
 
+def _link_audio_input(state):
+    channels = jack_routes.input_channels(state)
+    try:
+        with JACK_LOCK, jack_routes.Jack() as j:
+            if channels and channels[-1] > j.captures():
+                print(f'[audio_tracks] ingresso {channels} non aperto da JACK: riavvia il servizio')
+            elif not j.link_input(channels):
+                print(f'[audio_tracks] ingresso {channels} non collegato')
+    except jack_routes.JackUnavailable:
+        pass
+
+
+# Ingresso scelto e correzione della latenza, in memoria: il DAW li legge anche sotto il lock di editing, dove non
+# si deve aspettare ne' STATE_LOCK ne' la SD.
+_audio_cfg = {'channels': 0, 'latency_ms': 0}
+
+
+def _load_audio_cfg(state):
+    v = state.get('audio_latency_ms')
+    _audio_cfg['channels'] = len(jack_routes.input_channels(state))
+    _audio_cfg['latency_ms'] = v if isinstance(v, (int, float)) and not isinstance(v, bool) and -500 <= v <= 500 else 0
+
+
+def _audio_peaks(path):
+    """Picchi per la forma d'onda (matape --peaks, in C: in Python bloccherebbe il resto per secondi)."""
+    try:
+        subprocess.run([MATAPE_BIN, '--peaks', path, path + '.peaks'], timeout=120, check=True,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f'[audio_tracks] picchi non calcolati: {e}')
+
+
+def _audio_take_peaks(path):
+    _audio_peaks(path)
+    socketio.emit('audio_peaks', {'file': os.path.basename(path)}, namespace='/')     # la forma d'onda e' pronta
+
+
+_load_audio_cfg(_audio_state_file())
 daw.audio_dir = AUDIO_TRACKS_DIR
+daw.audio_input = lambda: _audio_cfg['channels']
+daw.audio_latency_ms = lambda: _audio_cfg['latency_ms']
+daw.audio_peaks = lambda path: threading.Thread(target=_audio_take_peaks, args=(path,), daemon=True).start()
 daw.audio_engine = audio_tracks.AudioEngine(lambda: MATAPE_BIN, on_start=_matape_connect)
+daw.audio_engine.on_level = lambda level: socketio.emit('audio_level', {'level': round(level, 3)}, namespace='/')
 
 
 def _jack_rate():
@@ -4242,18 +4293,18 @@ def _jack_rate():
                                          'Le tracce audio richiedono JACK (Impostazioni > Audio e hardware).')
 
 
-def _attach_audio(track_id, file, source, channels, seconds):
-    return daw.audio_set_file(track_id, file, source, channels, seconds) is not None
+def _attach_audio(track_id, file, source, channels, seconds, beat):
+    return daw.audio_add_clip(track_id, file, source, channels, seconds, beat=beat) is not None
 
 
 importer = audio_import.AudioImporter(
-    lambda: AUDIO_TRACKS_DIR, _jack_rate, _attach_audio,
+    lambda: AUDIO_TRACKS_DIR, _jack_rate, _attach_audio, peaks=_audio_peaks,
     emit=lambda status: socketio.emit('audio_import', status, namespace='/'))
 
 
 def _audio_cleanup():
-    """Cancella i file audio che nessun progetto, la sessione o l'annulla nominano piu'. Nel dubbio (un progetto
-    che non si legge, un caricamento in corso) non cancella niente."""
+    """Cancella i file audio che nessun progetto, la sessione, l'annulla o gli appunti nominano piu'. Nel dubbio
+    (un progetto che non si legge, un caricamento o il trasporto in corso) non cancella niente."""
     if importer.busy() or daw.is_playing or daw.is_recording or daw.is_counting_in:
         return
     try:
@@ -4262,16 +4313,15 @@ def _audio_cleanup():
         if not os.path.isdir(AUDIO_TRACKS_DIR):
             return
         present = {n for n in os.listdir(AUDIO_TRACKS_DIR) if audio_tracks.FILE_RE.match(n)}
-        referenced = daw.audio_referenced_files()
-        unused = present - referenced
+        unused = present - daw.audio_referenced_files()
         for pid in (_library_item_ids('songs') if unused else []):
             doc = ps.read_json_file(_project_file(pid), ps.MAX_PROJECT_BYTES)
-            unused -= {t.get('file') for t in doc.get('audio', [])}
+            unused -= {c.get('file') for t in doc.get('audio', []) for c in t.get('clips', [])}
             if not unused:
                 break
         if not unused:
             return
-        removed = audio_tracks.cleanup(AUDIO_TRACKS_DIR, present - unused)
+        removed = audio_tracks.cleanup(AUDIO_TRACKS_DIR, present - unused, min_age=AUDIO_KEEP_S)
         if removed:
             print(f'[audio_tracks] rimossi {len(removed)} file non piu\' usati')
     except Exception as e:
@@ -4303,25 +4353,41 @@ def api_audio_track_remove(track_id):
 
 @app.route('/api/audio_tracks/<int:track_id>', methods=['PATCH'])
 def api_audio_track_update(track_id):
-    """Corpo: uno o piu' fra name, volume, mute, start_beat, offset_ms."""
+    """Corpo: uno o piu' fra name, volume, mute, solo."""
     track = daw.audio_update_track(track_id, _studio_json())
     return _studio_result(None if track is None else {'track': track}, 'Traccia audio non aggiornata')
 
 
+@app.route('/api/audio_tracks/<int:track_id>/arm', methods=['POST'])
+def api_audio_track_arm(track_id):
+    armed = _studio_json().get('armed', True)
+    if not isinstance(armed, bool):
+        return _respond(err('BAD_REQUEST', 'armed: bool atteso', {'field': 'armed'}))
+    if armed:
+        body = _audio_input_body(_audio_state_file())
+        if body['jack'] and body['restart_needed']:
+            return _respond(err('AUDIO_UNAVAILABLE', "JACK non ha ancora aperto l'ingresso scelto: riavvia il servizio "
+                                                     '(Impostazioni > Audio, Salva e riavvia).'))
+    return _studio_result(daw.audio_arm(track_id, armed), 'Traccia non armata')
+
+
 @app.route('/api/audio_tracks/<int:track_id>/file', methods=['PUT'])
 def api_audio_track_upload(track_id):
-    """Corpo = il file (non multipart), ?name=nome originale. La conversione prosegue in un thread: lo stato
-    arriva con l'evento `audio_import` e da GET /api/audio_tracks."""
+    """Corpo = il file (non multipart), ?name=nome originale&beat=dove metterlo. La conversione prosegue in un
+    thread: lo stato arriva con l'evento `audio_import` e da GET /api/audio_tracks."""
     if daw.is_playing or daw.is_recording or daw.is_counting_in:
         return _respond(err('TRANSPORT_ACTIVE', 'Ferma Play/Record prima di caricare un file audio.'))
     if exporter.busy() or importer.busy():
         return _respond(err('OPERATION_IN_PROGRESS', "C'e' gia' un'operazione audio in corso."))
     if not any(t['id'] == track_id for t in daw.audio_tracks):
         return _respond(err('NOT_FOUND', 'Traccia audio inesistente', {'kind': 'audio_track', 'id': track_id}))
-    source = os.path.basename(str(request.args.get('name') or 'audio'))[:audio_tracks.MAX_SOURCE_NAME]
+    beat = request.args.get('beat', default=0.0, type=float)
+    if not 0 <= beat <= ps.MAX_BEAT:
+        beat = 0.0
+    source = os.path.basename(str(request.args.get('name') or 'audio'))[:audio_tracks.MAX_CLIP_NAME]
     try:
         path = audio_import.receive(request.stream, request.content_length, AUDIO_TRACKS_DIR)
-        status = importer.start(track_id, path, source)
+        status = importer.start(track_id, path, source, beat)
     except audio_import.ImportRefused as e:
         return _respond(err(e.code, e.message, e.details))
     except OSError as e:
@@ -4329,16 +4395,117 @@ def api_audio_track_upload(track_id):
     return jsonify(ok(upload=status)), 202
 
 
-@app.route('/api/audio_tracks/<int:track_id>/file', methods=['DELETE'])
-def api_audio_track_clear(track_id):
-    track = daw.audio_set_file(track_id, None)
-    return _studio_result(None if track is None else {'track': track}, 'Audio non tolto')
-
-
 @app.route('/api/audio_tracks/upload/cancel', methods=['POST'])
 def api_audio_track_upload_cancel():
     importer.cancel()
     return jsonify(ok(upload=importer.status()))
+
+
+@app.route('/api/audio_clips/<op>', methods=['POST'])
+def api_audio_clip_op(op):
+    """Gli strumenti delle clip audio, con gli stessi corpi delle richieste MIDI (/api/daw/clip/...): `channel` e'
+    AUDIO_BASE + traccia, posizioni in battiti, `expected_revision` facoltativa."""
+    data = _studio_json()
+    channel = data.get('channel')
+    base, top = audio_tracks.AUDIO_BASE, audio_tracks.AUDIO_BASE + audio_tracks.MAX_TRACKS
+    if not isinstance(channel, int) or isinstance(channel, bool) or not base <= channel < top:
+        return _respond(err('BAD_REQUEST', 'channel: traccia audio non valida', {'field': 'channel'}))
+    t = channel - base
+    rev, bad = _expected_revision(data)
+    if bad:
+        return _respond(bad)
+    clip_id = data.get('clip_id')
+    if op in ('move', 'resize', 'resize_start', 'split', 'delete', 'duplicate') and not isinstance(clip_id, int):
+        return _respond(err('BAD_REQUEST', 'clip_id: intero atteso', {'field': 'clip_id'}))
+    span = (data.get('start_beat'), data.get('end_beat'))
+    if op == 'copy':
+        res = daw.audio_copy(t, clip_id, *span)
+    elif op == 'cut':
+        res = daw.audio_cut(t, clip_id, *span, expected_revision=rev)
+    elif op == 'paste':
+        res = daw.audio_paste(t, data.get('beat'), expected_revision=rev)
+    elif op == 'move':
+        target = data.get('target_channel')
+        if target is not None and (not isinstance(target, int) or not base <= target < top):
+            return _respond(err('BAD_REQUEST', 'Una clip audio va solo su una traccia audio', {'field': 'target_channel'}))
+        res = daw.audio_move_clip(t, clip_id, data.get('target_start_beat'),
+                                  None if target is None else target - base, expected_revision=rev)
+    elif op == 'resize':
+        res = daw.audio_resize_clip(t, clip_id, end_beat=data.get('new_end_beat'), expected_revision=rev)
+    elif op == 'resize_start':
+        res = daw.audio_resize_clip(t, clip_id, start_beat=data.get('new_start_beat'), expected_revision=rev)
+    elif op == 'split':
+        res = daw.audio_split_clip(t, clip_id, data.get('split_beat'), expected_revision=rev)
+    elif op == 'merge':
+        ids = data.get('clip_ids')
+        if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids):
+            return _respond(err('BAD_REQUEST', 'clip_ids: lista di interi attesa', {'field': 'clip_ids'}))
+        res = daw.audio_merge_clips(t, ids, expected_revision=rev)
+    elif op == 'delete':
+        res = daw.audio_delete_clip(t, clip_id, expected_revision=rev)
+    elif op == 'duplicate':
+        res = daw.audio_duplicate_clip(t, clip_id, expected_revision=rev)
+    elif op == 'clear_range':
+        res = daw.audio_clear_range(t, *span, expected_revision=rev)
+    elif op == 'clear_track':
+        res = daw.audio_clear_track(t, expected_revision=rev)
+    else:
+        return _respond(err('NOT_FOUND', 'Comando sconosciuto', {'kind': 'operation'}))
+    return _studio_result(res, 'Comando non riuscito')
+
+
+@app.route('/api/audio_peaks/<name>')
+def api_audio_peaks(name):
+    """Un byte per centesimo di secondo del file (0..255)."""
+    path = os.path.join(AUDIO_TRACKS_DIR, name + '.peaks')
+    if not audio_tracks.FILE_RE.match(name) or not os.path.isfile(path):
+        return _respond(err('NOT_FOUND', 'Forma d\'onda non disponibile', {'kind': 'peaks'}))
+    return send_file(path, mimetype='application/octet-stream', max_age=3600)
+
+
+def _audio_input_body(state):
+    running, captures = False, 0
+    try:
+        with JACK_LOCK, jack_routes.Jack() as j:
+            running, captures = True, j.captures()
+    except jack_routes.JackUnavailable:
+        pass
+    channels = jack_routes.input_channels(state)
+    return {'channels': channels, 'latency_ms': _audio_cfg['latency_ms'], 'captures': captures, 'jack': running,
+            'restart_needed': bool(channels) and (not running or channels[-1] > captures)}
+
+
+@app.route('/api/audio_input')
+def api_audio_input():
+    """Ingresso di registrazione (impianto, non progetto): `captures` = ingressi che JACK ha aperto ora."""
+    return jsonify(ok(**_audio_input_body(_audio_state_file())))
+
+
+@app.route('/api/audio_input', methods=['POST'])
+def api_audio_input_save():
+    """Corpo: {channels: [] | [n] | [n, n+1], latency_ms?}. Il canale cambia dal vivo se JACK l'ha gia' aperto."""
+    data = _studio_json()
+    channels = data.get('channels')
+    if not isinstance(channels, list) or (channels and jack_routes.input_channels({'audio_input': channels}) != channels):
+        return _respond(err('BAD_REQUEST', 'channels: [], [n] oppure [n, n+1]', {'field': 'channels'}))
+    latency = data.get('latency_ms')
+    if latency is not None and (not isinstance(latency, (int, float)) or isinstance(latency, bool)
+                                or not -500 <= latency <= 500):
+        return _respond(err('BAD_REQUEST', 'latency_ms: -500..500', {'field': 'latency_ms'}))
+    if daw.is_recording or daw.is_counting_in:
+        return _respond(err('RECORDING_ACTIVE', "Non si cambia l'ingresso durante la registrazione."))
+    with STATE_LOCK:
+        state = get_last_state()
+        state['audio_input'] = channels
+        if latency is not None:
+            state['audio_latency_ms'] = latency
+        _write_state_atomic(state)
+    _load_audio_cfg(state)
+    if not channels:
+        daw.audio_armed = None
+    _link_audio_input(state)
+    daw._emit_state_change()
+    return jsonify(ok(**_audio_input_body(state)))
 
 
 # ── Esportazione audio in WAV (audio_export.py) ──────────────────────

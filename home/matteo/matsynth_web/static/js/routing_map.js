@@ -95,13 +95,19 @@
             edge(tn.id, dn.id, 'midi', warn);
         });
 
-        // Tracce audio con un file: le suona matape, che ha le sue uscite.
-        var audio = inp.daw && inp.daw.audio && Array.isArray(inp.daw.audio.tracks) ? inp.daw.audio.tracks : [];
+        // Tracce audio: l'ingresso di registrazione scelto (se c'e') e matape, che le suona sulle sue uscite.
+        var au = inp.daw && inp.daw.audio;
+        var audio = au && Array.isArray(au.tracks) ? au.tracks : [];
         audio.forEach(function (a) {
-            if (!a || !a.file) return;
-            var tn = node('a' + a.id, 1, 'track', a.name, { sub: a.source || '', warn: !!a.missing, open: { type: 'panel', name: 'audio' } });
-            var dn = node('d:matape', 2, 'audio', tx('audio.tracce_audio'), { open: { type: 'panel', name: 'audio' } });
-            edge(tn.id, dn.id, 'audio', !!a.missing);
+            if (!a) return;
+            var missing = (a.clips || []).some(function (c) { return c.missing; });
+            var tn = node('a' + a.id, 1, 'track', a.name, { sub: au.armed === a.id ? tx('audio.armata') : '', warn: missing, open: { type: 'studio', track: 16 + a.id } });
+            if (au.input) {
+                var inN = node('i:audio', 0, 'input', tx('audio.ingresso_di_registrazione'), { open: { type: 'settings', section: 'audio' } });
+                edge(inN.id, tn.id, 'audio', false);
+            }
+            var dn = node('d:matape', 2, 'audio', tx('audio.tracce_audio'), { open: { type: 'settings', section: 'audio' } });
+            edge(tn.id, dn.id, 'audio', missing);
         });
 
         // Audio: solo le sorgenti che qualche traccia usa davvero.
@@ -251,8 +257,10 @@
                 MS.shell.closePanel();
                 MS.shell.showView('live');
                 if (MS.live && MS.live.selectPart) MS.live.selectPart(o.part);
-            } else if (o.type === 'panel') {
-                MS.shell.openPanel(o.name);
+            } else if (o.type === 'studio') {
+                MS.shell.closePanel();
+                MS.shell.showView('studio');
+                state.setSelection({ kind: 'track', track: o.track });
             } else {
                 MS.shell.openPanel('settings', o.section);
             }

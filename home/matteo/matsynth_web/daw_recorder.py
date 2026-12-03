@@ -267,7 +267,7 @@ class MultiTrackDAW(AudioTracksMixin):
         return False
 
     def _update_audible(self):
-        any_solo = any(self.solo.values())
+        any_solo = any(self.solo.values()) or any(t['solo'] for t in self.__dict__.get('audio_tracks', ()))
         self._any_solo = any_solo
         for ch in range(16):
             audible = self.solo[ch] if any_solo else not self.muted[ch]
@@ -542,7 +542,7 @@ class MultiTrackDAW(AudioTracksMixin):
                 return self._fail('NO_ARMED_TRACK', f"Canale {channel} non armato")
         else:
             # Se nessun channel specificato, verifica che almeno uno sia armato
-            if not any(self.armed.values()):
+            if not any(self.armed.values()) and not self.audio_record_ready():
                 return self._fail('NO_ARMED_TRACK', "Nessun canale armato")
         
         if self.is_recording:
@@ -594,11 +594,15 @@ class MultiTrackDAW(AudioTracksMixin):
         # NON resettare timeline position - registra dalla posizione corrente
         # (solo REWIND resetta a 0.0)
         initial_position = self.timeline_position
+        if self.audio_record_ready():
+            reason = self._audio_begin_take(initial_position)
+            if reason:
+                return self._fail('AUDIO_UNAVAILABLE', reason)
         if any(self.has_data[ch] for ch in range(16)):
             # Stesso motivo di start_playback: gli eventi si preparano prima di fissare il tempo del take.
             self._warm_playback(initial_position, taking={ch: len(self.tracks[ch]) for ch in recording_channels})
         # Le tracce audio si preparano prima di fissare il tempo del take: se matape deve rileggere dalla SD si
-        # aspetta qui, poi MIDI registrato e audio partono dallo stesso istante.
+        # aspetta qui, poi MIDI registrato, audio suonato e audio registrato partono dallo stesso istante.
         ready_at = self._audio_prepare(initial_position)
         if ready_at is not None:
             time.sleep(max(0.0, ready_at - time.monotonic() - 0.03))
@@ -608,6 +612,7 @@ class MultiTrackDAW(AudioTracksMixin):
         # (indici giusti) o vede is_recording e viene rifiutata.
         with self._edit_lock:
             if self.is_recording or self.is_playing:
+                self._audio_abort_take()
                 return self._fail('TRANSPORT_ACTIVE', "Trasporto gia' attivo",
                                   {'is_playing': self.is_playing, 'is_recording': self.is_recording})
             self._recording_channels = list(recording_channels)
@@ -617,6 +622,7 @@ class MultiTrackDAW(AudioTracksMixin):
             # registrazione: le loro note precedenti al take suonano (overdub: si girano le manopole
             # sentendo la traccia); gli eventi del take in corso restano fuori dal playback.
             has_other_tracks = any(self.has_data[ch] for ch in range(16)) or self.audio_active()
+            # solo audio armato: nessun canale MIDI registra
             self._rec_touched = {}
             self._rec_mug73_last = {}
             self._rec_mug73_part = self._first_mug73_part(recording_channels)
@@ -730,6 +736,7 @@ class MultiTrackDAW(AudioTracksMixin):
         pb = self.playback_thread
         if pb is not None and pb.is_alive() and pb is not threading.current_thread():
             pb.join(timeout=1.0)
+        audio_take = self._audio_finish_take()       # None se non si registrava audio
         self._audio_stop()
         if self.is_playing:
             self.is_playing = False
@@ -746,7 +753,8 @@ class MultiTrackDAW(AudioTracksMixin):
             # Clip del take sugli eventi in coda (ancora non ordinati), poi un
             # solo sort permutato per traccia (ui-persistence: D3).
             pre_snap, self._record_pre_snap = self._record_pre_snap, None
-            if self._finalize_recording_clips():
+            midi_take = self._finalize_recording_clips()
+            if midi_take:
                 if pre_snap is not None:
                     pre_snap['label'] = 'Registrazione'
                     self._undo_stack.append(pre_snap)
@@ -761,6 +769,8 @@ class MultiTrackDAW(AudioTracksMixin):
             if self._record_return_to_start and self.record_start_beat is not None:
                 self.timeline_position = self.record_start_beat * self.beat_duration
             self.record_start_beat = None
+            if audio_take:
+                self._audio_keep_take(*audio_take, push_undo=not (midi_take and pre_snap is not None))
             print("[DAW] Registrazione fermata")
             self._emit_state_change()  # Notifica via WebSocket
         return True
@@ -1205,7 +1215,7 @@ class MultiTrackDAW(AudioTracksMixin):
             for ch in range(16):
                 self._set_track(ch, [], array('H'))
                 self.clips[ch] = []
-            self.audio_tracks = []
+            self.audio_tracks = [dict(t, clips=[]) for t in self.audio_tracks]
             self._density_dirty = True
             print("[DAW] Tutte le tracce cancellate")
             self._emit_state_change()
@@ -1352,6 +1362,7 @@ class MultiTrackDAW(AudioTracksMixin):
             self._update_audible()
         if 'audio' in snapshot:
             self.audio_tracks = list(snapshot['audio'])
+            self._update_audible()
         if 'transport' in snapshot:
             self.bpm, self.beats_per_measure = snapshot['transport']
             self.beat_duration = 60.0 / self.bpm
@@ -1516,10 +1527,11 @@ class MultiTrackDAW(AudioTracksMixin):
     def clipboard_info(self):
         """Stato pubblico degli appunti (uno solo, condiviso, mai salvato)."""
         meta = getattr(self, '_clipboard_meta', None)
-        if meta is None or (meta['kind'] == 'range' and not self._clipboard):
+        if meta is None or (meta['kind'] == 'range' and not self._clipboard and not meta.get('audio')):
             return None
         info = {k: meta[k] for k in ('kind', 'length_beats', 'source_track', 'name', 'sustain_release')}
         info['events'] = len(self._clipboard)
+        info['audio'] = bool(meta.get('audio'))
         return info
 
     def copy_selection(self, channel, start_beat=None, end_beat=None, clip_id=None):
@@ -1638,6 +1650,8 @@ class MultiTrackDAW(AudioTracksMixin):
             meta = getattr(self, '_clipboard_meta', None)
             payload = list(self._clipboard)
             is_clip = meta is not None and meta['kind'] == 'clip'
+            if meta is not None and meta.get('audio'):
+                return self._nope('EMPTY_CLIPBOARD', 'Negli appunti c\'e\' audio: incollalo su una traccia audio')
             if not payload and not is_clip:
                 return self._nope('EMPTY_CLIPBOARD', 'Appunti vuoti: copia o taglia prima di incollare')
             if is_clip:
@@ -2451,7 +2465,7 @@ class MultiTrackDAW(AudioTracksMixin):
             'track_names': self.track_names.copy(),
             'track_colors': self.track_colors.copy(),
             'track_active': self.track_active.copy(),
-            'clips': {ch: self.get_clips(ch) for ch in range(16)},
+            'clips': {**{ch: self.get_clips(ch) for ch in range(16)}, **self.audio_clips_beats()},
             'revision': self.revision,
             # ui-studio: D6 (diagnostica, null fuori dal Record) e stato appunti
             # (Incolla abilitato solo con appunti non vuoti).
@@ -3563,7 +3577,8 @@ class MultiTrackDAW(AudioTracksMixin):
 
     def _loop_active(self):
         """Il loop vale per il Play in corso (acceso, con punti validi, e non si sta esportando l'audio)."""
-        return bool(self.loop_enabled and self.loop_end > self.loop_start and not self.exporting)
+        return bool(self.loop_enabled and self.loop_end > self.loop_start and not self.exporting
+                    and self._audio_take is None)       # registrando audio non si torna indietro
 
     def begin_export(self):
         """Dal prossimo Play: niente loop e niente metronomo (vedi `exporting`)."""
@@ -3756,7 +3771,7 @@ class MultiTrackDAW(AudioTracksMixin):
                 self.timeline_position = initial_position
 
             if audio and not self.is_recording:
-                self._audio_stop()
+                self._audio_stop()                    # una ripresa ancora aperta la chiude lo Stop del Record
                         
             if not self.is_recording:
                 self.is_playing = False
@@ -4197,6 +4212,8 @@ class MultiTrackDAW(AudioTracksMixin):
                 self.armed[ch] = False
             self.track_active = self._session_active(content)
             self.audio_tracks = [dict(t) for t in content.get('audio', [])]
+            self.audio_forget_files()
+            self.audio_armed = None
             self.bpm = max(30, min(300, content['bpm']))
             self.beat_duration = 60.0 / self.bpm
             self.beats_per_measure = content['beats_per_measure']
@@ -4249,7 +4266,7 @@ class MultiTrackDAW(AudioTracksMixin):
                         self.armed[ch] = False
                 if not any(self.track_active.values()):
                     self.track_active[0] = True
-            if transport and not any(self.tracks[ch] or self.clips[ch] for ch in range(16)):
+            if transport and not any(self.tracks[ch] or self.clips[ch] for ch in range(16)) and not self.audio_has_clips():
                 self.bpm = max(30, min(300, transport['bpm']))
                 self.beat_duration = 60.0 / self.bpm
                 self.beats_per_measure = transport['beats_per_measure']

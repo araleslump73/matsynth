@@ -116,8 +116,8 @@ class ImporterTest(unittest.TestCase):
         status = self.run_import(wav_bytes(0.5, 48000, 1))
         self.assertEqual(status['state'], 'done', status)
         self.assertEqual(self.commands, [])
-        track, file, source, channels, seconds = self.attached[0]
-        self.assertEqual((track, source, channels, seconds), (2, 'base', 1, 0.5))
+        track, file, source, channels, seconds, beat = self.attached[0]
+        self.assertEqual((track, source, channels, seconds, beat), (2, 'base', 1, 0.5, 0.0))
         self.assertEqual(self.pool(), [file])
 
     def test_wav_at_another_rate_goes_through_sox(self):

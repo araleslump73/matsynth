@@ -1,47 +1,58 @@
-"""Tracce audio del sequencer: modello, operazioni sul DAW e comando di matape (home/matteo/mateq/matape.c).
+"""Tracce audio del sequencer: modello, operazioni sulle clip e comando di matape (home/matteo/mateq/matape.c).
 
-Le tracce audio sono separate dalle 16 tracce MIDI (che sono legate ai canali): al massimo MAX_TRACKS, ognuna con
-un file WAV gia' convertito (audio_import.py) in una cartella comune. I file non si modificano mai e non si
-cancellano togliendo una traccia (Annulla e "scarta le modifiche" li rivogliono): li toglie `cleanup` quando
-nessun progetto e nessun annulla li nomina piu'.
+Le tracce audio (al massimo MAX_TRACKS) sono separate dalle 16 tracce MIDI, che sono legate ai canali; in Studio
+e nelle richieste delle clip hanno il numero AUDIO_BASE + id. Ogni traccia ha piu' CLIP: un tratto di un file WAV
+messo sulla timeline.
 
-Una traccia comincia a `start_beat` (sulla griglia, quindi segue il tempo) piu' `offset_ms` di spostamento fine.
-L'audio in se' non segue il BPM.
+    {'id', 'file', 'name', 'channels', 'file_s', 'start_s', 'offset_s', 'dur_s'}
 
-L'audio lo suona matape, un client JACK che gira solo quando almeno una traccia ha un file. AudioEngine lo tiene
-allineato al contenuto (sync) e al trasporto (prepare/play/stop); il disco lo legge matape, Python non vede i
-campioni. Dipendenze iniettate: provato in tests/test_audio_tracks.py senza JACK e senza matape.
+Le posizioni sono in SECONDI: l'audio non segue il BPM, e cosi' due meta' di un taglio restano attaccate anche se
+il tempo cambia. L'interfaccia le converte in battiti al tempo corrente. Su una traccia le clip non si
+sovrappongono: quella che arriva (spostata, incollata, registrata) toglie il pezzo che copre.
+
+Niente tocca i file: tagliare e dividere cambia solo questi numeri, quindi si annulla. I file stanno in una
+cartella comune e li toglie `cleanup` quando nessun progetto, annulla o appunto li nomina piu'. Le liste di clip
+e le tracce si SOSTITUISCONO, non si modificano in place (gli snapshot dell'annulla le condividono).
+
+L'audio lo suona e lo registra matape, un client JACK che gira solo quando serve (una clip o una traccia armata).
+AudioEngine lo tiene allineato al contenuto (sync) e al trasporto (prepare/play/stop); il disco lo usa matape,
+Python non vede i campioni. Dipendenze iniettate: provato in tests/test_audio_tracks.py senza JACK e matape.
 """
 
 import os
 import re
+import secrets
 import subprocess
 import tempfile
 import threading
 import time
 
 MAX_TRACKS = 8
+AUDIO_BASE = 16                 # numero di traccia di Studio = AUDIO_BASE + id
+MAX_CLIPS = 64                  # per traccia (come TAPE_CLIPS in tape.h)
 FILE_RE = re.compile(r'^[0-9a-f]{32}\.wav$')
 MAX_NAME = 32
-MAX_SOURCE_NAME = 64
-MAX_OFFSET_MS = 60000
-MAX_START_BEAT = 100000
+MAX_CLIP_NAME = 64
 MAX_SECONDS = 4 * 3600
+MIN_CLIP_S = 0.02
+JOIN_S = 0.002                  # tolleranza di "contigui" (Unisci)
 UNITY_VOLUME = 100              # 0..127 come i volumi MIDI; 100 = il file com'e'
-KEYS = ('id', 'name', 'file', 'source', 'channels', 'seconds', 'start_beat', 'offset_ms', 'volume', 'mute', 'bpm')
-EDITABLE = ('name', 'volume', 'mute', 'start_beat', 'offset_ms')
+TRACK_KEYS = ('id', 'name', 'volume', 'mute', 'solo', 'clips')
+CLIP_KEYS = ('id', 'file', 'name', 'channels', 'file_s', 'start_s', 'offset_s', 'dur_s')
+EDITABLE = ('name', 'volume', 'mute', 'solo')
 
 READY_TIMEOUT = 5.0
 RETRY_AFTER = 10.0              # dopo un avvio fallito non si riprova a ogni cambio di stato
 LEAD = 0.03                     # anticipo con cui si chiede di partire, a buffer pronto
 ARM_TIMEOUT = 1.5               # attesa massima del buffer (0,41 s con 8 tracce non in cache sul Pi)
+RECORD_TIMEOUT = 10.0           # attesa della chiusura del file registrato
 
 
 # ══════════════════ Parte pura ══════════════════
 
 def new_track(slot):
-    return {'id': slot, 'name': f'Audio {slot + 1}', 'file': None, 'source': '', 'channels': 2, 'seconds': 0.0,
-            'start_beat': 0.0, 'offset_ms': 0, 'volume': UNITY_VOLUME, 'mute': False, 'bpm': None}
+    return {'id': slot, 'name': f'Audio {slot + 1}', 'volume': UNITY_VOLUME, 'mute': False, 'solo': False,
+            'clips': []}
 
 
 def _is_num(v):
@@ -52,67 +63,158 @@ def _is_int(v):
     return isinstance(v, int) and not isinstance(v, bool)
 
 
+def invalid_clip(clip):
+    """Nome del primo campo non valido di una clip, o None."""
+    if not isinstance(clip, dict) or set(clip) != set(CLIP_KEYS):
+        return 'chiavi'
+    checks = {
+        'id': lambda v: _is_int(v) and 1 <= v <= 65535,
+        'file': lambda v: isinstance(v, str) and bool(FILE_RE.match(v)),
+        'name': lambda v: isinstance(v, str) and len(v) <= MAX_CLIP_NAME,
+        'channels': lambda v: _is_int(v) and v in (1, 2),
+        'file_s': lambda v: _is_num(v) and 0 < v <= MAX_SECONDS,
+        'start_s': lambda v: _is_num(v) and 0 <= v <= MAX_SECONDS,
+        'offset_s': lambda v: _is_num(v) and 0 <= v <= MAX_SECONDS,
+        'dur_s': lambda v: _is_num(v) and 0 < v <= MAX_SECONDS,
+    }
+    for key in CLIP_KEYS:
+        if not checks[key](clip[key]):
+            return key
+    if clip['offset_s'] + clip['dur_s'] > clip['file_s'] + 0.01:
+        return 'dur_s'
+    return None
+
+
 def invalid_field(track):
-    """Nome del primo campo non valido di una traccia (completa), o None."""
-    if not isinstance(track, dict) or set(track) != set(KEYS):
+    """Nome del primo campo non valido di una traccia (clip comprese), o None."""
+    if not isinstance(track, dict) or set(track) != set(TRACK_KEYS):
         return 'chiavi'
     checks = {
         'id': lambda v: _is_int(v) and 0 <= v < MAX_TRACKS,
         'name': lambda v: isinstance(v, str) and 1 <= len(v) <= MAX_NAME,
-        'file': lambda v: v is None or (isinstance(v, str) and bool(FILE_RE.match(v))),
-        'source': lambda v: isinstance(v, str) and len(v) <= MAX_SOURCE_NAME,
-        'channels': lambda v: _is_int(v) and v in (1, 2),
-        'seconds': lambda v: _is_num(v) and 0 <= v <= MAX_SECONDS,
-        'start_beat': lambda v: _is_num(v) and 0 <= v <= MAX_START_BEAT,
-        'offset_ms': lambda v: _is_int(v) and -MAX_OFFSET_MS <= v <= MAX_OFFSET_MS,
         'volume': lambda v: _is_int(v) and 0 <= v <= 127,
         'mute': lambda v: isinstance(v, bool),
-        'bpm': lambda v: v is None or (_is_num(v) and 30 <= v <= 300),
+        'solo': lambda v: isinstance(v, bool),
+        'clips': lambda v: isinstance(v, list) and len(v) <= MAX_CLIPS,
     }
-    for key in KEYS:
+    for key in TRACK_KEYS:
         if not checks[key](track[key]):
             return key
+    for i, clip in enumerate(track['clips']):
+        bad = invalid_clip(clip)
+        if bad:
+            return f'clips.{i}.{bad}'
     return None
 
 
-def start_seconds(track, beat_duration):
-    return track['start_beat'] * beat_duration + track['offset_ms'] / 1000.0
+def end_of(clip):
+    return clip['start_s'] + clip['dur_s']
 
 
-def end_seconds(tracks, beat_duration):
-    """Fine dell'ultimo file sulla timeline (0 se non ce ne sono). Conta anche le tracce mute."""
-    return max([start_seconds(t, beat_duration) + t['seconds'] for t in tracks if t['file']] or [0.0])
+def _round(clip):
+    for key in ('file_s', 'start_s', 'offset_s', 'dur_s'):
+        clip[key] = round(float(clip[key]), 6)
+    return clip
+
+
+def piece(clip, a, b):
+    """Il tratto della clip compreso fra i secondi a e b della timeline (clip nuova, stesso id), o None."""
+    lo, hi = max(a, clip['start_s']), min(b, end_of(clip))
+    if hi - lo < MIN_CLIP_S:
+        return None
+    return _round(dict(clip, start_s=lo, offset_s=clip['offset_s'] + (lo - clip['start_s']), dur_s=hi - lo))
+
+
+def ordered(clips):
+    return sorted(clips, key=lambda c: (c['start_s'], c['id']))
+
+
+def carve(clips, a, b, new_id):
+    """Le clip senza il tratto [a, b): chi sta a cavallo si accorcia; chi lo contiene si divide in due (la seconda
+    meta' prende un id da `new_id()`)."""
+    out = []
+    for c in clips:
+        if end_of(c) <= a + 1e-6 or c['start_s'] >= b - 1e-6:
+            out.append(c)
+            continue
+        left, right = piece(c, c['start_s'], a), piece(c, b, end_of(c))
+        if left:
+            out.append(left)
+        if right:
+            out.append(dict(right, id=new_id()) if left else right)
+    return ordered(out)
+
+
+def place(clips, incoming, new_id):
+    """Mette le clip `incoming` togliendo quello che coprono."""
+    out = list(clips)
+    for c in incoming:
+        out = carve(out, c['start_s'], end_of(c), new_id)
+    return ordered(out + list(incoming))
+
+
+def free_start(clips, wanted, dur):
+    """Dove mettere un file caricato senza coprire niente: a `wanted` se c'e' posto, altrimenti dopo l'ultima clip."""
+    if all(end_of(c) <= wanted + 1e-6 or c['start_s'] >= wanted + dur - 1e-6 for c in clips):
+        return wanted
+    return max(end_of(c) for c in clips)
+
+
+def can_join(a, b):
+    """b continua a (stesso file, attaccate sulla timeline e nel file)?"""
+    return (a['file'] == b['file'] and abs(end_of(a) - b['start_s']) <= JOIN_S
+            and abs(a['offset_s'] + a['dur_s'] - b['offset_s']) <= JOIN_S)
+
+
+def end_seconds(tracks):
+    """Fine dell'ultima clip (0 se non ce ne sono). Conta anche le tracce mute."""
+    return max([end_of(c) for t in tracks for c in t['clips']] or [0.0])
 
 
 def gain(track, any_solo=False):
-    """Guadagno lineare per matape. Un solo su una traccia MIDI zittisce anche l'audio."""
-    if track['mute'] or any_solo:
-        return 0.0
-    return (track['volume'] / UNITY_VOLUME) ** 2
+    """Guadagno lineare per matape. Con un solo acceso (MIDI o audio) suona solo chi e' in solo."""
+    audible = track['solo'] if any_solo else not track['mute']
+    return (track['volume'] / UNITY_VOLUME) ** 2 if audible else 0.0
 
 
-def desired(tracks, beat_duration, any_solo, directory):
-    """-> {traccia: (percorso, inizio_in_secondi, guadagno)} delle tracce il cui file c'e' davvero."""
+def desired(tracks, any_solo, directory):
+    """-> {traccia: (clip, guadagno)}, clip = ((percorso, inizio, punto_nel_file, durata), ...) con file presente."""
     out = {}
     for t in tracks:
-        if not t['file']:
-            continue
-        path = os.path.join(directory, t['file'])
-        if os.path.isfile(path):
-            out[t['id']] = (path, round(start_seconds(t, beat_duration), 6), round(gain(t, any_solo), 4))
+        clips = tuple((os.path.join(directory, c['file']), c['start_s'], c['offset_s'], c['dur_s'])
+                      for c in t['clips'] if os.path.isfile(os.path.join(directory, c['file'])))
+        if clips:
+            out[t['id']] = (clips, round(gain(t, any_solo), 4))
     return out
 
 
-def cleanup(directory, referenced):
-    """Cancella i WAV che nessuno nomina piu' (`referenced`: nomi di file). -> nomi cancellati."""
+def take_position(start_s, frames, latency, rate, correction_ms=0):
+    """Dove va la clip appena registrata. `start_s`: posizione da cui si e' suonato; i campioni arrivano in
+    ritardo di `latency` fotogrammi (uscita + ingresso) piu' la correzione. -> (start_s, offset_s, dur_s) o None."""
+    total = frames / rate
+    at = start_s - latency / rate - correction_ms / 1000.0
+    skip = max(0.0, -at)
+    if total - skip < MIN_CLIP_S:
+        return None
+    return round(at + skip, 6), round(skip, 6), round(total - skip, 6)
+
+
+def cleanup(directory, referenced, min_age=0.0, now=None):
+    """Cancella i WAV (e i loro picchi) che nessuno nomina piu' e che hanno almeno `min_age` secondi: una ripresa
+    non ancora salvata, dopo un riavvio o un guasto, non la nomina nessuno ma non va persa. -> nomi cancellati."""
+    now = time.time() if now is None else now
     removed = []
     if not os.path.isdir(directory):
         return removed
     for name in os.listdir(directory):
         if FILE_RE.match(name) and name not in referenced:
             try:
+                if min_age and now - os.path.getmtime(os.path.join(directory, name)) < min_age:
+                    continue
                 os.remove(os.path.join(directory, name))
                 removed.append(name)
+                if os.path.exists(os.path.join(directory, name + '.peaks')):
+                    os.remove(os.path.join(directory, name + '.peaks'))
             except OSError as e:
                 print(f'[audio_tracks] file non rimosso {name}: {e}')
     return removed
@@ -121,28 +223,32 @@ def cleanup(directory, referenced):
 # ══════════════════ Motore (matape) ══════════════════
 
 class AudioEngine:
-    """Il processo matape, tenuto allineato a quello che il DAW vuole suonare.
+    """Il processo matape, tenuto allineato a quello che il DAW vuole suonare e registrare.
 
-    `binary` e' una funzione; `on_start()` e' chiamata quando matape e' pronto (collega le sue uscite). Tutti i
-    metodi si possono chiamare da piu' thread e non sollevano: un guasto dell'audio non deve fermare il MIDI.
-    Mentre suona si mandano solo i volumi: caricare o spostare fermerebbe la riproduzione, quindi il resto si
-    applica al primo `sync` a trasporto fermo."""
+    `binary` e' una funzione; `on_start()` e' chiamata quando matape e' pronto (collega uscite e ingresso). I metodi
+    si possono chiamare da piu' thread e non sollevano: un guasto dell'audio non deve fermare il MIDI. Mentre suona
+    si mandano solo i volumi: cambiare le clip fermerebbe la riproduzione, il resto si applica a trasporto fermo."""
 
     def __init__(self, binary, spawn=subprocess.Popen, on_start=None, clock=time.monotonic):
         self._binary, self._spawn, self._on_start, self._clock = binary, spawn, on_start, clock
         self._lock = threading.RLock()
-        self._ack = threading.Condition()           # le conferme "armed" di matape
+        self._ack = threading.Condition()           # le conferme di matape ("armed", "recorded")
         self._proc = None
         self._failed_at = None
         self.error = None
         self.underruns = 0
+        self.level = 0.0                            # picco dell'ingresso (0..1) mentre una traccia e' armata
+        self.on_level = None
         self.playing = False
+        self.recording = None                       # percorso del file in registrazione
         self._forget()
 
     def _forget(self):
-        self._files, self._gains, self._loop, self._armed = {}, {}, (0.0, 0.0), None
+        self._clips, self._gains, self._loop, self._armed = {}, {}, (0.0, 0.0), None
+        self._monitor = False
         with self._ack:
             self._arms_sent = self._arms_done = 0
+            self._recorded = None
             self._ack.notify_all()
 
     # ── processo ──
@@ -166,7 +272,7 @@ class AudioEngine:
         if self._failed_at is not None and self._clock() - self._failed_at < RETRY_AFTER:
             return False
         self._forget()
-        self.playing = False
+        self.playing, self.recording = False, None
         binary = self._binary()
         log = os.path.join(tempfile.gettempdir(), 'matape.log')
         try:
@@ -195,30 +301,45 @@ class AudioEngine:
             try:
                 self._on_start()
             except Exception as e:
-                print(f'[audio_tracks] uscite di matape non collegate: {e}')
+                print(f'[audio_tracks] matape non collegato: {e}')
         return True
 
     def _read(self, proc):
-        """Svuota lo standard output di matape (se si riempisse, matape si fermerebbe)."""
+        """Legge lo standard output di matape (se si riempisse, matape si fermerebbe)."""
         try:
             for line in proc.stdout:
                 parts = line.split()
-                if parts and parts[0] == 'armed':
+                if not parts or proc is not self._proc:
+                    continue
+                if parts[0] == 'armed':
                     with self._ack:
-                        if proc is self._proc:
-                            self._arms_done += 1            # matape risponde in ordine: la n-esima e' dell'n-esimo
-                            self._ack.notify_all()
-                elif len(parts) >= 4 and parts[0] == 'stat':
+                        self._arms_done += 1            # matape risponde in ordine: la n-esima e' dell'n-esimo
+                        self._ack.notify_all()
+                elif parts[0] == 'recorded' and len(parts) >= 6:
+                    with self._ack:
+                        self._recorded = {'frames': int(parts[1]), 'latency': int(parts[2]), 'rate': int(parts[3]),
+                                          'peak': float(parts[4]), 'dropped': int(parts[5])}
+                        self._ack.notify_all()
+                elif parts[0] == 'level' and len(parts) >= 2:
+                    self.level = float(parts[1])
+                    if self.on_level:
+                        try:
+                            self.on_level(self.level)
+                        except Exception as e:
+                            print(f'[audio_tracks] livello non inviato: {e}')
+                elif parts[0] == 'stat' and len(parts) >= 4:
                     self.underruns = int(parts[3])
-                elif parts and parts[0] == 'error':
+                elif parts[0] == 'error':
                     self.error = line.strip()
                     print(f'[audio_tracks] {self.error}')
         except (OSError, ValueError):
             pass
+        with self._ack:
+            self._ack.notify_all()
 
     def _kill(self):
         proc, self._proc = self._proc, None
-        self.playing = False
+        self.playing, self.recording = False, None
         self._forget()
         if proc is not None and proc.poll() is None:
             try:
@@ -250,31 +371,37 @@ class AudioEngine:
             with self._ack:
                 self._arms_sent += 1
 
-    def sync(self, wanted, position, loop=None):
-        """`wanted` come da `desired()`. Senza tracce matape si chiude (la sua memoria torna libera)."""
+    def sync(self, wanted, position, loop=None, monitor=False):
+        """`wanted` come da `desired()`; `monitor`: una traccia e' armata (matape deve girare e misurare
+        l'ingresso). Senza niente da fare matape si chiude (la sua memoria torna libera)."""
         with self._lock:
-            if not wanted:
+            if not wanted and not monitor and not self.recording:
                 if self._proc is not None:
                     self.close()
                 self.error, self._failed_at = None, None
                 return
             if not self._start():
                 return
+            if monitor != self._monitor and self._send(f'monitor {int(monitor)}'):
+                self._monitor = monitor
+                if not monitor:
+                    self.level = 0.0
             if not self.playing:
-                for slot in sorted(set(self._files) - set(wanted)):
+                for slot in sorted(set(self._clips) - set(wanted)):
                     if self._send(f'clear {slot}'):
-                        del self._files[slot]
+                        del self._clips[slot]
                         self._armed = None
-                for slot, (path, start, _g) in sorted(wanted.items()):
-                    have = self._files.get(slot)
-                    if have == (path, start):
+                for slot, (clips, _g) in sorted(wanted.items()):
+                    if self._clips.get(slot) == clips:
                         continue
-                    line = f'move {slot} {start:.6f}' if have and have[0] == path else f'load {slot} {start:.6f} {path}'
-                    if not self._send(line):
+                    if not self._send(f'clear {slot}'):
                         return
-                    self._files[slot] = (path, start)
+                    for path, start, offset, dur in clips:
+                        if not self._send(f'clip {slot} {start:.6f} {offset:.6f} {dur:.6f} {path}'):
+                            return
+                    self._clips[slot] = clips
                     self._armed = None
-            for slot, (_path, _start, g) in sorted(wanted.items()):
+            for slot, (_clips, g) in sorted(wanted.items()):
                 if self._gains.get(slot) != g and self._send(f'gain {slot} {g:.4f}'):
                     self._gains[slot] = g
             if not self.playing and self.alive():
@@ -296,6 +423,18 @@ class AudioEngine:
                 print('[audio_tracks] buffer non pronto in tempo: l\'inizio dell\'audio puo\' mancare')
         return LEAD
 
+    def record(self, path, channels):
+        """Il prossimo play registra l'ingresso in `path` (canali 1 o 2). -> True se matape c'e'."""
+        with self._lock:
+            if not self._start():
+                return False
+            with self._ack:
+                self._recorded = None
+            if not self._send(f'rec {channels} {path}'):
+                return False
+            self.recording, self.playing, self._armed = path, False, None      # matape si ferma e va ripreparato
+            return True
+
     def play(self, anchor, position, loop=None):
         """All'istante `anchor` (time.monotonic) suona `position` (secondi sulla timeline)."""
         with self._lock:
@@ -308,20 +447,40 @@ class AudioEngine:
                 self.playing, self._armed = True, None
 
     def stop(self):
+        """Ferma. Se si stava registrando aspetta il file chiuso -> {'frames', 'latency', 'rate', 'peak',
+        'dropped'}, altrimenti None."""
         with self._lock:
-            if self.playing and self.alive():
+            recording, self.recording = self.recording, None
+            if (self.playing or recording) and self.alive():
                 self._send('stop')
             self.playing = False
+            proc = self._proc
+        if not recording:
+            return None
+        with self._ack:
+            self._ack.wait_for(lambda: self._recorded is not None or self._proc is not proc or proc.poll() is not None,
+                               RECORD_TIMEOUT)
+            result, self._recorded = self._recorded, None
+        return result
 
 
 # ══════════════════ Operazioni sul DAW ══════════════════
 
 class AudioTracksMixin:
-    """Le tracce audio dentro MultiTrackDAW: usa il suo lock di editing, l'annulla e il trasporto.
-    `audio_engine` (AudioEngine) e `audio_dir` li imposta app.py; senza motore le tracce si modificano soltanto."""
+    """Le tracce audio dentro MultiTrackDAW: usa il suo lock di editing, l'annulla, gli id delle clip, gli appunti
+    e il trasporto. app.py imposta `audio_engine` (AudioEngine), `audio_dir`, `audio_input` (-> canali di ingresso
+    scelti, 0 = nessuno), `audio_latency_ms` (-> correzione) e `audio_peaks` (calcola i picchi di un file).
+    Posizioni e intervalli delle richieste sono in BATTITI: qui si convertono in secondi."""
 
     audio_engine = None
     audio_dir = None
+    audio_input = staticmethod(lambda: 0)
+    audio_latency_ms = staticmethod(lambda: 0)
+    audio_peaks = None
+    audio_armed = None              # id della traccia audio armata (una alla volta), o None
+    audio_notice = None             # ultimo avviso per le pagine: {'n': contatore, 'code', 'message'}
+    _audio_take = None              # registrazione in corso: {'track', 'file', 'start_s', 'channels'}
+    _audio_clipboard = ((), 0.0)    # (clip con start_s relativo, durata in secondi)
 
     def _audio_find(self, track_id):
         return next((t for t in self.audio_tracks if t['id'] == track_id), None)
@@ -342,8 +501,10 @@ class AudioTracksMixin:
     def _audio_missing(self, track_id):
         return self._nope('NOT_FOUND', 'Traccia audio inesistente', {'kind': 'audio_track', 'id': track_id})
 
+    # ── tracce ──
+
     def audio_add_track(self, name=None, expected_revision=None):
-        """-> {'id': n} o None (last_error)."""
+        """-> {'id': n, 'channel': AUDIO_BASE + n} o None (last_error)."""
         self.last_error = None
         with self._edit():
             if self._audio_busy() is None or not self.check_revision(expected_revision):
@@ -359,10 +520,11 @@ class AudioTracksMixin:
             self._push_undo(label='Aggiungi traccia audio')
             self._audio_replace(track['id'], track)
             self._emit_state_change()
-        return {'id': track['id']}
+        return {'id': track['id'], 'channel': AUDIO_BASE + track['id']}
 
     def audio_remove_track(self, track_id, expected_revision=None):
         self.last_error = None
+        before = bytes(self._audible)
         with self._edit():
             if self._audio_busy() is None or not self.check_revision(expected_revision):
                 return None
@@ -370,15 +532,19 @@ class AudioTracksMixin:
                 return self._audio_missing(track_id)
             self._push_undo(label='Togli traccia audio')
             self._audio_replace(track_id, None)
+            if self.audio_armed == track_id:
+                self.audio_armed = None
+            self._update_audible()
             self._emit_state_change()
+        self._release_silenced(before)
         return True
 
     def audio_update_track(self, track_id, changes):
-        """Cambia campi di EDITABLE. Volume, muto e nome anche mentre suona (non annullabili, come il muto MIDI);
-        la posizione solo a trasporto fermo, e si annulla. -> traccia, o None."""
+        """Nome, volume, muto e solo: anche mentre suona, non annullabili (come il muto MIDI). -> traccia o None."""
         self.last_error = None
         if not isinstance(changes, dict) or not changes or set(changes) - set(EDITABLE):
             return self._nope('BAD_REQUEST', f'Campi ammessi: {", ".join(EDITABLE)}', {'field': ''})
+        before = bytes(self._audible)
         with self._edit():
             old = self._audio_find(track_id)
             if not old:
@@ -389,54 +555,320 @@ class AudioTracksMixin:
             bad = invalid_field(new)
             if bad:
                 return self._nope('BAD_REQUEST', f'Valore non valido: {bad}', {'field': bad})
-            moved = (new['start_beat'], new['offset_ms']) != (old['start_beat'], old['offset_ms'])
-            if moved and self._audio_busy() is None:
-                return None
-            if new == old:
-                return dict(old)
-            if moved:
-                self._push_undo(label='Sposta audio')
-            else:
+            if new != old:
                 self.revision += 1
                 self._content_changed()
-            self._audio_replace(track_id, new)
-            self._emit_state_change()
+                self._audio_replace(track_id, new)
+                self._update_audible()               # un solo audio zittisce anche il MIDI
+                self._emit_state_change()
+        self._release_silenced(before)
         return dict(new)
 
-    def audio_set_file(self, track_id, file=None, source='', channels=2, seconds=0.0):
-        """Mette (o toglie, file=None) il file di una traccia. Annullabile. Ammesso anche durante il Play: matape
-        lo carica quando si ferma. -> traccia, o None."""
+    def audio_arm(self, track_id, armed=True):
+        """Arma (una traccia audio alla volta). Armare richiede un ingresso scelto."""
+        self.last_error = None
+        if self.is_recording or self.is_counting_in:
+            return self._nope('RECORDING_ACTIVE', 'Ferma il Record prima di armare un\'altra traccia')
+        if not self._audio_find(track_id):
+            return self._audio_missing(track_id)
+        if armed and not self.audio_input():
+            return self._nope('AUDIO_UNAVAILABLE', 'Scegli prima l\'ingresso di registrazione in Impostazioni > Audio.')
+        if armed:
+            self.audio_armed = track_id
+        elif self.audio_armed == track_id:
+            self.audio_armed = None
+        self._emit_state_change()
+        return True
+
+    # ── clip: a trasporto fermo, un livello di annulla ciascuna ──
+
+    def _audio_edit_track(self, track_id, expected_revision):
+        """Sotto _edit(): la traccia su cui agire, o None (trasporto, revisione, traccia mancante)."""
+        if self._audio_busy() is None or not self.check_revision(expected_revision):
+            return None
+        return self._audio_find(track_id) or self._audio_missing(track_id)
+
+    def _audio_clip(self, track, clip_id):
+        clip = next((c for c in track['clips'] if c['id'] == clip_id), None)
+        return clip or self._nope('NOT_FOUND', 'Clip inesistente', {'kind': 'clip', 'id': clip_id})
+
+    def _beats_to_s(self, beat, field='beat'):
+        if not _is_num(beat) or beat < 0 or beat * self.beat_duration > MAX_SECONDS:
+            return self._nope('BAD_REQUEST', f'{field}: battito non valido', {'field': field})
+        return round(beat * self.beat_duration, 6)
+
+    def _audio_range(self, start_beat, end_beat):
+        a = self._beats_to_s(start_beat, 'start_beat')
+        b = None if a is None else self._beats_to_s(end_beat, 'end_beat')
+        if b is None:
+            return None
+        if b <= a:
+            return self._nope('BAD_REQUEST', 'Intervallo vuoto', {'field': 'end_beat'})
+        return a, b
+
+    def _audio_commit(self, changes, label):
+        """Sotto _edit(): applica {traccia: nuove clip} come una sola operazione annullabile. -> False se troppe."""
+        if any(len(clips) > MAX_CLIPS for clips in changes.values()):
+            self._nope('TRACK_LIMIT', f'Una traccia audio tiene al massimo {MAX_CLIPS} clip', {'max': MAX_CLIPS})
+            return False
+        self._push_undo(label=label)
+        for track_id, clips in changes.items():
+            self._audio_replace(track_id, dict(self._audio_find(track_id), clips=ordered(clips)))
+        self._emit_state_change()
+        return True
+
+    def audio_add_clip(self, track_id, file, name, channels, file_s, beat=0.0):
+        """Una clip nuova da un file caricato: non copre niente (si accoda se il posto e' occupato). Ammessa anche
+        durante il Play: matape la carica quando si ferma. -> {'new_clip_id'} o None."""
         self.last_error = None
         with self._edit():
             if self.is_recording:
-                return self._nope('RECORDING_ACTIVE', 'Ferma il Record prima di cambiare i file audio')
-            old = self._audio_find(track_id)
-            if not old:
+                return self._nope('RECORDING_ACTIVE', 'Ferma il Record prima di caricare un file')
+            track = self._audio_find(track_id)
+            if not track:
                 return self._audio_missing(track_id)
-            new = dict(old, file=file, source=str(source)[:MAX_SOURCE_NAME] if file else '',
-                       channels=channels if file else 2, seconds=round(float(seconds), 4) if file else 0.0,
-                       bpm=self.bpm if file else None)
-            bad = invalid_field(new)
+            start = self._beats_to_s(beat)
+            if start is None:
+                return None
+            self.audio_forget_files()                        # il file e' appena arrivato
+            clip = {'id': 1, 'file': file, 'name': str(name)[:MAX_CLIP_NAME], 'channels': channels,
+                    'file_s': file_s, 'start_s': 0.0, 'offset_s': 0.0, 'dur_s': file_s}
+            bad = invalid_clip(clip)
             if bad:
                 return self._nope('BAD_REQUEST', f'Valore non valido: {bad}', {'field': bad})
-            self._push_undo(label='Carica audio' if file else 'Togli audio')
-            self._audio_replace(track_id, new)
-            self._emit_state_change()
-        return dict(new)
+            clip = _round(dict(clip, id=self._alloc_clip_id(), start_s=free_start(track['clips'], start, file_s)))
+            if not self._audio_commit({track_id: track['clips'] + [clip]}, 'Carica audio'):
+                return None
+        return {'new_clip_id': clip['id']}
 
-    # ── trasporto ──
+    def audio_move_clip(self, track_id, clip_id, target_beat, target_track=None, expected_revision=None):
+        self.last_error = None
+        with self._edit():
+            track = self._audio_edit_track(track_id, expected_revision)
+            clip = track and self._audio_clip(track, clip_id)
+            start = None if not clip else self._beats_to_s(target_beat, 'target_start_beat')
+            if start is None:
+                return None
+            dest_id = track_id if target_track is None else target_track
+            dest = self._audio_find(dest_id) or self._audio_missing(dest_id)
+            if not dest:
+                return None
+            moved = _round(dict(clip, start_s=start))
+            if dest_id == track_id and moved == clip:
+                return {'moved': 0}
+            rest = [c for c in track['clips'] if c['id'] != clip_id]
+            if dest_id == track_id:
+                changes = {track_id: place(rest, [moved], self._alloc_clip_id)}
+            else:
+                changes = {track_id: rest, dest_id: place(dest['clips'], [moved], self._alloc_clip_id)}
+            if not self._audio_commit(changes, 'Sposta clip'):
+                return None
+        return {'moved': 1}
+
+    def audio_resize_clip(self, track_id, clip_id, end_beat=None, start_beat=None, expected_revision=None):
+        """Un bordo alla volta. Non si va oltre l'inizio o la fine del file."""
+        self.last_error = None
+        with self._edit():
+            track = self._audio_edit_track(track_id, expected_revision)
+            clip = track and self._audio_clip(track, clip_id)
+            if not clip:
+                return None
+            if end_beat is not None:
+                end = self._beats_to_s(end_beat, 'new_end_beat')
+                if end is None:
+                    return None
+                longest = clip['file_s'] - clip['offset_s']
+                new = _round(dict(clip, dur_s=min(longest, max(MIN_CLIP_S, end - clip['start_s']))))
+            else:
+                start = self._beats_to_s(start_beat, 'new_start_beat')
+                if start is None:
+                    return None
+                delta = start - clip['start_s']
+                delta = min(max(delta, -clip['offset_s'], -clip['start_s']), clip['dur_s'] - MIN_CLIP_S)
+                new = _round(dict(clip, start_s=clip['start_s'] + delta, offset_s=clip['offset_s'] + delta,
+                                  dur_s=clip['dur_s'] - delta))
+            if new == clip:
+                return {'resized': 0}
+            rest = [c for c in track['clips'] if c['id'] != clip_id]
+            if not self._audio_commit({track_id: place(rest, [new], self._alloc_clip_id)}, 'Ridimensiona clip'):
+                return None
+        return {'resized': 1}
+
+    def audio_split_clip(self, track_id, clip_id, split_beat, expected_revision=None):
+        self.last_error = None
+        with self._edit():
+            track = self._audio_edit_track(track_id, expected_revision)
+            clip = track and self._audio_clip(track, clip_id)
+            at = None if not clip else self._beats_to_s(split_beat, 'split_beat')
+            if at is None:
+                return None
+            left, right = piece(clip, clip['start_s'], at), piece(clip, at, end_of(clip))
+            if not left or not right:
+                return self._nope('BAD_REQUEST', 'Il punto di taglio deve stare dentro la clip', {'field': 'split_beat'})
+            right['id'] = self._alloc_clip_id()
+            rest = [c for c in track['clips'] if c['id'] != clip_id]
+            if not self._audio_commit({track_id: rest + [left, right]}, 'Dividi clip'):
+                return None
+        return {'new_clip_id': right['id']}
+
+    def audio_merge_clips(self, track_id, clip_ids, expected_revision=None):
+        """Riunisce pezzi contigui dello stesso file."""
+        self.last_error = None
+        with self._edit():
+            track = self._audio_edit_track(track_id, expected_revision)
+            if not track:
+                return None
+            ids = set(clip_ids or [])
+            picked = ordered([c for c in track['clips'] if c['id'] in ids])
+            if len(picked) < 2 or len(picked) != len(ids):
+                return self._nope('BAD_REQUEST', 'Servono almeno due clip della traccia', {'field': 'clip_ids'})
+            if not all(can_join(a, b) for a, b in zip(picked, picked[1:])):
+                return self._nope('BAD_REQUEST', 'Si uniscono solo pezzi contigui dello stesso file',
+                                  {'field': 'clip_ids'})
+            first, last = picked[0], picked[-1]
+            joined = _round(dict(first, dur_s=min(last['offset_s'] + last['dur_s'], first['file_s']) - first['offset_s']))
+            rest = [c for c in track['clips'] if c['id'] not in ids]
+            if not self._audio_commit({track_id: rest + [joined]}, 'Unisci clip'):
+                return None
+        return {'new_clip_id': joined['id']}
+
+    def audio_delete_clip(self, track_id, clip_id, expected_revision=None):
+        self.last_error = None
+        with self._edit():
+            track = self._audio_edit_track(track_id, expected_revision)
+            if not track or not self._audio_clip(track, clip_id):
+                return None
+            self._audio_commit({track_id: [c for c in track['clips'] if c['id'] != clip_id]}, 'Elimina clip')
+        return {'deleted': 1}
+
+    def audio_duplicate_clip(self, track_id, clip_id, expected_revision=None):
+        """La copia va subito dopo l'originale."""
+        self.last_error = None
+        with self._edit():
+            track = self._audio_edit_track(track_id, expected_revision)
+            clip = track and self._audio_clip(track, clip_id)
+            if not clip:
+                return None
+            copy = _round(dict(clip, id=self._alloc_clip_id(), start_s=end_of(clip)))
+            if not self._audio_commit({track_id: place(track['clips'], [copy], self._alloc_clip_id)}, 'Duplica clip'):
+                return None
+        return {'new_clip_id': copy['id']}
+
+    def audio_clear_range(self, track_id, start_beat, end_beat, expected_revision=None):
+        self.last_error = None
+        with self._edit():
+            track = self._audio_edit_track(track_id, expected_revision)
+            span = track and self._audio_range(start_beat, end_beat)
+            if not span:
+                return None
+            clips = carve(track['clips'], span[0], span[1], self._alloc_clip_id)
+            if clips != track['clips']:
+                self._audio_commit({track_id: clips}, 'Cancella intervallo')
+        return {'cleared': 1}
+
+    def audio_clear_track(self, track_id, expected_revision=None):
+        self.last_error = None
+        with self._edit():
+            track = self._audio_edit_track(track_id, expected_revision)
+            if not track:
+                return None
+            if track['clips']:
+                self._audio_commit({track_id: []}, 'Svuota traccia')
+        return {'cleared': 1}
+
+    # ── appunti (gli stessi del MIDI: uno solo, marcato audio) ──
+
+    def _audio_clipboard_from(self, track, clip_id, start_beat, end_beat):
+        """-> (clip con start_s relativo, durata, meta, tratto (a, b)) o None."""
+        if clip_id is not None:
+            clip = self._audio_clip(track, clip_id)
+            if not clip:
+                return None
+            a, b, picked, name = clip['start_s'], end_of(clip), [clip], clip['name']
+        else:
+            span = self._audio_range(start_beat, end_beat)
+            if not span:
+                return None
+            a, b = span
+            picked, name = [p for p in (piece(c, a, b) for c in track['clips']) if p], ''
+            if not picked:
+                return self._nope('BAD_REQUEST', 'Nell\'intervallo non c\'e\' audio', {'field': 'start_beat'})
+        meta = {'kind': 'clip' if clip_id is not None else 'range', 'length_beats': (b - a) / self.beat_duration,
+                'source_track': AUDIO_BASE + track['id'], 'source_clip_id': clip_id, 'name': name,
+                'sustain_release': False, 'audio': True}
+        return tuple(_round(dict(c, start_s=c['start_s'] - a)) for c in picked), b - a, meta, (a, b)
+
+    def _audio_to_clipboard(self, clips, length, meta):
+        self._clipboard, self._clipboard_meta = [], meta
+        self._audio_clipboard = (clips, length)
+
+    def audio_copy(self, track_id, clip_id=None, start_beat=None, end_beat=None):
+        """Consentita anche in Play/Record: non modifica il progetto."""
+        self.last_error = None
+        with self._edit_lock:
+            track = self._audio_find(track_id)
+            if not track:
+                return self._audio_missing(track_id)
+            got = self._audio_clipboard_from(track, clip_id, start_beat, end_beat)
+            if got is None:
+                return None
+            self._audio_to_clipboard(*got[:3])
+        self._emit_state_change()
+        return {'copied': len(got[0]), 'clipboard': self.clipboard_info()}
+
+    def audio_cut(self, track_id, clip_id=None, start_beat=None, end_beat=None, expected_revision=None):
+        self.last_error = None
+        with self._edit():
+            track = self._audio_edit_track(track_id, expected_revision)
+            got = track and self._audio_clipboard_from(track, clip_id, start_beat, end_beat)
+            if not got:
+                return None
+            clips, length, meta, (a, b) = got
+            if clip_id is not None:
+                rest = [c for c in track['clips'] if c['id'] != clip_id]
+            else:
+                rest = carve(track['clips'], a, b, self._alloc_clip_id)
+            self._audio_to_clipboard(clips, length, meta)
+            if not self._audio_commit({track_id: rest}, 'Taglia'):
+                return None
+        return {'copied': len(clips), 'clipboard': self.clipboard_info()}
+
+    def audio_paste(self, track_id, beat, expected_revision=None):
+        self.last_error = None
+        with self._edit():
+            track = self._audio_edit_track(track_id, expected_revision)
+            if not track:
+                return None
+            meta = getattr(self, '_clipboard_meta', None)
+            if not meta or not meta.get('audio'):
+                return self._nope('EMPTY_CLIPBOARD', 'Negli appunti non c\'e\' audio: copia o taglia una clip audio')
+            at = self._beats_to_s(beat)
+            if at is None:
+                return None
+            clips, length = self._audio_clipboard
+            if at + length > MAX_SECONDS:
+                return self._nope('BAD_REQUEST', 'Oltre la fine della timeline', {'field': 'beat'})
+            incoming = [_round(dict(c, id=self._alloc_clip_id(), start_s=at + c['start_s'])) for c in clips]
+            if not self._audio_commit({track_id: place(track['clips'], incoming, self._alloc_clip_id)}, 'Incolla'):
+                return None
+        return {'pasted': len(incoming), 'new_clip_id': incoming[0]['id']}
+
+    # ── trasporto e registrazione ──
+
+    def audio_has_clips(self):
+        return any(t['clips'] for t in self.audio_tracks)
 
     def audio_active(self):
-        """C'e' qualcosa che matape puo' suonare adesso."""
+        """C'e' qualcosa che matape sta per suonare o registrare."""
         engine = self.audio_engine
-        return bool(engine and engine.alive() and any(t['file'] for t in self.audio_tracks))
+        return bool(engine and engine.alive() and (self.audio_has_clips() or engine.recording))
 
     def audio_end_seconds(self):
-        return end_seconds(self.audio_tracks, self.beat_duration)
+        return end_seconds(self.audio_tracks)
 
     def audio_loop(self):
-        """Il loop in vigore in secondi, o None."""
-        if not self._loop_active():
+        """Il loop in vigore in secondi, o None. Registrando audio il loop non c'e'."""
+        if not self._loop_active() or self._audio_take is not None:
             return None
         return self.loop_start * self.beat_duration, self.loop_end * self.beat_duration
 
@@ -445,13 +877,14 @@ class AudioTracksMixin:
         return loop[0] if loop and position >= loop[1] else position
 
     def _audio_sync(self):
-        """Dopo un cambio di stato: matape segue file, posizioni, volumi, loop e posizione di partenza."""
+        """Dopo un cambio di stato: matape segue clip, volumi, loop, ingresso armato e posizione di partenza."""
         engine = self.audio_engine
         if engine is None:
             return
         try:
-            wanted = desired(self.audio_tracks, self.beat_duration, self._any_solo, self.audio_dir)
-            engine.sync(wanted, self.audio_start_position(self.timeline_position), self.audio_loop())
+            wanted = desired(self.audio_tracks, self._any_solo, self.audio_dir)
+            armed = self.audio_record_ready()
+            engine.sync(wanted, self.audio_start_position(self.timeline_position), self.audio_loop(), monitor=armed)
         except Exception as e:                       # l'audio non deve mai fermare il resto
             print(f'[audio_tracks] allineamento non riuscito: {e}')
 
@@ -463,21 +896,124 @@ class AudioTracksMixin:
         lead = self.audio_engine.prepare(self.audio_start_position(position), self.audio_loop())
         return time.monotonic() + lead
 
+    def audio_record_ready(self):
+        """C'e' una traccia audio armata?"""
+        return self.audio_armed is not None and self._audio_find(self.audio_armed) is not None
+
+    def _audio_begin_take(self, position):
+        """Prima di un Record con una traccia audio armata. -> None se va bene, altrimenti il motivo."""
+        engine, channels = self.audio_engine, self.audio_input()
+        if engine is None or not channels:
+            return 'Scegli l\'ingresso di registrazione in Impostazioni > Audio.'
+        os.makedirs(self.audio_dir, exist_ok=True)
+        name = secrets.token_hex(16) + '.wav'
+        self._audio_take = {'track': self.audio_armed, 'file': name, 'start_s': position, 'channels': channels}
+        self._audio_sync()
+        if not engine.record(os.path.join(self.audio_dir, name), channels):
+            self._audio_take = None
+            return engine.error or 'Registratore audio non disponibile.'
+        return None
+
     def _audio_stop(self):
-        if self.audio_engine is not None:
+        """Ferma la riproduzione dell'audio. Una ripresa in corso la chiude solo lo Stop del Record
+        (`_audio_finish_take`): qui non si tocca."""
+        if self.audio_engine is not None and self._audio_take is None:
             self.audio_engine.stop()
 
+    def _audio_finish_take(self):
+        """Stop del Record: ferma matape e chiude il file. -> (ripresa, risultato) da passare a
+        `_audio_keep_take`, o None se non si stava registrando audio."""
+        take = self._audio_take
+        if take is None or self.audio_engine is None:
+            return None
+        result = self.audio_engine.stop()
+        self._audio_take = None
+        return take, result
+
+    def _audio_abort_take(self):
+        """Il Record non e' partito: via il file appena aperto."""
+        done = self._audio_finish_take()
+        if done:
+            path = os.path.join(self.audio_dir, done[0]['file'])
+            if os.path.exists(path):
+                os.remove(path)
+
+    def audio_warn(self, code, message):
+        self.audio_notice = {'n': (self.audio_notice or {}).get('n', 0) + 1, 'code': code, 'message': message}
+        print(f'[audio_tracks] {message}')
+
+    def _audio_exists(self, name):
+        """Il file c'e'? Si chiede alla SD una volta sola per file: lo stato si legge anche sotto il lock di
+        editing, dove non si deve fare I/O."""
+        known = self.__dict__.setdefault('_audio_files_known', {})
+        key = os.path.join(self.audio_dir or '', name)
+        if key not in known:
+            known[key] = os.path.isfile(key)
+        return known[key]
+
+    def audio_forget_files(self):
+        self.__dict__.pop('_audio_files_known', None)
+
+    def _audio_keep_take(self, take, result, push_undo=True):
+        """La ripresa diventa una clip, sopra quello che c'era. `push_undo` falso: l'annulla del take MIDI,
+        registrato insieme, riporta indietro anche l'audio."""
+        path = os.path.join(self.audio_dir, take['file'])
+        where = None
+        if result and result['frames']:
+            where = take_position(take['start_s'], result['frames'], result['latency'], result['rate'],
+                                  self.audio_latency_ms())
+        track = self._audio_find(take['track'])
+        if where is None or not track or not os.path.isfile(path):
+            if os.path.exists(path):
+                os.remove(path)
+            self.audio_warn('AUDIO_TAKE_LOST', 'La ripresa audio e\' vuota: non e\' stata tenuta.')
+            self._emit_state_change()
+            return
+        if result.get('peak') == 0:
+            self.audio_warn('AUDIO_SILENT', 'La ripresa e\' muta: controlla l\'ingresso scelto (e riavvia se appena cambiato).')
+        elif result.get('dropped'):
+            self.audio_warn('AUDIO_DROPPED', 'SD troppo lenta: nella ripresa ci sono dei buchi.')
+        start_s, offset_s, dur_s = where
+        self.audio_forget_files()
+        with self._edit():
+            clip = _round({'id': self._alloc_clip_id(), 'file': take['file'], 'name': 'Ripresa',
+                           'channels': take['channels'], 'file_s': result['frames'] / result['rate'],
+                           'start_s': start_s, 'offset_s': offset_s, 'dur_s': dur_s})
+            clips = place(track['clips'], [clip], self._alloc_clip_id)[-MAX_CLIPS:]
+            if push_undo:
+                self._push_undo(label='Registrazione audio')
+            else:
+                self.revision += 1
+                self._content_changed()
+            self._audio_replace(take['track'], dict(track, clips=clips))
+            self._emit_state_change()
+        if self.audio_peaks:
+            self.audio_peaks(path)
+
+    # ── stato ──
+
+    def audio_clips_beats(self):
+        """Le clip come le disegna Studio: {AUDIO_BASE + traccia: [{id, start_beat, end_beat, name, ...}]}."""
+        bd = self.beat_duration
+        return {AUDIO_BASE + t['id']: [{'id': c['id'], 'name': c['name'], 'audio': True,
+                                        'start_beat': round(c['start_s'] / bd, 6),
+                                        'end_beat': round(end_of(c) / bd, 6)} for c in t['clips']]
+                for t in self.audio_tracks}
+
     def audio_state(self):
-        """Per get_state: tracce (con `missing` se il file non c'e') e stato del motore."""
-        directory = self.audio_dir or ''
         engine = self.audio_engine
-        tracks = [dict(t, missing=bool(t['file']) and not os.path.isfile(os.path.join(directory, t['file'])),
-                       start_seconds=round(start_seconds(t, self.beat_duration), 4)) for t in self.audio_tracks]
-        return {'tracks': tracks, 'max': MAX_TRACKS, 'error': engine.error if engine else None,
+        tracks = [dict(t, clips=[dict(c, missing=not self._audio_exists(c['file'])) for c in t['clips']])
+                  for t in self.audio_tracks]
+        return {'tracks': tracks, 'max': MAX_TRACKS, 'base': AUDIO_BASE, 'armed': self.audio_armed,
+                'input': self.audio_input(), 'error': engine.error if engine else None, 'notice': self.audio_notice,
                 'underruns': engine.underruns if engine else 0}
 
     def audio_referenced_files(self):
-        """File nominati dalla sessione e dalla storia dell'annulla (per `cleanup`)."""
+        """File nominati dalla sessione, dalla storia dell'annulla, dagli appunti e dalla ripresa in corso."""
         with self._edit_lock:
             lists = [self.audio_tracks] + [s.get('audio', []) for s in self._undo_stack + self._redo_stack]
-            return {t['file'] for tracks in lists for t in tracks if t['file']}
+            files = {c['file'] for tracks in lists for t in tracks for c in t['clips']}
+            files |= {c['file'] for c in self._audio_clipboard[0]}
+            if self._audio_take:
+                files.add(self._audio_take['file'])
+            return files

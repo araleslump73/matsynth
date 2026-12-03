@@ -76,6 +76,9 @@ JACK_PERIOD=$(num_key jack_period 128 16 2048)
 JACK_PERIODS=$(num_key jack_periods 3 2 8)
 MUG73_OUT=$(jq -r '.mug73_outputs // "1,2"' "$STATE_FILE" 2>/dev/null)
 [[ "$MUG73_OUT" =~ ^[0-9]+,[0-9]+$ ]] || MUG73_OUT="1,2"
+# Ingresso di registrazione delle tracce audio ("audio_input": [n] o [n, n+1]): quanti ingressi aprire, 0 = nessuno
+JACK_IN=$(jq -r '(.audio_input // []) | max // 0' "$STATE_FILE" 2>/dev/null)
+[[ "$JACK_IN" =~ ^[0-9]+$ ]] && [ "$JACK_IN" -le 64 ] || JACK_IN=0
 USE_JACK=0
 
 # Pulizia preventiva
@@ -92,26 +95,41 @@ if { [ "$JACK_CFG" = "true" ] || [ "$MUG73" = "true" ]; } && command -v jackd >/
     JACK_DEV="${AUDIO_DEVICE#plug}"          # plughw:CARD=X -> hw:CARD=X (JACK converte il formato da se')
     JACK_SOCK="/dev/shm/jack_default_$(id -u)_0"
     if [ "$JACK_RATE" = 44100 ]; then OTHER_RATE=48000; else OTHER_RATE=44100; fi
-    for RATE in "$JACK_RATE" "$OTHER_RATE"; do
-        rm -f "$JACK_SOCK"                   # resto di un jackd terminato con kill -9
-        # -p 32 (prima di -d): poche porte, ~70 MB di memoria condivisa in meno rispetto al default.
-        # Dopo -d alsa: -p periodo, -n periodi, -P solo uscita (tutti i canali della scheda).
-        jackd -R -P 75 -p 32 -d alsa -d "$JACK_DEV" -r "$RATE" -p "$JACK_PERIOD" -n "$JACK_PERIODS" -P \
-            > /tmp/jackd.log 2>&1 &
-        JACK_PID=$!
-        for _ in $(seq 1 20); do
-            kill -0 "$JACK_PID" 2>/dev/null || break
-            if [ -S "$JACK_SOCK" ]; then
-                sleep 0.5
-                kill -0 "$JACK_PID" 2>/dev/null && USE_JACK=1
-                break
-            fi
-            sleep 0.25
+    # Modi, in ordine. Senza ingresso scelto solo "uscita". Con l'ingresso: solo i canali che servono; se la
+    # scheda non accetta quella combinazione, tutti (servono piu' porte: 64, circa 1 MB in piu'); se non va, si
+    # torna alla sola uscita (si suona, non si registra).
+    if [ "$JACK_IN" -gt 0 ]; then MODES="pochi tutti uscita"; else MODES="uscita"; fi
+    for MODE in $MODES; do
+        # -p (prima di -d): poche porte, ~70 MB di memoria condivisa in meno rispetto al default.
+        # Dopo -d alsa: -p periodo, -n periodi, -P solo uscita, -i numero di ingressi (altrimenti tutti).
+        case "$MODE" in
+            pochi) PORTS=32; DIR_OPTS=(-i "$JACK_IN") ;;
+            tutti) PORTS=64; DIR_OPTS=() ;;
+            *)     PORTS=32; DIR_OPTS=(-P) ;;
+        esac
+        for RATE in "$JACK_RATE" "$OTHER_RATE"; do
+            rm -f "$JACK_SOCK"               # resto di un jackd terminato con kill -9
+            jackd -R -P 75 -p "$PORTS" -d alsa -d "$JACK_DEV" -r "$RATE" -p "$JACK_PERIOD" -n "$JACK_PERIODS" \
+                "${DIR_OPTS[@]}" > /tmp/jackd.log 2>&1 &
+            JACK_PID=$!
+            for _ in $(seq 1 20); do
+                kill -0 "$JACK_PID" 2>/dev/null || break
+                if [ -S "$JACK_SOCK" ]; then
+                    sleep 0.5
+                    kill -0 "$JACK_PID" 2>/dev/null && USE_JACK=1
+                    break
+                fi
+                sleep 0.25
+            done
+            if [ "$USE_JACK" = 1 ]; then JACK_RATE=$RATE; break 2; fi
+            kill -9 "$JACK_PID" 2>/dev/null
+            rm -f "$JACK_SOCK"
+            cp -f /tmp/jackd.log "/tmp/jackd.$MODE.log" 2>/dev/null      # perche' questo modo non e' partito
         done
-        if [ "$USE_JACK" = 1 ]; then JACK_RATE=$RATE; break; fi
-        kill -9 "$JACK_PID" 2>/dev/null
-        rm -f "$JACK_SOCK"
     done
+    if [ "$USE_JACK" = 1 ] && [ "$JACK_IN" -gt 0 ] && [ "$MODE" = uscita ]; then
+        echo "Ingresso di registrazione non disponibile: JACK parte in sola uscita (vedi /tmp/jackd.pochi.log)"
+    fi
     if [ "$USE_JACK" != 1 ]; then
         echo "JACK non partito su $JACK_DEV: FluidSynth da solo su ALSA, Mug-73 spento (vedi /tmp/jackd.log)"
     fi

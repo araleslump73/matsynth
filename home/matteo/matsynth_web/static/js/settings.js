@@ -828,6 +828,43 @@
             return { setChannels: function (n) { cardChannels = n; draw(); } };
         }
 
+        /* ── Ingresso di registrazione delle tracce audio (GET/POST /api/audio_input) ── */
+        function renderInput(host, gen) {
+            var sel = h('select', { id: 'st-au-input', class: 'ms-select', disabled: true });
+            var late = h('input', { id: 'st-au-latency', type: 'number', class: 'ms-select', min: '-500', max: '500', step: '1', disabled: true });
+            var out = status();
+            var info = note('');
+            function show(b) {
+                var options = root.MatSynth.studioAudio.inputOptions(b.captures, b.channels);
+                sel.textContent = '';
+                options.forEach(function (o) { sel.appendChild(h('option', { value: o.value, text: o.label })); });
+                sel.value = (b.channels || []).join(',');
+                late.value = String(b.latency_ms || 0);
+                sel.disabled = late.disabled = false;
+                info.textContent = b.restart_needed ? tx('audio.ingresso_dopo_il_riavvio') : '';
+            }
+            function save() {
+                var channels = sel.value ? sel.value.split(',').map(Number) : [];
+                http.request('POST', '/api/audio_input', { channels: channels, latency_ms: Math.round(+late.value || 0) }).then(function (r) {
+                    if (gen !== loadGen) return;
+                    if (!r.ok) { setStatus(out, 'error', errorText(r)); return; }
+                    show(r.body);
+                    setStatus(out, 'ok', tx('audio.ingresso_salvato'));
+                });
+            }
+            sel.addEventListener('change', save);
+            late.addEventListener('change', save);
+            host.appendChild(card(tx('audio.ingresso_di_registrazione'), [
+                note(tx('audio.ingresso_spiegazione')),
+                field(tx('audio.ingresso'), sel, 'st-au-input'),
+                field(tx('audio.correzione_latenza_ms'), late, 'st-au-latency'),
+                info, out]));
+            http.request('GET', '/api/audio_input').then(function (r) {
+                if (gen !== loadGen) return;
+                if (r.ok) show(r.body); else setStatus(out, 'error', errorText(r));
+            });
+        }
+
         /* ── Scheda: Audio e hardware ───────────────────────────────────── */
         function renderAudio(host, gen) {
             var out = status();
@@ -872,6 +909,8 @@
             engOn.addEventListener('change', function () { drawSwitches('mug73'); });
             [rateSel, periodSel, nperSel].forEach(function (s) { s.addEventListener('change', drawLatency); });
             audioSel.addEventListener('change', function () { matrix.setChannels(channelsOf[audioSel.value] || 0); });
+            renderInput(host, gen);
+
             host.appendChild(card('JACK', [
                 jackNote,
                 h('label', { class: 'st-check', for: 'st-jack' }, [jackOn, h('span', { text: tx('settings.usa_jack_scegli_tu_da') })]),

@@ -1,24 +1,33 @@
 /* MatSynth - audio.css
- * Pannello "Tracce audio". Token da css/style.css. Nomi prefissati au- . */
+ * Tracce audio in Studio: intestazione, forma d'onda, livello d'ingresso e scelta "MIDI o audio".
+ * Token da css/style.css. Nomi prefissati st-au- . */
 
-#ms-panel-audio .ms-panel-sheet { max-width: 760px; }
-.au-body { min-width: 0; }
-.au-transport { display: flex; gap: 6px; margin-left: auto; margin-right: 8px; }
-.au-transport .st-btn { min-width: 56px; min-height: 44px; }
+.st-au-load { cursor: pointer; }
+.st-au-load i { margin-right: 6px; }
+.st-au-load:disabled { opacity: 0.45; cursor: default; }
 
-/* Riga fissa per gli avvisi: compaiono senza spostare i comandi. */
-.au-status { min-height: 2.8em; margin: 0; padding: 4px 16px; font-size: 0.85rem; line-height: 1.35; color: var(--ms-text-dim); overflow: hidden; }
+/* Livello dell'ingresso: una riga sottile in fondo all'intestazione, sempre presente (non sposta niente). */
+.st-au-level { position: absolute; left: 8px; right: 8px; bottom: 2px; height: 3px; border-radius: 2px; overflow: hidden; pointer-events: none; }
+.st-row-audio .st-head { position: sticky; }
+.st-au-level > span { display: block; height: 100%; width: 0; background: #44ffaa; }
+.st-au-level.is-clipping > span { background: var(--ms-warn); }
 
-.au-card { border: 1px solid var(--ms-border); border-radius: 14px; background: var(--ms-surface); padding: 10px; margin-bottom: 10px; }
-.au-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.au-row + .au-row { margin-top: 8px; }
-.au-row .st-btn { min-height: 44px; padding: 0 12px; }
-.au-name { flex: 1 1 180px; min-width: 0; min-height: 44px; }
-.au-mute[aria-pressed="true"] { background: #7a5c00; border-color: var(--ms-warn); color: #fff; }
-.au-info { flex: 1 1 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.85rem; color: var(--ms-text-dim); }
-.au-field { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 0.85rem; }
-.au-field:has(.au-volume) { flex: 1 1 220px; }
-.au-volume { flex: 1 1 auto; min-width: 140px; min-height: 44px; }
-.au-volume-text { width: 3em; text-align: right; font-variant-numeric: tabular-nums; }
-.au-num { width: 6em; min-height: 44px; }
-.au-add { min-height: 48px; padding: 0 16px; }
+.st-clip-audio { overflow: hidden; }
+.st-au-wave { position: absolute; left: 0; top: 2px; width: 100%; height: calc(100% - 4px); opacity: 0.7; pointer-events: none; }
+.st-clip-audio .st-clip-name { position: relative; z-index: 1; text-shadow: 0 0 3px #000, 0 0 3px #000; }
+.st-clip-audio.is-missing { border-style: dashed; opacity: 0.6; }
+
+/* Nell'ispettore di una traccia audio restano nome ed elimina. */
+#st-track-form.is-audio .ms-field:has(#st-swatches),
+#st-track-form.is-audio .ms-field:has(#st-dup-dest),
+#st-track-form.is-audio label:has(#st-dup-config),
+#st-track-form.is-audio .ms-actions:has([data-st-op="duplicate_track"]) { display: none; }
+
+.st-au-chooser { position: fixed; inset: 0; z-index: 3000; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.6); padding: 16px; }
+.st-au-chooser-box { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; max-width: 440px; padding: 18px; border: 1px solid var(--ms-border); border-radius: 16px; background: var(--ms-surface); }
+.st-au-chooser-box h3 { flex: 1 0 100%; margin: 0; font-size: 1rem; text-align: center; }
+.st-au-kind { flex: 1 1 170px; display: flex; flex-direction: column; align-items: center; gap: 6px; min-height: 120px; padding: 16px; border: 1px solid var(--ms-border); border-radius: 12px; background: var(--ms-surface-2); color: var(--ms-text); cursor: pointer; }
+.st-au-kind i { font-size: 1.8rem; color: var(--ms-accent); }
+.st-au-kind small { color: var(--ms-text-dim); }
+.st-au-kind:hover, .st-au-kind:focus-visible { border-color: var(--ms-accent); }
+.st-au-kind:disabled { opacity: 0.4; cursor: default; }

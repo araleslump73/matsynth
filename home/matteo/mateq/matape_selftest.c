@@ -1,11 +1,10 @@
-/* Prova offline di tape.h (lettura dei WAV, allineamento, loop, mix, ritardi del disco), senza JACK.
- * La esegue build.sh. Scrive i file di prova nella cartella corrente e li cancella. */
+/* Prova offline di tape.h (clip, allineamento, loop, sfumature, mix, ritardi del disco, registrazione, picchi),
+ * senza JACK. La esegue build.sh. Scrive i file di prova nella cartella corrente e li cancella. */
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
 
 #include "tape.h"
-#include "wav.h"
 
 #define RATE 48000u
 
@@ -13,8 +12,8 @@ static void le16(FILE *f, uint32_t v) { fputc(v & 0xff, f); fputc((v >> 8) & 0xf
 static void le32(FILE *f, uint32_t v) { le16(f, v & 0xffff); le16(f, v >> 16); }
 
 /* WAV con un blocco in piu' (di lunghezza dispari) prima dei campioni. Campione k = base + k (mono: uguale sui
- * due canali; stereo: sinistro base + k, destro -(base + k)). */
-static void make_wav(const char *path, int channels, uint32_t frames, int base, uint32_t rate, int bits) {
+ * due canali; stereo: sinistro base + k, destro -(base + k)); con `flat` tutti uguali a base. */
+static void make_wav(const char *path, int channels, uint32_t frames, int base, uint32_t rate, int bits, int flat) {
     FILE *f = fopen(path, "wb");
     assert(f);
     uint32_t data = frames * 2u * (uint32_t)channels;
@@ -29,8 +28,9 @@ static void make_wav(const char *path, int channels, uint32_t frames, int base, 
     fwrite("data", 1, 4, f);
     le32(f, data);
     for (uint32_t k = 0; k < frames; k++) {
-        le16(f, (uint16_t)(int16_t)(base + (int)k));
-        if (channels == 2) le16(f, (uint16_t)(int16_t)-(base + (int)k));
+        int v = flat ? base : base + (int)k;
+        le16(f, (uint16_t)(int16_t)v);
+        if (channels == 2) le16(f, (uint16_t)(int16_t)-v);
     }
     fclose(f);
 }
@@ -44,64 +44,102 @@ static void play(tape_t *t, uint32_t n) {
     tape_mix(t, L, R, n, 1.0f, 1.0f);
 }
 
+static void one(tape_t *t, int i, const char *path, int64_t start, int64_t in, int64_t len) {
+    tape_clear(t, i);
+    assert(!tape_add_clip(t, i, path, start, in, len, RATE));
+    tape_join(t, i);
+}
+
 int main(void) {
     tape_t *t = malloc(sizeof *t);
     assert(t && !tape_init(t));
 
-    make_wav("t_mono.wav", 1, 1000, 100, RATE, 16);
-    make_wav("t_stereo.wav", 2, 1000, 2000, RATE, 16);
-    make_wav("t_rate.wav", 1, 10, 0, 44100, 16);
-    make_wav("t_bits.wav", 1, 10, 0, RATE, 24);
+    make_wav("t_mono.wav", 1, 4000, 100, RATE, 16, 0);
+    make_wav("t_stereo.wav", 2, 4000, 2000, RATE, 16, 0);
+    make_wav("t_flat.wav", 1, 4000, 14400, RATE, 16, 1);
+    make_wav("t_rate.wav", 1, 10, 0, 44100, 16, 0);
+    make_wav("t_bits.wav", 1, 10, 0, RATE, 24, 0);
 
-    assert(tape_load(t, 0, "t_manca.wav", 0, RATE));
-    assert(tape_load(t, 0, "t_rate.wav", 0, RATE));
-    assert(tape_load(t, 0, "t_bits.wav", 0, RATE));
-    assert(t->slot[0].fd == -1);
-    assert(!tape_load(t, 0, "t_mono.wav", 0, RATE));
-    assert(t->slot[0].frames == 1000 && t->slot[0].channels == 1);
+    assert(tape_add_clip(t, 0, "t_manca.wav", 0, 0, 10, RATE));
+    assert(tape_add_clip(t, 0, "t_rate.wav", 0, 0, 10, RATE));
+    assert(tape_add_clip(t, 0, "t_bits.wav", 0, 0, 10, RATE));
+    assert(t->n_clips[0] == 0);
 
-    /* mono su entrambi i canali; seconda traccia stereo che parte dopo: le due si sommano allineate */
-    assert(!tape_load(t, 3, "t_stereo.wav", 10, RATE));
-    tape_reset(t, 0);
+    /* due tracce allineate: mono su entrambi i canali, la stereo parte dopo. Dentro la clip, lontano dai bordi */
+    one(t, 0, "t_mono.wav", 0, 0, 4000);
+    one(t, 3, "t_stereo.wav", 1000, 0, 3000);
+    tape_reset(t, 500);
     play(t, 32);
-    assert(s16(L[0]) == 100 && s16(R[0]) == 100 && s16(L[9]) == 109);
-    assert(s16(L[10]) == 110 + 2000 && s16(R[10]) == 110 - 2000);
+    assert(s16(L[0]) == 600 && s16(R[0]) == 600);
+    tape_reset(t, 1500);
+    play(t, 32);
+    assert(s16(L[0]) == 1600 + 2500 && s16(R[0]) == 1600 - 2500);
     play(t, 32);                                                    /* continua da dove era */
-    assert(s16(L[0]) == 132 + 2022 && s16(R[0]) == 132 - 2022);
+    assert(s16(L[0]) == 1632 + 2532);
 
-    /* oltre la fine dei file: silenzio, non errore */
-    tape_reset(t, 2000);
+    /* oltre la fine: silenzio, non errore */
+    tape_reset(t, 20000);
     play(t, 64);
     assert(L[0] == 0 && R[63] == 0);
+    tape_clear(t, 3);
 
-    /* inizio negativo (testa del file saltata) e posizione a meta' */
-    tape_unload(t, 3);
-    t->slot[0].start = -5;
+    /* punto di partenza nel file: la clip suona il tratto scelto */
+    one(t, 0, "t_mono.wav", 0, 1000, 2000);
+    tape_reset(t, 500);
+    play(t, 8);
+    assert(s16(L[0]) == 100 + 1000 + 500);
+
+    /* l'inizio e la fine del file non si sfumano */
+    one(t, 0, "t_flat.wav", 100, 0, 4000);
     tape_reset(t, 0);
-    play(t, 8);
-    assert(s16(L[0]) == 105);
-    tape_reset(t, 100);
-    play(t, 8);
-    assert(s16(L[0]) == 205);
-    t->slot[0].start = 0;
+    play(t, 4096);
+    assert(L[99] == 0 && s16(L[100]) == 14400 && s16(L[4095]) == 14400);
 
-    /* loop di 300 fotogrammi: si torna all'inizio al campione */
-    t->loop_start = 100;
-    t->loop_end = 400;
-    tape_reset(t, 100);
+    /* sfumature sui bordi tagliati: parte da zero e finisce a zero, piena nel mezzo */
+    one(t, 0, "t_flat.wav", 100, 500, 1000);
+    tape_reset(t, 0);
+    play(t, 1200);
+    assert(L[99] == 0 && L[100] == 0 && s16(L[100 + TAPE_FADE / 2]) == 7200 && s16(L[100 + TAPE_FADE]) == 14400);
+    assert(s16(L[600]) == 14400 && L[1099] == 0 && L[1100] == 0);
+
+    /* Dividi: due clip contigue dello stesso file non hanno sfumature nel giunto (anche con un campione di scarto) */
+    tape_clear(t, 0);
+    assert(!tape_add_clip(t, 0, "t_flat.wav", 0, 0, 500, RATE));
+    assert(!tape_add_clip(t, 0, "t_flat.wav", 501, 501, 499, RATE));
+    tape_join(t, 0);
+    assert(t->files[t->clips[0][0].file].users == 2);                /* un solo file aperto */
+    tape_reset(t, 0);
     play(t, 1000);
-    assert(s16(L[0]) == 200 && s16(L[299]) == 499 && s16(L[300]) == 200 && s16(L[600]) == 200 && s16(L[999]) == 299);
-    tape_reset(t, 900);                                             /* oltre la fine del loop: dall'inizio del loop */
+    for (int k = TAPE_FADE; k < 1000 - TAPE_FADE; k++) assert(s16(L[k]) == 14400);
+    /* due clip NON contigue: c'e' la sfumatura */
+    tape_clear(t, 0);
+    assert(!tape_add_clip(t, 0, "t_flat.wav", 0, 0, 500, RATE));
+    assert(!tape_add_clip(t, 0, "t_flat.wav", 500, 2000, 500, RATE));
+    tape_join(t, 0);
+    tape_reset(t, 0);
+    play(t, 1000);
+    assert(L[499] == 0 && L[500] == 0 && s16(L[300]) == 14400);
+    tape_clear(t, 0);
+    for (int f = 0; f < TAPE_FILES; f++) assert(!t->files[f].path);  /* tutto richiuso */
+
+    /* loop di 1500 fotogrammi: si torna all'inizio al campione */
+    one(t, 0, "t_mono.wav", 0, 0, 4000);
+    t->loop_start = 500;
+    t->loop_end = 2000;
+    tape_reset(t, 500);
+    play(t, 4000);
+    assert(s16(L[0]) == 600 && s16(L[1499]) == 2099 && s16(L[1500]) == 600 && s16(L[3000]) == 600);
+    tape_reset(t, 3000);                                            /* oltre la fine del loop: dall'inizio del loop */
     play(t, 4);
-    assert(s16(L[0]) == 200);
+    assert(s16(L[0]) == 600);
     t->loop_start = t->loop_end = 0;
 
     /* volume e muto: rampa nel primo periodo, poi il valore pieno */
-    tape_reset(t, 0);
+    tape_reset(t, 1000);
     atomic_store(&t->gain[0], 0.5f);
     play(t, 64);
     play(t, 64);
-    assert(s16(L[0]) == 82);                                        /* (100 + 64) / 2 */
+    assert(s16(L[0]) == (1164) / 2);
     atomic_store(&t->gain[0], 0.0f);
     play(t, 64);
     play(t, 64);
@@ -109,7 +147,7 @@ int main(void) {
     atomic_store(&t->gain[0], 1.0f);
 
     /* muto deciso a trasporto fermo con il buffer gia' pronto: dal primo campione, senza rampa */
-    tape_reset(t, 0);
+    tape_reset(t, 1000);
     atomic_store(&t->gain[0], 0.0f);
     tape_snap_gains(t);
     play(t, 64);
@@ -117,28 +155,63 @@ int main(void) {
     atomic_store(&t->gain[0], 1.0f);
 
     /* disco in ritardo: silenzio, contato, e al ritorno dei dati si resta a tempo */
-    tape_reset(t, 0);
+    tape_reset(t, 1000);
     tape_mix(t, L, R, 128, 1.0f, 1.0f);                             /* buffer ancora vuoto */
     assert(L[0] == 0 && atomic_load(&t->underruns) == 128 && t->deficit == 128);
     play(t, 16);
-    assert(s16(L[0]) == 228);                                       /* fotogramma 128, non 0 */
+    assert(s16(L[0]) == 1228);                                      /* fotogramma 1128, non 1000 */
 
     /* partenza in ritardo: si salta avanti */
-    tape_reset(t, 0);
+    tape_reset(t, 1000);
     while (tape_fill(t)) { }
     tape_skip(t, 50);
     play(t, 4);
-    assert(s16(L[0]) == 150);
+    assert(s16(L[0]) == 1150);
 
     /* il buffer si riempie e si ferma */
     tape_reset(t, 0);
     uint32_t total = 0, n;
     while ((n = tape_fill(t))) total += n;
     assert(total == TAPE_RING_FRAMES);
-
     tape_free(t);
     free(t);
-    remove("t_mono.wav"); remove("t_stereo.wav"); remove("t_rate.wav"); remove("t_bits.wav");
+
+    /* registrazione mono: silenzio iniziale (partenza in ritardo) + ingresso, file riapribile */
+    rec_t rec;
+    assert(!rec_init(&rec) && !rec_open(&rec, "t_rec.wav", 1, RATE));
+    float in[256], other[256];
+    for (int k = 0; k < 256; k++) { in[k] = 0.5f; other[k] = 0.9f; }
+    rec_push(&rec, NULL, NULL, 100);
+    rec_push(&rec, in, other, 256);
+    rec_drain(&rec);
+    rec_push(&rec, in, other, 256);
+    assert(!rec_close(&rec) && rec.frames == 612 && atomic_load(&rec.peak) == 0.5f);   /* in mono il destro non conta */
+    tape_file_t f = { 0 };
+    uint32_t rate = 0;
+    assert(!tape_open_wav("t_rec.wav", RATE, &f, &rate) && f.channels == 1 && f.frames == 612 && rate == RATE);
+    int16_t got[2];
+    assert(pread(f.fd, got, 2, f.data_off + 99 * 2) == 2 && got[0] == 0);
+    assert(pread(f.fd, got, 2, f.data_off + 100 * 2) == 2 && got[0] == 16383);
+    close(f.fd);
+    /* stereo */
+    assert(!rec_open(&rec, "t_rec.wav", 2, RATE));
+    rec_push(&rec, in, other, 256);
+    assert(!rec_close(&rec) && atomic_load(&rec.peak) == 0.9f);
+    assert(!tape_open_wav("t_rec.wav", RATE, &f, NULL) && f.channels == 2 && f.frames == 256);
+    close(f.fd);
+    free(rec.ring);
+
+    /* picchi: un byte ogni centesimo di secondo */
+    make_wav("t_flat.wav", 2, RATE / 2, 14400, RATE, 16, 1);
+    assert(!tape_peaks("t_flat.wav", "t_flat.peaks"));
+    FILE *p = fopen("t_flat.peaks", "rb");
+    int count = 0, c;
+    while ((c = fgetc(p)) != EOF) { assert(c == 14400 >> 7); count++; }
+    fclose(p);
+    assert(count == 50);
+
+    remove("t_mono.wav"); remove("t_stereo.wav"); remove("t_flat.wav"); remove("t_flat.peaks");
+    remove("t_rate.wav"); remove("t_bits.wav"); remove("t_rec.wav");
     puts("matape_selftest: ok");
     return 0;
 }

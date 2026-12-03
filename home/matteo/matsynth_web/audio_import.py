@@ -135,8 +135,10 @@ class AudioImporter:
     """`directory()` -> cartella dei file audio; `rate()` -> frequenza di JACK (solleva ImportRefused se spento);
     `attach(traccia, file, nome, canali, secondi)` -> True se agganciato; `emit(stato)` avvisa le pagine."""
 
-    def __init__(self, directory, rate, attach, emit=None, spawn=subprocess.Popen, which=shutil.which, poll=0.1):
+    def __init__(self, directory, rate, attach, emit=None, spawn=subprocess.Popen, which=shutil.which, poll=0.1,
+                 peaks=None):
         self._directory, self._rate, self._attach, self._emit_fn = directory, rate, attach, emit
+        self._peaks = peaks
         self._spawn, self._which, self.poll = spawn, which, poll
         self._lock = threading.Lock()
         self._cancel = threading.Event()
@@ -165,7 +167,7 @@ class AudioImporter:
             except Exception as e:
                 print(f'[audio_import] avviso non inviato: {e}')
 
-    def start(self, track_id, upload, source):
+    def start(self, track_id, upload, source, beat=0.0):
         """Converte il file `upload` (gia' ricevuto: da qui in poi lo cancella l'importatore) per la traccia."""
         with self._lock:
             if self._status['state'] == 'converting':
@@ -187,7 +189,8 @@ class AudioImporter:
                 self._status = {'state': 'idle', 'track': None, 'name': '', 'error': None}
             raise
         self._set()
-        self.thread = threading.Thread(target=self._run, args=(track_id, upload, source, kind, rate), daemon=True)
+        self.thread = threading.Thread(target=self._run, args=(track_id, upload, source, kind, rate, beat),
+                                       daemon=True)
         self.thread.start()
         return self.status()
 
@@ -213,7 +216,7 @@ class AudioImporter:
         if shutil.disk_usage(directory).free < need + DISK_MARGIN:
             raise ImportRefused('DISK_FULL', f'Spazio insufficiente: servono circa {need // (1024 * 1024)} MB liberi.')
 
-    def _run(self, track_id, upload, source, kind, rate):
+    def _run(self, track_id, upload, source, kind, rate, beat):
         directory = self._directory()
         token = secrets.token_hex(16)
         decoded = os.path.join(directory, f'.dec_{token}.wav')
@@ -245,8 +248,11 @@ class AudioImporter:
             if seconds > audio_tracks.MAX_SECONDS:
                 raise ImportRefused('VALIDATION_FAILED', 'File troppo lungo (massimo 4 ore).')
             os.replace(current, final)
-            if not self._attach(track_id, os.path.basename(final), source, info['channels'], seconds):
+            if self._peaks:
+                self._peaks(final)
+            if not self._attach(track_id, os.path.basename(final), source, info['channels'], seconds, beat):
                 _remove(final)
+                _remove(final + '.peaks')
                 raise ImportRefused('NOT_FOUND', 'La traccia non c\'e\' piu\' (o e\' in corso un Record).')
             self._set(state='done')
         except ImportRefused as e:

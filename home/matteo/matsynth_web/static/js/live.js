@@ -640,6 +640,19 @@
                 root.setTimeout(function () { try { stripList.lastElementChild.scrollIntoView({ inline: 'end', block: 'nearest' }); } catch (e) { /* ignore */ } }, 80);
             });
         }
+        // "+ Aggiungi traccia": MIDI o audio. Le tracce audio vivono in Studio.
+        function askNewTrack() {
+            var daw = state.get('daw') || {};
+            var au = daw.audio;
+            root.MatSynth.studioAudio.chooseKind(function (kind) {
+                if (kind === 'midi') { addTrack(); return; }
+                api.request('POST', '/api/audio_tracks', {}).then(function (r) {
+                    if (!r.ok) { mixSay((r.error && r.error.message) || tx('live.operazione_non_riuscita'), 'error'); return; }
+                    root.MatSynth.shell.showView('studio');
+                    state.setSelection({ kind: 'track', track: r.body.channel });
+                });
+            }, { midi: activeCount(daw) < 16, audio: !au || au.tracks.length < au.max });
+        }
         function removeTrack() {
             var daw = state.get('daw') || {};
             var t = selected;
@@ -666,7 +679,7 @@
             var b = e.target.closest ? e.target.closest('button[data-act]') : null;
             if (!b) return;
             var act = b.getAttribute('data-act');
-            if (act === 'add') { addTrack(); return; }
+            if (act === 'add') { askNewTrack(); return; }
             var t = stripOf(b);
             if (act === 'select') { selectPart(t); return; }
             if (act === 'source') { toggleSource(t); return; }

@@ -24,6 +24,17 @@
     var TRACK_PALETTE = ['#00d4ff', '#ff4444', '#44ff44', '#ffcc00', '#ff66ff', '#ff8844', '#44ffff', '#88ff44',
         '#ff4488', '#4488ff', '#ffff44', '#aa44ff', '#44ffaa', '#ff8888', '#88ccff', '#cccccc'];
 
+    // Righe di Studio: 0..15 le tracce MIDI (canali), da AUDIO_BASE le tracce audio (AUDIO_BASE + id).
+    var AUDIO_BASE = 16;
+    var ROWS = 24;
+    function isAudio(t) { return Number.isInteger(t) && t >= AUDIO_BASE && t < ROWS; }
+    function audioTrack(daw, t) {
+        var tracks = daw && daw.audio ? daw.audio.tracks : null;
+        if (!isAudio(t) || !tracks) return null;
+        for (var i = 0; i < tracks.length; i++) if (tracks[i].id === t - AUDIO_BASE) return tracks[i];
+        return null;
+    }
+
     function num(v, d) { var n = Number(v); return isFinite(n) ? n : d; }
     function round6(v) { return Math.round(v * 1e6) / 1e6; }
 
@@ -54,7 +65,8 @@
 
     function trackGeometry(sizes, hidden) {
         var tops = [], heights = [], totalHeight = 0;
-        for (var t = 0; t < 16; t++) {
+        var rows = hidden && hidden.length > 16 ? hidden.length : 16;
+        for (var t = 0; t < rows; t++) {
             var size = sizes && Object.prototype.hasOwnProperty.call(TRACK_SIZES, sizes[t]) ? sizes[t] : 'medium';
             var height = TRACK_SIZES[size];
             tops[t] = totalHeight;
@@ -230,6 +242,10 @@
     }
 
     function trackLabel(daw, t) {
+        if (isAudio(t)) {
+            var a = audioTrack(daw, t);
+            return a ? a.name : tx('audio.traccia_audio');
+        }
         var name = daw && daw.track_names ? (daw.track_names[t] || daw.track_names[String(t)]) : '';
         return name || tx('studio_model.traccia_n', { n: t + 1 });
     }
@@ -243,7 +259,8 @@
         var daw = ctx.daw, sel = ctx.sel || { kind: 'none' }, tr = ctx.transport || {};
         var active = !!(tr.is_playing || tr.is_recording);
         var clips = selectedClips(daw, sel);
-        var hasTrack = sel.kind !== 'none' && sel.track >= 0 && sel.track <= 15;
+        var audio = isAudio(sel.track);
+        var hasTrack = sel.kind !== 'none' && (sel.track >= 0 && sel.track <= 15 || !!audioTrack(daw, sel.track));
         var isRange = sel.kind === 'range' && sel.end_beat > sel.start_beat;
         var one = clips.length === 1 ? clips[0] : null;
         var st = {};
@@ -255,7 +272,8 @@
         set('copy', busy || (one || isRange ? '' : (clips.length > 1 ? tx('studio_model.copia_un_clip_alla_volta') : noObj)));
         set('cut', busy || stopFirst || (one || isRange ? '' : (clips.length > 1 ? tx('studio_model.taglia_un_clip_alla_volta') : noObj)));
         set('paste', busy || stopFirst || (!hasTrack ? tx('studio_model.seleziona_la_traccia_di_destinazio') :
-            (!hasClipboard(daw) ? tx('studio_model.appunti_vuoti_prima_copia_o') : '')));
+            (!hasClipboard(daw) ? tx('studio_model.appunti_vuoti_prima_copia_o') :
+                !!daw.clipboard.audio !== audio ? tx(audio ? 'audio.appunti_midi' : 'audio.appunti_audio') : '')));
         // Un gesto = un livello di undo (6.5): con piu' clip selezionati vale solo Unisci.
         var single = one ? '' : (clips.length > 1 ? tx('studio_model.con_piu_clip_selezionati_e') : tx('studio_model.seleziona_un_clip'));
         set('duplicate', busy || stopFirst || single);
@@ -265,13 +283,13 @@
         set('merge', busy || stopFirst || (mergeTargets(daw, sel).length >= 2 ? '' :
             (one ? tx('studio_model.nessun_clip_dopo_questo_sulla') : tx('studio_model.seleziona_un_clip_si_unisce'))));
         set('delete', busy || stopFirst || single);
-        set('transpose', busy || stopFirst || single);
+        set('transpose', busy || stopFirst || (audio ? tx('audio.solo_per_le_note') : single));
         set('move', busy || stopFirst || (one ? '' : tx('studio_model.seleziona_un_solo_clip')));
         set('resize', busy || stopFirst || (one ? '' : tx('studio_model.seleziona_un_solo_clip')));
-        set('create', busy || stopFirst || (isRange ? '' : tx('studio_model.seleziona_un_intervallo')));
+        set('create', busy || stopFirst || (audio ? tx('audio.solo_per_le_note') : isRange ? '' : tx('studio_model.seleziona_un_intervallo')));
         set('clear_range', busy || stopFirst || (isRange ? '' : tx('studio_model.seleziona_un_intervallo')));
         set('loop_from_sel', busy || (isRange || one ? '' : noObj));
-        set('duplicate_track', busy || stopFirst || (hasTrack ? '' : tx('studio_model.seleziona_una_traccia')));
+        set('duplicate_track', busy || stopFirst || (audio ? tx('audio.solo_per_le_note') : hasTrack ? '' : tx('studio_model.seleziona_una_traccia')));
         set('clear_track', busy || (tr.is_recording ? tx('studio_model.non_disponibile_durante_il_record') : '') ||
             (hasTrack ? '' : tx('studio_model.seleziona_una_traccia')));
         return st;
@@ -296,6 +314,30 @@
             return b;
         }
         function range() { return { start_beat: sel.start_beat, end_beat: sel.end_beat }; }
+        if (isAudio(t)) {
+            // Stessi corpi delle richieste MIDI, su /api/audio_clips/<comando>.
+            var post = function (op, extra) { return { method: 'POST', url: '/api/audio_clips/' + op, body: body(extra) }; };
+            switch (cmd) {
+                case 'copy':
+                case 'cut': return post(cmd, one ? { clip_id: one.id } : range());
+                case 'paste': return post('paste', { beat: Math.max(0, num(opts.cursorBeat, 0)) });
+                case 'split': return post('split', { clip_id: one.id, split_beat: num(opts.cursorBeat, 0) });
+                case 'merge': return post('merge', { clip_ids: toMerge.map(function (c) { return c.id; }) });
+                case 'move': {
+                    var am = { clip_id: one.id, target_start_beat: Math.max(0, num(opts.target, 0)) };
+                    if (isAudio(opts.targetTrack) && opts.targetTrack !== t) am.target_channel = opts.targetTrack;
+                    return post('move', am);
+                }
+                case 'resize': return post('resize', { clip_id: one.id, new_end_beat: num(opts.target, 0) });
+                case 'resize_start': return post('resize_start', { clip_id: one.id, new_start_beat: num(opts.target, 0) });
+                case 'delete':
+                case 'duplicate': return post(cmd, { clip_id: one.id });
+                case 'clear_range': return post('clear_range', range());
+                case 'clear_track': return post('clear_track', {});
+                case 'loop_from_sel': break;                 // il loop e' del brano: stessa richiesta del MIDI
+                default: return { error: tx('audio.solo_per_le_note') };
+            }
+        }
         switch (cmd) {
             case 'copy':
             case 'cut':
@@ -379,6 +421,10 @@
     }
 
     return {
+        AUDIO_BASE: AUDIO_BASE,
+        ROWS: ROWS,
+        isAudio: isAudio,
+        audioTrack: audioTrack,
         MIN_CLIP_BEATS: MIN_CLIP_BEATS,
         SPLIT_MARGIN: SPLIT_MARGIN,
         TRANSPOSE_MAX: TRANSPOSE_MAX,

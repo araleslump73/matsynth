@@ -157,6 +157,16 @@ def destination_port(n):
     return f'system:playback_{n}'
 
 
+def input_channels(state):
+    """Ingresso di registrazione salvato (`audio_input`): [n] mono, [n, n+1] stereo, [] nessuno."""
+    v = state.get('audio_input') if isinstance(state, dict) else None
+    if (isinstance(v, list) and 1 <= len(v) <= 2 and all(isinstance(n, int) and not isinstance(n, bool)
+                                                         and 1 <= n <= MAX_OUTPUTS for n in v)
+            and (len(v) == 1 or v[1] == v[0] + 1)):
+        return list(v)
+    return []
+
+
 def eq_pair_of(state):
     """Coppia che passa dall'EQ secondo lo stato salvato, o None se l'EQ e' spento (`eq.enabled` false)."""
     state = state if isinstance(state, dict) else {}
@@ -279,6 +289,28 @@ class Jack:
 
     def disconnect(self, port, n):
         return self.lib.jack_disconnect(self.c, port.encode(), destination_port(n).encode()) == 0
+
+    def captures(self):
+        """Numero di ingressi fisici aperti da JACK (system:capture_N)."""
+        names = self._names(self.lib.jack_get_ports(self.c, b'^system:capture_', _AUDIO,
+                                                    _JackPortIsOutput | _JackPortIsPhysical))
+        return len(names)
+
+    def link_input(self, channels, client='matape'):
+        """Collega gli ingressi della scheda scelti (1 = mono, 2 = stereo) a <client>:in_L / in_R, e nient'altro.
+        -> True se riuscito."""
+        ok = True
+        for side, port in enumerate((f'{client}:in_L', f'{client}:in_R')):
+            want = f'system:capture_{channels[side]}' if side < len(channels) else None
+            p = self.lib.jack_port_by_name(self.c, port.encode())
+            have = self._names(self.lib.jack_port_get_all_connections(self.c, p)) if p else []
+            for src in have:
+                if src != want:
+                    ok &= self.lib.jack_disconnect(self.c, src.encode(), port.encode()) == 0
+            if want and want not in have:
+                r = self.lib.jack_connect(self.c, want.encode(), port.encode())
+                ok &= r in (0, _EEXIST)
+        return bool(ok)
 
     def eq_present(self):
         """mateq e' nel grafo con le sue quattro porte."""

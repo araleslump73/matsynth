@@ -467,16 +467,21 @@ def _validate_audio(tracks):
     """Tracce audio (audio_tracks.py). Il campo c'e' solo nei progetti che ne hanno."""
     if not isinstance(tracks, list) or len(tracks) > audio_tracks.MAX_TRACKS:
         _fail('audio', f'lista di al massimo {audio_tracks.MAX_TRACKS} tracce attesa')
-    seen = set()
+    seen, clip_ids = set(), set()
     for i, tr in enumerate(tracks):
         path = _join('audio', i)
-        _keys(tr, path, audio_tracks.KEYS)
+        _keys(tr, path, audio_tracks.TRACK_KEYS)
         bad = audio_tracks.invalid_field(tr)
         if bad:
             _fail(_join(path, bad), 'valore non valido')
         if tr['id'] in seen:
             _fail(_join(path, 'id'), 'traccia audio duplicata')
         seen.add(tr['id'])
+        for clip in tr['clips']:
+            if clip['id'] in clip_ids:
+                _fail(_join(path, 'clips'), 'ID clip duplicato nel progetto')
+            clip_ids.add(clip['id'])
+    return clip_ids
 
 
 def validate_project(doc):
@@ -531,8 +536,7 @@ def validate_project(doc):
                     _str(desc['client'], _join(_join(dp, direction), 'client'), 1, 128)
                     _str(desc['port'], _join(_join(dp, direction), 'port'), 0, 128)
 
-    if 'audio' in doc:
-        _validate_audio(doc['audio'])
+    audio_ids = _validate_audio(doc['audio']) if 'audio' in doc else set()
 
     marker = doc.get('event_clip_ids')
     if marker is not None and not isinstance(marker, bool):
@@ -605,6 +609,9 @@ def validate_project(doc):
             if s2 < e1:   # intervalli semiaperti: adiacenti non si sovrappongono
                 overlaps.append((i, id1, id2))
     nci = doc['next_clip_id']
+    if audio_ids & clip_ids:
+        _fail('audio', 'ID clip duplicato nel progetto')
+    clip_ids |= audio_ids
     if not _is_int(nci) or nci < 1 or nci > MAX_CLIP_ID + 1 or (clip_ids and nci <= max(clip_ids)):
         _fail('next_clip_id', 'maggiore di ogni ID clip atteso')
     if not uses_clip_ids:
@@ -712,7 +719,8 @@ def build_project_doc(session, sound, meta):
         'sound': sound,
         'source_scene': meta.get('source_scene'),
         'tracks': tracks,
-        'next_clip_id': max(int(session['next_clip_id']), max_id + 1),
+        'next_clip_id': max([int(session['next_clip_id']), max_id + 1]
+                            + [c['id'] + 1 for t in session.get('audio') or [] for c in t['clips']]),
         'event_clip_ids': True,
     }
     if meta.get('devices'):

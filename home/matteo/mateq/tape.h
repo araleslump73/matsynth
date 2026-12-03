@@ -1,13 +1,18 @@
-/* tape.h - cuore di matape, il lettore delle tracce audio: legge i WAV a pezzi dalla SD, li allinea sulla
- * timeline del brano (loop compreso) in un buffer circolare e li somma in stereo. Niente JACK: la prova
- * offline e' matape_selftest.c.
+/* tape.h - cuore di matape: suona le tracce audio (ognuna con piu' clip) e registra l'ingresso. Legge e scrive
+ * i WAV a pezzi sulla SD, allinea le clip sulla timeline del brano (loop compreso) in un buffer circolare e le
+ * somma in stereo. Niente JACK: la prova offline e' matape_selftest.c.
  *
- * Due thread: il "disco" chiama tape_fill (unico a leggere i file), l'audio chiama tape_mix/tape_skip (nessuna
- * allocazione, nessun I/O, nessun blocco). In mezzo un buffer circolare con un solo scrittore e un solo lettore:
- * un fotogramma della timeline contiene i campioni stereo a 16 bit di TUTTE le tracce, che quindi restano
- * allineate per costruzione. Volume e muto si applicano alla somma e hanno effetto subito.
+ * Due thread: il "disco" chiama tape_fill e rec_drain (unico a toccare i file), l'audio chiama tape_mix/tape_skip
+ * e rec_push (nessuna allocazione, nessun I/O, nessun blocco). In mezzo buffer circolari con un solo scrittore e
+ * un solo lettore. In riproduzione un fotogramma contiene i campioni stereo a 16 bit di TUTTE le tracce, che quindi
+ * restano allineate per costruzione. Volume e muto si applicano alla somma e hanno effetto subito.
  *
- * Il file audio resta sulla SD: in memoria c'e' solo il buffer (TAPE_RING_FRAMES * 32 byte = 4 MB). */
+ * Una clip e' un tratto di un file: comincia a `start` sulla timeline, suona `len` fotogrammi a partire da `in`.
+ * Su una traccia le clip non si sovrappongono. I bordi tagliati (non l'inizio e la fine del file) si sfumano
+ * (TAPE_FADE); due clip che continuano
+ * lo stesso file (dopo un Dividi) si attaccano senza sfumatura.
+ *
+ * I file restano sulla SD: in memoria ci sono solo i buffer (4 MB per suonare, 1 MB per registrare). */
 #ifndef MATSYNTH_TAPE_H
 #define MATSYNTH_TAPE_H
 
@@ -15,28 +20,41 @@
 #include <fcntl.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "wav.h"
+
 #define TAPE_SLOTS 8
+#define TAPE_CLIPS 64                               /* per traccia */
+#define TAPE_FILES 256                              /* file aperti insieme */
 #define TAPE_RING_FRAMES (1u << 17)                 /* 2,7 s a 48 kHz; potenza di due */
 #define TAPE_CHUNK 4096u                            /* fotogrammi letti per volta */
 #define TAPE_WIDTH (TAPE_SLOTS * 2)                 /* campioni per fotogramma del buffer */
+#define TAPE_FADE 144                               /* 3 ms a 48 kHz */
+#define REC_FRAMES (1u << 18)                       /* 5,5 s: la SD puo' fermarsi */
 
 typedef struct {
-    int fd;                                         /* -1 = traccia vuota */
-    int channels;                                   /* 1 o 2 */
-    int64_t data_off;                               /* inizio dei campioni nel file */
-    int64_t frames;                                 /* durata del file */
-    int64_t start;                                  /* posizione sulla timeline (< 0: l'inizio del file si salta) */
-} tape_slot_t;
+    char *path;                                     /* NULL = posto libero */
+    int fd, channels, users;
+    int64_t data_off, frames;
+} tape_file_t;
+
+typedef struct {
+    int file;                                       /* indice in tape_t.files */
+    int64_t start, in, len;
+    int fade_in, fade_out;
+} tape_clip_t;
 
 typedef struct {
     int16_t *ring;
     atomic_uint head, tail;                         /* fotogrammi scritti / letti (contatori che si avvolgono) */
-    tape_slot_t slot[TAPE_SLOTS];
+    tape_file_t files[TAPE_FILES];
+    tape_clip_t clips[TAPE_SLOTS][TAPE_CLIPS];
+    int n_clips[TAPE_SLOTS];                        /* cambia solo con il lato audio fermo */
     int64_t pos;                                    /* prossimo fotogramma della timeline da preparare */
     int64_t loop_start, loop_end;                   /* loop_end <= loop_start = nessun loop */
     _Atomic float gain[TAPE_SLOTS];                 /* volume voluto (0 = muta) */
@@ -50,20 +68,26 @@ static inline int tape_init(tape_t *t) {
     memset(t, 0, sizeof *t);
     t->ring = calloc(TAPE_RING_FRAMES, TAPE_WIDTH * sizeof(int16_t));
     for (int i = 0; i < TAPE_SLOTS; i++) {
-        t->slot[i].fd = -1;
         atomic_store(&t->gain[i], 1.0f);
         t->now[i] = 1.0f;
     }
     return t->ring ? 0 : -1;
 }
 
-static inline void tape_unload(tape_t *t, int i) {
-    if (t->slot[i].fd >= 0) close(t->slot[i].fd);
-    t->slot[i] = (tape_slot_t){ .fd = -1 };
+static inline void tape_clear(tape_t *t, int i) {
+    for (int k = 0; k < t->n_clips[i]; k++) {
+        tape_file_t *f = &t->files[t->clips[i][k].file];
+        if (--f->users == 0) {
+            close(f->fd);
+            free(f->path);
+            f->path = NULL;
+        }
+    }
+    t->n_clips[i] = 0;
 }
 
 static inline void tape_free(tape_t *t) {
-    for (int i = 0; i < TAPE_SLOTS; i++) tape_unload(t, i);
+    for (int i = 0; i < TAPE_SLOTS; i++) tape_clear(t, i);
     free(t->ring);
     t->ring = NULL;
 }
@@ -71,12 +95,10 @@ static inline void tape_free(tape_t *t) {
 static inline uint32_t tape_le16(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8; }
 static inline uint32_t tape_le32(const uint8_t *p) { return tape_le16(p) | tape_le16(p + 2) << 16; }
 
-/* Apre un WAV PCM 16 bit mono o stereo alla frequenza `rate` nella traccia i, a `start` fotogrammi.
- * -> NULL se riuscito, altrimenti il motivo (la traccia resta vuota). I blocchi del WAV si scorrono: sox e
- * lame possono metterne altri prima dei campioni. */
-static inline const char *tape_load(tape_t *t, int i, const char *path, int64_t start, uint32_t rate) {
+/* Apre un WAV PCM 16 bit mono o stereo (`rate` 0 = qualunque frequenza). -> NULL se riuscito, altrimenti il motivo.
+ * I blocchi del WAV si scorrono: sox e lame possono metterne altri prima dei campioni. */
+static inline const char *tape_open_wav(const char *path, uint32_t rate, tape_file_t *out, uint32_t *rate_out) {
     uint8_t h[40];
-    tape_unload(t, i);
     int fd = open(path, O_RDONLY);
     if (fd < 0) return "file non apribile";
     struct stat sb;
@@ -95,15 +117,18 @@ static inline const char *tape_load(tape_t *t, int i, const char *path, int64_t 
             if (tag == 0xFFFE && want >= 26) tag = tape_le16(h + 24);       /* WAVE_FORMAT_EXTENSIBLE */
             if (tag != 1 || bits != 16 || (ch != 1 && ch != 2)) goto fail;
             why = "frequenza diversa da quella della scheda";
-            if (tape_le32(h + 4) != rate) goto fail;
+            if (rate && tape_le32(h + 4) != rate) goto fail;
+            if (rate_out) *rate_out = tape_le32(h + 4);
             channels = (int)ch;
             why = "WAV senza campioni";
         } else if (!memcmp(h, "data", 4)) {
             if (!channels) { why = "WAV senza intestazione del formato"; goto fail; }
             int64_t bytes = size;
             if (bytes > sb.st_size - off - 8) bytes = sb.st_size - off - 8; /* file troncato o lunghezza ignota */
-            t->slot[i] = (tape_slot_t){ .fd = fd, .channels = channels, .data_off = off + 8,
-                                        .frames = bytes / (2 * channels), .start = start };
+            out->fd = fd;
+            out->channels = channels;
+            out->data_off = off + 8;
+            out->frames = bytes / (2 * channels);
             posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);
             return NULL;
         }
@@ -112,6 +137,51 @@ static inline const char *tape_load(tape_t *t, int i, const char *path, int64_t 
 fail:
     close(fd);
     return why;
+}
+
+/* Aggiunge una clip alla traccia i (fotogrammi). Dopo l'ultima clip della traccia chiamare tape_join. */
+static inline const char *tape_add_clip(tape_t *t, int i, const char *path, int64_t start, int64_t in, int64_t len,
+                                        uint32_t rate) {
+    if (t->n_clips[i] >= TAPE_CLIPS) return "troppe clip sulla traccia";
+    int slot = -1, empty = -1;
+    for (int f = 0; f < TAPE_FILES; f++) {
+        if (t->files[f].path && !strcmp(t->files[f].path, path)) { slot = f; break; }
+        if (!t->files[f].path && empty < 0) empty = f;
+    }
+    if (slot < 0) {
+        if (empty < 0) return "troppi file aperti";
+        const char *why = tape_open_wav(path, rate, &t->files[empty], NULL);
+        if (why) return why;
+        t->files[empty].path = strdup(path);
+        t->files[empty].users = 0;
+        if (!t->files[empty].path) { close(t->files[empty].fd); return "memoria insufficiente"; }
+        slot = empty;
+    }
+    t->files[slot].users++;
+    /* si sfuma solo dove si e' tagliato: l'inizio e la fine del file restano com'erano (un colpo al primo istante
+     * di un loop non deve perdere l'attacco) */
+    t->clips[i][t->n_clips[i]++] = (tape_clip_t){ .file = slot, .start = start, .in = in, .len = len,
+                                                  .fade_in = in > 0 ? TAPE_FADE : 0,
+                                                  .fade_out = in + len < t->files[slot].frames - 2 ? TAPE_FADE : 0 };
+    return NULL;
+}
+
+/* Le clip che continuano lo stesso file (attaccate a meno degli arrotondamenti) si saldano senza sfumature. */
+static inline void tape_join(tape_t *t, int i) {
+    for (int a = 0; a < t->n_clips[i]; a++) {
+        tape_clip_t *x = &t->clips[i][a];
+        for (int b = 0; b < t->n_clips[i]; b++) {
+            tape_clip_t *y = &t->clips[i][b];
+            if (a == b || x->file != y->file) continue;
+            int64_t ds = y->start - (x->start + x->len), di = y->in - (x->in + x->len);
+            if (ds < -2 || ds > 2 || di < -2 || di > 2) continue;
+            y->len += y->start - (x->start + x->len);
+            y->start = x->start + x->len;                           /* niente buco ne' doppione di un campione */
+            y->in = x->in + x->len;
+            x->fade_out = 0;
+            y->fade_in = 0;
+        }
+    }
 }
 
 /* Il volume voluto vale subito, senza rampa: per partire. Solo con il lato audio fermo (un volume o un muto
@@ -130,33 +200,34 @@ static inline void tape_reset(tape_t *t, int64_t pos) {
     tape_snap_gains(t);
 }
 
-/* Scrive in `frame` (dal canale della traccia i) i `n` fotogrammi della timeline che cominciano a `pos`. */
-static inline void tape_render_slot(tape_t *t, int i, int16_t *frame, int64_t pos, uint32_t n) {
-    tape_slot_t *s = &t->slot[i];
-    uint32_t done = 0, from = 0;
-    int64_t at = pos - s->start;                                    /* posizione nel file del primo fotogramma */
-    if (s->fd >= 0) {
-        if (at < 0) from = -at < (int64_t)n ? (uint32_t)-at : n;
-        int64_t left = s->frames - (at + from);
-        uint32_t want = left <= 0 ? 0 : left < (int64_t)(n - from) ? (uint32_t)left : n - from;
-        if (want) {
-            size_t bytes = (size_t)want * 2 * (size_t)s->channels;
-            off_t off = (off_t)(s->data_off + (at + from) * 2 * s->channels);
-            ssize_t got = pread(s->fd, t->io, bytes, off);
-            done = got > 0 ? (uint32_t)((size_t)got / (2 * (size_t)s->channels)) : 0;
-            /* le pagine appena lette non servono piu': non devono spingere altro in swap */
-            posix_fadvise(s->fd, off, (off_t)bytes, POSIX_FADV_DONTNEED);
+/* Il tratto di `clip` che cade nei `n` fotogrammi della timeline da `pos`, scritto nelle colonne della traccia i. */
+static inline void tape_render_clip(tape_t *t, int i, const tape_clip_t *c, int16_t *frame, int64_t pos, uint32_t n) {
+    const tape_file_t *f = &t->files[c->file];
+    int64_t len = c->len;
+    if (len > f->frames - c->in) len = f->frames - c->in;
+    int64_t from = c->start > pos ? c->start - pos : 0;
+    int64_t to = c->start + len - pos;
+    if (to > (int64_t)n) to = n;
+    if (from >= to) return;
+    int64_t at = c->in + (pos + from - c->start);                    /* posizione nel file */
+    size_t want = (size_t)(to - from), bytes = want * 2 * (size_t)f->channels;
+    off_t off = (off_t)(f->data_off + at * 2 * f->channels);
+    ssize_t got = pread(f->fd, t->io, bytes, off);
+    size_t done = got > 0 ? (size_t)got / (2 * (size_t)f->channels) : 0;
+    /* le pagine appena lette non servono piu': non devono spingere altro in swap */
+    posix_fadvise(f->fd, off, (off_t)bytes, POSIX_FADV_DONTNEED);
+    for (size_t j = 0; j < done; j++) {
+        int64_t k = pos + from + (int64_t)j - c->start;              /* posizione dentro la clip */
+        int32_t l = f->channels == 2 ? t->io[2 * j] : t->io[j];
+        int32_t r = f->channels == 2 ? t->io[2 * j + 1] : t->io[j];
+        if (k < c->fade_in) { l = (int32_t)(l * k / c->fade_in); r = (int32_t)(r * k / c->fade_in); }
+        if (c->fade_out && len - 1 - k < c->fade_out) {
+            int64_t left = len - 1 - k;
+            l = (int32_t)(l * left / c->fade_out);
+            r = (int32_t)(r * left / c->fade_out);
         }
-    }
-    for (uint32_t k = 0; k < n; k++) {
-        int16_t l = 0, r = 0;
-        if (k >= from && k < from + done) {
-            uint32_t j = k - from;
-            if (s->channels == 2) { l = t->io[2 * j]; r = t->io[2 * j + 1]; }
-            else l = r = t->io[j];
-        }
-        frame[k * TAPE_WIDTH + 2 * i] = l;                          /* WAV little-endian, come la CPU del Pi */
-        frame[k * TAPE_WIDTH + 2 * i + 1] = r;
+        frame[(from + (int64_t)j) * TAPE_WIDTH + 2 * i] = (int16_t)l;     /* WAV little-endian, come la CPU del Pi */
+        frame[(from + (int64_t)j) * TAPE_WIDTH + 2 * i + 1] = (int16_t)r;
     }
 }
 
@@ -170,8 +241,11 @@ static inline uint32_t tape_fill(tape_t *t) {
     int looping = t->loop_end > t->loop_start;
     if (looping && t->pos < t->loop_end && (int64_t)n > t->loop_end - t->pos) n = (uint32_t)(t->loop_end - t->pos);
     int16_t *frame = t->ring + (size_t)at * TAPE_WIDTH;
-    for (int i = 0; i < TAPE_SLOTS; i++)
-        if (t->slot[i].fd >= 0) tape_render_slot(t, i, frame, t->pos, n);     /* le vuote non costano */
+    for (int i = 0; i < TAPE_SLOTS; i++) {
+        if (!t->n_clips[i]) continue;                                 /* le tracce vuote non costano */
+        for (uint32_t k = 0; k < n; k++) frame[k * TAPE_WIDTH + 2 * i] = frame[k * TAPE_WIDTH + 2 * i + 1] = 0;
+        for (int c = 0; c < t->n_clips[i]; c++) tape_render_clip(t, i, &t->clips[i][c], frame, t->pos, n);
+    }
     t->pos += n;
     if (looping && t->pos == t->loop_end) t->pos = t->loop_start;
     atomic_store(&t->head, head + n);
@@ -201,7 +275,7 @@ static inline void tape_mix(tape_t *t, float *l, float *r, uint32_t n, float mas
     for (int i = 0; i < TAPE_SLOTS; i++) {
         float target = atomic_load(&t->gain[i]), g = t->now[i];
         t->now[i] = target;
-        if (t->slot[i].fd < 0 || (g == 0.0f && target == 0.0f)) continue;     /* le tracce cambiano solo a fermo */
+        if (!t->n_clips[i] || (g == 0.0f && target == 0.0f)) continue;    /* le clip cambiano solo a fermo */
         float step = (target - g) / (float)n, m = master0, mstep = (master1 - master0) / (float)n;
         for (uint32_t j = 0; j < k; j++) {
             const int16_t *f = t->ring + (size_t)((tail + j) & (TAPE_RING_FRAMES - 1)) * TAPE_WIDTH;
@@ -217,6 +291,153 @@ static inline void tape_mix(tape_t *t, float *l, float *r, uint32_t n, float mas
         t->deficit += n - k;
         atomic_fetch_add(&t->underruns, n - k);
     }
+}
+
+/* ══════════════════ Registrazione ══════════════════ */
+
+typedef struct {
+    int16_t *ring;                                  /* fotogrammi stereo; in mono si scrive solo il sinistro */
+    atomic_uint head, tail;
+    atomic_ulong dropped;
+    _Atomic float peak;                             /* massimo di tutta la ripresa */
+    FILE *file;
+    int channels;
+    uint32_t rate;
+    uint64_t frames;                                /* gia' scritti nel file */
+    int failed;
+} rec_t;
+
+static inline int rec_init(rec_t *r) {
+    memset(r, 0, sizeof *r);
+    r->ring = calloc(REC_FRAMES, 2 * sizeof(int16_t));
+    return r->ring ? 0 : -1;
+}
+
+/* Intestazione WAV PCM 16 bit con `channels` canali. */
+static inline void rec_header(uint8_t h[WAV_HEADER_BYTES], uint32_t rate, int channels, uint32_t frames) {
+    wav_header(h, rate, 0);
+    uint32_t block = 2u * (uint32_t)channels, data = frames * block;
+    wav_le32(h + 4, 36 + data);
+    wav_le16(h + 22, (uint16_t)channels);
+    wav_le32(h + 28, rate * block);
+    wav_le16(h + 32, (uint16_t)block);
+    wav_le32(h + 40, data);
+}
+
+/* Lato disco, con il lato audio fermo. -> 0 bene. */
+static inline int rec_open(rec_t *r, const char *path, int channels, uint32_t rate) {
+    uint8_t h[WAV_HEADER_BYTES];
+    atomic_store(&r->head, 0);
+    atomic_store(&r->tail, 0);
+    atomic_store(&r->dropped, 0);
+    atomic_store(&r->peak, 0.0f);
+    r->frames = 0;
+    r->failed = 0;
+    r->channels = channels;
+    r->rate = rate;
+    r->file = fopen(path, "wb");
+    if (!r->file) return -1;
+    rec_header(h, rate, channels, 0);
+    if (fwrite(h, 1, sizeof h, r->file) != sizeof h) { fclose(r->file); r->file = NULL; return -1; }
+    return 0;
+}
+
+static inline int16_t rec_sample(float x) {
+    if (x != x) return 0;
+    float v = x * 32767.0f;
+    if (v > 32767.0f) v = 32767.0f;
+    if (v < -32768.0f) v = -32768.0f;
+    return (int16_t)v;
+}
+
+/* Lato audio: aggiunge n fotogrammi (l/r NULL = silenzio, per i fotogrammi mancati all'inizio). */
+static inline void rec_push(rec_t *r, const float *l, const float *rr, uint32_t n) {
+    uint32_t head = atomic_load(&r->head), space = REC_FRAMES - (head - atomic_load(&r->tail));
+    if (n > space) {                                /* disco troppo lento: si perde il blocco, non l'audio */
+        atomic_fetch_add(&r->dropped, n);
+        return;
+    }
+    float peak = atomic_load(&r->peak);
+    for (uint32_t k = 0; k < n; k++) {
+        uint32_t at = (head + k) & (REC_FRAMES - 1);
+        float a = l ? l[k] : 0.0f, b = rr ? rr[k] : a;
+        r->ring[2 * at] = rec_sample(a);
+        r->ring[2 * at + 1] = rec_sample(b);
+        float m = a < 0 ? -a : a;
+        float m2 = r->channels == 2 ? (b < 0 ? -b : b) : 0.0f;
+        if (m2 > m) m = m2;
+        if (m > peak) peak = m;
+    }
+    atomic_store(&r->peak, peak);
+    atomic_store(&r->head, head + n);
+}
+
+/* Lato disco: dal buffer al file. */
+static inline void rec_drain(rec_t *r) {
+    int16_t out[512 * 2];
+    while (r->file) {
+        uint32_t tail = atomic_load(&r->tail), avail = atomic_load(&r->head) - tail;
+        if (!avail) return;
+        uint32_t n = avail < 512 ? avail : 512;
+        for (uint32_t k = 0; k < n; k++) {
+            uint32_t at = (tail + k) & (REC_FRAMES - 1);
+            if (r->channels == 2) { out[2 * k] = r->ring[2 * at]; out[2 * k + 1] = r->ring[2 * at + 1]; }
+            else out[k] = r->ring[2 * at];
+        }
+        if (!r->failed && fwrite(out, 2u * (size_t)r->channels, n, r->file) != n) r->failed = 1;
+        if (!r->failed) r->frames += n;
+        atomic_store(&r->tail, tail + n);
+    }
+}
+
+/* Chiude il file (con il lato audio fermo). -> 0 bene. */
+static inline int rec_close(rec_t *r) {
+    uint8_t h[WAV_HEADER_BYTES];
+    if (!r->file) return -1;
+    rec_drain(r);
+    rec_header(h, r->rate, r->channels, (uint32_t)r->frames);
+    if (fseek(r->file, 0, SEEK_SET) || fwrite(h, 1, sizeof h, r->file) != sizeof h) r->failed = 1;
+    if (fclose(r->file)) r->failed = 1;
+    r->file = NULL;
+    return r->failed ? -1 : 0;
+}
+
+/* ══════════════════ Picchi per la forma d'onda ══════════════════ */
+
+/* Un byte (0..255) per ogni centesimo di secondo: il massimo in valore assoluto dei canali. -> 0 bene. */
+static inline int tape_peaks(const char *wav, const char *out) {
+    tape_file_t f = { 0 };
+    uint32_t rate = 0;
+    if (tape_open_wav(wav, 0, &f, &rate) || rate < 100) return -1;
+    FILE *o = fopen(out, "wb");
+    if (!o) { close(f.fd); return -1; }
+    int16_t buf[4096];
+    uint32_t bucket = rate / 100, in_bucket = 0;
+    int peak = 0, bad = 0;
+    for (int64_t done = 0; done < f.frames;) {
+        int64_t n = 4096 / f.channels;
+        if (n > f.frames - done) n = f.frames - done;
+        ssize_t got = pread(f.fd, buf, (size_t)n * 2 * (size_t)f.channels, (off_t)(f.data_off + done * 2 * f.channels));
+        if (got <= 0) break;
+        int64_t read = got / (2 * f.channels);
+        for (int64_t k = 0; k < read; k++) {
+            for (int c = 0; c < f.channels; c++) {
+                int v = buf[k * f.channels + c];
+                if (v < 0) v = -v;
+                if (v > peak) peak = v;
+            }
+            if (++in_bucket == bucket) {
+                if (fputc(peak >= 32640 ? 255 : peak >> 7, o) == EOF) bad = 1;
+                peak = 0;
+                in_bucket = 0;
+            }
+        }
+        done += read;
+    }
+    if (in_bucket && fputc(peak >= 32640 ? 255 : peak >> 7, o) == EOF) bad = 1;
+    close(f.fd);
+    if (fclose(o)) bad = 1;
+    return bad ? -1 : 0;
 }
 
 #endif

@@ -1,31 +1,35 @@
-/* matape - suona le tracce audio del sequencer di MatSynth su JACK, a tempo con il trasporto. Lo avvia e lo
- * comanda audio_tracks.py; gira solo quando il progetto ha tracce audio. Il lavoro sui file e' in tape.h.
+/* matape - suona e registra le tracce audio del sequencer di MatSynth su JACK, a tempo con il trasporto. Lo avvia
+ * e lo comanda audio_tracks.py; gira solo quando serve. Il lavoro sui file e' in tape.h.
  *
  *   matape [--name matape]
+ *   matape --peaks FILE.wav FILE.peaks       solo i picchi per la forma d'onda (senza JACK), poi esce
  *
- * Comandi da standard input, uno per riga (tracce 0..7, tempi in secondi sulla timeline del brano):
- *   load <traccia> <inizio> <percorso>   WAV 16 bit alla frequenza di JACK; <inizio> puo' essere negativo
- *   move <traccia> <inizio>
- *   clear <traccia>
- *   gain <traccia> <0..4>                0 = muta; ha effetto subito
- *   loop <inizio> <fine>                 "loop 0 0" = nessun loop
- *   arm <posizione>                      prepara il buffer: il play successivo da li' non aspetta la SD
- *   play <istante> <posizione>           "all'istante <istante> di CLOCK_MONOTONIC suona <posizione>"
+ * Comandi da standard input, uno per riga (tracce 0..7, tempi in secondi):
+ *   clear <traccia>                          toglie le clip della traccia
+ *   clip <traccia> <inizio> <nel_file> <durata> <percorso>      WAV 16 bit alla frequenza di JACK
+ *   gain <traccia> <0..4>                    0 = muta; ha effetto subito
+ *   loop <inizio> <fine>                     "loop 0 0" = nessun loop
+ *   arm <posizione>                          prepara il buffer: il play successivo da li' non aspetta la SD
+ *   monitor <0|1>                            misura il livello dell'ingresso
+ *   rec <canali 1|2> <percorso>              il play successivo registra l'ingresso (in_L, e in_R se stereo)
+ *   play <istante> <posizione>               "all'istante <istante> di CLOCK_MONOTONIC suona <posizione>"
  *   stop
- *   quit                                 (o fine dello standard input)
- * load, move, clear e loop fermano la riproduzione.
+ *   quit                                     (o fine dello standard input)
+ * clear, clip e loop fermano la riproduzione.
  *
  * Standard output:
- *   ready <frequenza> <scarto_us>        scarto_us = CLOCK_MONOTONIC - orologio di JACK
- *   loaded <traccia> <fotogrammi> <canali>  |  error <traccia> <motivo>
+ *   ready <frequenza> <scarto_us>            scarto_us = CLOCK_MONOTONIC - orologio di JACK
  *   armed <posizione>
- *   stat <istante> <fotogrammi_suonati> <fotogrammi_persi>     circa una volta al secondo mentre suona
+ *   recorded <fotogrammi> <latenza> <frequenza> <picco> <persi>   dopo lo stop di una registrazione; la latenza e'
+ *                                            uscita + ingresso in fotogrammi, secondo JACK
+ *   level <picco>                            ingresso (0..1), qualche volta al secondo con monitor 1
+ *   stat <istante> <fotogrammi_suonati> <fotogrammi_persi>        circa una volta al secondo mentre suona
+ *   error <motivo>
  * Uscita: 0 bene, 1 avvio non riuscito, 3 JACK fermato. */
 #include <jack/jack.h>
 #include <math.h>
 #include <poll.h>
 #include <signal.h>
-#include <stdio.h>
 #include <sys/mman.h>
 #include <time.h>
 
@@ -34,10 +38,12 @@
 enum { STOPPED, WAITING, PLAYING, STOPPING };
 
 static jack_client_t *g_client;
-static jack_port_t *g_out[2];
+static jack_port_t *g_out[2], *g_in[2];
 static tape_t g_tape;
-static atomic_int g_state, g_shutdown;
+static rec_t g_rec;
+static atomic_int g_state, g_shutdown, g_recording, g_monitor;
 static atomic_ulong g_cycles, g_played;
+static _Atomic float g_level;
 static int64_t g_anchor_us;                 /* istante di partenza nell'orologio di JACK; scritto con l'audio fermo */
 static uint32_t g_rate;
 static volatile sig_atomic_t g_signal;
@@ -45,8 +51,18 @@ static volatile sig_atomic_t g_signal;
 static int process(jack_nframes_t n, void *arg) {
     (void)arg;
     float *l = jack_port_get_buffer(g_out[0], n), *r = jack_port_get_buffer(g_out[1], n);
+    const float *il = jack_port_get_buffer(g_in[0], n), *ir = jack_port_get_buffer(g_in[1], n);
     int state = atomic_load(&g_state);
+    int recording = atomic_load(&g_recording);
     uint32_t from = 0;
+    if (atomic_load(&g_monitor)) {
+        float peak = atomic_load(&g_level);
+        for (jack_nframes_t k = 0; k < n; k++) {
+            float v = fabsf(il[k]);
+            if (v > peak) peak = v;
+        }
+        atomic_store(&g_level, peak);
+    }
     if (state == WAITING) {
         jack_nframes_t frame;
         jack_time_t now_us, next_us;
@@ -57,13 +73,21 @@ static int process(jack_nframes_t n, void *arg) {
             from = n;                                               /* non ancora */
         } else {
             if (until > 0) from = (uint32_t)until;                  /* parte dentro questo periodo */
-            else tape_skip(&g_tape, (uint32_t)-until);              /* in ritardo: si salta avanti, resta a tempo */
+            else {
+                tape_skip(&g_tape, (uint32_t)-until);               /* in ritardo: si salta avanti, resta a tempo */
+                if (recording)                                      /* e la ripresa comincia con quel vuoto */
+                    for (uint32_t left = (uint32_t)-until; left;) {
+                        uint32_t k = left < 1024 ? left : 1024;
+                        rec_push(&g_rec, NULL, NULL, k);
+                        left -= k;
+                    }
+            }
             int expected = WAITING;
             atomic_compare_exchange_strong(&g_state, &expected, PLAYING);
             state = PLAYING;
         }
     }
-    if (state == STOPPED || (state == WAITING)) {
+    if (state == STOPPED || state == WAITING) {
         memset(l, 0, n * sizeof *l);
         memset(r, 0, n * sizeof *r);
     } else if (state == STOPPING) {
@@ -72,6 +96,7 @@ static int process(jack_nframes_t n, void *arg) {
     } else {
         memset(l, 0, from * sizeof *l);
         memset(r, 0, from * sizeof *r);
+        if (recording) rec_push(&g_rec, il + from, ir + from, n - from);   /* prima di scrivere l'uscita */
         tape_mix(&g_tape, l + from, r + from, n - from, 1.0f, 1.0f);
         atomic_fetch_add(&g_played, n - from);
     }
@@ -95,7 +120,7 @@ static void nap_ms(int ms) {
     nanosleep(&ts, NULL);
 }
 
-/* Ferma il lato audio e aspetta che non tocchi piu' il buffer. */
+/* Ferma il lato audio e aspetta che non tocchi piu' i buffer. */
 static void halt(void) {
     int state = atomic_load(&g_state);
     if (state == STOPPED) return;
@@ -112,9 +137,17 @@ static int64_t frames_of(double seconds) { return llround(seconds * (double)g_ra
 
 static int g_armed;                        /* il buffer parte da g_armed_pos e nessuno l'ha consumato */
 static int64_t g_armed_pos;
+static int g_dirty;                        /* clip aggiunte da saldare */
+
+static void join_all(void) {
+    if (!g_dirty) return;
+    for (int i = 0; i < TAPE_SLOTS; i++) tape_join(&g_tape, i);
+    g_dirty = 0;
+}
 
 static void arm(int64_t pos) {
     halt();
+    join_all();
     if (g_armed && g_armed_pos == pos) return;
     tape_reset(&g_tape, pos);
     while (tape_fill(&g_tape)) { }
@@ -124,27 +157,46 @@ static void arm(int64_t pos) {
 
 static void changed(void) { halt(); g_armed = 0; }
 
+static uint32_t latency_frames(void) {
+    jack_latency_range_t capture, playback;
+    jack_port_get_latency_range(g_in[0], JackCaptureLatency, &capture);
+    jack_port_get_latency_range(g_out[0], JackPlaybackLatency, &playback);
+    return capture.max + playback.max;
+}
+
+/* Fine di una registrazione, con il lato audio fermo. */
+static void finish_recording(void) {
+    if (!atomic_load(&g_recording)) return;
+    atomic_store(&g_recording, 0);
+    int bad = rec_close(&g_rec);
+    printf("recorded %llu %u %u %.4f %lu\n", bad ? 0ULL : (unsigned long long)g_rec.frames, latency_frames(), g_rate,
+           (double)atomic_load(&g_rec.peak), (unsigned long)atomic_load(&g_rec.dropped));
+}
+
+static void stop(void) {
+    halt();
+    finish_recording();
+    g_armed = 0;
+}
+
 static void command(char *line) {
     char verb[8] = { 0 };
     int used = 0, i = -1;
-    double a = 0, b = 0;
+    double a = 0, b = 0, c = 0;
     if (sscanf(line, "%7s%n", verb, &used) != 1) return;
     char *rest = line + used;
-    if (!strcmp(verb, "load")) {
+    if (!strcmp(verb, "clip")) {
         int path_at = 0;
-        if (sscanf(rest, "%d %lf %n", &i, &a, &path_at) != 2 || i < 0 || i >= TAPE_SLOTS || !rest[path_at]) return;
+        if (sscanf(rest, "%d %lf %lf %lf %n", &i, &a, &b, &c, &path_at) != 4 || i < 0 || i >= TAPE_SLOTS || !rest[path_at])
+            return;
         changed();
-        const char *why = tape_load(&g_tape, i, rest + path_at, frames_of(a), g_rate);
-        if (why) printf("error %d %s\n", i, why);
-        else printf("loaded %d %lld %d\n", i, (long long)g_tape.slot[i].frames, g_tape.slot[i].channels);
-    } else if (!strcmp(verb, "move")) {
-        if (sscanf(rest, "%d %lf", &i, &a) != 2 || i < 0 || i >= TAPE_SLOTS) return;
-        changed();
-        g_tape.slot[i].start = frames_of(a);
+        const char *why = tape_add_clip(&g_tape, i, rest + path_at, frames_of(a), frames_of(b), frames_of(c), g_rate);
+        if (why) printf("error traccia %d: %s\n", i, why);
+        g_dirty = 1;
     } else if (!strcmp(verb, "clear")) {
         if (sscanf(rest, "%d", &i) != 1 || i < 0 || i >= TAPE_SLOTS) return;
         changed();
-        tape_unload(&g_tape, i);
+        tape_clear(&g_tape, i);
     } else if (!strcmp(verb, "gain")) {
         if (sscanf(rest, "%d %lf", &i, &a) != 2 || i < 0 || i >= TAPE_SLOTS || !(a >= 0 && a <= 4)) return;
         atomic_store(&g_tape.gain[i], (float)a);
@@ -160,6 +212,16 @@ static void command(char *line) {
         if (sscanf(rest, "%lf", &a) != 1) return;
         arm(frames_of(a));
         printf("armed %.6f\n", a);
+    } else if (!strcmp(verb, "monitor")) {
+        if (sscanf(rest, "%d", &i) != 1) return;
+        atomic_store(&g_level, 0.0f);
+        atomic_store(&g_monitor, i != 0);
+    } else if (!strcmp(verb, "rec")) {
+        int path_at = 0;
+        if (sscanf(rest, "%d %n", &i, &path_at) != 1 || (i != 1 && i != 2) || !rest[path_at]) return;
+        stop();
+        if (rec_open(&g_rec, rest + path_at, i, g_rate)) printf("error registrazione: %s\n", strerror(errno));
+        else atomic_store(&g_recording, 1);                          /* scrive solo mentre suona */
     } else if (!strcmp(verb, "play")) {
         if (sscanf(rest, "%lf %lf", &a, &b) != 2) return;
         arm(frames_of(b));
@@ -170,15 +232,15 @@ static void command(char *line) {
         atomic_store(&g_tape.underruns, 0);
         atomic_store(&g_state, WAITING);
     } else if (!strcmp(verb, "stop")) {
-        halt();
-        g_armed = 0;
+        stop();
     }
 }
 
 int main(int argc, char **argv) {
     const char *name = "matape";
+    if (argc == 4 && !strcmp(argv[1], "--peaks")) return tape_peaks(argv[2], argv[3]) ? 1 : 0;
     if (argc == 3 && !strcmp(argv[1], "--name")) name = argv[2];
-    else if (argc != 1) { fprintf(stderr, "uso: matape [--name NOME]\n"); return 1; }
+    else if (argc != 1) { fprintf(stderr, "uso: matape [--name NOME] | --peaks FILE.wav FILE.peaks\n"); return 1; }
 
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
@@ -189,11 +251,14 @@ int main(int argc, char **argv) {
     g_client = jack_client_open(name, JackNoStartServer, &status);
     if (!g_client) { fprintf(stderr, "matape: JACK non raggiungibile (stato %d)\n", (int)status); return 1; }
     g_rate = jack_get_sample_rate(g_client);
-    if (tape_init(&g_tape)) { fprintf(stderr, "matape: memoria insufficiente\n"); return 1; }
-    if (mlock(g_tape.ring, (size_t)TAPE_RING_FRAMES * TAPE_WIDTH * sizeof(int16_t))) perror("matape: mlock");
+    if (tape_init(&g_tape) || rec_init(&g_rec)) { fprintf(stderr, "matape: memoria insufficiente\n"); return 1; }
+    if (mlock(g_tape.ring, (size_t)TAPE_RING_FRAMES * TAPE_WIDTH * sizeof(int16_t))
+        || mlock(g_rec.ring, (size_t)REC_FRAMES * 2 * sizeof(int16_t))) perror("matape: mlock");
     g_out[0] = jack_port_register(g_client, "out_L", JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
     g_out[1] = jack_port_register(g_client, "out_R", JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
-    if (!g_out[0] || !g_out[1]) {
+    g_in[0] = jack_port_register(g_client, "in_L", JACK_DEFAULT_AUDIO_TYPE, JackPortIsInput, 0);
+    g_in[1] = jack_port_register(g_client, "in_R", JACK_DEFAULT_AUDIO_TYPE, JackPortIsInput, 0);
+    if (!g_out[0] || !g_out[1] || !g_in[0] || !g_in[1]) {
         fprintf(stderr, "matape: porte JACK non registrate (limite di porte di jackd raggiunto?)\n");
         return 1;
     }
@@ -205,12 +270,12 @@ int main(int argc, char **argv) {
     char buf[4096];
     size_t len = 0;
     int quit = 0;
-    int64_t last_stat = 0;
+    int64_t last_stat = 0, last_level = 0;
     while (!quit && !g_signal && !atomic_load(&g_shutdown)) {
         int playing = atomic_load(&g_state) != STOPPED;
         /* fermo e con il buffer pronto non c'e' niente da fare: si aspetta un comando senza consumare CPU */
         struct pollfd p = { STDIN_FILENO, POLLIN, 0 };
-        if (poll(&p, 1, playing ? 10 : 250) > 0) {
+        if (poll(&p, 1, playing ? 10 : atomic_load(&g_monitor) ? 100 : 250) > 0) {
             ssize_t got = read(STDIN_FILENO, buf + len, sizeof buf - 1 - len);
             if (got <= 0) quit = 1;
             else {
@@ -227,22 +292,30 @@ int main(int argc, char **argv) {
                 if (len >= sizeof buf - 1) len = 0;                  /* riga assurda: si scarta */
             }
         }
+        int64_t now = monotonic_us();
         if (atomic_load(&g_state) != STOPPED) {
             while (tape_fill(&g_tape)) { }
-            int64_t now = monotonic_us();
             if (atomic_load(&g_state) == PLAYING && now - last_stat >= 1000000) {
                 last_stat = now;
                 printf("stat %.6f %lu %lu\n", (double)now / 1e6, (unsigned long)atomic_load(&g_played),
                        (unsigned long)atomic_load(&g_tape.underruns));
             }
         }
+        if (atomic_load(&g_recording)) rec_drain(&g_rec);
+        if (atomic_load(&g_monitor) && now - last_level >= 200000) {
+            last_level = now;
+            printf("level %.4f\n", (double)atomic_exchange(&g_level, 0.0f));
+        }
     }
     int lost = atomic_load(&g_shutdown);
     if (!lost) {
-        halt();
+        stop();                                                      /* chiude il file anche se chi comanda muore */
         jack_deactivate(g_client);
         jack_client_close(g_client);
+    } else {
+        finish_recording();
     }
     tape_free(&g_tape);
+    free(g_rec.ring);
     return lost ? 3 : 0;
 }
