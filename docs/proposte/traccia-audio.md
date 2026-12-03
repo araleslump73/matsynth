@@ -1,6 +1,6 @@
 # Proposta: traccia audio nel sequencer
 
-Stato (2026-12-03): **fase P1a installata sul Pi** (sezione 11). **I requisiti della sezione 12 superano il modello "un file per traccia"** e sono il prossimo lavoro. La registrazione (P1b) non è implementata. Prima di scrivere codice servono le prove della fase P0 (sezione 9).
+Stato (2026-12-03): **P1a installata sul Pi** (sezione 11); **più clip per traccia, tracce in Studio, strumenti e registrazione scritti ma non ancora installati** (sezione 13).
 
 `plan.md` elenca "Registrazione audio USB, waveform audio, mixdown audio" tra i non-obiettivi: approvare questa proposta cambia quella scelta.
 
@@ -304,3 +304,37 @@ Trasposizione e quantizzazione riguardano le note e restano solo MIDI.
 
 1. Se si registra **sopra una clip che c'è già**: la nuova la sostituisce in quel tratto, o va su un'altra traccia?
 2. **Unisci** tra clip di file diversi richiede di creare un file nuovo: serve, o basta unire i tratti contigui dello stesso file?
+
+## 13. Secondo giro (2026-12-03): scritto, non ancora installato
+
+Scelte aggiunte: registrando sopra una clip la si **sovrascrive**; "Unisci" vale per **pezzi contigui** dello stesso file; "+ Aggiungi traccia" **chiede MIDI o audio**.
+
+Fatto:
+
+- **Clip:** più clip per traccia, in secondi (un taglio resta senza buchi anche cambiando BPM). Sposta (anche fra tracce audio), ridimensiona, dividi, unisci, taglia, copia, incolla, duplica, elimina, cancella intervallo, annulla. La clip che arriva (spostata, incollata, duplicata, registrata) **sovrascrive** quello che copre; un file caricato invece si accoda se il posto è occupato.
+- **Studio:** le tracce audio sono righe con forma d'onda, M / S / R, volume e "Carica file". Il pannello nel menu è stato tolto.
+- **Motore:** `matape` suona le clip (dissolvenza di 3 ms sui bordi tagliati, nessuna sulle giunzioni contigue), registra l'ingresso mono o stereo e calcola i picchi.
+- **Registrazione:** una traccia armata alla volta, con o senza tracce MIDI armate (un solo annulla). Il loop è disattivato durante la ripresa. La ripresa è anticipata della latenza dichiarata da JACK più la correzione impostata.
+- **Pulizia dei file:** un file non più nominato da nessun progetto si cancella solo dopo una settimana (una ripresa non salvata sopravvive a un riavvio, sulla SD).
+- **Ingresso:** in Impostazioni > Audio, con la correzione della latenza; compare nella mappa Collegamenti. `startfluid.sh` apre JACK anche in ingresso, con ripieghi fino alla sola uscita.
+
+Installato sul Pi il 2026-12-03 e provato a uscite scollegate:
+
+| Cosa | Esito |
+| --- | --- |
+| FANTOM con 4 uscite e 2 ingressi | **non si apre** (`cannot set hardware parameters for playback`) |
+| Ripiego: 32 ingressi e 4 uscite, `-p 64` | parte; 44 porte, circa 1 MB di memoria condivisa in più, 0 xrun |
+| CPU di `jackd` con 32 ingressi | 5,2% di un core |
+| CPU di `matape` | 2,8% registrando, 3,4% suonando |
+| Registrazione dagli ingressi 1-2 | clip e forma d'onda create; muta perché nessuno suonava (con avviso) |
+| Latenza applicata alla ripresa, uscite collegate | 514 campioni, 10,7 ms |
+| Dividi e sposta, poi Play | i colpi cadono ai tempi attesi; 0 dati persi, 0 xrun |
+
+**Non ancora verificato:** se la FANTOM rimanda in ingresso l'audio del Pi, e una ripresa con segnale vero.
+
+Verificato senza il Pi: test Python, JavaScript e C; `matape` in un JACK con driver finto (posizioni delle clip, registrazione mono e stereo, partenza in ritardo, picchi); Studio in un browser con un `matape` finto.
+
+**Da provare sul Pi:** le combinazioni di canali della FANTOM e se l'audio del Pi torna in ingresso (sezione 6), la latenza reale, xrun e memoria con l'ingresso aperto, il tablet.
+
+Manca ancora: "Verifica ingresso" e taratura guidata della latenza, avviso nel download di un progetto con audio, più riprese per traccia.
+
