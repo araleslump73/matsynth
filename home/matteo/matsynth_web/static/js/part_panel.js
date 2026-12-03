@@ -583,7 +583,9 @@
             this.promise = ms.api.request('GET', '/get_instruments').then(function (r) {
                 self.loading = false;
                 var sf = ms.state ? ms.state.get('soundfont') : null;
-                if (r.ok && Array.isArray(r.body)) {
+                if (seq0 !== sfLoadSeq || (sf && sf.state === 'loading')) {
+                    self.invalidate();
+                } else if (r.ok && Array.isArray(r.body)) {
                     self.list = parseInstruments(r.body);
                     // Elenco vuoto (synth occupato, SoundFont in caricamento): non conta come letto, si riprova
                     // alla prossima apertura del browser o quando il SoundFont risulta caricato.
@@ -654,7 +656,12 @@
         ms.state.subscribe('parts', function (value) { readRuntime(value); });
         readRuntime(ms.state.get('parts'));
         ms.state.subscribe('soundfont', function (sf) {
-            if (sf && sf.state === 'loading') { sfLoadSeq += 1; return; }
+            if (sf && sf.state === 'loading') {
+                sfLoadSeq += 1;
+                instrumentsStore.invalidate();
+                emit('instruments');
+                return;
+            }
             if (!(sf && sf.state === 'loaded' && sf.file)) return;
             if (sf.file !== instrumentsStore.forFile) {
                 // Cambio file (o primo stato "loaded" dopo un elenco non legato a un file): si rilegge. Se una
@@ -662,7 +669,13 @@
                 var pending = instrumentsStore.loading ? instrumentsStore.promise : null;
                 instrumentsStore.invalidate();
                 if (mountedCount > 0) {
-                    if (pending) pending.then(function () { if (instrumentsStore.forFile !== sf.file) { instrumentsStore.invalidate(); instrumentsStore.load(true); } });
+                    if (pending) pending.then(function () {
+                        var current = ms.state.get('soundfont');
+                        if (current && current.state === 'loaded' && current.file === sf.file && instrumentsStore.forFile !== sf.file) {
+                            instrumentsStore.invalidate();
+                            instrumentsStore.load(true);
+                        }
+                    });
                     else instrumentsStore.load(true);
                 }
             }

@@ -232,6 +232,7 @@ def import_app():
 
     with mock.patch.object(os, 'makedirs', lambda *a, **k: None),          mock.patch.object(socket, 'socket', _no_socket),          mock.patch.object(time, 'sleep', _sleep),          _neutral_router():
         import app as app_module
+    app_module._original_send_fluid = app_module.send_fluid
     _APP = app_module
     return _APP
 

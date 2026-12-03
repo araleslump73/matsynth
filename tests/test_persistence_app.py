@@ -9,7 +9,9 @@ dell'app ricablato su FakeBackend come in tests/test_routing.py.
 import io
 import json
 import os
+import shlex
 import shutil
+import socket
 import tempfile
 import threading
 import unittest
@@ -53,7 +55,7 @@ class FakeFluid:
         if cmd == 'fonts':
             return 'ID  Name\n' + ''.join(f'  2  {p}\n' for p in self.loaded)
         if cmd.startswith('load '):
-            path = cmd[5:]
+            path = shlex.split(cmd)[1] if cmd[5:6] in ("'", '"') else cmd[5:]
             if os.path.exists(path) and not self.ignore_load:
                 self.loaded = [self.reported_path or path]
             return 'loaded SoundFont has ID 2\n'
@@ -373,6 +375,51 @@ class RecallTests(_AppCase):
 
 
 class SoundfontRouteTests(_AppCase):
+
+    def test_load_filename_with_spaces_is_quoted_for_fluid(self):
+        self._load_sf('Piano Grand.sf2')
+        command = next(c for c in self.fluid.commands if c.startswith('load '))
+        self.assertEqual(shlex.split(command), ['load', os.path.join(self.app.SF2_DIR, 'Piano Grand.sf2')])
+
+    def test_load_waits_for_slow_fluid_response(self):
+        class SlowSocket:
+            def __init__(self):
+                self.timeout = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def settimeout(self, value):
+                self.timeout = value
+
+            def connect(self, address):
+                pass
+
+            def sendall(self, data):
+                pass
+
+            def recv(self, size):
+                if self.timeout <= 2:
+                    raise socket.timeout()
+                return b'loaded SoundFont has ID 2\n'
+
+        with mock.patch.object(self.app.socket, 'socket', return_value=SlowSocket()):
+            self.assertIn('loaded SoundFont', self.app._original_send_fluid('load /tmp/slow.sf2'))
+
+    def test_missing_load_response_is_unknown_not_failed(self):
+        self._sf('Slow.sf2')
+        self.app.send_fluid = lambda cmd: '' if cmd.startswith('load ') else self.fluid(cmd)
+        self.client.post('/api/soundfont/load', json={'file': 'Slow.sf2'})
+        self.assertTrue(wait_until(lambda: self.app.sf_state.public()['state'] != 'loading'))
+        self.assertEqual(self.app.sf_state.public()['state'], 'unknown')
+
+    def test_legacy_load_reports_failure(self):
+        self._sf()
+        self.fluid.ignore_load = True
+        self.assertEqual(self.client.get('/load_sf2/Synthetic.sf2').status_code, 503)
 
     def test_load_errors_and_status(self):
         self.assertEqual(self.client.post('/api/soundfont/load', json={'file': 'X.sf2'}).status_code, 404)

@@ -5,6 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 
 const WEB = path.join(__dirname, '..', '..', 'home', 'matteo', 'matsynth_web');
 const read = (rel) => fs.readFileSync(path.join(WEB, rel), 'utf8');
@@ -23,6 +24,32 @@ test('parseInstruments: righe "bank-program Nome", scarta il resto, nomi con tra
         { bank: 128, program: 16, name: 'Batteria - power' },
         { bank: 1, program: 5, name: 'Chorus' }]);
     assert.deepEqual(pp.parseInstruments(null), []);
+});
+
+test('cambio e ricaricamento SoundFont scartano gli strumenti vecchi anche con lettura in corso', async () => {
+    const state = createState({});
+    const responses = [];
+    const window = { MatSynth: { state, i18n: { t: key => key }, api: {
+        request() { return new Promise(resolve => responses.push(resolve)); }
+    } } };
+    vm.runInNewContext(read('static/js/part_panel.js'), { window, Promise, setTimeout, clearTimeout, console });
+    const panel = window.MatSynth.partPanel;
+    assert.throws(() => panel.mount({ classList: { add() { throw new Error('test mount'); } } }));
+    state.set('soundfont', { state: 'loaded', file: 'A.sf2' });
+    responses.shift()(okR(['000-000 Vecchio']));
+    await new Promise(r => setImmediate(r));
+    assert.equal(panel.instruments.list[0].name, 'Vecchio');
+    const pending = panel.instruments.load(true);
+    state.set('soundfont', { state: 'loading', file: 'A.sf2' });
+    assert.equal(panel.instruments.list.length, 0);
+    state.set('soundfont', { state: 'loaded', file: 'A.sf2' });
+    responses.shift()(okR(['000-000 Vecchio']));
+    await pending;
+    await new Promise(r => setImmediate(r));
+    assert.equal(panel.instruments.list.length, 0);
+    responses.shift()(okR(['001-002 Nuovo']));
+    await new Promise(r => setImmediate(r));
+    assert.equal(panel.instruments.list[0].name, 'Nuovo');
 });
 
 test('filterInstruments: parole multiple, accenti e bank-program, limite con totale', () => {
@@ -202,7 +229,7 @@ test('soundfontView: ogni stato ha testo e tono', () => {
 const okR = (body) => ({ ok: true, http: 200, body: body || {}, error: null, warnings: (body && body.warnings) || [], unknown_outcome: false });
 const errR = (code, details, extra) => Object.assign({ ok: false, http: 409, body: null, error: { code, message: code, details: details || {} }, warnings: [], unknown_outcome: false }, extra || {});
 
-function harness(routes, answers) {
+function harness(routes, answers, timers) {
     const calls = []; const notes = []; const dialogs = [];
     const state = createState({});
     const queue = {};
@@ -224,7 +251,7 @@ function harness(routes, answers) {
         progress() { dialogs.push({ kind: 'progress' }); return { update() {}, close() { dialogs.push({ kind: 'progress-close' }); } }; },
         notify(m, k) { notes.push([k, m]); }
     };
-    const svc = lib.createSceneService({ api, state, ui, errorText: pp.errorText, setTimeout: () => 0, clearTimeout: () => {} });
+    const svc = lib.createSceneService({ api, state, ui, errorText: pp.errorText, setTimeout: timers ? fn => { timers.push(fn); return timers.length; } : () => 0, clearTimeout: () => {} });
     return { svc, calls, notes, dialogs, state };
 }
 const recallCalls = (h) => h.calls.filter(c => /\/recall$/.test(c.url));
@@ -309,6 +336,54 @@ test('SoundFont non caricato (failed): la scena NON viene richiamata e l\'utente
     assert.equal(r.reason, 'soundfont');
     assert.equal(recallCalls(h).length, 1);
     assert.ok(h.dialogs.some(d => d.title === 'SoundFont non caricato'));
+});
+
+test('lo stato loaded arrivato prima della risposta POST non viene sovrascritto dal job loading', async () => {
+    let h;
+    h = harness({
+        'POST /api/soundfont/load': () => {
+            h.state.set('soundfont', { state: 'loaded', file: 'B.sf2' });
+            return okR({ job: { state: 'loading', file: 'B.sf2' } });
+        }
+    }, []);
+    const result = await h.svc.loadSoundfont('B.sf2');
+    assert.equal(result.ok, true);
+    assert.equal(h.state.get('soundfont').state, 'loaded');
+});
+
+test('il polling attende un caricamento lungo e recupera lo stato finale senza evento socket', async () => {
+    const timers = [];
+    const h = harness({
+        'POST /api/soundfont/load': okR({ job: { state: 'loading', file: 'B.sf2' } }),
+        'GET /api/soundfont/status': [
+            okR({ soundfont: { state: 'loading', file: 'B.sf2' } }),
+            okR({ soundfont: { state: 'loaded', file: 'B.sf2' } })
+        ]
+    }, [], timers);
+    const p = h.svc.loadSoundfont('B.sf2');
+    await new Promise(r => setImmediate(r));
+    timers.shift()();
+    await new Promise(r => setImmediate(r));
+    assert.equal(h.state.get('soundfont').state, 'loading');
+    timers.shift()();
+    assert.equal((await p).ok, true);
+});
+
+test('una risposta di polling vecchia non sovrascrive un evento loaded', async () => {
+    const timers = [];
+    let resolveStatus;
+    const h = harness({
+        'POST /api/soundfont/load': okR({ job: { state: 'loading', file: 'B.sf2' } }),
+        'GET /api/soundfont/status': () => new Promise(resolve => { resolveStatus = resolve; })
+    }, [], timers);
+    const p = h.svc.loadSoundfont('B.sf2');
+    await new Promise(r => setImmediate(r));
+    timers.shift()();
+    h.state.set('soundfont', { state: 'loaded', file: 'B.sf2' });
+    resolveStatus(okR({ soundfont: { state: 'loading', file: 'B.sf2' } }));
+    assert.equal((await p).ok, true);
+    await new Promise(r => setImmediate(r));
+    assert.equal(h.state.get('soundfont').state, 'loaded');
 });
 
 test('Play/Record attivi: controllo anticipato senza richiesta; Stop solo su scelta esplicita', async () => {
@@ -442,6 +517,12 @@ test('scheda SoundFont rimossa dalle Impostazioni, rimando a Libreria > SoundFon
     assert.ok(!/renderSoundfont|\/load_sf2|\/list_sf2/.test(s));
     assert.ok(!/id: 'soundfont'/.test(s));
     assert.match(s, /'library', 'soundfont'/);
+});
+
+test('Libreria > SoundFont: stesso esplora risorse di Scene e Brani, niente elenco fatto a mano', () => {
+    const s = code('static/js/library_scenes.js');
+    assert.match(s, /explorer\.create\(box, \{\s*rootLabel: 'SoundFont'/);
+    assert.ok(!/lb-list|lb-item|lb-name/.test(s), 'elenco SoundFont costruito a mano');
 });
 
 test('instrumentCategory / instrumentCategories: famiglie GM per program, bank >= 120 = batterie', () => {

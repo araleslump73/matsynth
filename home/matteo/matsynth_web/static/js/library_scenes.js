@@ -15,7 +15,7 @@
  *      PARTIAL_APPLY     -> errore, mai successo.
  *  - Nessuna finestra nativa (confirm/prompt): dialoghi nella pagina con focus gestito (anche perche' bloccano il
  *    thread e i test automatici).
- *  - Nessun timer periodico: l'unico setTimeout e' il ripiego (una tantum) dell'attesa SoundFont.
+ *  - Durante un caricamento SoundFont si rilegge periodicamente lo stato, anche se l'evento socket si perde.
  *  - Le funzioni pure e il servizio (con dipendenze iniettate) sono provati con `node --test tests/js`. */
 (function (root, factory) {
     'use strict';
@@ -30,7 +30,7 @@
 
 
     var tx = (typeof module === 'object' && module.exports ? require('./i18n.js') : window.MatSynth.i18n).t;    // testi: cartella static/lang
-    var SF_WAIT_MS = 90000;      // ripiego: oltre questo tempo si rilegge lo stato e, se ancora in corso, "esito non confermato"
+    var SF_WAIT_MS = 5000;
     var MAX_STEPS = 6;           // difesa da cicli di riprova
 
     /* ══════════════════ Parte pura ══════════════════ */
@@ -203,32 +203,37 @@
                 function check(sf) {
                     if (done || !sf) return;
                     if (sf.state === 'loaded' && sf.file === file) finish({ ok: true });
-                    else if (sf.state === 'failed' || sf.state === 'unknown') finish({ ok: false, message: soundfontView(sf).text });
+                    else if (sf.file === file && (sf.state === 'failed' || sf.state === 'unknown')) finish({ ok: false, unknown: sf.state === 'unknown', message: soundfontView(sf).text });
                     else prog.update(tx('library_scenes.caricamento_di') + file + tx('library_scenes.in_corso_2'));
+                }
+                function poll() {
+                    var before = state.get('soundfont');
+                    api.request('GET', '/api/soundfont/status').then(function (r) {
+                        if (done) return;
+                        if (!r.ok || !r.body || !r.body.soundfont) {
+                            finish({ ok: false, unknown: true, message: tx('library_scenes.esito_non_confermato_il_soundfont') });
+                            return;
+                        }
+                        if (state.get('soundfont') === before) state.set('soundfont', r.body.soundfont);
+                        if (!done) timer = setT(poll, SF_WAIT_MS);
+                    });
                 }
                 unsub = state.subscribe('soundfont', check);
                 check(state.get('soundfont'));
-                // Ripiego una tantum: se l'evento non arriva si rilegge lo stato; ancora "in corso" = esito non confermato.
-                timer = setT(function () {
-                    api.request('GET', '/api/soundfont/status').then(function (r) {
-                        if (done) return;
-                        if (r.ok && r.body && r.body.soundfont) state.set('soundfont', r.body.soundfont);
-                        if (done) return;
-                        finish({ ok: false, unknown: true, message: tx('library_scenes.esito_non_confermato_il_soundfont') });
-                    });
-                }, SF_WAIT_MS);
+                if (!done) timer = setT(poll, SF_WAIT_MS);
             });
         }
 
         // Avvia il caricamento e attende lo stato `loaded` reale (4.6): 202 non significa "caricato".
         function loadSoundfont(file) {
             var prog = ui.progress({ title: tx('library_scenes.caricamento_soundfont'), text: tx('library_scenes.invio_del_comando_per') + file + '»…' });
+            var before = state.get('soundfont');
             return api.request('POST', '/api/soundfont/load', { file: file }).then(function (r) {
                 if (!r.ok) {
                     prog.close();
                     return { ok: false, message: msg(r), error: r.error, unknown: !!r.unknown_outcome };
                 }
-                if (r.body && isObj(r.body.job)) state.set('soundfont', r.body.job);
+                if (state.get('soundfont') === before && r.body && isObj(r.body.job)) state.set('soundfont', r.body.job);
                 return waitSoundfont(file, prog);
             });
         }
@@ -364,7 +369,7 @@
                             if (choice !== 'go') return { ok: false, reason: 'cancelled' };
                             return loadSoundfont(det.required).then(function (res) {
                                 if (!res.ok) {
-                                    return problem(tx('library_scenes.soundfont_non_caricato'), [res.message || tx('library_scenes.caricamento_non_riuscito_2'), tx('library_scenes.la_scena_non_e_stata')]).then(function () { return { ok: false, reason: 'soundfont' }; });
+                                    return problem(res.unknown ? tx('library_scenes.esito_non_confermato_il_soundfont') : tx('library_scenes.soundfont_non_caricato'), [res.message || tx('library_scenes.caricamento_non_riuscito_2'), tx('library_scenes.la_scena_non_e_stata')]).then(function () { return { ok: false, reason: 'soundfont' }; });
                                 }
                                 // 4.7: il caricamento ha reso di nuovo "modificata" la scena; la decisione e' gia' stata presa.
                                 opts.discard_changes = true;
@@ -757,50 +762,37 @@
         function renderSoundfont(host) {
             var box = h('div', { class: 'lb-root' });
             host.appendChild(box);
-            var view = { box: box };
             var stateLine = h('p', { class: 'lv-sfstate', role: 'status' });
             var note = h('p', { class: 'ms-note', text: tx('library_scenes.un_solo_soundfont_e_attivo') });
             var notice = h('div', { class: 'lv-notice', role: 'status', hidden: true });
-            var info = h('p', { class: 'ms-note', role: 'status' });
-            var list = h('ul', { class: 'lb-list' });
             box.appendChild(stateLine);
             box.appendChild(note);
             box.appendChild(notice);
-            box.appendChild(info);
-            box.appendChild(list);
-            view.draw = function () {
+
+            function currentFile() {
                 var sf = state.get('soundfont');
-                var v = soundfontView(sf);
-                var prefix = { ok: tx('library_scenes.ok'), busy: tx('library_scenes.in_corso_3'), error: tx('library_scenes.errore_3'), warn: tx('library_scenes.attenzione'), dim: '' }[v.tone] || '';
-                stateLine.setAttribute('data-tone', v.tone);
-                setText(stateLine, prefix + v.text);
-                var tr = state.get('transport');
-                var blocked = transportBusy(tr);
-                var loading = !!(sf && sf.state === 'loading');
-                notice.hidden = !blocked;
-                if (blocked && !notice.firstChild) {
-                    notice.appendChild(h('span', { text: tx('library_scenes.play_o_record_sono_attivi_2') }));
-                    notice.appendChild(h('button', { type: 'button', class: 'lv-btn lv-btn-danger', 'data-act': 'stop' }, [icon('stop'), tx('library_scenes.stop_2')]));
-                }
-                if (!blocked) notice.textContent = '';
-                setText(info, sfFiles.error ? sfFiles.error : !sfFiles.loaded ? tx('library_scenes.lettura_dei_soundfont') : !sfFiles.files.length ? tx('library_scenes.nessun_file_sf2_sf3_trovato') : sfFiles.files.length + (sfFiles.files.length === 1 ? ' SoundFont' : ' SoundFont'));
-                var inUse = sf && sf.state === 'loaded' ? sf.file : null;
-                list.textContent = '';
-                sfFiles.files.forEach(function (f) {
-                    var cur = f === inUse;
-                    var b = h('button', { type: 'button', class: 'lv-btn lv-btn-primary', 'data-act': 'load', 'data-file': f, disabled: cur || loading || blocked }, [icon('folder-open'), ' ' + (cur ? tx('library_scenes.in_uso') : tx('library_scenes.carica'))]);
-                    list.appendChild(h('li', { class: 'lb-item' + (cur ? ' is-current' : '') }, [
-                        h('span', { class: 'lb-name' }, [cur ? h('span', { class: 'lb-mark', 'aria-hidden': 'true', text: '▶' }) : null, h('strong', { text: f }), cur ? h('span', { class: 'lv-pill', text: tx('library_scenes.in_uso_2') }) : null]),
-                        h('div', { class: 'lv-actions' }, [b])]));
-                });
-            };
-            box.addEventListener('click', function (e) {
-                var b = e.target.closest ? e.target.closest('[data-act]') : null;
-                if (!b) return;
-                if (b.getAttribute('data-act') === 'stop') { service.stopTransport(); return; }
-                if (b.getAttribute('data-act') !== 'load') return;
-                var file = b.getAttribute('data-file');
-                ui.choice({
+                return sf && sf.state === 'loaded' ? sf.file : null;
+            }
+            function loadBlocked() {
+                var sf = state.get('soundfont');
+                return transportBusy(state.get('transport')) || !!(sf && sf.state === 'loading');
+            }
+
+            function sfData() {
+                var cur = currentFile();
+                return {
+                    folders: [], loading: !sfFiles.loaded && !sfFiles.error, error: sfFiles.error,
+                    items: sfFiles.files.map(function (f) {
+                        var active = f === cur;
+                        return { id: f, name: f, folder: '', icon: 'file-audio', current: active,
+                            badges: active ? [{ text: tx('library_scenes.in_uso_2') }] : [] };
+                    })
+                };
+            }
+
+            function askLoad(file) {
+                if (loadBlocked()) return null;
+                return ui.choice({
                     title: tx('library_scenes.caricare') + file + '»?',
                     body: [tx('library_scenes.il_soundfont_attuale_viene_scarica') + file + tx('library_scenes.caricato_il_suono_si_interrompe'),
                            tx('library_scenes.la_scena_attuale_risultera_modific')],
@@ -810,12 +802,46 @@
                     if (id !== 'go') return null;
                     return service.loadSoundfont(file).then(function (res) {
                         if (res.ok) ui.notify(tx('library_scenes.soundfont_2') + file + tx('library_scenes.caricato_e_verificato'), 'ok');
+                        else if (res.unknown) ui.notify(res.message || tx('library_scenes.esito_non_confermato_il_soundfont'), 'warn');
                         else ui.notify(tx('library_scenes.soundfont_non_caricato_2') + (res.message || tx('library_scenes.errore')), 'error');
                         if (res.unknown) readSfFiles();
                         drawSf();
                     });
                 });
+            }
+
+            // Come "Brani" e "Scene": esplora risorse con ricerca. Nessuna cartella, i SoundFont stanno in una sola.
+            var ex = explorer.create(box, {
+                rootLabel: 'SoundFont', icon: 'file-audio', data: sfData,
+                emptyText: tx('library_scenes.nessun_file_sf2_sf3_trovato'),
+                actions: function (it) {
+                    return [{ id: 'load', label: it.current ? tx('library_scenes.in_uso') : tx('library_scenes.carica'),
+                        icon: 'folder-open', kind: 'primary', disabled: it.current || loadBlocked() }];
+                },
+                onAction: function (act, it) { if (act === 'load') askLoad(it.name); },
+                onActivate: function (it) { if (!it.current) askLoad(it.name); }
             });
+
+            notice.addEventListener('click', function (e) {
+                var b = e.target.closest ? e.target.closest('[data-act="stop"]') : null;
+                if (b) service.stopTransport();
+            });
+
+            var view = { box: box, draw: function () {
+                var sf = state.get('soundfont');
+                var v = soundfontView(sf);
+                var prefix = { ok: tx('library_scenes.ok'), busy: tx('library_scenes.in_corso_3'), error: tx('library_scenes.errore_3'), warn: tx('library_scenes.attenzione'), dim: '' }[v.tone] || '';
+                stateLine.setAttribute('data-tone', v.tone);
+                setText(stateLine, prefix + v.text);
+                var blocked = transportBusy(state.get('transport'));
+                notice.hidden = !blocked;
+                if (blocked && !notice.firstChild) {
+                    notice.appendChild(h('span', { text: tx('library_scenes.play_o_record_sono_attivi_2') }));
+                    notice.appendChild(h('button', { type: 'button', class: 'lv-btn lv-btn-danger', 'data-act': 'stop' }, [icon('stop'), tx('library_scenes.stop_2')]));
+                }
+                if (!blocked) notice.textContent = '';
+                ex.draw();
+            } };
             sfView = view;
             view.draw();
             readSfFiles();               // dati freschi a ogni apertura

@@ -177,13 +177,14 @@
             var query = search ? search.value.trim() : '';
 
             up.disabled = !path;
-            newB.hidden = !!virtualOf(path);
+            newB.hidden = !!virtualOf(path) || !opts.ops;      // elenco in sola lettura (es. SoundFont): nessuna cartella
             trail.textContent = '';
             crumbs(path).forEach(function (p, i) {
                 if (i) trail.appendChild(h('span', { class: 'fx-sep', 'aria-hidden': 'true', text: '›' }));
                 trail.appendChild(h('button', { type: 'button', class: 'fx-crumb', 'data-go': p, 'aria-current': p === path ? 'location' : null, text: folderName(p) }));
             });
 
+            tree.hidden = !d.folders.length && !virtual.length;
             tree.textContent = '';
             treeOf(d.folders).concat(virtual.map(function (v) { return { path: v.path, depth: 1 }; })).forEach(function (n) {
                 var b = h('button', { type: 'button', class: 'fx-node', 'data-go': n.path, 'aria-current': n.path === path ? 'true' : null },
@@ -225,7 +226,7 @@
             var btns = [];
             if (it) {
                 defs.forEach(function (a) { btns.push(button(a.label, a.kind ? 'lv-btn-' + a.kind : '', a.icon, { 'data-act': a.id, disabled: a.disabled })); });
-            } else if (path && !virtualOf(path)) {
+            } else if (opts.ops && path && !virtualOf(path)) {
                 btns.push(button(tx('explorer.rinomina_cartella'), '', 'pen', { 'data-folder-act': 'rename' }));
                 btns.push(button(tx('explorer.elimina_cartella'), '', 'trash', { 'data-folder-act': 'delete' }));
             }

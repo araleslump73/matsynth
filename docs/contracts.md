@@ -453,11 +453,12 @@ Owner: `ui-persistence`. Stato in memoria (unico job alla volta):
  "started_at": "2026-11-22 10:00:00", "finished_at": "2026-11-22 10:00:07"}
 ```
 
-- `state` in `idle` (avvio, nessuna verifica ancora), `loading`, `loaded`, `failed`, `unknown` (console 9800 irraggiungibile).
+- `state` in `idle` (avvio, nessuna verifica ancora), `loading`, `loaded`, `failed`, `unknown` (risposta della console 9800 mancante o esito non confermato).
 - `loaded` SOLO dopo verifica: l'output di `fonts` (gia' interrogato da `app.py:get_active_sf_id`) contiene il percorso del file richiesto; `sf_id` = ID letto da li'. Nessun ritardo fisso usato come verifica (oggi `send_fluid` per `load` fa `sleep(0.1)` e un solo `recv`).
 - Il caricamento gira in un thread dedicato, sequenziale; nessun lock DAW/stato tenuto durante il caricamento. Richiesta durante `loading` -> `409 SOUNDFONT_LOADING`. Con Play/Record attivi -> `409 TRANSPORT_ACTIVE`.
+- La console attende fino a 300 s la risposta al comando `load`; un timeout non dimostra che il caricamento sia fallito. Il client rilegge periodicamente lo stato mentre attende e non presenta un esito sconosciuto come fallimento certo.
 - Ogni transizione emette `soundfont_status` (sez. 9). La chiave `font` di `last_state.json` si aggiorna solo a `loaded`.
-- La route legacy `GET /load_sf2/<file>` (usata da `settings.html`) resta sincrona e testuale ma DEVE aggiornare lo stesso stato.
+- La route legacy `GET /load_sf2/<file>` (usata da `settings.html`) resta sincrona e testuale, aggiorna lo stesso stato e restituisce 503 se il caricamento non e' verificato.
 - All'avvio `restore_settings` DEVE impostare lo stato (`loaded`/`failed`/`unknown`) con la stessa verifica.
 
 ### 4.7 Scena corrente e flag "modificata"

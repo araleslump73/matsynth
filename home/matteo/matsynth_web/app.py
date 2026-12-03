@@ -2,6 +2,7 @@ from flask import Flask, render_template, request, jsonify, send_file
 from flask_socketio import SocketIO, emit
 import socket
 import os
+import shlex
 import io
 import json
 import time
@@ -172,11 +173,20 @@ def send_fluid(command):
             sock.settimeout(2)
             sock.connect((FLUID_HOST, FLUID_PORT))
             sock.sendall(f"{command}\n".encode())
-            
+
+            if command.startswith("load "):
+                sock.settimeout(300)
+                data = ""
+                while "\n" not in data:
+                    chunk = sock.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk.decode()
+                return data
+
             # Se è un comando di set/select, usciamo subito
-            if command.startswith(("set", "select", "cc", "unload", "load")):
-                # Per load e unload leggiamo comunque la risposta per sicurezza o debug
-                if command.startswith(("load", "unload")):
+            if command.startswith(("set", "select", "cc", "unload")):
+                if command.startswith("unload"):
                     time.sleep(0.1)
                     return sock.recv(4096).decode()
                 return "OK"
@@ -485,9 +495,13 @@ def load_sf2(filename):
     """Route legacy (settings.html): sincrona e testuale, ma aggiorna lo stesso
     stato SoundFont della route nuova (4.6), con verifica tramite `fonts`."""
     filename = os.path.basename(filename)
+    if '\n' in filename or '\r' in filename:
+        return "Nome SoundFont non valido", 400
     if not sf_state.begin(filename):
         return "Caricamento SoundFont gia' in corso", 409
     res = _run_soundfont_load(filename)
+    if sf_state.public()['state'] != 'loaded':
+        return sf_state.public()['error'] or "Esito SoundFont non confermato", 503
     return f"Caricato: {res}"
 
 @app.route('/get_instruments')
@@ -2888,7 +2902,8 @@ def _legacy_channel_to_part(chan, ch_data, changed):
 def _sf_files():
     if not os.path.isdir(SF2_DIR):
         return []
-    return sorted(f for f in os.listdir(SF2_DIR) if f.endswith(('.sf2', '.sf3')))
+    return sorted(f for f in os.listdir(SF2_DIR)
+                  if f.endswith(('.sf2', '.sf3')) and '\n' not in f and '\r' not in f)
 
 
 def _run_soundfont_load(filename, mark_dirty=True):
@@ -2912,7 +2927,7 @@ def _do_soundfont_load(filename, mark_dirty):
     raw = send_fluid("fonts")
     for fid, _ in ps.parse_fonts_output(raw):
         send_fluid(f"unload {fid}")
-    res = send_fluid(f"load {path}")
+    res = send_fluid(f"load {shlex.quote(path)}")
     check = send_fluid("fonts")
     loaded_id = ps.verify_font_loaded(check, path)
     if loaded_id is not None:
@@ -2921,16 +2936,14 @@ def _do_soundfont_load(filename, mark_dirty):
         sf_state.finish('loaded', filename, loaded_id)
         if mark_dirty:
             _sound_changed()
-    elif not check.strip() and not raw.strip():
-        sf_state.finish('unknown', filename, None, 'Console FluidSynth non raggiungibile')
     else:
-        # Verifica non riuscita: stato `failed`, chiave `font` invariata, ma
-        # sf_id segue comunque il primo font elencato (come la route legacy):
-        # altrimenti ogni `select` successivo punterebbe a un ID scaricato.
         fonts = ps.parse_fonts_output(check)
         if fonts:
             sf_id = fonts[0][0]
-        sf_state.finish('failed', filename, None, 'FluidSynth non riporta il SoundFont tra i caricati')
+        if not res.strip() or not check.strip():
+            sf_state.finish('unknown', filename, None, 'Esito non confermato dalla console FluidSynth')
+        else:
+            sf_state.finish('failed', filename, None, 'FluidSynth non riporta il SoundFont tra i caricati')
     return res
 
 
@@ -2957,9 +2970,10 @@ def api_soundfont_load():
         return _respond(busy)
     if not sf_state.begin(f):
         return _respond(err('SOUNDFONT_LOADING', 'Caricamento SoundFont gia\' in corso'))
+    job = sf_state.public()
     # Thread dedicato, sequenziale: nessun lock DAW/stato tenuto durante il caricamento.
     threading.Thread(target=_run_soundfont_load, args=(f,), daemon=True).start()
-    return jsonify(ok('Caricamento avviato', job=sf_state.public())), 202
+    return jsonify(ok('Caricamento avviato', job=job)), 202
 
 
 # ── Scene (4.1-4.5, 4.7) ────────────────────────────────────────────────

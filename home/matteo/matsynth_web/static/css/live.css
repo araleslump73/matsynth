@@ -78,7 +78,7 @@
 .lv-scenebtn { width: 100%; flex-direction: column; gap: 2px; }
 .lv-scenebtn-name { max-width: 100%; }
 .lv-scenebtn.is-current { border: 2px solid var(--ms-accent); background: rgba(0, 212, 255, 0.14); color: #fff; }
-.lv-mark, .lb-mark { color: var(--ms-accent); font-size: 0.8rem; }
+.lv-mark { color: var(--ms-accent); font-size: 0.8rem; }
 .lv-scenebtn small { color: var(--ms-text-dim); font-weight: 600; }
 
 .lv-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
@@ -100,11 +100,6 @@
 .lv-dlg-actions .lv-btn { flex: 1 1 140px; }
 
 /* ── Libreria: Scene e SoundFont ───────────────────────────────────── */
-.lb-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
-.lb-item { padding: 10px; background: var(--ms-surface); border: 1px solid #44445f; border-radius: var(--ms-radius); }
-.lb-item.is-current { border: 2px solid var(--ms-accent); }
-.lb-item.is-invalid { border-style: dashed; }
-.lb-name { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 1.02rem; }
 .lb-meta { display: block; margin: 4px 0 6px; color: var(--ms-text-dim); }
 .lb-star[aria-pressed="true"] { border: 2px solid var(--ms-warn); color: var(--ms-warn); }
 .lv-sfstate { padding: 10px; border: 2px solid #44445f; border-radius: var(--ms-radius); font-weight: 700; }
