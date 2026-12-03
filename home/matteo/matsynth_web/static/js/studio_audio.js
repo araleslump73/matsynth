@@ -72,8 +72,10 @@
         return '<span class="st-head-color"></span>' +
             '<div class="st-head-main">' +
             '<button type="button" class="st-head-name" data-st-select-track="' + t + '"><span class="st-head-num"><i class="fas fa-wave-square" aria-hidden="true"></i></span><span class="st-led" aria-hidden="true"></span><span class="st-head-label"></span></button>' +
-            '<button type="button" class="st-head-sound st-au-load" data-st-load="' + t + '"><i class="fas fa-file-import" aria-hidden="true"></i><span class="st-head-snd">' + tx('audio.carica_file') + '</span></button>' +
+            '<div class="st-au-line">' +
+            '<button type="button" class="st-head-sound st-au-load" data-st-load="' + t + '" title="' + tx('audio.carica_file') + '" aria-label="' + tx('audio.carica_file') + '"><i class="fas fa-file-import" aria-hidden="true"></i></button>' +
             '<input type="range" class="st-head-vol pp-range" min="0" max="127" value="100" data-st-vol="' + t + '" aria-label="' + tx('audio.volume_traccia_n', { n: n }) + '">' +
+            '</div>' +
             '<span class="st-au-level" aria-hidden="true"><span></span></span>' +
             '</div>' +
             '<div class="st-head-btns">' +
@@ -123,6 +125,22 @@
     };
 
     api.forgetPeaks = function (file) { delete cache[file]; };
+
+    api.setMeter = function (meter, level) {
+        if (!meter) return;
+        meter.firstElementChild.style.width = Math.round(Math.min(1, level) * 100) + '%';
+        meter.classList.toggle('is-clipping', level >= 0.98);
+    };
+
+    // La scelta dell'ingresso (stessa di Impostazioni > Audio) in un <select>; `body` = risposta di /api/audio_input.
+    api.fillInputSelect = function (select, body) {
+        select.textContent = '';
+        inputOptions(body.captures, body.channels).forEach(function (o) { select.appendChild(el('option', { value: o.value }, o.label)); });
+        select.value = (body.channels || []).join(',');
+    };
+    api.saveInput = function (value) {
+        return root.MatSynth.api.request('POST', '/api/audio_input', { channels: value ? value.split(',').map(Number) : [] });
+    };
 
     api.setLevel = function (row, level) {
         var bar = row ? row.querySelector('.st-au-level > span') : null;

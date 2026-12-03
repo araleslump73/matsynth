@@ -455,7 +455,8 @@
         el.record.classList.toggle('is-counting', counting);
         el.record.setAttribute('aria-label', counting ? tx('studio.annulla_il_preconteggio') : rec ? tx('studio.ferma_la_registrazione') : 'Record' + (countIn() ? tx('studio.con_preconteggio_di') + countIn() + ' battiti' : ''));
         var tgt = rec || counting ? null : recTarget();
-        setText(el.record.querySelector('.st-btn-label'), counting ? tx('studio.preconteggio') : tgt === null ? tx('studio.rec') : tx('studio.rec_p') + (tgt + 1));
+        setText(el.record.querySelector('.st-btn-label'), counting ? tx('studio.preconteggio') : tgt === null ? tx('studio.rec')
+            : model.isAudio(tgt) ? tx('audio.rec_a') + (audioId(tgt) + 1) : tx('studio.rec_p') + (tgt + 1));
         var ci = $('st-rec-ci');
         ci.hidden = !countIn() || counting || rec;
         setText(ci, String(countIn()));
@@ -608,8 +609,10 @@
         var hasTrack = s.kind !== 'none';
         el.trackEmpty.hidden = hasTrack;
         el.trackForm.hidden = !hasTrack;
-        el.soundEmpty.hidden = hasTrack && !model.isAudio(s.track);
-        el.soundHost.hidden = hasTrack && model.isAudio(s.track);        // una traccia audio non ha un suono da scegliere
+        var audioSel = hasTrack && model.isAudio(s.track);
+        el.soundEmpty.hidden = hasTrack;
+        el.soundHost.hidden = audioSel;                                  // una traccia audio non ha un suono da scegliere
+        renderInspectorAudio(d, s, audioSel);
         if (hasTrack) {
             var size = ui.rowSizes[s.track];
             var sizeName = { compact: tx('studio.compatta'), medium: tx('studio.media'), large: tx('studio.grande') }[size] || tx('studio.media');
@@ -634,6 +637,45 @@
             }
         }
         if (ui.tab === 'sound') mountSound();
+    }
+
+    // Le parti dell'ispettore che dipendono dal tipo di traccia, e i comandi che ripetono il menu e l'intestazione.
+    function renderInspectorAudio(d, s, audioSel) {
+        var has = s.kind !== 'none';
+        el.inspector.classList.toggle('is-audio', audioSel);
+        el.clipOps.hidden = !has;
+        if (has) {
+            ['arm', 'mute', 'solo'].forEach(function (f) {
+                var b = el.inspector.querySelector('[data-st-cmd="track-flag"][data-flag="' + f + '"]');
+                b.setAttribute('aria-pressed', String(trackFlag(d, f, s.track)));
+            });
+            if (doc.activeElement !== el.inspVol && !ui.ccTimers[s.track]) {
+                var a = audioSel ? model.audioTrack(d, s.track) : null;
+                el.inspVol.value = String(a ? a.volume : partVolume(s.track));
+            }
+            el.inspVol.disabled = !audioSel && !volumeAllowed(s.track);      // come il cursore di Suona
+            el.inspLoad.setAttribute('data-st-load', String(s.track));
+            el.inspLoad.disabled = isActive();
+        }
+        var showInput = audioSel && ui.tab === 'sound';
+        el.soundAudio.hidden = !showInput;
+        if (showInput && !ui.inputShown) loadInput();
+        ui.inputShown = showInput;
+    }
+
+    function volumeAllowed(t) {
+        var pp = MS.partPanel, part = state.getPart ? state.getPart(t) : null;
+        if (!pp || !part) return !!part;
+        var dev = pp.isExternal(part) ? pp.devices.get(part.destination.device_alias) : null;
+        return pp.allowedControls(part, dev).indexOf(7) >= 0;
+    }
+
+    function loadInput() {
+        api.request('GET', '/api/audio_input').then(function (r) {
+            if (!r.ok || !r.body) return;
+            MS.studioAudio.fillInputSelect(el.inputSel, r.body);
+            setText(el.inputNote, r.body.restart_needed ? tx('audio.ingresso_dopo_il_riavvio') : '');
+        });
     }
 
     function escapeHtml(s) {
@@ -1602,6 +1644,17 @@
         setTimeout(function () { if (ui.lastDawSeq === seq) refreshState(); }, 250);
     }
 
+    // Una richiesta alla volta per traccia: le risposte non si accavallano e l'ultimo valore vince.
+    function sendAudioVolume(t, v) {
+        ui.auVol = ui.auVol || {};
+        if (ui.auVol[t]) { ui.auVol[t].next = v; return; }
+        var q = ui.auVol[t] = { next: null };
+        api.request('PATCH', audioUrl(t), { volume: v }).then(function () {
+            delete ui.auVol[t];
+            if (q.next !== null) sendAudioVolume(t, q.next);
+        });
+    }
+
     function sendVolume(t, val, final) {
         // Coalescenza: al massimo un invio ogni 40 ms per parte + il valore finale (contracts 9.1).
         var key = t;
@@ -1612,7 +1665,7 @@
             if (ui.ccPending[key] === undefined) return;
             var v = ui.ccPending[key];
             delete ui.ccPending[key];
-            if (model.isAudio(t)) { api.request('PATCH', audioUrl(t), { volume: Number(v) }); return; }
+            if (model.isAudio(t)) { sendAudioVolume(t, Number(v)); return; }
             api.command('cc_update', { chan: t, cc: 7, val: v }, null);
             if (state.updatePartCC) state.updatePartCC(t, 7, v);
         }
@@ -1636,7 +1689,7 @@
                 var target = recTarget();
                 if (target === null) return transportCmd('record_start', recordOpts(), btn);
                 return simple(btn, api.request('POST', model.isAudio(target) ? audioUrl(target) + '/arm' : '/api/daw/track/' + target + '/arm', { armed: true }), function (r) {
-                    if (r && r.ok === false) return;
+                    if (r && r.ok === false) { if (model.isAudio(target)) toast(errorText(r), 'error'); return; }   // si legge anche in Suona
                     ui.autoArmed = target;
                     refreshIfNoUpdate();
                     transportCmd('record_start', recordOpts(), btn);
@@ -1709,7 +1762,9 @@
         var au = daw().audio;
         if (au && au.armed !== null && au.armed !== undefined) return null;      // registra la traccia audio armata
         var s = sel();
-        if (s && s.kind !== 'none' && model.isAudio(s.track)) return s.track;
+        var view = doc.body.getAttribute('data-view');
+        if (view === 'studio' && s && s.kind !== 'none' && model.isAudio(s.track)) return s.track;
+        if (view === 'live' && Number.isInteger(MS.liveAudioSelected)) return model.AUDIO_BASE + MS.liveAudioSelected;
         if (doc.body.getAttribute('data-view') === 'studio' && s && s.kind !== 'none' && Number.isInteger(s.track)) return s.track;
         var p = state.getPref('livePart', 0);
         return Number.isInteger(p) && p >= 0 && p <= 15 ? p : 0;
@@ -1950,6 +2005,18 @@
             ui.returnToStart = !!el.returnStart.checked;
             state.setPref('studio.returnToStart', ui.returnToStart);
         });
+        ['input', 'change'].forEach(function (name) {
+            el.inspVol.addEventListener(name, function () {
+                var s = sel();
+                if (s.kind !== 'none') sendVolume(s.track, Number(el.inspVol.value), name === 'change');
+            });
+        });
+        el.inputSel.addEventListener('change', function () {
+            MS.studioAudio.saveInput(el.inputSel.value).then(function (r) {
+                if (!r.ok) showReason(r.message);
+                loadInput();
+            });
+        });
         el.rows.addEventListener('input', function (e) {
             if (!e.target.hasAttribute('data-st-vol')) return;
             sendVolume(Number(e.target.getAttribute('data-st-vol')), Number(e.target.value), false);
@@ -2010,6 +2077,7 @@
         api.on('audio_level', function (m) {
             var au = daw().audio;
             if (visible() && au && au.armed !== null && el.rowEls) MS.studioAudio.setLevel(el.rowEls[model.AUDIO_BASE + au.armed], m.level);
+            if (visible() && !el.soundAudio.hidden) MS.studioAudio.setMeter($('st-au-level-insp'), m.level);
         });
         api.on('audio_import', function (s) { var m = MS.studioAudio.importMessage(s); if (m) toast(m.text, m.kind); });
         api.on('audio_peaks', function (m) {                       // forma d'onda di una ripresa appena fatta
@@ -2059,6 +2127,8 @@
         if (!el.root) return;
         ['rows', 'scroll', 'content', 'playhead', 'cursor', 'density', 'ruler', 'bpm', 'meter', 'snap', 'play',
             'record', 'undo', 'redo', 'click', 'loop', 'bbt', 'time', 'reason', 'swatches', 'cutline', 'quant', 'selbar', 'inspector', 'empty', 'tempo', 'more'].forEach(function (k) { el[k] = $('st-' + k); });
+        el.inspector = $('st-inspector'); el.clipOps = $('st-clip-ops'); el.inspVol = $('st-insp-vol'); el.inspLoad = $('st-insp-load');
+        el.soundAudio = $('st-sound-audio'); el.inputSel = $('st-au-input-insp'); el.inputNote = $('st-au-input-note');
         el.nav = $('st-nav'); el.navThumb = $('st-nav-thumb'); el.navCanvas = $('st-nav-canvas'); el.navPlayhead = $('st-nav-playhead');
         el.rulerCanvas = $('st-ruler-canvas');
         el.rulerPlayhead = $('st-ruler-playhead');

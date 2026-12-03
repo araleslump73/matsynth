@@ -458,7 +458,8 @@
             if (!trackActive(daw, selected)) { selected = firstActive(daw); state.setPref('livePart', selected); panel.setPart(selected); }   // la parte tolta non resta selezionata
             addLi.hidden = activeCount(daw) >= 16;
             addBtn.disabled = addBusy || !!(state.get('transport') || {}).is_recording;
-            if (removeBtn) removeBtn.disabled = removeBusy || activeCount(daw) <= 1 || !!(state.get('transport') || {}).is_recording;
+            var audioSel = !!(audio && audio.selected() !== null);
+            if (removeBtn) removeBtn.disabled = removeBusy || !audioSel && activeCount(daw) <= 1 || !!(state.get('transport') || {}).is_recording;
             for (var k = 0; k < 16; k++) {
                 var active = trackActive(daw, k);
                 strips[k].li.hidden = !active;
@@ -468,7 +469,7 @@
                 var r = strips[k];
                 setText(r.name, info.name);
                 r.flag.hidden = info.warn === 0;
-                var on = k === selected;
+                var on = k === selected && !(audio && audio.selected() !== null);
                 if (r.sel.getAttribute('aria-pressed') !== (on ? 'true' : 'false')) {
                     setPressed(r.sel, on);
                     r.li.classList.toggle('is-selected', on);
@@ -496,6 +497,7 @@
                 setPressed(r.arm, dawFlag(daw, 'armed', k));
                 if (r.li.classList.contains('is-muted') !== muted) r.li.classList.toggle('is-muted', muted);
             }
+            if (audio) audio.draw();
             if (MS.studio && MS.studio.renderTransport) MS.studio.renderTransport();   // "Rec P#" della barra in alto
         }
 
@@ -514,7 +516,7 @@
         function stripOf(node) { var li = node.closest ? node.closest('.lv-strip') : null; return li ? parseInt(li.getAttribute('data-part'), 10) : -1; }
         stripList.addEventListener('pointerdown', function (e) {
             var f = e.target.closest ? e.target.closest('.lv-fader') : null;
-            if (!f) return;
+            if (!f || f.closest('.lv-strip-au')) return;
             var t = stripOf(f);
             if (!faderEnabled(strips[t])) { mixSay(tx('live.questo_strumento_non_dichiara_il'), 'warn'); return; }
             faderDrag = t;
@@ -537,7 +539,7 @@
         stripList.addEventListener('lostpointercapture', endFader);
         stripList.addEventListener('keydown', function (e) {
             var f = e.target.classList && e.target.classList.contains('lv-fader') ? e.target : null;
-            if (!f) return;
+            if (!f || f.closest('.lv-strip-au')) return;
             var t = stripOf(f);
             if (!faderEnabled(strips[t])) return;
             var nv = faderKey(strips[t].v < 0 ? 100 : strips[t].v, e.key, e.shiftKey);
@@ -623,6 +625,20 @@
 
         var panel = pp.mount($('lv-part-panel'), { partId: selected, browserHost: $('lv-browser-host') });
 
+        // Tracce audio (live_audio.js): strisce dopo le parti MIDI e, quando una e' selezionata, il loro pannello al
+        // posto di quello del suono. Il browser dei suoni si nasconde: non cambierebbe niente della traccia audio.
+        var audio = root.MatSynth.liveAudio.mount({
+            list: stripList, host: $('lv-audio-panel'), say: mixSay,
+            beat: function () { var d = state.get('daw') || {}; return Math.round((state.clockNow ? state.clockNow() : d.timeline_position || 0) * (d.bpm || 120) / 60 * 1000) / 1000; },
+            onSelect: function (slot) {
+                root.MatSynth.liveAudioSelected = slot;                 // il Rec della barra arma questa traccia
+                $('lv-detail-title').textContent = slot !== null ? tx('audio.traccia_audio') : tx('live.parte_selezionata');
+                $('lv-part-panel').hidden = slot !== null;
+                $('lv-root').classList.toggle('is-audio-selected', slot !== null);
+                drawParts();
+            }
+        });
+
         // Aggiungi / togli traccia (le stesse rotte di Studio: una sola operazione annullabile con Annulla).
         var removeBtn = $('lv-remove');
         var removeBusy = false;
@@ -648,12 +664,12 @@
                 if (kind === 'midi') { addTrack(); return; }
                 api.request('POST', '/api/audio_tracks', {}).then(function (r) {
                     if (!r.ok) { mixSay((r.error && r.error.message) || tx('live.operazione_non_riuscita'), 'error'); return; }
-                    root.MatSynth.shell.showView('studio');
-                    state.setSelection({ kind: 'track', track: r.body.channel });
+                    refreshDaw().then(function () { audio.select(r.body.id); });
                 });
             }, { midi: activeCount(daw) < 16, audio: !au || au.tracks.length < au.max });
         }
         function removeTrack() {
+            if (audio.selected() !== null) { audio.remove(); return; }
             var daw = state.get('daw') || {};
             var t = selected;
             if (removeBusy || activeCount(daw) <= 1) return;
@@ -670,6 +686,7 @@
 
         function selectPart(id) {
             if (!Number.isInteger(id) || id < 0 || id > 15) return;
+            if (audio.selected() !== null) audio.select(null);
             selected = id;
             state.setPref('livePart', id);       // la selezione sopravvive a orientamento, cambio vista e ricarica
             panel.setPart(id);
@@ -878,7 +895,10 @@
             if (a.type === 'part') { if (trackActive(state.get('daw'), a.id)) selectPart(a.id); }
             else if (a.type === 'scene') stepScene(a.dir);
             else if (a.type === 'sound') panel.step(a.dir);
-            else if (a.type === 'mute') sendFlag(selected, 'mute', !dawFlag(state.get('daw'), 'muted', selected));
+            else if (a.type === 'mute') {
+                if (audio.selected() !== null) audio.toggle(audio.selected(), 'mute');
+                else sendFlag(selected, 'mute', !dawFlag(state.get('daw'), 'muted', selected));
+            }
             else if (a.type === 'search') panel.openSearch();
         }, true);
 

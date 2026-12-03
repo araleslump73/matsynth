@@ -338,3 +338,8 @@ Verificato senza il Pi: test Python, JavaScript e C; `matape` in un JACK con dri
 
 Manca ancora: "Verifica ingresso" e taratura guidata della latenza, avviso nel download di un progetto con audio, più riprese per traccia.
 
+## 14. Suona e schede di Studio (2026-12-03)
+
+- **Suona:** le tracce audio sono strisce nella stessa fila delle parti, dopo un separatore "Audio", in viola: volume, M, S, REC, ingresso e livello. Selezionandone una si apre il suo pannello (nome, volume, carica file, ingresso). Il Rec della barra arma la traccia audio selezionata. Il pan non c'è: `matape` non lo gestisce.
+- **Ispettore di Studio:** nelle schede **Clip**, **Traccia** e **Suono** ci sono anche i comandi del menu contestuale e dell'intestazione. Per una traccia audio la scheda Suono contiene ingresso e livello. Regola generale: ogni comando nuovo va anche nelle schede.
+

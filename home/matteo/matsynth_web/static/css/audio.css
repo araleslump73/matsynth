@@ -2,12 +2,25 @@
  * Tracce audio in Studio: intestazione, forma d'onda, livello d'ingresso e scelta "MIDI o audio".
  * Token da css/style.css. Nomi prefissati st-au- . */
 
-.st-au-load { cursor: pointer; }
-.st-au-load i { margin-right: 6px; }
+/* Intestazione su due righe: nome e R M S sopra; sotto, a tutta larghezza, carica file (icona) e volume, sempre in
+ * vista: le tracce audio non hanno un mixer in Suona, il loro volume si regola qui. Compatta: solo la prima riga. */
+.st-row-audio .st-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: 32px 28px; align-content: center; align-items: center; column-gap: 6px; row-gap: 0; }
+.st-row-audio .st-head-color { grid-column: 1; grid-row: 1 / 3; align-self: stretch; }
+.st-row-audio .st-head-main { display: contents; }
+.st-row-audio .st-head-name { grid-column: 2; grid-row: 1; min-width: 0; }
+.st-row-audio .st-head-btns { grid-column: 3; grid-row: 1; }
+.st-row-audio .st-head-btns .st-mini { height: 32px; min-height: 32px; }
+.st-au-line { grid-column: 2 / 4; grid-row: 2; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.st-row-audio .st-head-vol::-webkit-slider-thumb { width: 22px; height: 22px; margin-top: -7px; }
+.st-row-audio .st-head-vol::-moz-range-thumb { width: 18px; height: 18px; }
+.st-row-audio[data-size="compact"] .st-head { grid-template-rows: 32px; }
+.st-row-audio .st-au-load { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; width: 32px; height: 28px; padding: 0; cursor: pointer; }
 .st-au-load:disabled { opacity: 0.45; cursor: default; }
+.st-row-audio .st-head-vol { display: block; flex: 1 1 auto; min-width: 0; width: auto; margin: 0; }
+.st-row-audio[data-size="compact"] .st-au-line { display: none; }
 
 /* Livello dell'ingresso: una riga sottile in fondo all'intestazione, sempre presente (non sposta niente). */
-.st-au-level { position: absolute; left: 8px; right: 8px; bottom: 2px; height: 3px; border-radius: 2px; overflow: hidden; pointer-events: none; }
+.st-au-level { position: absolute; left: 8px; right: 8px; bottom: 0; height: 3px; border-radius: 2px; overflow: hidden; pointer-events: none; }
 .st-row-audio .st-head { position: sticky; }
 .st-au-level > span { display: block; height: 100%; width: 0; background: #44ffaa; }
 .st-au-level.is-clipping > span { background: var(--ms-warn); }
@@ -31,3 +44,41 @@
 .st-au-kind small { color: var(--ms-text-dim); }
 .st-au-kind:hover, .st-au-kind:focus-visible { border-color: var(--ms-accent); }
 .st-au-kind:disabled { opacity: 0.4; cursor: default; }
+
+/* ── Ispettore di Studio ── */
+.st-insp-ops { margin-top: 10px; }
+.st-insp-ops .ms-actions { flex-wrap: wrap; }
+.st-insp-ops .ms-btn[aria-disabled="true"] { opacity: 0.4; }
+.st-inspector.is-audio .st-midi-only { display: none !important; }
+.st-inspector:not(.is-audio) .st-audio-only { display: none; }
+.st-insp-flags [aria-pressed="true"] { border-color: var(--ms-accent); background: #12283a; color: #fff; }
+.st-insp-flags [data-flag="arm"][aria-pressed="true"] { border-color: #ff8a80; background: var(--ms-danger-bg); }
+
+/* ── Suona: strisce e pannello delle tracce audio (viola, come l'audio nella mappa Collegamenti) ── */
+.lv-ausep { flex: 0 0 22px; display: flex; align-items: center; justify-content: center; border-left: 2px solid #5b4a8a; }
+.lv-ausep span { writing-mode: vertical-rl; transform: rotate(180deg); font-size: 0.7rem; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; color: #b794ff; }
+.lv-strip.lv-strip-au { background: #1d1830; border-color: #5b4a8a; }
+.lv-strip.lv-strip-au.is-selected { border-color: #b794ff; background: #2a2145; }
+.lv-strip-au .lv-strip-n { border-color: #b794ff; color: #d7c4ff; }
+.lv-strip-au.is-selected .lv-strip-n { background: #b794ff; color: #000; }
+.lv-strip-au .lv-strip-src { background: #2d2448; border-color: #5b4a8a; color: #e6dcff; }
+.lv-strip.lv-strip-au .lv-strip-src::before { content: ""; }
+.lv-strip-au .lv-fader-fill { background: #b794ff; }
+/* al posto della manopola del pan: il livello dell'ingresso, alto quanto serve per tenere allineati i cursori */
+.lv-au-meter { flex: 0 0 auto; height: var(--lv-au-meter-h, 66px); display: flex; align-items: center; }
+.lv-au-level { display: block; width: 100%; height: 8px; border-radius: 4px; background: #0e0b18; border: 1px solid #4a3f6a; overflow: hidden; }
+.lv-au-level > span { display: block; width: 0; height: 100%; background: #44ffaa; }
+.lv-au-level.is-clipping > span { background: var(--ms-warn); }
+.lv-au-level-wide { height: 12px; }
+.lv-root.is-audio-selected .lv-browser { visibility: hidden; }
+.lv-au-panel { display: flex; flex-direction: column; gap: 10px; }
+.lv-au-panel[hidden] { display: none; }
+.lv-au-volrow { display: flex; align-items: center; gap: 10px; }
+.lv-au-volrow .pp-range { flex: 1 1 auto; }
+.lv-au-voltext { width: 3em; text-align: right; font-variant-numeric: tabular-nums; }
+.lv-au-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.lv-au-actions .lv-btn { min-height: var(--ms-touch); }
+@media (min-width: 1700px) {
+    /* con le tracce audio le strisce non stanno piu' in 16 colonne: tornano a scorrere */
+    .lv-strips.has-audio { display: flex; overflow-x: auto; }
+}

@@ -1272,6 +1272,7 @@
  "audio.file_caricato": "File caricato.",
  "audio.confermi_il_cambio_di_bpm": "L'audio non segue il BPM: cambiandolo, le tracce MIDI si spostano rispetto all'audio. Continuare?",
  "audio.motore": "Audio non disponibile: {reason}",
+ "audio.rec_a": "Rec A",
  "audio.volume_traccia_n": "Volume traccia audio {n}",
  "audio.arma_traccia_n": "Arma traccia audio {n}",
  "audio.muto_traccia_n": "Muto traccia audio {n}",
@@ -1295,5 +1296,15 @@
  "audio.ingresso": "Ingresso",
  "audio.correzione_latenza_ms": "Correzione della latenza (ms)",
  "audio.ingresso_dopo_il_riavvio": "Riavvia il servizio perché JACK apra questo ingresso (Salva e riavvia, qui sotto).",
- "audio.ingresso_salvato": "Ingresso salvato"
+ "audio.ingresso_salvato": "Ingresso salvato",
+ "audio.volume": "Volume",
+ "audio.sezione": "Audio",
+ "audio.mono": "Mono",
+ "audio.stereo": "Stereo",
+ "audio.senza_ingresso": "Senza ingresso",
+ "audio.nome_traccia_audio": "Nome della traccia",
+ "audio.apri_in_studio": "Apri in Studio",
+ "audio.livello_ingresso": "Livello dell'ingresso (con la traccia armata)",
+ "audio.clip_sulla_traccia": "Clip sulla traccia: {count}",
+ "audio.nessuna_clip": "Nessuna clip: carica un file o registra"
 }
