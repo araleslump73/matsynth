@@ -284,7 +284,7 @@
         el.content.style.setProperty('--st-measure', (ui.ppb * (d.beats_per_measure || 4)) + 'px');
         var subGrid = ui.snap > 0 && ui.snap < 1 && ui.snap * ui.ppb >= 8;        // stessa soglia dell'editor note
         el.content.style.setProperty('--st-sub', (subGrid ? ui.snap * ui.ppb : ui.ppb) + 'px');
-        el.content.style.setProperty('--st-sub-color', subGrid ? 'rgba(255, 255, 255, 0.025)' : 'transparent');
+        el.content.style.setProperty('--st-sub-color', subGrid ? 'rgba(255, 255, 255, 0.06)' : 'transparent');
         for (var t = 0; t < 16; t++) {
             var row = el.rowEls[t];
             var rowHeight = geometry.heights[t];

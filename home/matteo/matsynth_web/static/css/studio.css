@@ -123,12 +123,14 @@
 .st-mute[aria-pressed="true"] { background: #7a5c00; border-color: var(--ms-warn); color: #fff; }
 .st-solo[aria-pressed="true"] { background: #00605a; border-color: #44ffcc; color: #fff; }
 
-.st-lane {
-    position: relative; flex: 0 0 auto; height: 100%; z-index: 1; touch-action: pan-x pan-y;
-    /* battute (piu' marcate), movimenti e suddivisioni della griglia: --st-measure, --st-beat e --st-sub li imposta
-       studio.js in base allo zoom e allo snap (suddivisioni solo se piu' fitte del movimento e larghe almeno 8 px) */
-    background-image: linear-gradient(to right, rgba(255, 255, 255, 0.10) 1px, transparent 1px),
-                      linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+.st-lane { position: relative; flex: 0 0 auto; height: 100%; z-index: 1; touch-action: pan-x pan-y; }
+/* Griglia: battute (piu' marcate), movimenti e suddivisioni. --st-measure, --st-beat e --st-sub li imposta studio.js in
+   base allo zoom e allo snap (suddivisioni solo se piu' fitte del movimento e larghe almeno 8 px). Sta SOPRA le clip
+   (il loro fondo e' quasi opaco e la nasconderebbe) e sotto la clip selezionata; non intercetta i tocchi. */
+.st-lane::after {
+    content: ""; position: absolute; inset: 0; z-index: 2; pointer-events: none;
+    background-image: linear-gradient(to right, rgba(255, 255, 255, 0.20) 1px, transparent 1px),
+                      linear-gradient(to right, rgba(255, 255, 255, 0.11) 1px, transparent 1px),
                       linear-gradient(to right, var(--st-sub-color, transparent) 1px, transparent 1px);
     background-size: var(--st-measure, 256px) 100%, var(--st-beat, 64px) 100%, var(--st-sub, 64px) 100%;
 }

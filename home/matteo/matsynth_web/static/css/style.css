@@ -291,8 +291,8 @@ body[data-view="studio"] .ms-globalbar .ms-viewtools { display: flex; }
 .ms-viewtools .st-btn { min-width: 48px; min-height: 48px; padding: 0; }
 .ms-viewtools .st-btn i { font-size: 1.1rem; }
 .ms-viewtools .st-btn-label { display: none; }
-/* Sotto i 1400 px: Click e Loop solo icona: la barra sta su una riga. */
-@media (max-width: 1400px) {
+/* Fino a 1560 px: Click e Loop solo icona, "120 · 4/4" senza BPM: la barra sta su una riga. */
+@media (max-width: 1560px) {
     .ms-gb-row { column-gap: 6px; }
     .ms-viewnav .ms-nav-btn { padding: 0 10px; }
     .ms-viewtools [data-st-cmd="editor"] { display: none; }          /* "Modifica note" e' nei menu di clip e tracce */
@@ -339,3 +339,19 @@ body[data-view="studio"] .ms-globalbar .ms-viewtools { display: flex; }
 @media (max-width: 1199px) { .ms-tbar .st-hist { width: 64px; } }
 @media (max-width: 800px) { .st-hist-txt { display: none; } .ms-tbar .st-hist { width: 48px; padding: 0; } }
 @media (max-width: 600px) { .ms-tbar .st-btn-play, .ms-tbar .st-btn-rec { width: 56px; } }
+
+/* Da 1101 a 1365 px la barra sta su UNA riga anche in Studio (che ha tre strumenti in piu'): cosi' passando da
+   Suona a Studio non si alza ne' si abbassa nulla. Icona sopra e nome sotto, come Annulla/Ripeti, e spazi stretti. */
+@media (min-width: 1101px) and (max-width: 1365px) {
+    .ms-gb-row { column-gap: 4px; }
+    .ms-gb-end, .ms-globalbar .ms-viewtools, .ms-viewnav, .ms-tbar .st-group { gap: 4px; }
+    .ms-globalbar .ms-tbar { gap: 4px; }
+    .ms-globalbar .ms-tbar > .st-group + .st-group, .ms-globalbar .ms-tbar > .st-pos + .st-group { padding-left: 4px; }
+    .ms-viewnav .ms-nav-btn, .ms-panic, .ms-tbar .st-btn-play, .ms-tbar .st-btn-rec { flex-direction: column; gap: 2px; font-size: 0.7rem; line-height: 1.2; }
+    .ms-viewnav .ms-nav-btn { min-width: 54px; padding: 0 6px; }
+    .ms-panic { padding: 0 6px; letter-spacing: 0.5px; }
+    .ms-tbar .st-btn-play { width: 60px; padding: 0 2px; }
+    .ms-tbar .st-btn-rec { width: 68px; padding: 0 2px; }
+    .ms-tbar .st-btn-play .st-btn-label, .ms-tbar .st-btn-rec .st-btn-label { max-width: 100%; white-space: nowrap; }
+    .ms-tbar .st-chip { padding: 0 8px; }
+}
