@@ -114,6 +114,33 @@ class DrummerTest(unittest.TestCase):
         used = {n for _b, n, _v in hits(events)}
         self.assertEqual(used - {drummer.KICK, drummer.SNARE, drummer.RIM}, set())
 
+    def test_every_recorded_style_plays_inside_the_clip(self):
+        styles = drummer.library()['styles']
+        self.assertGreaterEqual(len(styles), 18)
+        self.assertIn('CC BY 4.0', drummer.library()['credit'])
+        for style in styles:
+            for level in (0.0, 0.5, 1.0):
+                settings = {'engine': 'library', 'style': style, 'complexity': level, 'fill': level,
+                            'intro': 'build', 'ending': 'hit'}
+                events = drummer.generate(settings, 2.5, 41.25, 4, prev_settings=VERSE)
+                self.assertEqual(events, drummer.generate(settings, 2.5, 41.25, 4, prev_settings=VERSE))
+                self.assertGreaterEqual(events[0][0], 2.5, style)
+                self.assertLess(events[-1][0], 41.25, style)
+                pairs = project_store.pair_notes(events)
+                self.assertEqual(len(pairs), len(events) // 2, style)
+                for bar in range(4, 36, 4):
+                    self.assertTrue(between(events, bar, bar + 4), (style, level, bar))
+
+    def test_recorded_engine_settings_and_three_four(self):
+        s = drummer.normalize_settings({'engine': 'library', 'style': 'funk'})
+        self.assertEqual((s['engine'], s['style']), ('library', 'funk'))
+        self.assertEqual(drummer.normalize_settings({'style': 'funk'})['style'], 'rock')
+        # In 3/4 non ci sono registrazioni: suonano le regole.
+        self.assertEqual(drummer.generate(dict(VERSE, engine='library', style='funk'), 0, 12, 3),
+                         drummer.generate(dict(VERSE, style='rock'), 0, 12, 3))
+        self.assertNotEqual(drummer.generate(dict(VERSE, engine='library'), 0, 16),
+                            drummer.generate(VERSE, 0, 16))
+
     def test_empty_range_and_bad_settings(self):
         self.assertEqual(drummer.generate(VERSE, 4, 4), [])
         s = drummer.normalize_settings({'style': 'x', 'drummer': 'y', 'complexity': 'abc',

@@ -1,10 +1,11 @@
 """Clip del batterista nel DAW: rigenerazione, Annulla, copie, rifiuti, salvataggio."""
 
 import json
+import time
 import unittest
 from array import array
 
-from helpers import make_daw
+from helpers import make_daw, wait_until
 
 import drummer
 import project_store as ps
@@ -123,6 +124,44 @@ class DrummerClipTest(unittest.TestCase):
         self.daw._set_sorted(CH, marker, array('H', [cid, cid]))
         self.daw.rename_track(CH, 'Batteria')
         self.assertEqual(self.daw.tracks[CH], marker)         # note salvate: restano
+
+    def test_settings_change_in_play_is_heard_right_away(self):
+        daw, _inp, out = make_daw(bpm=240)                    # 16 beat = 4 s: c'e' tempo per la modifica
+        self.daw = daw
+        cid = self.make(0, 16)
+        self.assertTrue(daw.start_playback())
+        try:
+            self.assertTrue(wait_until(lambda: len(out.notes()) >= 4))
+            silence = {'loudness': 0.1, 'kit': {p: p == 'percussion' for p in drummer.KIT_PARTS}}
+            self.assertIsNotNone(daw.set_drum_clip(CH, cid, drums=silence), daw.last_error)
+            self.assertEqual(daw.tracks[CH], [])
+            time.sleep(0.1)                                   # l'ultimo evento vecchio puo' essere gia' in volo
+            sent = len(out.notes())
+            time.sleep(0.5)                                   # a 240 BPM sono 2 beat: senza lo scambio suonerebbero
+            self.assertEqual(len(out.notes()), sent)          # le note vecchie
+        finally:
+            daw.stop_playback()
+
+    def test_settings_change_in_record_is_still_refused(self):
+        cid = self.make(0, 16)
+        self.daw.arm_track(0, True)
+        self.assertTrue(self.daw.start_recording())
+        try:
+            self.assertIsNone(self.daw.set_drum_clip(CH, cid, drums={'style': 'pop'}))
+            self.assertEqual(self.daw.last_error['code'], 'TRANSPORT_ACTIVE')
+            self.assertEqual(clip_of(self.daw, cid)['drums']['style'], 'rock')
+        finally:
+            self.daw.stop_recording()
+
+    def test_new_clip_in_play_is_still_refused(self):
+        self.make(0, 16)
+        self.assertTrue(self.daw.start_playback())
+        try:
+            self.assertIsNone(self.daw.set_drum_clip(CH, start_beat=16, end_beat=32))
+            self.assertEqual(self.daw.last_error['code'], 'TRANSPORT_ACTIVE')
+            self.assertEqual(len(self.daw.get_clips(CH)), 1)
+        finally:
+            self.daw.stop_playback()
 
     def test_save_and_reload(self):
         cid = self.make(2, 32, style='pop', drummer='luca', intro='count', ending='hit')

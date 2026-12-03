@@ -1273,15 +1273,16 @@ Nessuna contraddizione bloccante trovata nel piano. Le tensioni principali (D1/D
 
 ## Batterista (drummer.py, drummer_clips.py)
 
-Una clip batterista e' una clip MIDI con in piu' `drums`: `{engine:'rules', style, drummer, complexity, loudness, fill, swing, intro:'none'|'count'|'build', ending:'none'|'hit', kit:{kick_snare, toms, hats_ride, percussion}, seed}`. Campo facoltativo delle clip nel progetto v1.
+Una clip batterista e' una clip MIDI con in piu' `drums`: `{engine:'rules'|'library', style, drummer, complexity, loudness, fill, swing, intro:'none'|'count'|'build', ending:'none'|'hit', kit:{kick_snare, toms, hats_ride, percussion}, seed}`. Campo facoltativo delle clip nel progetto v1. `library` = esecuzioni di `drum_library.json` (18 stili, 4/4; in 3/4 suonano le regole; carattere e swing non si applicano), generato con `tools/build_drum_library.py` dal Groove MIDI Dataset, CC BY 4.0.
 
 - Le note sono eventi della traccia con l'ID della clip; si riscrivono solo quando una modifica cambia cio' che le determina (impostazioni, posizione, clip batterista vicine, metro). Aprire un progetto non le ricalcola. Il cambio di metro le riscrive, ma Annulla puo' riportare note scritte per il metro precedente (il metro non e' nello snapshot).
 - Una clip che inizia a meta' battuta entra con un lancio; se si sovrappone alla clip batterista precedente, da quel punto suona solo la nuova.
 - Modifiche nota per nota e trasposizione della clip: `409 DRUM_CLIP`. Quantizza, trasposizione di traccia e Cancella intervallo non hanno effetto sulle clip batterista. Registrazione e note aggiunte restano libere.
+- Le impostazioni di una clip batterista esistente (`POST /api/daw/drummer/clip` con `clip_id`) si possono cambiare anche durante il Play: le note si riscrivono subito e il playback riparte dall'elenco nuovo alla posizione attuale, senza fermare. Creare una clip, cambiarne l'entrata (ridimensionarla) e "Converti in MIDI" restano `409 TRANSPORT_ACTIVE` a trasporto attivo.
 
 | Route | Corpo -> risposta |
 |---|---|
-| GET `/api/daw/drummer/options` | `{styles, drummers, intros, endings, kit}` |
+| GET `/api/daw/drummer/options` | `{styles, library:{credit, styles}, drummers, intros, endings, kit}` |
 | POST `/api/daw/drummer/track` | `{name?, expected_revision?}` -> `201 {channel, clip, new_track, part, revision}` |
 | POST `/api/daw/drummer/clip` | `{channel, clip_id?, start_beat?, end_beat?, drums?, reroll?, expected_revision?}` -> `{clip, revision}` (201 se crea) |
 | POST `/api/daw/drummer/convert` | `{channel, clip_id, expected_revision?}` -> `{clip, revision}` |

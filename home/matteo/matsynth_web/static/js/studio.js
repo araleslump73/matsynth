@@ -610,7 +610,7 @@
             el.clipStart.step = String(ui.snap > 0 ? ui.snap : 0.01);
             el.clipEnd.step = el.clipStart.step;
         }
-        if (MS.studioDrums) MS.studioDrums.update(el.drums, one && !model.isAudio(s.track) ? one : null, s.track, daw().beats_per_measure, isActive(), drumsOptions());
+        if (MS.studioDrums) MS.studioDrums.update(el.drums, one && !model.isAudio(s.track) ? one : null, s.track, daw().beats_per_measure, !!(transport().is_recording || daw().is_counting_in), drumsOptions());
         var hasTrack = s.kind !== 'none';
         el.trackEmpty.hidden = hasTrack;
         el.trackForm.hidden = !hasTrack;
@@ -1585,7 +1585,10 @@
                 body.expected_revision = daw().revision;
                 edit({ method: 'POST', url: url, body: body }, null, null).then(renderInspector);
             },
-            warn: showReason
+            warn: showReason,
+            // In Play i comandi del batterista restano attivi (la clip si adatta subito);
+            // quelli che spostano o convertono la clip no.
+            playing: !!transport().is_playing
         };
     }
 

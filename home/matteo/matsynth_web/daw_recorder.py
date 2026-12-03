@@ -1439,8 +1439,10 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             return False
         return True
 
-    def _refuse_transport(self, http=None):
-        if self.is_playing or self.is_recording or self.is_counting_in:
+    def _refuse_transport(self, http=None, allow_playing=False):
+        """Trasporto occupato -> rifiuto. `allow_playing`: le modifiche che si
+        sentono subito restano permesse durante il Play (mai durante il Record)."""
+        if self.is_recording or self.is_counting_in or (self.is_playing and not allow_playing):
             self._fail('TRANSPORT_ACTIVE', 'Ferma Play/Record prima di modificare',
                        {'is_playing': self.is_playing, 'is_recording': self.is_recording}, http)
             return True
@@ -3728,7 +3730,9 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                 if start_time is None:
                     start_time = time.monotonic()
                                 
+                gen = self._drum_live_gen                       # PRIMA dell'elenco: se cambia nel mezzo si ricarica
                 all_events, ekey = self._playback_events()      # in cache: l'avvio lo ha gia' preparato
+                drum_gen = gen
                 event_index = bisect.bisect_left(all_events, initial_position, key=lambda x: x[0])
 
                 if event_index >= len(all_events) and not audio:
@@ -3758,6 +3762,14 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                 current_time = initial_position
                 while not self.stop_event.is_set():
                     current_time = initial_position + (time.monotonic() - start_time)
+                    if self._drum_live_gen != drum_gen:
+                        # Il batterista e' cambiato durante il Play: si riparte
+                        # dall'elenco nuovo, dal punto attuale, senza ripetere
+                        # ne' saltare eventi.
+                        gen = self._drum_live_gen
+                        all_events, ekey = self._playback_events()
+                        event_index = bisect.bisect_right(all_events, current_time, key=lambda x: x[0])
+                        drum_gen = gen
                     if event_index >= len(all_events):
                         # finite le note: senza audio si chiude il giro; con l'audio si aspetta la sua fine
                         # (o quella del loop)

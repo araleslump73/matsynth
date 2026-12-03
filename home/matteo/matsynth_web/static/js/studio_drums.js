@@ -18,6 +18,14 @@
 
     // Stessi nomi di drummer.py.
     var STYLES = [['rock', 'drummer.stile_rock'], ['pop', 'drummer.stile_pop']];
+    // Gli stili di drum_library.json (esecuzioni registrate).
+    var RECORDED = [['rock', 'drummer.stile_rock'], ['pop', 'drummer.stile_pop'], ['funk', 'drummer.stile_funk'],
+        ['soul', 'drummer.stile_soul'], ['blues', 'drummer.stile_blues'], ['country', 'drummer.stile_country'],
+        ['punk', 'drummer.stile_punk'], ['jazz', 'drummer.stile_jazz'], ['latin', 'drummer.stile_latin'],
+        ['reggae', 'drummer.stile_reggae'], ['hiphop', 'drummer.stile_hiphop'], ['dance', 'drummer.stile_dance'],
+        ['afrobeat', 'drummer.stile_afrobeat'], ['afrocuban', 'drummer.stile_afrocuban'], ['neworleans', 'drummer.stile_neworleans'],
+        ['highlife', 'drummer.stile_highlife'], ['middleeastern', 'drummer.stile_middleeastern'], ['gospel', 'drummer.stile_gospel']];
+    var ENGINES = [['rules', 'drummer.semplice'], ['library', 'drummer.registrato']];
     var CHARACTERS = [['marco', 'drummer.carattere_preciso'], ['sara', 'drummer.carattere_energico'],
         ['luca', 'drummer.carattere_funky'], ['anna', 'drummer.carattere_delicato']];
     var INTROS = [['none', 'drummer.nessuna'], ['count', 'drummer.intro_quattro'], ['build', 'drummer.intro_rullata']];
@@ -46,7 +54,7 @@
 
     function percent(v) { return Math.round((Number(v) || 0) * 100); }
 
-    var api = { STYLES: STYLES, CHARACTERS: CHARACTERS, PICKUPS: PICKUPS, pickupOf: pickupOf, pickupStart: pickupStart };
+    var api = { STYLES: STYLES, RECORDED: RECORDED, CHARACTERS: CHARACTERS, PICKUPS: PICKUPS, pickupOf: pickupOf, pickupStart: pickupStart };
 
     /* ══════════════════ Parte DOM ══════════════════ */
 
@@ -91,7 +99,9 @@
         var box = el('div', { class: 'st-drums' });
         ui = { host: host, opts: opts, box: box, sliders: {}, kit: {}, controls: [], clip: null, channel: null };
         box.appendChild(el('h3', { class: 'ms-card-title' }, tx('drummer.titolo')));
+        ui.engine = select(box, tx('drummer.titolo'), translated(ENGINES));
         ui.style = select(box, tx('drummer.stile'), translated(STYLES));
+        ui.styleEngine = 'rules';
         ui.character = select(box, tx('drummer.carattere'), translated(CHARACTERS));
         SLIDERS.forEach(function (s) {
             var input = el('input', { type: 'range', class: 'pp-range', min: '0', max: '100', step: '5' });
@@ -128,10 +138,15 @@
         again.addEventListener('click', function () { send('/api/daw/drummer/clip', { reroll: true }); });
         var convert = el('button', { type: 'button', class: 'ms-btn ms-btn-secondary' }, tx('drummer.converti'));
         convert.addEventListener('click', function () { send('/api/daw/drummer/convert'); });
+        ui.convert = convert;
         actions.appendChild(again);
         actions.appendChild(convert);
         box.appendChild(actions);
+        // Il posto della citazione e' riservato: comparendo non sposta i comandi (che stanno sopra).
+        ui.credit = el('p', { class: 'ms-note st-drums-credit' }, tx('drummer.fonte'));
+        box.appendChild(ui.credit);
 
+        ui.engine.addEventListener('change', function () { change({ engine: ui.engine.value }); });
         ui.style.addEventListener('change', function () { change({ style: ui.style.value }); });
         ui.character.addEventListener('change', function () { change({ drummer: ui.character.value }); });
         ui.intro.addEventListener('change', function () { change({ intro: ui.intro.value }); });
@@ -162,7 +177,15 @@
         ui.clip = clip;
         ui.channel = channel;
         ui.bpb = beatsPerMeasure;
+        var recorded = d.engine === 'library';
+        setValue(ui.engine, recorded ? 'library' : 'rules');
+        if (ui.styleEngine !== (recorded ? 'library' : 'rules')) {
+            ui.styleEngine = recorded ? 'library' : 'rules';
+            ui.style.textContent = '';
+            translated(recorded ? RECORDED : STYLES).forEach(function (o) { ui.style.appendChild(el('option', { value: o[0] }, o[1])); });
+        }
         setValue(ui.style, d.style);
+        ui.credit.style.visibility = recorded ? 'visible' : 'hidden';
         setValue(ui.character, d.drummer);
         setValue(ui.intro, d.intro);
         setValue(ui.ending, d.ending);
@@ -172,6 +195,14 @@
         if (!ui.pickup.querySelector('option[value="' + pickup + '"]')) ui.pickup.appendChild(el('option', { value: String(pickup) }, pickupLabel(pickup)));
         setValue(ui.pickup, pickup);
         ui.controls.forEach(function (c) { c.disabled = !!busy; });
+        // In Play si sentono subito le impostazioni; entrata e conversione cambiano la clip, quindi no.
+        var playing = !!(opts && opts.playing), hint = playing ? tx('drummer.ferma_il_play') : '';
+        ui.pickup.disabled = !!busy || playing;
+        ui.convert.disabled = !!busy || playing;
+        ui.pickup.title = hint;
+        // Carattere e swing sono delle regole: in un'esecuzione registrata ci sono gia'.
+        if (recorded) { ui.character.disabled = true; ui.sliders.swing.disabled = true; }
+        ui.convert.title = hint;
     }
 
     api.update = update;

@@ -2084,6 +2084,7 @@ def daw_create_clip():
 def daw_drummer_options():
     """Cosa si puo' scegliere per una clip batterista."""
     return jsonify(ok(styles=[{'id': k, 'drummer': v['drummer']} for k, v in drummer.STYLES.items()],
+                      library={'credit': drummer.library().get('credit'), 'styles': list(drummer.library()['styles'])},
                       drummers=list(drummer.DRUMMERS), intros=list(drummer.INTROS),
                       endings=list(drummer.ENDINGS), kit=list(drummer.KIT_PARTS))), 200
 

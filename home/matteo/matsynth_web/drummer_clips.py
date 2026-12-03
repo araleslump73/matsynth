@@ -24,6 +24,7 @@ MAX_DRUM_BEATS = 2048.0
 class DrummerClipsMixin:
 
     _drum_before = None      # firme all'ingresso della modifica; None = non rigenerare
+    _drum_live_gen = 0       # sale a ogni rigenerazione: il Play in corso ricarica gli eventi
 
     # ── rigenerazione ─────────────────────────────────────────────────
 
@@ -72,6 +73,9 @@ class DrummerClipsMixin:
                 new_ids += array('H', [cid]) * len(generated)
             self._set_sorted(ch, new_events, new_ids)
             self._density_dirty = True
+        if changed:
+            # Le note in coda sono nuove: un Play in corso deve passare a queste.
+            self._drum_live_gen += 1
 
     def _refuse_drum_edit(self, channel, indices):
         """True (con errore) se fra gli eventi `indices` ce n'e' di una clip batterista."""
@@ -105,8 +109,13 @@ class DrummerClipsMixin:
                 return None
             if span[1] > project_store.MAX_BEAT or span[1] - span[0] > MAX_DRUM_BEATS:
                 return self._nope('BAD_REQUEST', 'Clip troppo lunga', {'field': 'end_beat'})
+        # Modificare una clip esistente si puo' anche durante il Play: le note si
+        # riscrivono subito e il playback riparte dal punto attuale. Creare una
+        # clip nuova no.
+        live = clip_id is not None
+        changed = False
         with self._edit():
-            if self._refuse_transport() or not self.check_revision(expected_revision):
+            if self._refuse_transport(allow_playing=live) or not self.check_revision(expected_revision):
                 return None
             if clip_id is None:
                 settings = drummer.normalize_settings(changes)
@@ -133,7 +142,12 @@ class DrummerClipsMixin:
                 if settings != old:
                     self._push_undo(label='Modifica batterista')
                     clip['drums'] = settings
+                    changed = True
             self._emit_state_change()
+        if changed and self.is_playing:
+            # Le note in coda sono state riscritte: chiude quelle ancora aperte
+            # sul canale, che non avrebbero piu' il loro note-off.
+            self.router.release_tracks([channel])
         return {'clip': dict(clip)}
 
     def add_drum_track(self, channel, name=None, bars=8, expected_revision=None):
