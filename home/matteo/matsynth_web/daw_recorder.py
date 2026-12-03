@@ -19,6 +19,7 @@ import mug73_link
 import mug73_params
 import project_store
 from audio_tracks import AudioTracksMixin
+from drummer_clips import DrummerClipsMixin
 
 TICK_S = 0.25           # daw_tick in Play/Rec: correzione dell'orologio dei client (state.js)
 REC_VIEW_MAX = 256      # note registrate mostrate per tick (vista in Studio durante il Record)
@@ -59,7 +60,7 @@ def _ids_zero(n):
     return array('H', bytes(2 * n))
 
 
-class MultiTrackDAW(AudioTracksMixin):
+class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
     """
     Gestisce registrazione e riproduzione multi-traccia MIDI
     con sincronizzazione automatica e routing intelligente
@@ -315,6 +316,11 @@ class MultiTrackDAW(AudioTracksMixin):
         self._edit_lock.acquire()
         if self._edit_depth == 0:
             self._edit_owner = threading.get_ident()
+            try:                      # un errore qui non deve lasciare il lock preso
+                self._drum_before = self._drum_plan()
+            except Exception as e:
+                self._drum_before = None
+                print(f"[DAW] batterista: stato non leggibile: {e}")
         self._edit_depth += 1
         state = None
         content = False
@@ -328,6 +334,11 @@ class MultiTrackDAW(AudioTracksMixin):
                 outer = True
                 emit, content = self._emit_pending, self._content_pending
                 self._emit_pending = self._content_pending = False
+                if emit:
+                    try:
+                        self._sync_drums_locked()
+                    except Exception as e:
+                        print(f"[DAW] batterista: rigenerazione fallita: {e}")
                 self._edit_owner = None
                 self._tls.revision = self.revision
                 changed = emit
@@ -436,7 +447,7 @@ class MultiTrackDAW(AudioTracksMixin):
         """ID del clip piu' recente (ID maggiore) che contiene `beat` (6.3), o 0."""
         best = 0
         for c in self.clips[ch]:
-            if c['start_beat'] <= beat < c['end_beat'] and int(c['id']) > best:
+            if 'drums' not in c and c['start_beat'] <= beat < c['end_beat'] and int(c['id']) > best:
                 best = int(c['id'])
         return best
 
@@ -1174,6 +1185,7 @@ class MultiTrackDAW(AudioTracksMixin):
             return None
         start, end = rng
         with self._edit():
+            self._drum_before = {}
             if self._refuse_transport() or not self.check_revision(expected_revision):
                 return None
             res = self._remove_range_locked(channel, start, end)
@@ -1340,6 +1352,7 @@ class MultiTrackDAW(AudioTracksMixin):
 
     def _restore_snapshot(self, snapshot):
         """Applica uno snapshot alle tracce."""
+        self._drum_before = None
         for ch in range(16):
             events = snapshot['tracks'].get(ch, [])
             ids = snapshot.get('event_clips', {}).get(ch)
@@ -1505,7 +1518,7 @@ class MultiTrackDAW(AudioTracksMixin):
             payload, released = self._payload(events, indices, origin, length)
             meta = {'kind': 'clip', 'length_beats': length, 'source_track': channel,
                     'source_clip_id': cid, 'name': clip.get('name') or 'Clip',
-                    'sustain_release': released}
+                    'sustain_release': released, 'drums': clip.get('drums')}
         else:
             ids = self._ids(channel)
             if self.is_recording and channel in self._rec_tracks:
@@ -1667,9 +1680,11 @@ class MultiTrackDAW(AudioTracksMixin):
             self._push_undo()
             if is_clip:
                 ids = [new_id] * len(payload)
-                self.clips[channel].append({
-                    'id': new_id, 'start_beat': target, 'end_beat': target + frame,
-                    'name': self._clip_name(meta['name'], ' (copia)'), 'created_at': time.time()})
+                pasted = {'id': new_id, 'start_beat': target, 'end_beat': target + frame,
+                          'name': self._clip_name(meta['name'], ' (copia)'), 'created_at': time.time()}
+                if meta.get('drums'):
+                    pasted['drums'] = meta['drums']
+                self.clips[channel].append(pasted)
             else:
                 ids = self._payload_ids(channel, payload, target)
             self._insert_locked(channel, payload, target, ids)
@@ -1725,7 +1740,8 @@ class MultiTrackDAW(AudioTracksMixin):
                 now = time.time()
                 self.clips[dest_channel] = [
                     {'id': mapping[int(c['id'])], 'start_beat': c['start_beat'],
-                     'end_beat': c['end_beat'], 'name': c.get('name', ''), 'created_at': now}
+                     'end_beat': c['end_beat'], 'name': c.get('name', ''), 'created_at': now,
+                     **({'drums': c['drums']} if c.get('drums') else {})}
                     for c in sorted(src_clips, key=lambda c: int(c['id']))]
             if was_empty:
                 self.track_names[dest_channel] = ('Copy of ' + self.track_names.get(
@@ -1809,6 +1825,7 @@ class MultiTrackDAW(AudioTracksMixin):
             return None
 
         with self._edit():
+            self._drum_before = {}
             if not channels:
                 channels = [ch for ch in range(16) if self.has_data[ch]]
             results = {}
@@ -1926,6 +1943,7 @@ class MultiTrackDAW(AudioTracksMixin):
         semitones = int(semitones)
 
         with self._edit():
+            self._drum_before = {}
             if self.is_recording or self.is_playing:
                 return None
             if not self.check_revision(expected_revision):
@@ -2099,6 +2117,8 @@ class MultiTrackDAW(AudioTracksMixin):
             clip = self._clip_op_start(channel, clip_id, expected_revision)
             if clip is None:
                 return None
+            if 'drums' in clip:
+                return self._nope('DRUM_CLIP', 'Clip del batterista: usa "Converti in MIDI" per trasporla')
             cid = int(clip['id'])
             events, ids = self.tracks[channel], self._ids(channel)
             updated = None
@@ -2260,9 +2280,11 @@ class MultiTrackDAW(AudioTracksMixin):
                     new_ids[mine[l]] = new_id
                 self._set_track(channel, events, new_ids)
             clip['end_beat'] = split_at
-            self.clips[channel].append({
-                'id': new_id, 'start_beat': split_at, 'end_beat': old_end,
-                'name': self._clip_name(clip.get('name'), ' (split)'), 'created_at': time.time()})
+            right_clip = {'id': new_id, 'start_beat': split_at, 'end_beat': old_end,
+                          'name': self._clip_name(clip.get('name'), ' (split)'), 'created_at': time.time()}
+            if clip.get('drums'):
+                right_clip['drums'] = clip['drums']
+            self.clips[channel].append(right_clip)
             self._density_dirty = True
             self._emit_state_change()
         print(f"[DAW] split_clip ch={channel} id={clip_id} at={split_at:.3f} -> new_id={new_id}")
@@ -2297,9 +2319,12 @@ class MultiTrackDAW(AudioTracksMixin):
             self._push_undo()
             id_set = set(wanted)
             self.clips[channel] = [c for c in self.clips[channel] if int(c['id']) not in id_set]
-            self.clips[channel].append({
-                'id': new_id, 'start_beat': min_start, 'end_beat': max_end,
-                'name': f'Merged {new_id}', 'created_at': time.time()})
+            merged = {'id': new_id, 'start_beat': min_start, 'end_beat': max_end,
+                      'name': f'Merged {new_id}', 'created_at': time.time()}
+            # Resta batterista solo se lo sono tutte: altrimenti rigenerando si perderebbero note.
+            if all('drums' in c for c in matching):
+                merged['drums'] = min(matching, key=lambda c: c['start_beat'])['drums']
+            self.clips[channel].append(merged)
             ids = self._ids(channel)
             if any(c in id_set for c in ids):
                 new_ids = array('H', [new_id if c in id_set else c for c in ids])
@@ -2379,6 +2404,8 @@ class MultiTrackDAW(AudioTracksMixin):
             self._push_undo()
             new_clip = {'id': new_id, 'start_beat': target, 'end_beat': target + frame,
                         'name': self._clip_name(meta['name'], ' (copia)'), 'created_at': time.time()}
+            if clip.get('drums'):
+                new_clip['drums'] = clip['drums']
             self.clips[channel].append(new_clip)
             self._insert_locked(channel, payload, target, [new_id] * len(payload))
             self._emit_state_change()
@@ -2404,9 +2431,10 @@ class MultiTrackDAW(AudioTracksMixin):
         """Imposta il numeratore della misura (es. 3 o 4). Emette (A20), dirty."""
         if beats_per_measure not in (3, 4):
             return False
-        self.beats_per_measure = beats_per_measure
+        with self._edit():
+            self.beats_per_measure = beats_per_measure
+            self._emit_state_change()
         print(f"[DAW] Time signature impostato a {beats_per_measure}/4")
-        self._emit_state_change()
         self._content_changed()
         return True
 
@@ -2578,6 +2606,8 @@ class MultiTrackDAW(AudioTracksMixin):
                 return self._refuse_recording()
             if not self.check_revision(expected_revision):
                 return False
+            if self._refuse_drum_edit(channel, [index]):
+                return False
             events = self.tracks.get(channel)
             if not events or index < 0 or index >= len(events):
                 return self._bad_index()
@@ -2624,6 +2654,8 @@ class MultiTrackDAW(AudioTracksMixin):
             if self.is_recording:              # ricontrollo sotto lock (review L3)
                 return self._refuse_recording()
             if not self.check_revision(expected_revision):
+                return False
+            if self._refuse_drum_edit(channel, [index]):
                 return False
             events = self.tracks.get(channel)
             if not events or index < 0 or index >= len(events):
@@ -2690,6 +2722,8 @@ class MultiTrackDAW(AudioTracksMixin):
                 return self._refuse_recording()
             if not self.check_revision(expected_revision):
                 return False
+            if self._refuse_drum_edit(channel, [on_idx, off_idx]):
+                return False
             events = self.tracks.get(channel)
             if not events:
                 return self._bad_index('on_idx')
@@ -2746,6 +2780,8 @@ class MultiTrackDAW(AudioTracksMixin):
             if self.is_recording:              # ricontrollo sotto lock (review L3)
                 return self._refuse_recording()
             if not self.check_revision(expected_revision):
+                return False
+            if self._refuse_drum_edit(channel, [on_idx, off_idx]):
                 return False
             events = self.tracks.get(channel)
             if not events:
@@ -2869,6 +2905,8 @@ class MultiTrackDAW(AudioTracksMixin):
                                   {'is_recording': True})
             if not self.check_revision(expected_revision):
                 return None
+            if self._refuse_drum_edit(channel, [i for _e, on, off in parsed for i in (on, off)]):
+                return None
             events = self.tracks[channel]
             if self._batch_check_pairs(events, self._ids(channel), parsed, 'edits') is None:
                 return None
@@ -2950,6 +2988,8 @@ class MultiTrackDAW(AudioTracksMixin):
                 return self._nope('RECORDING_ACTIVE', 'Modifica non consentita durante la registrazione',
                                   {'is_recording': True})
             if not self.check_revision(expected_revision):
+                return None
+            if self._refuse_drum_edit(channel, [i for _e, on, off in parsed for i in (on, off)]):
                 return None
             if self._batch_check_pairs(self.tracks[channel], self._ids(channel), parsed, 'pairs') is None:
                 return None
@@ -3072,6 +3112,8 @@ class MultiTrackDAW(AudioTracksMixin):
                                   {'is_recording': True})
             if not self.check_revision(expected_revision):
                 return None
+            if self._refuse_drum_edit(channel, [i for _e, on, off in parsed for i in (on, off)] if remove else []):
+                return None
             events = self.tracks[channel]
             if self._batch_check_pairs(events, self._ids(channel), parsed, 'pairs') is None:
                 return None
@@ -3142,6 +3184,8 @@ class MultiTrackDAW(AudioTracksMixin):
                 return self._nope('RECORDING_ACTIVE', 'Modifica non consentita durante la registrazione',
                                   {'is_recording': True})
             if not self.check_revision(expected_revision):
+                return None
+            if self._refuse_drum_edit(channel, [i for i, _v in parsed]):
                 return None
             events = self.tracks[channel]
             ids = self._ids(channel)
@@ -3218,6 +3262,8 @@ class MultiTrackDAW(AudioTracksMixin):
                 return self._nope('RECORDING_ACTIVE', 'Modifica non consentita durante la registrazione',
                                   {'is_recording': True})
             if not self.check_revision(expected_revision):
+                return None
+            if self._refuse_drum_edit(channel, indices):
                 return None
             events = self.tracks[channel]
             for k, idx in enumerate(indices):
@@ -4198,6 +4244,7 @@ class MultiTrackDAW(AudioTracksMixin):
             if len(content['tracks'].get(ch, [])) != len(content['event_clips'].get(ch, [])):
                 raise DawError('INTERNAL', f'Sessione incoerente sulla traccia {ch}')
         with self._edit():
+            self._drum_before = None
             if self.is_playing or self.is_recording:
                 raise DawError('TRANSPORT_ACTIVE', 'Ferma Play/Record prima di aprire',
                                {'is_playing': self.is_playing, 'is_recording': self.is_recording})

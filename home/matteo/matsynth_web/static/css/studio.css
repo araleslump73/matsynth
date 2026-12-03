@@ -439,3 +439,9 @@
 .st-add:hover:not(:disabled) { background: #12283a; border-color: var(--ms-accent); }
 .st-add:disabled { opacity: 0.4; cursor: default; }
 .st-add i { font-size: 1rem; }
+
+/* Batterista: clip riconoscibile e comandi nella scheda Clip */
+.st-clip-drums .st-clip-name::before { content: '\1F941'; margin-right: 4px; }
+.st-clip-drums { border-style: dashed; }
+.st-drums { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.st-drums-kit { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; }

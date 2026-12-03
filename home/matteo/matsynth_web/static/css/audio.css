@@ -51,6 +51,21 @@
 .st-insp-ops .ms-btn[aria-disabled="true"] { opacity: 0.4; }
 .st-inspector.is-audio .st-midi-only { display: none !important; }
 .st-inspector:not(.is-audio) .st-audio-only { display: none; }
+.st-selbar:not(.is-audio) .st-audio-only { display: none; }
+
+/* Pannello Effetti: posti fissi, cosi' cambiare effetto o ricevere un avviso non sposta i pulsanti. */
+.st-fx-box { display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: 440px; max-height: 100%; overflow-y: auto; padding: 18px; border: 1px solid var(--ms-border); border-radius: 16px; background: var(--ms-surface); color: var(--ms-text); }
+.st-fx-box h3 { margin: 0; font-size: 1rem; text-align: center; }
+.st-fx-box .ms-select { width: 100%; min-height: var(--ms-touch); }
+.st-fx-fields { display: flex; flex-direction: column; gap: 8px; height: 214px; flex: 0 0 auto; }
+.st-fx-field { display: flex; flex-direction: column; gap: 2px; margin: 0; font-size: 0.78rem; font-weight: 600; color: var(--ms-text-dim); }
+.st-fx-note { height: 3em; flex: 0 0 auto; margin: 0; overflow-y: auto; font-size: 0.85rem; line-height: 1.45; color: var(--ms-text-dim); }
+.st-fx-note.is-bad { color: var(--ms-warn); }
+.st-fx-actions { display: flex; gap: 8px; }
+.st-fx-actions .ms-btn { flex: 1 1 0; min-height: var(--ms-touch); }
+.st-fx-actions .ms-btn[hidden] { display: none; }
+.st-fx-help { color: var(--ms-text-dim); line-height: 1.4; }
+
 .st-insp-flags [aria-pressed="true"] { border-color: var(--ms-accent); background: #12283a; color: #fff; }
 .st-insp-flags [data-flag="arm"][aria-pressed="true"] { border-color: #ff8a80; background: var(--ms-danger-bg); }
 

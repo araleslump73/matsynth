@@ -27,6 +27,7 @@ import threading
 import time
 from array import array
 import audio_tracks
+import drummer
 
 # ── Costanti di contratto ────────────────────────────────────────────────
 
@@ -484,6 +485,17 @@ def _validate_audio(tracks):
     return clip_ids
 
 
+def _validate_drums(d, path):
+    """Impostazioni di una clip batterista: ogni valore presente deve essere gia' nella forma normale
+    (le chiavi mancanti vanno bene: versioni future possono aggiungerne)."""
+    if not isinstance(d, dict):
+        _fail(path, 'oggetto atteso')
+    normal = drummer.normalize_settings(d)
+    for key, value in d.items():
+        if key not in normal or normal[key] != value:
+            _fail(_join(path, key), 'valore non valido')
+
+
 def validate_project(doc):
     """Valida un progetto; ritorna la lista dei warning (codici sez. 2.4).
 
@@ -587,7 +599,9 @@ def validate_project(doc):
         track_ids = set()
         for j, c in enumerate(tr['clips']):
             cj = _join(cp, j)
-            _keys(c, cj, CLIP_KEYS)
+            _keys(c, cj, CLIP_KEYS, ('drums',))
+            if 'drums' in c:
+                _validate_drums(c['drums'], _join(cj, 'drums'))
             _int_range(c['id'], 1, MAX_CLIP_ID, _join(cj, 'id'))
             if c['id'] in clip_ids:
                 _fail(_join(cj, 'id'), 'ID clip duplicato nel progetto')
@@ -650,7 +664,9 @@ def project_to_session(doc):
             active[t] = tr['active']
         evs = [(float(ev[0]), ev[1]) for ev in tr['events']]
         cl = [{'id': c['id'], 'start_beat': float(c['start_beat']), 'end_beat': float(c['end_beat']),
-               'name': c['name'], 'created_at': c['created_at']} for c in tr['clips']]
+               'name': c['name'], 'created_at': c['created_at'],
+               **({'drums': drummer.normalize_settings(c['drums'])} if 'drums' in c else {})}
+              for c in tr['clips']]
         if migrate:
             ids = migrate_event_clips(evs, cl)
         else:
@@ -699,7 +715,8 @@ def build_project_doc(session, sound, meta):
             max_id = max(max_id, cid)
             clips.append({'id': cid, 'start_beat': float(c['start_beat']), 'end_beat': float(c['end_beat']),
                           'name': str(c.get('name') or '')[:64],
-                          'created_at': float(c.get('created_at') or 0.0)})
+                          'created_at': float(c.get('created_at') or 0.0),
+                          **({'drums': c['drums']} if c.get('drums') else {})})
         name = str(session['track_names'].get(t) or f'Track {t + 1}')[:32] or f'Track {t + 1}'
         tracks.append({'id': t, 'name': name, 'color': int(session['track_colors'].get(t, t)),
                        'mute': bool(session['muted'].get(t)), 'solo': bool(session['solo'].get(t)),

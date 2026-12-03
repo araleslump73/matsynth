@@ -125,8 +125,39 @@ def remove_leftovers(directory):
     """Avanzi di un caricamento interrotto (app chiusa a meta')."""
     if os.path.isdir(directory):
         for name in os.listdir(directory):
-            if name.startswith(('.up_', '.dec_', '.out_')):
+            if name.startswith(('.up_', '.dec_', '.out_', '.fx_')):
                 _remove(os.path.join(directory, name))
+
+
+def run_tool(spawn, which, args, directory, log, cancel, timeout, poll=0.1):
+    """Esegue lame o sox a priorita' bassa, stderr in `log`. Solleva ImportRefused se fallisce o se `cancel`."""
+    nice = which('nice')
+    cmd = ([nice, '-n', '19'] if nice else []) + args
+    env = dict(os.environ, TMPDIR=directory)                    # niente file di appoggio in memoria
+    with open(log, 'w', encoding='utf-8') as err:
+        proc = spawn(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err, env=env)
+    deadline = time.monotonic() + timeout
+    while proc.poll() is None:
+        if cancel.is_set() or time.monotonic() > deadline:
+            proc.kill()
+            proc.wait(timeout=5)
+            raise ImportRefused('CANCELLED' if cancel.is_set() else 'AUDIO_FAILED', 'Conversione interrotta.')
+        time.sleep(poll)
+    if proc.poll() != 0:
+        reason = _last_line(log)                                # il file di log puo' essere cancellato subito dopo
+        print(f'[audio_import] {os.path.basename(args[0])} fallito: {reason}')
+        raise ImportRefused('AUDIO_FAILED', 'Conversione non riuscita: file danneggiato o non supportato'
+                            + (f' ({reason}).' if reason else f' (vedi {log}).'))
+
+
+def _last_line(path):
+    try:
+        with open(path, 'rb') as f:
+            f.seek(max(0, os.path.getsize(path) - 2000))
+            lines = f.read().decode('utf-8', 'replace').split('\n')
+    except OSError:
+        return ''
+    return next((line.strip()[:200] for line in reversed(lines) if line.strip()), '')
 
 
 # ══════════════════ Conversione ══════════════════
@@ -196,21 +227,8 @@ class AudioImporter:
 
     def _command(self, args):
         """Esegue un programma di conversione a priorita' bassa. Solleva ImportRefused se fallisce."""
-        nice = self._which('nice')
-        cmd = ([nice, '-n', '19'] if nice else []) + args
         log = os.path.join(tempfile.gettempdir(), 'matsynth-import.log')
-        env = dict(os.environ, TMPDIR=self._directory())        # niente file di appoggio in memoria
-        with open(log, 'w', encoding='utf-8') as err:
-            proc = self._spawn(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err, env=env)
-        deadline = time.monotonic() + CONVERT_TIMEOUT
-        while proc.poll() is None:
-            if self._cancel.is_set() or time.monotonic() > deadline:
-                proc.kill()
-                proc.wait(timeout=5)
-                raise ImportRefused('CANCELLED' if self._cancel.is_set() else 'AUDIO_FAILED', 'Conversione interrotta.')
-            time.sleep(self.poll)
-        if proc.poll() != 0:
-            raise ImportRefused('AUDIO_FAILED', f'Conversione non riuscita: file danneggiato o non supportato (vedi {log}).')
+        run_tool(self._spawn, self._which, args, self._directory(), log, self._cancel, CONVERT_TIMEOUT, self.poll)
 
     def _need(self, directory, need):
         if shutil.disk_usage(directory).free < need + DISK_MARGIN:

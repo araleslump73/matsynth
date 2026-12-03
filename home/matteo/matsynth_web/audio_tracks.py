@@ -641,6 +641,45 @@ class AudioTracksMixin:
                 return None
         return {'new_clip_id': clip['id']}
 
+    def audio_clip_copies(self, track_id, clip_ids):
+        """Copie delle clip chieste, in ordine di timeline, o None se la traccia o una clip non ci sono."""
+        with self._edit_lock:
+            track = self._audio_find(track_id)
+            clips = [dict(c) for c in (track['clips'] if track else []) if c['id'] in clip_ids]
+            return clips if clips and len(clips) == len(set(clip_ids)) else None
+
+    def audio_apply_fx(self, track_id, results, label):
+        """Le clip passano ai file elaborati (audio_fx.py), tutte in un solo livello di annulla. `results`: (clip di
+        partenza, file, canali, secondi del file, cambia la durata). Ammessa durante il Play, come il caricamento:
+        matape carica il file nuovo quando si ferma. -> {'changed': n} o None."""
+        self.last_error = None
+        with self._edit():
+            if self.is_recording or self.is_counting_in:
+                return self._nope('RECORDING_ACTIVE', 'C\'e\' un Record in corso: effetto non applicato, riprova')
+            track = self._audio_find(track_id)
+            if not track:
+                return self._audio_missing(track_id)
+            now = {c['id']: c for c in track['clips']}
+            if any(now.get(result[0]['id']) != result[0] for result in results):
+                return self._nope('REVISION_CONFLICT', 'La clip e\' cambiata durante il calcolo: effetto non applicato')
+            done, longer = {}, None
+            for before, file, channels, seconds, resized in results:
+                file_s = round(min(float(seconds), MAX_SECONDS), 6)
+                new = _round(dict(before, file=file, channels=channels, file_s=file_s, offset_s=0.0,
+                                  dur_s=file_s if resized else min(before['dur_s'], file_s)))
+                bad = invalid_clip(new)
+                if bad:
+                    return self._nope('BAD_REQUEST', f'Valore non valido: {bad}', {'field': bad})
+                done[new['id']] = new
+                longer = new if resized else longer
+            clips = [done.get(c['id'], c) for c in track['clips']]
+            if longer:                                   # una sola: copre quello che ora si trova sotto
+                clips = place([c for c in clips if c['id'] != longer['id']], [longer], self._alloc_clip_id)
+            self.audio_forget_files()
+            if not self._audio_commit({track_id: clips}, label):
+                return None
+        return {'changed': len(done)}
+
     def audio_move_clip(self, track_id, clip_id, target_beat, target_track=None, expected_revision=None):
         self.last_error = None
         with self._edit():

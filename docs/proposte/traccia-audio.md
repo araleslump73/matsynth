@@ -295,7 +295,7 @@ Trasposizione e quantizzazione riguardano le note e restano solo MIDI.
 ### Cosa cambia rispetto a quanto fatto
 
 - **Modello:** oggi ogni traccia ha un file solo. Serve un elenco di clip: file, inizio sulla timeline, punto di partenza dentro il file, durata.
-- **Modifiche non distruttive:** i file non si toccano mai; tagliare o dividere cambia solo i numeri della clip, quindi non occupa spazio e si annulla.
+- **Modifiche non distruttive:** i file non si toccano mai; tagliare o dividere cambia solo i numeri della clip, quindi non occupa spazio e si annulla. Gli effetti (sez. 15) scrivono un file nuovo.
 - **`matape`:** ogni traccia deve suonare una sequenza di clip, non un file.
 - **Progetto:** cambia il formato del campo `audio`. È appena stato introdotto, conviene cambiarlo prima che ci siano brani salvati con audio.
 - **"Registrare di nuovo sostituisce la ripresa"** (sezione 10) va rivisto: con più clip, la nuova registrazione è una clip nuova.
@@ -343,3 +343,22 @@ Manca ancora: "Verifica ingresso" e taratura guidata della latenza, avviso nel d
 - **Suona:** le tracce audio sono strisce nella stessa fila delle parti, dopo un separatore "Audio", in viola: volume, M, S, REC, ingresso e livello. Selezionandone una si apre il suo pannello (nome, volume, carica file, ingresso). Il Rec della barra arma la traccia audio selezionata. Il pan non c'è: `matape` non lo gestisce.
 - **Ispettore di Studio:** nelle schede **Clip**, **Traccia** e **Suono** ci sono anche i comandi del menu contestuale e dell'intestazione. Per una traccia audio la scheda Suono contiene ingresso e livello. Regola generale: ogni comando nuovo va anche nelle schede.
 
+## 15. Effetti sulle clip (2026-12-03)
+
+Come le funzioni "offline" dei DAW (Cubase, Logic) e il menu Effetti di Audacity: si sceglie una o piu' clip di una traccia, **Effetti...** (menu sulla selezione e scheda Clip), si applica. Calcola sox sul Pi, a priorita' bassa, un lavoro alla volta, annullabile.
+
+| Gruppo | Effetti |
+|---|---|
+| Base | Amplifica (dice il massimo senza distorcere), Normalizza, Dissolvenza in entrata e in uscita, Inverti |
+| Pulizia | Riduzione rumore (il profilo lo cerca da solo nel mezzo secondo piu' quieto), Taglio basse, Offset DC |
+| Dinamica e tempo | Compressore (3 preset), Cambia tonalita', Cambia velocita' senza cambiare tono |
+| Spazio | Riverbero, Chorus |
+
+Scelte:
+- **L'originale non si tocca.** L'effetto scrive un file nuovo (solo il tratto della clip) e la clip punta li': Annulla torna indietro, un livello per tutte le clip insieme. La pulizia dopo 7 giorni vale come per le altre registrazioni.
+- **Riverbero e chorus sono scritti nel file**, non mandate dal vivo con manopole come sulle parti MIDI.
+- **Velocita' e riverbero con coda** cambiano la durata: una clip per volta, e quella allungata copre quello che segue (come Sposta).
+- **Effetto collaterale:** una clip elaborata non e' piu' contigua alle vicine dello stesso taglio: al confine c'e' la rampa anti-click di 3 ms e "Unisci" rifiuta la coppia.
+- Se a fine calcolo e' partito il Play, l'effetto si aggancia subito e si sente dallo Stop; durante un Record viene rifiutato.
+
+Provato con sox 14.4.2 (Debian Bookworm, in Docker su PC): tutti gli effetti su clip mono e stereo, anche a pieno volume. **Non ancora provato sul Pi**: tempi, RAM, ascolto, xrun durante il calcolo.

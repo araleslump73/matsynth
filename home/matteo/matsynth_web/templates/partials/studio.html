@@ -112,6 +112,7 @@
                     <div class="st-cmdgroup">
                         <button type="button" class="st-btn" data-st-op="split" data-for="one" title="{{ t('studio.dividi_nel_punto_premuto_s') }}"><i class="fas fa-grip-lines-vertical" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.dividi_qui') }}</span></button>
                         <button type="button" class="st-btn" data-st-op="merge" data-for="one many range" title="{{ t('studio.unisci_u') }}"><i class="fas fa-object-group" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.unisci_2') }}</span></button>
+                        <button type="button" class="st-btn st-audio-only" data-st-op="fx" data-for="one many"><i class="fas fa-magic" aria-hidden="true"></i><span class="st-btn-label">{{ t('fx.effetti_menu') }}</span></button>
                         <button type="button" class="st-btn" data-st-cmd="multi" data-for="one many"><i class="fas fa-layer-group" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.seleziona_anche_altre_clip') }}</span></button>
                         <button type="button" class="st-btn" data-st-op="duplicate" data-for="one" title="{{ t('studio.duplica_ctrl_d') }}"><i class="fas fa-clone" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.duplica') }}</span></button>
                         <button type="button" class="st-btn" data-st-op="create" data-for="range"><i class="fas fa-plus-square" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.crea_clip') }}</span></button>
@@ -179,9 +180,11 @@
                         <button type="button" class="ms-btn ms-btn-secondary" data-st-cmd="editor"><i class="fas fa-edit" aria-hidden="true"></i> {{ t('studio.modifica_note') }}</button>
                     </div>
                 </div>
+                <div id="st-drums" hidden></div>
                 {# Gli stessi comandi del menu sulla selezione: si abilitano con le stesse regole (renderCommands). #}
                 <div id="st-clip-ops" class="st-insp-ops" hidden>
                     <div class="ms-actions">
+                        <button type="button" class="ms-btn ms-btn-secondary st-audio-only" data-st-op="fx"><i class="fas fa-magic" aria-hidden="true"></i> {{ t('fx.effetti_menu') }}</button>
                         <button type="button" class="ms-btn ms-btn-secondary" data-st-op="split"><i class="fas fa-grip-lines-vertical" aria-hidden="true"></i> {{ t('studio.dividi_qui') }}</button>
                         <button type="button" class="ms-btn ms-btn-secondary" data-st-op="merge"><i class="fas fa-object-group" aria-hidden="true"></i> {{ t('studio.unisci_2') }}</button>
                         <button type="button" class="ms-btn ms-btn-secondary" data-st-op="duplicate"><i class="fas fa-clone" aria-hidden="true"></i> {{ t('studio.duplica') }}</button>

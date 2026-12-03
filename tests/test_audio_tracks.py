@@ -574,6 +574,47 @@ class AppTest(_AppCase):
         self.dir = self.app.AUDIO_TRACKS_DIR
         os.makedirs(self.dir, exist_ok=True)
 
+    def test_effect_replaces_files_in_one_undo_step(self):
+        daw = self.app.daw
+        tid = daw.audio_add_track('Voce')['id']
+        one = daw.audio_add_clip(tid, NAME, 'a', 1, 4.0)['new_clip_id']
+        two = daw.audio_add_clip(tid, NAME, 'b', 1, 4.0, beat=20)['new_clip_id']
+        before = daw.audio_clip_copies(tid, [one, two])
+        self.assertIsNone(daw.audio_clip_copies(tid, [one, 999]))
+        results = [(c, OTHER, 2, 3.999, False) for c in before]
+        self.assertEqual(daw.audio_apply_fx(tid, results, 'Effetto: prova'), {'changed': 2})
+        after = daw.audio_clip_copies(tid, [one, two])
+        self.assertEqual([(c['file'], c['channels'], c['offset_s'], c['dur_s']) for c in after],
+                         [(OTHER, 2, 0.0, 3.999)] * 2)
+        self.assertEqual([c['start_s'] for c in after], [c['start_s'] for c in before])
+        self.assertIn(NAME, daw.audio_referenced_files())          # l'originale resta per l'annulla
+        self.assertIsNone(daw.audio_apply_fx(tid, results, 'Effetto: prova'))      # clip cambiate nel frattempo
+        self.assertEqual(daw.last_error['code'], 'REVISION_CONFLICT')
+        daw.undo()
+        self.assertEqual(daw.audio_clip_copies(tid, [one, two]), before)
+
+    def test_longer_effect_covers_what_follows(self):
+        daw = self.app.daw
+        tid = daw.audio_add_track('Voce')['id']
+        one = daw.audio_add_clip(tid, NAME, 'a', 1, 4.0)['new_clip_id']
+        two = daw.audio_add_clip(tid, NAME, 'b', 1, 4.0, beat=8)['new_clip_id']     # a 4 s con 120 BPM
+        before = daw.audio_clip_copies(tid, [one])
+        self.assertEqual(daw.audio_apply_fx(tid, [(before[0], OTHER, 1, 5.0, True)], 'Effetto: prova'), {'changed': 1})
+        first, second = daw.audio_clip_copies(tid, [one, two])
+        self.assertEqual((first['file'], first['dur_s']), (OTHER, 5.0))
+        self.assertEqual((second['start_s'], second['offset_s'], second['dur_s']), (5.0, 1.0, 3.0))
+
+    def test_effect_routes_refuse_bad_requests(self):
+        for body, status in (({'channel': 3, 'clip_ids': [1], 'effect': 'dc'}, 400),
+                             ({'channel': 16, 'clip_ids': [], 'effect': 'dc'}, 400),
+                             ({'channel': 16, 'clip_ids': [1], 'effect': 'boh'}, 400),
+                             ({'channel': 16, 'clip_ids': [1], 'effect': 'dc'}, 404),
+                             ({'channel': 16, 'clip_ids': [1], 'effect': 'dc', 'expected_revision': -5}, 409)):
+            r = self.client.post('/api/audio_fx', json=body)
+            self.assertEqual(r.status_code, status, (body, r.get_json()))
+        self.assertEqual(self.client.get('/api/audio_fx').get_json()['fx']['state'], 'idle')
+        self.assertEqual(self.client.post('/api/audio_fx/cancel').status_code, 200)
+
     def test_routes_add_patch_clip_tools_remove(self):
         r = self.client.post('/api/audio_tracks', json={'name': 'Base'})
         self.assertEqual(r.status_code, 201, r.get_json())

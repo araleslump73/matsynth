@@ -407,6 +407,7 @@
             div.style.setProperty('--st-clip-color', color);
             div.innerHTML = '<span class="st-clip-handle st-clip-handle-l" data-st-handle="start" aria-hidden="true"></span><span class="st-clip-name"></span><span class="st-clip-handle" data-st-handle="end" aria-hidden="true"></span>';
             div.querySelector('.st-clip-name').textContent = c.name || ('Clip ' + c.id);
+            if (c.drums) div.classList.add('st-clip-drums');
             if (model.isAudio(t)) {
                 div.classList.add('st-clip-audio');
                 MS.studioAudio.paintClip(div, daw(), c.id, g.w, g.h, color, function () { ui.rowSig[t] = null; renderTracks(); });
@@ -490,6 +491,8 @@
 
     function renderCommands() {
         var states = model.commandStates({ daw: daw(), sel: sel(), transport: transport(), busy: ui.busy, cursorBeat: cursorOrPlayhead() });
+        // Le note del batterista si trasportano solo dopo "Converti in MIDI": comando spento, non nascosto.
+        if (model.selectedClips(daw(), sel()).some(function (c) { return c.drums; })) states.transpose = { enabled: false, reason: tx('drummer.solo_dopo_conversione') };
         var btns = el.root.querySelectorAll('[data-st-op]');
         for (var i = 0; i < btns.length; i++) {
             var op = btns[i].getAttribute('data-st-op');
@@ -518,6 +521,7 @@
                 fb[f].setAttribute('aria-pressed', String(flag(daw(), fk, s.track)));
             }
         }
+        el.selbar.classList.toggle('is-audio', model.isAudio(s.track));
         el.selbar.hidden = kind === null || !ui.ctxOpen;          // menu contestuale: si apre col dito (openCtx)
         if (kind !== null && el.selbar.getAttribute('data-kind') !== kind) {
             el.selbar.setAttribute('data-kind', kind);
@@ -606,6 +610,7 @@
             el.clipStart.step = String(ui.snap > 0 ? ui.snap : 0.01);
             el.clipEnd.step = el.clipStart.step;
         }
+        if (MS.studioDrums) MS.studioDrums.update(el.drums, one && !model.isAudio(s.track) ? one : null, s.track, daw().beats_per_measure, isActive(), drumsOptions());
         var hasTrack = s.kind !== 'none';
         el.trackEmpty.hidden = hasTrack;
         el.trackForm.hidden = !hasTrack;
@@ -1499,6 +1504,11 @@
                 label = tx('studio.trasposto') + (st > 0 ? '+' : '') + st;
                 break;
             }
+            case 'fx':
+                ui.ctxOpen = false;
+                renderCommands();
+                MS.studioFx.open(s.track, model.selectedClips(d, s).map(function (c) { return c.id; }), function () { return daw().revision; });
+                return;
             case 'create': req = model.buildRequest('create', d, s); label = tx('studio.clip_creato'); break;
             case 'clear_range':
                 if (!root.confirm(tx('studio.cancellare_gli_eventi_dell_interva'))) return;
@@ -1553,8 +1563,30 @@
         var d = daw();
         MS.studioAudio.chooseKind(function (kind) {
             if (kind === 'audio') addAudioTrack();
+            else if (kind === 'drums') addDrummer();
             else addTrack();
-        }, { midi: activeCount() < 16, audio: audioCount() < ((d.audio && d.audio.max) || 8) });
+        }, { midi: activeCount() < 16, audio: audioCount() < ((d.audio && d.audio.max) || 8), drums: true });
+    }
+
+    // La traccia batterista con la sua prima clip di 8 battute, gia' selezionata con i comandi aperti.
+    function addDrummer() {
+        return edit({ method: 'POST', url: '/api/daw/drummer/track', body: { name: tx('drummer.titolo'), expected_revision: daw().revision } }, null, function (b) {
+            ui.hiddenTracks[b.channel] = false;
+            state.setSelection({ kind: 'clip', track: b.channel, clip_ids: [b.clip.id] });
+            setInspector(true);
+            setTab('clip');
+            toast(tx('drummer.aggiunto'), 'ok');
+        });
+    }
+
+    function drumsOptions() {
+        return {
+            send: function (url, body) {
+                body.expected_revision = daw().revision;
+                edit({ method: 'POST', url: url, body: body }, null, null).then(renderInspector);
+            },
+            warn: showReason
+        };
     }
 
     function addAudioTrack() {
@@ -2080,6 +2112,11 @@
             if (visible() && !el.soundAudio.hidden) MS.studioAudio.setMeter($('st-au-level-insp'), m.level);
         });
         api.on('audio_import', function (s) { var m = MS.studioAudio.importMessage(s); if (m) toast(m.text, m.kind); });
+        api.on('audio_fx', function (s) {                          // effetto su una clip audio
+            MS.studioFx.update(s);
+            var m = MS.studioFx.statusMessage(s);
+            if (m) toast(m.text, m.kind);
+        });
         api.on('audio_peaks', function (m) {                       // forma d'onda di una ripresa appena fatta
             MS.studioAudio.forgetPeaks(m.file);
             ui.rowSig = [];
@@ -2143,6 +2180,7 @@
         el.trackSize = $('st-track-size'); el.hiddenBar = $('st-hidden-bar'); el.hiddenTracks = $('st-hidden-tracks');
         el.dupDest = $('st-dup-dest'); el.dupConfig = $('st-dup-config');
         el.tempoBtn = $('st-tempo-btn'); el.tempoBpm = $('st-tempo-bpm'); el.tempoMeter = $('st-tempo-meter');
+        el.drums = $('st-drums');
         el.soundEmpty = $('st-sound-empty'); el.soundHost = $('st-sound-host'); el.soundBrowser = $('st-browser-host');
         HEAD_W = headWidth();
         el.root.style.setProperty('--st-head', HEAD_W + 'px');

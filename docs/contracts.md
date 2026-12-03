@@ -135,6 +135,7 @@ Regole di compatibilita':
 | `NAME_EXISTS` | 409 | Nome scena/progetto gia' usato (confronto case-insensitive). `details.existing_id`. |
 | `TRACK_LIMIT` | 409 | Aggiungi traccia con tutte le 16 gia' in uso (6.9). |
 | `LAST_TRACK` | 409 | Togli traccia sull'ultima rimasta (6.9). |
+| `DRUM_CLIP` | 409 | Modifica nota per nota o trasposizione su una clip batterista non ancora convertita in MIDI. |
 | `TRANSPORT_ACTIVE` | 409 | Serve trasporto fermo (Play o Record attivi). `details.is_playing`, `details.is_recording`. |
 | `RECORDING_ACTIVE` | 409 | Operazione vietata solo durante Record (editing indicizzato, cambio input, seek). |
 | `REVISION_CONFLICT` | 409 | `expected_revision` diversa dalla corrente (sez. 6.6). |
@@ -501,6 +502,8 @@ File `PROJECTS_DIR/<id>.matsynth.json`, con `PROJECTS_DIR = /home/matteo/matsynt
 Esempio: `docs/schemas/project_v1.json`.
 
 **Tracce audio** (`audio_tracks.py`, `docs/proposte/traccia-audio.md`). Fino a 8, numerate in Studio e nelle richieste delle clip `16 + id`. Nel documento `audio` e' un elenco di `{id, name, volume, mute, solo, clips}` e ogni clip e' `{id, file, name, channels, file_s, start_s, offset_s, dur_s}`: posizioni in SECONDI (l'audio non segue il BPM), `id` unici anche rispetto alle clip MIDI e minori di `next_clip_id`, `file` nella cartella comune `matsynth_web/audio_tracks/` (assente = clip `missing`, il progetto resta valido). Lo stato DAW ha `audio = {tracks, max, base, armed, input, error, underruns}` e le clip, in battiti, anche in `clips[16 + id]`; `clipboard.audio` dice di che tipo sono gli appunti. Route: `POST /api/audio_tracks`; `PATCH|DELETE /api/audio_tracks/<id>` (`name`, `volume`, `mute`, `solo`); `POST /api/audio_tracks/<id>/arm` `{armed}`; `PUT /api/audio_tracks/<id>/file?name=&beat=` (corpo = il file) poi evento `audio_import`; `POST /api/audio_clips/<copy|cut|paste|move|resize|resize_start|split|merge|delete|duplicate|clear_range|clear_track>` con gli stessi corpi delle richieste MIDI (battiti, `channel` 16+); `GET /api/audio_peaks/<file>`; `GET|POST /api/audio_input` `{channels: [] | [n] | [n, n+1], latency_ms}` (in `last_state.json`: `audio_input`, `audio_latency_ms`); evento `audio_level`. Su una traccia le clip non si sovrappongono: quella spostata, incollata, duplicata o registrata toglie il pezzo che copre. Il file scaricato di un progetto non contiene l'audio.
+
+**Effetti sulle clip audio** (`audio_fx.py`, `docs/proposte/traccia-audio.md` sez. 15). `POST /api/audio_fx` `{channel: 16+, clip_ids, effect, params?, expected_revision?}` -> `202 {fx}`; `GET /api/audio_fx` -> `{fx}`; `POST /api/audio_fx/cancel`; `GET /api/audio_fx/info?channel=&clip_id=&effect=amplify|noise` -> `{peak_db, max_gain_db}` oppure `{noise_at}` (secondi dall'inizio della clip, `null` = nessun tratto di solo rumore). Evento `audio_fx` = `fx` = `{state: idle|working|done|error|cancelled, track, effect, done_n, total_n, error}`. `effect` (parametri, predefinito): `amplify` (`db` -24..24, 3), `normalize` (`db` -12..0, -1), `fade_in`/`fade_out` (`seconds` 0.05..30, 2; `curve` t|l|h), `reverse`, `noise` (`amount` 0.05..0.5, 0.21), `lowcut` (`freq` 40|80|120), `dc`, `compressor` (`preset` light|voice|strong), `pitch` (`semitones` -12..12, 1), `speed` (`percent` 50..200, 90), `reverb` (`amount` 5..90, 35; `room` small|medium|large; `tail` bool), `chorus` (`preset` light|wide). `speed` e `reverb` con `tail` accettano una sola clip. Rifiuti: `BAD_REQUEST`, `NOT_FOUND`, `TRANSPORT_ACTIVE`, `REVISION_CONFLICT`, `OPERATION_IN_PROGRESS`, `VALIDATION_FAILED`, `AUDIO_UNAVAILABLE` (manca sox o JACK); durante il calcolo (`fx.error`): `AUDIO_FAILED`, `DISK_FULL`, `VALIDATION_FAILED`, `REVISION_CONFLICT` (clip cambiata), `RECORDING_ACTIVE`. Mentre calcola sono rifiutati caricamento di file, esportazione, Nuovo, Apri e Import sostitutivo.
 
 ### 5.2 Eventi
 
@@ -1267,3 +1270,17 @@ Ogni voce: scelta adottata in questo contratto (le fasi la implementano) e racco
 
 Nessuna contraddizione bloccante trovata nel piano. Le tensioni principali (D1/D2 default espliciti vs compatibilita' legacy, D6 rewind dopo Record: deciso dall'utente di mantenerlo come opzione, D16 suffissi legacy) sono risolte dando priorita' al piano per la UI nuova e conservando il comportamento legacy solo sulle route legacy.
 
+## Batterista (drummer.py, drummer_clips.py)
+
+Una clip batterista e' una clip MIDI con in piu' `drums`: `{engine:'rules', style, drummer, complexity, loudness, fill, swing, intro:'none'|'count'|'build', ending:'none'|'hit', kit:{kick_snare, toms, hats_ride, percussion}, seed}`. Campo facoltativo delle clip nel progetto v1.
+
+- Le note sono eventi della traccia con l'ID della clip; si riscrivono solo quando una modifica cambia cio' che le determina (impostazioni, posizione, clip batterista vicine, metro). Aprire un progetto non le ricalcola. Il cambio di metro le riscrive, ma Annulla puo' riportare note scritte per il metro precedente (il metro non e' nello snapshot).
+- Una clip che inizia a meta' battuta entra con un lancio; se si sovrappone alla clip batterista precedente, da quel punto suona solo la nuova.
+- Modifiche nota per nota e trasposizione della clip: `409 DRUM_CLIP`. Quantizza, trasposizione di traccia e Cancella intervallo non hanno effetto sulle clip batterista. Registrazione e note aggiunte restano libere.
+
+| Route | Corpo -> risposta |
+|---|---|
+| GET `/api/daw/drummer/options` | `{styles, drummers, intros, endings, kit}` |
+| POST `/api/daw/drummer/track` | `{name?, expected_revision?}` -> `201 {channel, clip, new_track, part, revision}` |
+| POST `/api/daw/drummer/clip` | `{channel, clip_id?, start_beat?, end_beat?, drums?, reroll?, expected_revision?}` -> `{clip, revision}` (201 se crea) |
+| POST `/api/daw/drummer/convert` | `{channel, clip_id, expected_revision?}` -> `{clip, revision}` |

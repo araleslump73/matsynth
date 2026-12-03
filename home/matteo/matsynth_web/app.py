@@ -12,8 +12,10 @@ import functools
 import shutil
 import audio_cards
 import audio_export
+import audio_fx
 import audio_import
 import audio_tracks
+import drummer
 import eq_link
 import jack_routes
 import mug73_link
@@ -2064,6 +2066,88 @@ def daw_create_clip():
         return _respond(err('INTERNAL', str(e)))
 
 
+@app.route('/api/daw/drummer/options', methods=['GET'])
+def daw_drummer_options():
+    """Cosa si puo' scegliere per una clip batterista."""
+    return jsonify(ok(styles=[{'id': k, 'drummer': v['drummer']} for k, v in drummer.STYLES.items()],
+                      drummers=list(drummer.DRUMMERS), intros=list(drummer.INTROS),
+                      endings=list(drummer.ENDINGS), kit=list(drummer.KIT_PARTS))), 200
+
+
+@app.route('/api/daw/drummer/track', methods=['POST'])
+def daw_drummer_track():
+    """Aggiungi il batterista: usa lo slot 10 se e' libero o suona gia' il kit interno, altrimenti il primo
+    libero; la parte va sul canale batteria di FluidSynth. Risposta 201 {channel, clip, part, revision}."""
+    try:
+        data = _studio_json()
+        rev, bad = _expected_revision(data)
+        if bad:
+            return _respond(bad)
+        name = data.get('name')
+        if name is not None and not isinstance(name, str):
+            return _respond(err('BAD_REQUEST', 'name: stringa attesa', {'field': 'name'}))
+        active = set(daw.active_tracks())
+        dest = router.get_parts()[9]['destination']
+        if 9 not in active or (dest['kind'] == 'internal' and dest['channel'] == 9):
+            ch = 9
+        else:
+            ch = next((c for c in range(16) if c not in active), None)
+            if ch is None:
+                return _respond(err('TRACK_LIMIT', "Ci sono gia' 16 tracce: il massimo", {'max': 16}))
+        res = daw.add_drum_track(ch, name=name, expected_revision=rev)
+        if res is None:
+            return _studio_result(None, 'Aggiungi batterista fallito')
+        revision, warnings = daw.last_revision, []
+        if res['new_track']:
+            try:
+                part = copy.deepcopy(router.get_parts()[ch])
+                part['destination'] = {'kind': 'internal', 'device_alias': None, 'channel': 9}
+                part['sound'] = midi_router.default_internal_sound(9)
+                part['cc'] = dict(midi_router.DEFAULT_CC)
+                midi_router.validate_part(part, ch)
+                router.apply_part(part, send='all')
+                save_part(part)
+            except (midi_router.RouterError, OSError) as e:
+                warnings.append({'code': 'PART_NOT_APPLIED', 'message': str(e), 'details': {'part_id': ch}})
+            notify_parts_changed([ch])
+        return _studio_result(res, '', http_ok=201, revision=revision, warnings=warnings or None,
+                              part=router.get_parts()[ch])
+    except Exception as e:
+        return _respond(err('INTERNAL', str(e)))
+
+
+@app.route('/api/daw/drummer/clip', methods=['POST'])
+def daw_drummer_clip():
+    """Crea (senza clip_id) o modifica una clip batterista: {channel, clip_id?, start_beat?, end_beat?,
+    drums?, reroll?, expected_revision?} -> {clip, revision}."""
+    try:
+        data = _studio_json()
+        create = data.get('clip_id') is None
+        channel, clip_id, rev, bad = _studio_common(data, need_clip=not create)
+        if bad:
+            return _respond(bad)
+        return _studio_result(daw.set_drum_clip(channel, clip_id, data.get('start_beat'), data.get('end_beat'),
+                                                drums=data.get('drums'), reroll=data.get('reroll') is True,
+                                                expected_revision=rev),
+                              'Batterista fallito', http_ok=201 if create else 200)
+    except Exception as e:
+        return _respond(err('INTERNAL', str(e)))
+
+
+@app.route('/api/daw/drummer/convert', methods=['POST'])
+def daw_drummer_convert():
+    """"Converti in MIDI": {channel, clip_id} -> {clip, revision}."""
+    try:
+        data = _studio_json()
+        channel, clip_id, rev, bad = _studio_common(data)
+        if bad:
+            return _respond(bad)
+        return _studio_result(daw.convert_drum_clip(channel, clip_id, expected_revision=rev),
+                              'Converti in MIDI fallito')
+    except Exception as e:
+        return _respond(err('INTERNAL', str(e)))
+
+
 @app.route('/api/daw/clip/duplicate', methods=['POST'])
 def daw_duplicate_clip():
     """Duplica clip (8.2): copia a end_beat dello stesso clip, 201 {new_clip_id, revision}."""
@@ -3557,6 +3641,8 @@ def _common_replace_checks(data):
         return busy
     if importer.busy():               # finirebbe nella traccia con lo stesso numero del progetto nuovo
         return err('OPERATION_IN_PROGRESS', "C'e' un file audio in conversione: attendi.")
+    if effects.busy():                # come sopra: le clip hanno gli stessi numeri
+        return err('OPERATION_IN_PROGRESS', "C'e' un effetto audio in calcolo: attendi o annullalo.")
     try:
         discard = _bool_field(data, 'discard_changes')
     except ValueError:
@@ -3919,6 +4005,8 @@ def _midi_import(midi_bytes, merge, convert, discard, source_name):
     422 IMPORT_NEEDS_CONVERSION. Ritorna (body, http)."""
     if not merge and importer.busy():
         return err('OPERATION_IN_PROGRESS', "C'e' un file audio in conversione: attendi.")
+    if not merge and effects.busy():
+        return err('OPERATION_IN_PROGRESS', "C'e' un effetto audio in calcolo: attendi o annullalo.")
     if discard is not None and not merge and project_state.public()['dirty'] and not discard:
         return err('UNSAVED_CHANGES', 'Il progetto ha modifiche non salvate', {'scope': 'project'})
     try:
@@ -4302,10 +4390,29 @@ importer = audio_import.AudioImporter(
     emit=lambda status: socketio.emit('audio_import', status, namespace='/'))
 
 
+def _fx_clips(track_id, clip_ids):
+    clips = daw.audio_clip_copies(track_id, clip_ids)
+    if clips is None:
+        raise audio_import.ImportRefused('NOT_FOUND', 'Clip inesistente', {'kind': 'clip'})
+    return clips
+
+
+def _fx_apply(track_id, results, label):
+    if daw.audio_apply_fx(track_id, results, label) is not None:
+        return None
+    e = daw.last_error or {}
+    return e.get('code', 'INTERNAL'), e.get('message', 'Effetto non applicato')
+
+
+effects = audio_fx.AudioFx(
+    lambda: AUDIO_TRACKS_DIR, _jack_rate, _fx_clips, _fx_apply, peaks=_audio_peaks,
+    emit=lambda status: socketio.emit('audio_fx', status, namespace='/'))
+
+
 def _audio_cleanup():
     """Cancella i file audio che nessun progetto, la sessione, l'annulla o gli appunti nominano piu'. Nel dubbio
     (un progetto che non si legge, un caricamento o il trasporto in corso) non cancella niente."""
-    if importer.busy() or daw.is_playing or daw.is_recording or daw.is_counting_in:
+    if importer.busy() or effects.busy() or daw.is_playing or daw.is_recording or daw.is_counting_in:
         return
     try:
         # Leggere tutti i progetti costa (CPU, GIL): lo si fa solo se c'e' almeno un file che potrebbe essere
@@ -4377,7 +4484,7 @@ def api_audio_track_upload(track_id):
     thread: lo stato arriva con l'evento `audio_import` e da GET /api/audio_tracks."""
     if daw.is_playing or daw.is_recording or daw.is_counting_in:
         return _respond(err('TRANSPORT_ACTIVE', 'Ferma Play/Record prima di caricare un file audio.'))
-    if exporter.busy() or importer.busy():
+    if exporter.busy() or importer.busy() or effects.busy():
         return _respond(err('OPERATION_IN_PROGRESS', "C'e' gia' un'operazione audio in corso."))
     if not any(t['id'] == track_id for t in daw.audio_tracks):
         return _respond(err('NOT_FOUND', 'Traccia audio inesistente', {'kind': 'audio_track', 'id': track_id}))
@@ -4454,6 +4561,66 @@ def api_audio_clip_op(op):
     return _studio_result(res, 'Comando non riuscito')
 
 
+def _fx_track(channel):
+    base = audio_tracks.AUDIO_BASE
+    if isinstance(channel, int) and not isinstance(channel, bool) and base <= channel < base + audio_tracks.MAX_TRACKS:
+        return channel - base
+    raise audio_import.ImportRefused('BAD_REQUEST', 'channel: traccia audio non valida', {'field': 'channel'})
+
+
+@app.route('/api/audio_fx')
+def api_audio_fx_status():
+    return jsonify(ok(fx=effects.status()))
+
+
+@app.route('/api/audio_fx', methods=['POST'])
+def api_audio_fx_start():
+    """Corpo: {channel, clip_ids, effect, params, expected_revision?}. Il calcolo prosegue in un thread: lo stato
+    arriva con l'evento `audio_fx` e da GET /api/audio_fx."""
+    data = _studio_json()
+    rev, bad = _expected_revision(data)
+    if bad:
+        return _respond(bad)
+    if daw.is_playing or daw.is_recording or daw.is_counting_in:
+        return _respond(err('TRANSPORT_ACTIVE', 'Ferma Play/Record prima di applicare un effetto.'))
+    if exporter.busy() or importer.busy():
+        return _respond(err('OPERATION_IN_PROGRESS', "C'e' gia' un'operazione audio in corso."))
+    if not daw.check_revision(rev):
+        return _studio_result(None, 'Effetto non avviato')
+    ids = data.get('clip_ids')
+    if not isinstance(ids, list) or not ids or len(ids) > audio_tracks.MAX_CLIPS or \
+            not all(isinstance(i, int) and not isinstance(i, bool) for i in ids):
+        return _respond(err('BAD_REQUEST', 'clip_ids: lista di interi attesa', {'field': 'clip_ids'}))
+    try:
+        status = effects.start(_fx_track(data.get('channel')), ids, data.get('effect'), data.get('params'))
+    except audio_import.ImportRefused as e:
+        return _respond(err(e.code, e.message, e.details))
+    except OSError as e:
+        return _respond(err('DISK_ERROR', f'Effetto non avviato: {e}'))
+    return jsonify(ok(fx=status)), 202
+
+
+@app.route('/api/audio_fx/cancel', methods=['POST'])
+def api_audio_fx_cancel():
+    effects.cancel()
+    return jsonify(ok(fx=effects.status()))
+
+
+@app.route('/api/audio_fx/info')
+def api_audio_fx_info():
+    """?channel=&clip_id=&effect=amplify|noise: si misura con sox, a trasporto fermo."""
+    if daw.is_playing or daw.is_recording or daw.is_counting_in:
+        return _respond(err('TRANSPORT_ACTIVE', 'Ferma Play/Record.'))
+    try:
+        info = effects.info(_fx_track(request.args.get('channel', type=int)),
+                            request.args.get('clip_id', type=int), request.args.get('effect'))
+    except audio_import.ImportRefused as e:
+        return _respond(err(e.code, e.message, e.details))
+    except OSError as e:
+        return _respond(err('DISK_ERROR', f'Misura non riuscita: {e}'))
+    return jsonify(ok(**info))
+
+
 @app.route('/api/audio_peaks/<name>')
 def api_audio_peaks(name):
     """Un byte per centesimo di secondo del file (0..255)."""
@@ -4526,8 +4693,8 @@ def audio_export_start():
     """Suona il brano dall'inizio e lo registra in WAV. Corpo: {name}."""
     data = request.get_json(silent=True)
     name = data.get('name') if isinstance(data, dict) else None
-    if importer.busy():
-        return _respond(err('OPERATION_IN_PROGRESS', "C'e' un file audio in conversione: attendi."))
+    if importer.busy() or effects.busy():
+        return _respond(err('OPERATION_IN_PROGRESS', "C'e' un'operazione audio in corso: attendi."))
     try:
         return jsonify(ok(export=exporter.start(name)))
     except audio_export.ExportError as e:
@@ -4559,6 +4726,8 @@ def audio_file_download(filename):
 @app.route('/api/audio_files/<filename>/mp3', methods=['POST'])
 def audio_file_to_mp3(filename):
     """Crea l'MP3 di un WAV esportato (sul Pi, con lame)."""
+    if effects.busy():
+        return _respond(err('OPERATION_IN_PROGRESS', "C'e' un effetto audio in calcolo: attendi o annullalo."))
     try:
         return jsonify(ok(export=exporter.convert(filename)))
     except audio_export.ExportError as e:

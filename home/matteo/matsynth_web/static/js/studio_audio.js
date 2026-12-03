@@ -183,7 +183,9 @@
         }
         function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }
         [['midi', 'fa-music', tx('audio.traccia_midi'), tx('audio.strumenti_e_note')],
-         ['audio', 'fa-wave-square', tx('audio.traccia_audio'), tx('audio.file_e_registrazioni')]].forEach(function (k) {
+         ['audio', 'fa-wave-square', tx('audio.traccia_audio'), tx('audio.file_e_registrazioni')],
+         ['drums', 'fa-drum', tx('drummer.titolo'), tx('drummer.descrizione')]].forEach(function (k) {
+            if (k[0] === 'drums' && (!allow || allow.drums === undefined)) return;     // solo dove si puo' (Studio)
             var b = el('button', { type: 'button', class: 'st-au-kind', 'data-kind': k[0] });
             b.appendChild(el('i', { class: 'fas ' + k[1], 'aria-hidden': 'true' }));
             b.appendChild(el('strong', {}, k[2]));

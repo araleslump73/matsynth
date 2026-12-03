@@ -253,7 +253,7 @@
     /* Stato dei comandi contestuali. ctx: {daw, sel, transport:{is_playing,is_recording}, busy, cursorBeat}.
      * Ritorna {nome: {enabled, reason}}: `reason` e' la motivazione mostrata quando e' disabilitato. */
     var COMMANDS = ['copy', 'cut', 'paste', 'duplicate', 'split', 'merge', 'delete', 'transpose',
-        'create', 'clear_range', 'loop_from_sel', 'move', 'resize', 'duplicate_track', 'clear_track'];
+        'create', 'clear_range', 'loop_from_sel', 'move', 'resize', 'duplicate_track', 'clear_track', 'fx'];
 
     function commandStates(ctx) {
         var daw = ctx.daw, sel = ctx.sel || { kind: 'none' }, tr = ctx.transport || {};
@@ -289,6 +289,7 @@
         set('create', busy || stopFirst || (audio ? tx('audio.solo_per_le_note') : isRange ? '' : tx('studio_model.seleziona_un_intervallo')));
         set('clear_range', busy || stopFirst || (isRange ? '' : tx('studio_model.seleziona_un_intervallo')));
         set('loop_from_sel', busy || (isRange || one ? '' : noObj));
+        set('fx', busy || stopFirst || (!audio ? tx('fx.solo_audio') : clips.length ? '' : tx('studio_model.seleziona_un_clip')));
         set('duplicate_track', busy || stopFirst || (audio ? tx('audio.solo_per_le_note') : hasTrack ? '' : tx('studio_model.seleziona_una_traccia')));
         set('clear_track', busy || (tr.is_recording ? tx('studio_model.non_disponibile_durante_il_record') : '') ||
             (hasTrack ? '' : tx('studio_model.seleziona_una_traccia')));
