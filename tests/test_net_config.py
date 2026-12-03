@@ -44,7 +44,9 @@ class ParsingTests(unittest.TestCase):
 
     def test_scan_dedupes_sorts_and_hides_own_hotspot(self):
         out = ' :Casa:40:WPA2\n*:Casa:70:WPA2\n :Bar:90:\n ::50:WPA2\n :MatSynth:99:WPA2\n'
-        with mock.patch.object(net_config, '_run', lambda *a, **k: _done(out)):
+        run = mock.patch.object(net_config, '_run', lambda *a, **k: _done(out))
+        no_helper = mock.patch.object(net_config, 'helper_installed', lambda: False)
+        with run, no_helper:
             nets = net_config.scan()
         self.assertEqual([n['ssid'] for n in nets], ['Bar', 'Casa'])
         self.assertEqual(nets[0]['secured'], False)
@@ -93,6 +95,13 @@ class HelperTests(unittest.TestCase):
         self.refused('NET_NO_HOTSPOT', net_config.set_boot, 'hotspot')
         self.result = _done(code=1, stderr='sudo: a password is required')
         self.refused('NET_UNAVAILABLE', net_config.reboot)
+
+    def test_scan_goes_through_the_helper(self):
+        self.result = _done('*:Casa:79:WPA2\n :Bar:50:\n')
+        self.assertEqual([n['ssid'] for n in net_config.scan()], ['Casa', 'Bar'])
+        self.assertEqual(self.calls, [(['sudo', '-n', net_config.HELPER, 'scan'], None)])
+        self.result = _done(code=1)
+        self.assertIn('a mano', self.refused('NET_FAILED', net_config.scan))
 
     def test_set_boot_arguments(self):
         net_config.set_boot('wifi', 'Casa')

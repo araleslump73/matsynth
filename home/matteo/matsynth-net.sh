@@ -3,6 +3,7 @@
 # Si installa come /usr/local/sbin/matsynth-net (root:root) con install_network.sh; l'app lo chiama con `sudo -n`.
 # Le password arrivano da standard input: cosi' non finiscono nel registro di sudo.
 #
+#   matsynth-net scan               ricerca delle reti (senza root NetworkManager non fa una scansione nuova)
 #   matsynth-net wifi-save          stdin: nome rete, password (vuota = rete aperta), nascosta yes|no
 #   matsynth-net hotspot-password   stdin: password
 #   matsynth-net set-boot hotspot|wifi [profilo]   modalita' del SOLO prossimo avvio (letta da auto_network.sh)
@@ -33,6 +34,11 @@ controlla_ssid() {
 profilo_esiste() { nmcli connection show id "$1" >/dev/null 2>&1; }
 
 case "${1:-}" in
+    scan)
+        campi=(-t -f IN-USE,SSID,SIGNAL,SECURITY device wifi list)
+        # se una scansione e' appena stata fatta (o la scheda non la permette) vale l'elenco in memoria
+        nmcli "${campi[@]}" --rescan yes || nmcli "${campi[@]}" --rescan no
+        ;;
     wifi-save)
         IFS= read -r ssid || errore 2 "Nome rete mancante."
         IFS= read -r password || password=""
@@ -82,6 +88,6 @@ case "${1:-}" in
         systemctl reboot
         ;;
     *)
-        errore 2 "Uso: matsynth-net wifi-save | hotspot-password | set-boot hotspot|wifi [profilo] | reboot"
+        errore 2 "Uso: matsynth-net scan | wifi-save | hotspot-password | set-boot hotspot|wifi [profilo] | reboot"
         ;;
 esac

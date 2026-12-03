@@ -1,6 +1,6 @@
 """Rete del dispositivo (Impostazioni > Connessione): stato e ricerca con nmcli, modifiche con l'aiutante root.
 
-Niente Flask qui dentro. Le letture usano nmcli direttamente; tutto cio' che scrive passa da
+Niente Flask qui dentro. Le letture usano nmcli direttamente; cio' che scrive, e la scansione, passano da
 /usr/local/sbin/matsynth-net (home/matteo/matsynth-net.sh), chiamato con `sudo -n` e con le password su stdin.
 Le password non si salvano, non si stampano e non tornano mai al client.
 """
@@ -102,8 +102,11 @@ def scan(own_ssid=HOTSPOT_SSID):
     """Reti visibili, la piu' forte prima. In modalita' hotspot l'elenco puo' essere vuoto o vecchio."""
     found = {}
     try:
-        lines = _lines(['nmcli', '-t', '-f', 'IN-USE,SSID,SIGNAL,SECURITY', 'device', 'wifi', 'list',
-                        '--rescan', 'auto'], timeout=45)
+        if helper_installed():      # solo root puo' avviare una scansione: senza, si vede quasi solo la rete in uso
+            lines = [line for line in _helper(['scan'], timeout=45).splitlines() if line]
+        else:
+            lines = _lines(['nmcli', '-t', '-f', 'IN-USE,SSID,SIGNAL,SECURITY', 'device', 'wifi', 'list',
+                            '--rescan', 'auto'], timeout=45)
     except NetError as e:
         if e.code != 'NET_FAILED':
             raise
@@ -140,13 +143,14 @@ def ssid_error(ssid):
     return None
 
 
-def _helper(args, stdin=None):
+def _helper(args, stdin=None, timeout=30):
+    """Chiama l'aiutante root; ritorna il suo stdout."""
     if not helper_installed():
         raise NetError('NET_UNAVAILABLE', 'Manca lo script di rete: esegui install_network.sh sul dispositivo')
     root = getattr(os, 'geteuid', lambda: 1)() == 0
-    res = _run(([HELPER] if root else ['sudo', '-n', HELPER]) + list(args), stdin=stdin)
+    res = _run(([HELPER] if root else ['sudo', '-n', HELPER]) + list(args), stdin=stdin, timeout=timeout)
     if res.returncode == 0:
-        return
+        return res.stdout
     # stderr non si rimanda al client: nmcli potrebbe ripetere i valori ricevuti, password compresa.
     if res.returncode == 3:
         raise NetError('NET_NO_HOTSPOT', 'Hotspot non configurato: imposta prima la sua password')

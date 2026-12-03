@@ -129,6 +129,10 @@ fi
 NET="$ROOT/home/matteo/matsynth-net.sh"
 
 : > "$CALLS_FILE"
+bash "$NET" scan >/dev/null
+grep -Fx -- '-t -f IN-USE,SSID,SIGNAL,SECURITY device wifi list --rescan yes' "$CALLS_FILE" >/dev/null
+
+: > "$CALLS_FILE"
 MOCK_PROFILE_EXISTS=1 bash "$NET" hotspot-password <<< 'password-nuova'
 grep -Fx 'connection modify id Profilo_Palco wifi-sec.key-mgmt wpa-psk wifi-sec.psk password-nuova' "$CALLS_FILE" >/dev/null
 
