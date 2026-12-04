@@ -3,6 +3,7 @@
 import unittest
 
 import helpers  # noqa: F401  (percorsi di import)
+import drummer  # noqa: E402
 from test_persistence_app import _AppCase
 
 
@@ -22,7 +23,9 @@ class DrummerRouteTests(_AppCase):
 
     def test_options(self):
         body = self.client.get('/api/daw/drummer/options').get_json()
-        self.assertEqual({s['id'] for s in body['styles']}, {'rock', 'pop'})
+        self.assertEqual({s['id'] for s in body['styles']}, set(drummer.STYLES))
+        self.assertTrue(all(s['fills'] >= 30 and s['intros'] >= 20 and s['endings'] >= 10 for s in body['styles']))
+        self.assertIn('always', body['intros'])
         self.assertIn('luca', body['drummers'])
 
     def test_track_uses_slot_ten_then_appends_a_second_clip(self):

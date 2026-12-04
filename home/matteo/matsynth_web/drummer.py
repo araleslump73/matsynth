@@ -1,107 +1,80 @@
-"""Batterista automatico: dalle impostazioni di una clip alle note di batteria.
+"""Batterista automatico: dalle impostazioni di una clip (e da cio' che suona
+il resto del brano) alle note di batteria.
 
-Funzione pura (solo libreria standard): stesse impostazioni e stesso `seed`
-danno le stesse note. Il risultato ha la forma degli eventi di una traccia del
-DAW, [(beat, [status, nota, velocity])], con note-on 0x9n e note-off 0x8n
-ordinati per beat (a parita' di beat, prima i note-off).
+Funzione pura (solo libreria standard): stesse impostazioni, stesso `seed` e
+stesso brano danno le stesse note. Il risultato ha la forma degli eventi di una
+traccia del DAW, [(beat, [status, nota, velocity])], con note-on 0x9n e
+note-off 0x8n ordinati per beat (a parita' di beat, prima i note-off).
 
-Due motori: 'rules' (groove e fill scritti qui, batterista "semplice") e
-'library' (esecuzioni vere di drum_library.json, 4/4; dal Groove MIDI Dataset,
-(c) Google LLC, CC BY 4.0). Intro, finali, attacchi e crash sono sempre regole;
-in 3/4 si usano le regole.
+I pattern stanno in drum_patterns.py / drum_db.py; qui ci sono le regole, cioe'
+cosa farebbe un batterista vero:
 
-Attacco anticipato: una clip che comincia a meta' battuta non suona il groove
-fino alla stanghetta ma un lancio (fill) che porta al primo battere.
+- Groove. Piano/forte sceglie fra tre famiglie di groove molto diverse
+  (cross-stick e hi-hat, rullante pieno, ride/crash); semplice/complesso sceglie
+  il groove della famiglia e quante ghost notes e abbellimenti aggiungere.
+- Frasi. Le battute si contano dall'inizio della musica: a fine frase da 4 una
+  piccola variazione o un fill, a fine 8 e 16 un fill piu' probabile e lungo.
+- Ascolto (`context`, da drum_follow.py). Il fill va dove la melodia respira e
+  si accorcia se la melodia e' fitta; la dinamica segue quella della band (una
+  parte piu' piena suona piu' forte e passa al groove forte, con un fill in
+  crescendo e il crash d'arrivo; una piu' vuota scende con un fill morbido);
+  negli stacchi suona il colpo con la band e tace fino alla ripresa; i colpi
+  d'insieme li accenta; la cassa segue gli attacchi del basso.
+- Intro e finale automatici: l'intro solo se la batteria parte prima della
+  musica (lunga quanto lo spazio libero), il finale sull'ultimo colpo della
+  musica, scelto da come finisce (accordo lungo, colpi secchi, chiusura piano).
+- Clip vicine. Un confine di clip da solo non fa nulla: fill di passaggio e
+  crash d'arrivo solo se la clip successiva (o precedente) e' davvero diversa.
 """
 
-import json
 import math
-import os
 import random
 
-# Note GM (canale 10)
-KICK, RIM, SNARE, TAMBOURINE = 36, 37, 38, 54
+import drum_db
+import drum_patterns as P
+
+# Note GM (canale 10), usate anche da test e demo.
+KICK, RIM, SNARE, CLAP = 36, 37, 38, 39
 HAT_CLOSED, HAT_PEDAL, HAT_OPEN = 42, 44, 46
-TOM_LOW, TOM_MID, TOM_HIGH = 41, 45, 48
-CRASH, RIDE = 49, 51
-TOM_FLOOR, RIDE_BELL, CRASH_2 = 43, 53, 57
+TOM_LOW, TOM_MID, TOM_HIGH, TOM_FLOOR = 41, 45, 48, 43
+CRASH, RIDE, RIDE_BELL, CRASH_2, SPLASH, CHINA = 49, 51, 53, 57, 55, 52
+TAMBOURINE, COWBELL = 54, 56
 
-INTROS = ('none', 'count', 'build')     # niente, quattro di bacchette, rullata che sale
-ENDINGS = ('none', 'hit')               # niente, colpo secco sull'ultima battuta
+SETTINGS_VERSION = 2
+STYLES = tuple(P.STYLES)
+INTROS = ('auto', 'none', 'always')
+ENDINGS = ('auto', 'none', 'always')
 KIT_PARTS = ('kick_snare', 'toms', 'hats_ride', 'percussion')
-_PART_OF = {KICK: 'kick_snare', RIM: 'kick_snare', SNARE: 'kick_snare',
-            TOM_LOW: 'toms', TOM_MID: 'toms', TOM_HIGH: 'toms',
-            HAT_CLOSED: 'hats_ride', HAT_PEDAL: 'hats_ride', HAT_OPEN: 'hats_ride',
-            RIDE: 'hats_ride', CRASH: 'hats_ride', TAMBOURINE: 'percussion',
-            TOM_FLOOR: 'toms', RIDE_BELL: 'hats_ride', CRASH_2: 'hats_ride'}
+_KICK_SNARE = {35, 36, 37, 38, 39, 40}
+_TOMS = {41, 43, 45, 47, 48, 50}
+_CYMBALS = {42, 44, 46, 49, 51, 52, 53, 55, 57, 59}
 
-STEPS_PER_BEAT = 4          # griglia a sedicesimi
+
+def part_of(note):
+    if note in _KICK_SNARE:
+        return 'kick_snare'
+    if note in _TOMS:
+        return 'toms'
+    if note in _CYMBALS:
+        return 'hats_ride'
+    return 'percussion'
+
+
 NOTE_LEN = 0.125            # beat; i suoni GM di batteria ignorano il note-off
 _MIN_LEN = 0.001
 _SAME_HIT = 0.02            # due colpi sullo stesso pezzo piu' vicini di cosi' sono uno
 
-# Griglie: 'X' accento, 'x' colpo, 'g' ghost, 'o' colpo a caso, '.' pausa.
-# Per ogni stile e metro: 3 livelli di complessita' (semplice -> ricco).
-STYLES = {
-    'rock': {
-        'drummer': 'sara',
-        4: [
-            {'kick': 'X.......X.......', 'snare': '....X.......X...', 'hat': 'x...x...x...x...'},
-            {'kick': 'X.......X.x.....', 'snare': '....X.......X...', 'hat': 'X.x.X.x.X.x.X.x.'},
-            {'kick': 'X.....x.X.x...o.', 'snare': '....X..g....X.g.', 'hat': 'X.x.X.xoX.x.X.xo'},
-        ],
-        3: [
-            {'kick': 'X...........', 'snare': '....X...X...', 'hat': 'x...x...x...'},
-            {'kick': 'X.........x.', 'snare': '....X...X...', 'hat': 'X.x.X.x.X.x.'},
-            {'kick': 'X.....x...x.', 'snare': '....X..gX.g.', 'hat': 'X.x.X.xoX.xo'},
-        ],
-    },
-    'pop': {
-        'drummer': 'marco',
-        4: [
-            {'kick': 'X.......X.......', 'snare': '....X.......X...', 'hat': 'x.x.x.x.x.x.x.x.'},
-            {'kick': 'X.....x.X.......', 'snare': '....X.......X...', 'hat': 'X.x.x.x.X.x.x.x.'},
-            {'kick': 'X..x....X.x.....', 'snare': '....X..g.g..X..g', 'hat': 'X.x.x.x.X.xox.xo'},
-        ],
-        3: [
-            {'kick': 'X...........', 'snare': '........X...', 'hat': 'x.x.x.x.x.x.'},
-            {'kick': 'X.....x.....', 'snare': '....X...X...', 'hat': 'X.x.x.x.x.x.'},
-            {'kick': 'X..x..x.....', 'snare': '....X..gX..g', 'hat': 'X.x.x.xox.xo'},
-        ],
-    },
-}
-
 # Personalita': le stesse regole, pesate in modo diverso.
-#   humanize  scarto massimo dalla griglia (ms)     ghost   quante ghost notes
-#   dynamics  variazione casuale della velocity     fill    moltiplicatore dei fill
-#   ride      voglia di passare dall'hat al ride    swing   swing di base (0-1)
-#   power     forza generale dei colpi
+#   humanize  scarto dalla griglia (ms)            ghost  gusto per le ghost notes
+#   dynamics  variazione casuale della velocity    fill   voglia di fill
+#   ride      voglia di ride nelle parti forti     power  forza dei colpi
+#   lay       rullante in ritardo (+) o anticipo (-) in ms
 DRUMMERS = {
-    'marco': {'humanize': 4, 'ghost': 0.35, 'dynamics': 6, 'fill': 0.8, 'ride': 0.3, 'swing': 0.0, 'power': 1.0},
-    'sara': {'humanize': 6, 'ghost': 0.5, 'dynamics': 8, 'fill': 1.3, 'ride': 0.6, 'swing': 0.0, 'power': 1.08},
-    'luca': {'humanize': 9, 'ghost': 1.0, 'dynamics': 12, 'fill': 1.0, 'ride': 0.2, 'swing': 0.35, 'power': 0.96},
-    'anna': {'humanize': 7, 'ghost': 0.7, 'dynamics': 10, 'fill': 0.6, 'ride': 0.8, 'swing': 0.1, 'power': 0.86},
+    'marco': {'humanize': 3, 'ghost': 0.35, 'dynamics': 5, 'fill': 0.8, 'ride': 0.3, 'power': 1.0, 'lay': 0},
+    'sara': {'humanize': 5, 'ghost': 0.5, 'dynamics': 8, 'fill': 1.3, 'ride': 0.65, 'power': 1.08, 'lay': -2},
+    'luca': {'humanize': 7, 'ghost': 1.0, 'dynamics': 10, 'fill': 1.0, 'ride': 0.2, 'power': 0.97, 'lay': 9},
+    'anna': {'humanize': 6, 'ghost': 0.7, 'dynamics': 9, 'fill': 0.6, 'ride': 0.8, 'power': 0.86, 'lay': 4},
 }
-
-_BASE_VELOCITY = {'X': 108, 'x': 84, 'g': 34, 'o': 66}
-
-
-ENGINES = ('rules', 'library')
-LIBRARY_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'drum_library.json')
-_library = None
-
-
-def library():
-    """Le esecuzioni registrate, lette al primo uso. Senza file: vuota."""
-    global _library
-    if _library is None:
-        try:
-            with open(LIBRARY_PATH, encoding='utf-8') as f:
-                _library = json.load(f)
-        except (OSError, ValueError) as e:
-            print(f"[Drummer] libreria non letta: {e}")
-            _library = {'styles': {}}
-    return _library
 
 
 def _unit(value, default):
@@ -112,262 +85,497 @@ def _unit(value, default):
     return min(1.0, max(0.0, value)) if math.isfinite(value) else default
 
 
+def is_legacy(settings):
+    """Impostazioni complete salvate prima della versione 2 (motore registrato,
+    intro/finale scelti a mano). Una richiesta parziale non lo e' mai."""
+    return (isinstance(settings, dict) and 'v' not in settings
+            and ('engine' in settings or ('seed' in settings and 'kit' in settings)))
+
+
 def normalize_settings(settings=None):
-    """Impostazioni complete e nei limiti, a partire da un dict anche parziale."""
-    settings = settings or {}
-    engine = settings.get('engine')
-    engine = engine if engine in ENGINES else 'rules'
+    """Impostazioni complete e nei limiti, a partire da un dict anche parziale.
+    Le impostazioni vecchie (senza 'v') diventano quelle nuove: lo stile
+    registrato diventa quello scritto con lo stesso nome, intro e finale
+    'nessuno' (il vecchio default) diventano automatici."""
+    settings = dict(settings or {})
+    if is_legacy(settings):
+        for key in ('intro', 'ending'):
+            settings[key] = {'none': 'auto', 'count': 'always', 'build': 'always', 'hit': 'always'}.get(
+                settings.get(key), settings.get(key))
     style = settings.get('style')
-    styles = library()['styles'] if engine == 'library' else STYLES
-    style = style if style in styles else 'rock'
+    style = P.LEGACY_STYLES.get(style, style)
+    style = style if style in P.STYLES else 'rock'
     drummer = settings.get('drummer')
-    drummer = drummer if drummer in DRUMMERS else STYLES.get(style, STYLES['rock'])['drummer']
+    drummer = drummer if drummer in DRUMMERS else P.STYLES[style]['drummer']
     kit = settings.get('kit') or {}
     try:
         seed = int(settings.get('seed', 1))
     except (TypeError, ValueError, OverflowError):
         seed = 1
-    swing = settings.get('swing')
+    follow = settings.get('follow', 'auto')
+    if not (follow in ('auto', 'none') or (isinstance(follow, int) and not isinstance(follow, bool)
+                                           and 0 <= follow < 16)):
+        follow = 'auto'
     intro, ending = settings.get('intro'), settings.get('ending')
     return {
-        'engine': engine,
-        'intro': intro if intro in INTROS else 'none',
-        'ending': ending if ending in ENDINGS else 'none',
-        'drummer': drummer,
+        'v': SETTINGS_VERSION,
         'style': style,
+        'drummer': drummer,
         'complexity': _unit(settings.get('complexity'), 0.5),
         'loudness': _unit(settings.get('loudness'), 0.6),
         'fill': _unit(settings.get('fill'), 0.5),
-        'swing': _unit(swing, DRUMMERS[drummer]['swing']),
-        'kit': {part: bool(kit.get(part, part != 'percussion')) for part in KIT_PARTS},
+        'swing': _unit(settings.get('swing'), P.STYLES[style]['swing']),
+        'intro': intro if intro in INTROS else 'auto',
+        'ending': ending if ending in ENDINGS else 'auto',
+        'follow': follow,
+        'kit': {part: bool(kit.get(part, True)) for part in KIT_PARTS},
         'seed': seed,
     }
 
 
-def _groove(bar_len, s, who, rng):
-    """Colpi di una battuta normale: [(step, nota, velocity)]."""
-    levels = STYLES[s['style']][bar_len]
-    grid = levels[min(2, int(s['complexity'] * 3))]
-    loud = s['loudness']
-    snare = RIM if loud < 0.25 else SNARE
-    # Piu' la sezione e' forte, piu' si passa al ride (o all'hat aperto).
-    if loud >= 0.95 - 0.3 * who['ride']:
-        timekeeper = RIDE
-    elif loud >= 0.85:
-        timekeeper = HAT_OPEN
-    else:
-        timekeeper = HAT_CLOSED
-    hits = []
-    for lane, note in (('kick', KICK), ('snare', snare), ('hat', timekeeper)):
-        for step, symbol in enumerate(grid[lane]):
-            if symbol == '.':
+def _differs(a, b):
+    """Due sezioni sono diverse abbastanza da meritare un passaggio?"""
+    return (a['style'] != b['style'] or abs(a['loudness'] - b['loudness']) >= 0.12
+            or abs(a['complexity'] - b['complexity']) >= 0.2)
+
+
+def _level_of(loudness):
+    return 0 if loudness < 0.36 else (1 if loudness < 0.7 else 2)
+
+
+class _Player:
+    """Le decisioni di un batterista con certe impostazioni su un certo brano.
+    Ogni decisione dipende solo dalla battuta del brano (non dalla clip): due
+    clip uguali una dopo l'altra suonano come una sola."""
+
+    def __init__(self, s, bar_len, ctx):
+        self.s = s
+        self.bar_len = bar_len
+        self.ctx = ctx
+        self.db = drum_db.style_db(s['style'], bar_len)
+        self.who = DRUMMERS[s['drummer']]
+        self.origin = ctx.music_bar() if ctx else 0
+        self.F = min(1.0, s['fill'] * self.who['fill'])
+        self._loud = {}
+
+    # ── dinamica ──────────────────────────────────────────────────────
+    def loudness(self, bar):
+        """Forza effettiva: quella della clip, spostata dalla dinamica della band
+        nella frase da 4 battute (la musica piu' piena spinge, la piu' vuota frena)."""
+        got = self._loud.get(bar)
+        if got is None:
+            got = self.s['loudness']
+            ctx = self.ctx
+            if ctx is not None and ctx.mean_energy > 0:
+                first = self.origin + (bar - self.origin) // 4 * 4
+                values = [ctx.bar_energy(b) for b in range(first, first + 4)]
+                # Una battuta quasi vuota (uno stacco) non abbassa tutta la frase.
+                values = [e for e in values if e > 0.4 * max(values)] if max(values) > 0 else []
+                if values:
+                    got += 0.55 * (sum(values) / len(values) - ctx.mean_energy)
+            got = min(1.0, max(0.0, got))
+            self._loud[bar] = got
+        return got
+
+    def level(self, bar):
+        return _level_of(self.loudness(bar))
+
+    # ── groove ────────────────────────────────────────────────────────
+    def groove(self, bar, rng):
+        """Colpi di una battuta di groove: [(pos, corsia, velocity, abbellimento)]."""
+        s, who, level = self.s, self.who, self.level(bar)
+        grooves = self.db['levels'][level]
+        n = len(grooves)
+        pick = random.Random(f"{s['seed']}:groove:{level}").random()
+        index = min(n - 1, max(0, int(s['complexity'] * n + (pick - 0.5) * 0.7)))
+        groove = grooves[index]
+        cx = s['complexity']
+        hits = []
+        for pos, lane, vel, orn in groove['hits'][(bar - self.origin) % groove['bars']]:
+            if orn:
+                chance = cx * (0.5 + who['ghost']) if lane == 's' else cx * 0.9
+                if rng.random() >= chance:
+                    continue
+            hits.append((pos, lane, vel, 0))
+        # Ghost notes in piu' quando la complessita' e' alta: sulle suddivisioni libere.
+        if cx > 0.6 and level < 2:
+            grid = self.db['grid']
+            taken = {round(h[0], 3) for h in hits if h[1] in ('s', 'x', 'cl')}
+            for step in range(self.bar_len * grid):
+                pos = step / grid
+                if step % grid in (0,) or round(pos, 3) in taken:
+                    continue
+                if any(abs(pos - h[0]) < 0.3 and h[1] in ('s', 'cl') and h[2] > 70 for h in hits):
+                    continue
+                if rng.random() < (cx - 0.6) * 0.5 * who['ghost']:
+                    hits.append((pos, 's', P.DIGIT_VELOCITY[str(rng.choice((1, 2, 2, 3)))], 0))
+        # Nelle parti forti chi ama il ride lascia l'hi-hat.
+        if level == 2 and who['ride'] > 0.55:
+            hits = [(p, 'r' if lane == 'h' else lane, v, g) for p, lane, v, g in hits]
+        return _exclusive(hits)
+
+    def kick_follow(self, bar, hits, rng):
+        """La cassa sugli attacchi del basso: aggiunti sempre se la traccia da
+        seguire e' scelta a mano (e tolti quelli che non c'entrano), solo i
+        piu' evidenti in automatico."""
+        ctx = self.ctx
+        if ctx is None or not ctx.has_bass:
+            return hits
+        steps = ctx.bar_bass(bar)
+        if len(steps) < 2:
+            return hits
+        explicit = isinstance(self.s['follow'], int)
+        backbeat = [h[0] for h in hits if h[1] in ('s', 'cl') and h[2] > 60]
+        kicks = [h[0] for h in hits if h[1] == 'k']
+        bass = [st / 4 for st in steps]
+        out = list(hits)
+        if explicit:
+            out = [h for h in out if h[1] != 'k' or h[0] == 0 or any(abs(h[0] - b) < 0.13 for b in bass)]
+        for b in bass:
+            if any(abs(b - x) < 0.13 for x in backbeat) or any(abs(b - k) < 0.13 for k in kicks):
                 continue
-            if symbol == 'g' and rng.random() > who['ghost']:
-                continue
-            if symbol == 'o' and rng.random() > s['complexity'] * 0.7:
-                continue
-            hits.append((step, note, _BASE_VELOCITY[symbol]))
-    if s['complexity'] > 0.45:
-        for step in range(2, bar_len * STEPS_PER_BEAT, 4):       # levare
-            if timekeeper == HAT_CLOSED and rng.random() < (s['complexity'] - 0.45) * 0.2:
-                hits = [h for h in hits if not (h[0] == step and h[1] == timekeeper)]
-                hits.append((step, HAT_OPEN, 80))
-    if loud > 0.5:
-        hits += [(beat * STEPS_PER_BEAT, TAMBOURINE, 70) for beat in range(1, bar_len, 2)]
-    return hits
+            on_eighth = abs(b * 2 - round(b * 2)) < 1e-6
+            if explicit or (on_eighth and rng.random() < 0.35 + 0.4 * self.s['complexity']):
+                out.append((b, 'k', 96 if b == int(b) else 80, 0))
+        return out
+
+    # ── fill ──────────────────────────────────────────────────────────
+    def fill_plan(self, bar, transition=0.0, forced=False):
+        """(movimenti del fill a fine `bar`, fill, crash d'arrivo nella battuta dopo)
+        oppure None. `transition` > 0 se dopo si sale, < 0 se si scende."""
+        s, ctx, bar_len = self.s, self.ctx, self.bar_len
+        rng = random.Random(f"{s['seed']}:fill:{bar}")
+        level, after = self.level(bar), self.level(bar + 1)
+        k = bar - self.origin + 1
+        if not forced and transition == 0 and after != level and k % 4 == 0:
+            transition = 1.0 if after > level else -1.0
+        F = self.F
+        if transition > 0:
+            p = 0.55 + 0.45 * F
+        elif transition < 0:
+            p = 0.35 + 0.4 * F
+        elif k % 16 == 0:
+            p = 0.3 + 0.65 * F
+        elif k % 8 == 0:
+            p = 0.15 + 0.65 * F
+        elif k % 4 == 0:
+            p = 0.45 * F
+        else:
+            p = 0.0
+        tail = ctx.bar_tail(bar) if ctx else None
+        if ctx is not None and transition == 0:
+            if tail >= 1.5:
+                p += 0.3 * F + 0.1 if k % 4 == 0 else (0.18 * F if tail >= 2 else 0.0)
+            elif tail < 0.6:
+                p *= 0.4                                   # la melodia arriva fino in fondo: niente fill
+            if ctx.bar_busy(bar) >= 4:
+                p *= 0.5
+        if forced:
+            p = 1.0
+        if F <= 0.02 and not forced:
+            p = 0.0
+        if rng.random() >= p:
+            return None
+        length = 1 + int(F * (bar_len - 1) * 0.75 + rng.random() * 0.8)
+        if k % 8 == 0:
+            length += 1
+        if transition > 0:
+            length += 1
+        if tail is not None and transition == 0 and tail >= 0.9:
+            length = min(length, max(1, int(tail + 0.25)))
+        if transition < 0:
+            length = 1 + (rng.random() < 0.3 * F)
+        length = max(1, min(bar_len, length))
+        target = 3 if transition > 0 else (1 if transition < 0 else min(3, level + 1 + (k % 8 == 0)))
+        fill = self.choose_fill(length, target, transition, rng)
+        if fill is None:
+            return None
+        arrival = not fill['tags'] & {'push', 'drop'} and (
+            transition > 0 or (after >= 1 and (length >= 2 or k % 8 == 0)) or (after == 2 and k % 4 == 0))
+        return length, fill, arrival
+
+    def choose_fill(self, length, target, transition, rng):
+        pool = [f for f in self.db['fills'] if f['beats'] == length]
+        if transition < 0:
+            soft = [f for f in pool if f['energy'] == 1 or f['contour'] == 'dim']
+            pool = soft or pool
+        else:
+            pool = [f for f in pool if 'drop' not in f['tags'] or target == 1] or pool
+        near = [f for f in pool if abs(f['energy'] - target) <= 1]
+        pool = near or pool
+        if not pool:
+            return None
+        if transition <= 0:
+            pool = [f for f in pool if 'push' not in f['tags']] or pool
+        pool = sorted(pool, key=lambda f: (f['density'], f['name']))
+        # Semplice -> fill radi, complesso -> fill fitti, con un po' di liberta'.
+        center = self.s['complexity'] * (len(pool) - 1)
+        width = max(2.0, len(pool) / 3.0)
+        weights = [max(0.05, 1.0 - abs(i - center) / width) for i in range(len(pool))]
+        return rng.choices(pool, weights)[0]
+
+    def variation(self, bar, hits, rng):
+        """Abbellimento in chiusura di frase senza fill."""
+        bar_len = self.bar_len
+        choice = rng.choice(('kick', 'open', 'ghosts', 'kick', 'splash' if self.level(bar) else 'ghosts'))
+        last = bar_len - 0.25
+        if choice == 'kick':
+            hits.append((last, 'k', 80, 0))
+        elif choice == 'open':
+            hits = [h for h in hits if not (abs(h[0] - (bar_len - 0.5)) < 0.01 and h[1] in ('h', 'o', 'r'))]
+            hits.append((bar_len - 0.5, 'o', 92, 0))
+        elif choice == 'ghosts':
+            hits += [(bar_len - 0.75, 's', 34, 0), (last, 's', 48, 0)]
+        else:
+            hits.append((bar_len - 0.5, 'sp', 84, 0))
+        return hits
 
 
-def _variation(hits, bar_len, s, rng):
-    """Piccolo abbellimento in chiusura di una frase di 4 battute."""
-    last = bar_len * STEPS_PER_BEAT - 1
-    choice = rng.choice(('kick', 'open', 'ghosts'))
-    if choice == 'kick':
-        hits.append((last - 1, KICK, 88))
-    elif choice == 'open':
-        hits = [h for h in hits if not (h[0] == last - 1 and _PART_OF[h[1]] == 'hats_ride')]
-        hits.append((last - 1, HAT_OPEN, 90))
-    else:
-        hits += [(last - 2, SNARE, 36), (last, SNARE, 46)]
-    return hits
+def _exclusive(hits):
+    """Sullo stesso passo l'hi-hat aperto toglie il chiuso, la campana il ride."""
+    opened = {round(h[0], 3) for h in hits if h[1] == 'o'}
+    bells = {round(h[0], 3) for h in hits if h[1] == 'b'}
+    return [h for h in hits if not ((h[1] == 'h' and round(h[0], 3) in opened)
+                                    or (h[1] == 'r' and round(h[0], 3) in bells))]
 
 
-def _fill(hits, first, last, s, rng, trend):
-    """Sostituisce i sedicesimi [first, last) della battuta con un fill.
-    `trend` > 0 se la sezione che segue e' piu' forte, < 0 se piu' piano."""
-    hits = [h for h in hits if not first <= h[0] < last]
-    span = last - first
-    if trend < 0:
-        kinds = ['simple']
-    else:
-        kinds = ['simple', 'snare']
-        if s['kit']['toms']:
-            kinds += ['toms', 'toms']
-        if s['complexity'] > 0.4:
-            kinds.append('triplets')
-    kind = rng.choice(kinds)
-    if kind == 'simple':
-        positions = [float(p) for p in range(first, last, 2)]
-    elif kind == 'triplets':
-        positions = [first + i * STEPS_PER_BEAT / 3.0
-                     for i in range(int(math.ceil(span * 3 / STEPS_PER_BEAT)))]
-    else:
-        positions = [float(p) for p in range(first, last)]
-        if s['complexity'] < 0.35:
-            positions = positions[::2]
-    toms = (SNARE, TOM_HIGH, TOM_MID, TOM_LOW)
-    rise = 40 if trend > 0 else 24
-    for i, position in enumerate(positions):
-        progress = i / max(1, len(positions) - 1)
-        note = toms[min(3, i * 4 // len(positions))] if kind == 'toms' else SNARE
-        hits.append((position, note, int(68 + rise * progress)))
-    for step in range(first, last):                              # la cassa tiene il tempo
-        if step % STEPS_PER_BEAT == 0:
-            hits.append((step, KICK, 78))
-    return hits
+def _apply_fill(hits, fill, first, last):
+    """Il fill occupa [first, last) della battuta; il pedale dell'hi-hat resta."""
+    kept = [h for h in hits if not first - 1e-9 <= h[0] < last or h[1] == 'p']
+    shift = last - fill['beats']
+    return kept + [(shift + p, lane, v, g) for p, lane, v, g in fill['hits'] if p + shift >= first - 1e-9]
 
 
-def _recorded(hits, ticks_per_step, offset=0):
-    """Da [tick, nota, velocity] della libreria a [(step, nota, velocity)]."""
-    return [((tick - offset) / ticks_per_step, note, velocity) for tick, note, velocity in hits]
-
-
-def _arrival(hits):
-    """Crash e cassa sul primo battere, al posto di quel che tiene il tempo."""
-    hits = [h for h in hits if not (abs(h[0]) < 0.5 and _PART_OF[h[1]] == 'hats_ride')]
-    return hits + [(0, CRASH, 112), (0, KICK, 112)]
+def _choose_ending(player, T, rng):
+    """Il finale adatto a come finisce la musica."""
+    ctx, db = player.ctx, player.db
+    level = player.level(int(T // player.bar_len))
+    names = {e[0]: i for i, e in enumerate(db['endings'])}
+    hold = None
+    if ctx is not None and ctx.final_release is not None and abs(ctx.last_onset - T) < 1e-6:
+        hold = ctx.final_release - T
+        if len(ctx.final_hits) >= 3:
+            return 'catch', hold
+        if hold >= 2 and level >= 1:
+            return names['rumble'], hold
+    options = {0: ('soft', 'splash', 'fade', 'hit1', 'soft'),
+               1: ('hit1', 'hit2', 'roll', 'troll', 'chacha', 'dry'),
+               2: ('hit2', 'hit4', 'big', 'unison', 'stabs', 'hit2')}[level]
+    return names[rng.choice(options)], hold
 
 
 def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
-             channel=9, prev_settings=None, next_settings=None, end_fill=True):
+             channel=9, prev_settings=None, next_settings=None, end_fill=True, context=None):
     """Note di una clip batterista nell'intervallo [start_beat, end_beat).
 
-    Le battute sono quelle del brano (non contate dall'inizio della clip). Se la
-    clip comincia a meta' battuta, quel pezzo e' un lancio verso il primo battere
-    pieno, dove arrivano crash e cassa. Il crash d'attacco c'e' anche quando
-    esiste una clip batterista precedente (`prev_settings`). Il fill finale sta
-    negli ultimi movimenti della clip e cambia se la successiva
-    (`next_settings`) e' piu' forte o piu' piano; `end_fill=False` lo toglie,
-    quando la clip successiva ha un suo attacco anticipato.
+    Le battute sono quelle del brano. `prev_settings` / `next_settings`: le
+    impostazioni delle clip batterista attaccate prima e dopo (None se non ce
+    ne sono o c'e' un vuoto). `end_fill=False`: la clip dopo entra in levare e
+    il passaggio lo fa lei. `context`: drum_follow.SongContext della musica da
+    seguire (None = suona senza ascoltare).
     """
     s = normalize_settings(settings)
-    who = DRUMMERS[s['drummer']]
     bar_len = 3 if beats_per_measure == 3 else 4
-    # Le esecuzioni registrate sono in 4/4: negli altri metri suonano le regole.
-    recorded = s['engine'] == 'library' and bar_len == 4 and s['style'] in library()['styles']
-    if s['engine'] == 'library' and not recorded:
-        s = dict(s, style=s['style'] if s['style'] in STYLES else 'rock')
-    steps = bar_len * STEPS_PER_BEAT
     start, end = float(start_beat), float(end_beat)
     if not end > start:
         return []
-    first_full = int(math.ceil(start / bar_len - 1e-9))         # prima battuta che parte intera
+    ctx = context if s['follow'] != 'none' else None
+    pl = _Player(s, bar_len, ctx)
+    who, db = pl.who, pl.db
+    prev = normalize_settings(prev_settings) if prev_settings is not None else None
+    nxt = normalize_settings(next_settings) if next_settings is not None else None
+    first_full = int(math.ceil(start / bar_len - 1e-9))
     last_bar = int(math.ceil(end / bar_len - 1e-9)) - 1
-    trend = 0.0
-    if next_settings is not None:
-        diff = normalize_settings(next_settings)['loudness'] - s['loudness']
-        trend = diff if abs(diff) > 0.1 else 0.0
-    max_jitter = who['humanize'] / 1000.0 * float(bpm) / 60.0
-    gain = (0.68 + 0.45 * s['loudness']) * who['power']
-    fill_beats = max(1, min(bar_len, 1 + int(s['fill'] * who['fill'] * (bar_len - 1) + 0.5)))
-    if trend < 0:
-        fill_beats = 1
-    elif trend > 0:
-        fill_beats = min(bar_len, fill_beats + 1)
-    end_step = int(math.ceil((end - last_bar * bar_len) * STEPS_PER_BEAT - 1e-6))
-    # L'ultima battuta contata e' quella del colpo finale (se c'e').
-    hit_bar = last_bar if s['ending'] == 'hit' and last_bar >= first_full else None
-    fill_bar, fill_end = (last_bar, end_step) if hit_bar is None else (last_bar - 1, steps)
+    hits = []                                         # (beat assoluto, corsia, velocity, abbellimento)
+    arrivals = set()                                  # battute che cominciano col crash
+    silent = []                                       # [(da, a)]: qui la batteria tace
 
-    notes = []                                                   # [beat, nota, velocity]
-    jitter_velocity = who['dynamics']
-    if recorded:                       # tempo e dinamica sono gia' quelli suonati
-        lib = library()
-        data = lib['styles'][s['style']]
-        ticks_per_step = lib['ticks'] / STEPS_PER_BEAT
-        bar_ticks = lib['ticks'] * bar_len
-        level = data['levels'][min(2, int(s['complexity'] * 3))]
-        window = level[random.Random(f"{s['seed']}:window").randrange(len(level))]
-        who = DRUMMERS['marco']        # per i fill: senza il carattere scelto per le regole
-        fill_beats = max(1, min(bar_len, 1 + int(s['fill'] * (bar_len - 1) + 0.5)))
-        fill_beats = 1 if trend < 0 else min(bar_len, fill_beats + (trend > 0))
-        max_jitter, jitter_velocity, gain = 0.0, 0, 0.72 + 0.47 * s['loudness']
-        s = dict(s, swing=0.0)
+    # ── intro ─────────────────────────────────────────────────────────
+    intro_end_bar = first_full
+    if s['intro'] != 'none' and prev is None:
+        bars = 0
+        if ctx is not None and ctx.first_onset is not None:
+            free = ctx.music_bar() - first_full
+            if free >= 1 or s['intro'] == 'always':
+                bars = max(1, free)
+        elif s['intro'] == 'always' and last_bar - first_full >= 1:
+            bars = 1
+        if bars:
+            intro_end_bar = first_full + bars
+            rng = random.Random(f"{s['seed']}:intro")
+            level = pl.level(intro_end_bar)
+            steady = ('kickhat', 'groove', 'hat8', 'toms', 'bell', 'halftime', 'xstick', 'perc', 'heartbeat', 'hatq')
+            choices = [i for i, (_n, lead, _f, energy) in enumerate(db['intros'])
+                       if (bars <= 2 or lead in steady)
+                       and (energy <= 2 if level == 0 else energy >= (2 if level == 2 else 1))]
+            index = rng.choice(choices or range(len(db['intros'])))
+            at = first_full * bar_len
+            hits += [(at + p, lane, v, g) for p, lane, v, g in drum_db.render_intro(db, index, bars, bar_len)]
+            if level >= 1 or db['intros'][index][3] == 3:
+                arrivals.add(intro_end_bar)
 
-    def groove(index, rng):
-        if not recorded:
-            return _groove(bar_len, s, who, rng)
-        offset = (index % lib['bars']) * bar_ticks
-        # Un colpo appena in anticipo sulla stanghetta appartiene alla battuta dopo.
-        early = bar_ticks // 32
-        return _recorded([h for h in window if offset - early <= h[0] < offset + bar_ticks - early],
-                         ticks_per_step, offset)
-
-    def fill(hits, first, last, rng, toward):
-        if not recorded or not data['fills']:
-            return _fill(hits, first, last, s, rng, toward)
-        played = _recorded(rng.choice(data['fills']), ticks_per_step)
-        # Gli ultimi movimenti del fill suonato, spostati dove serve.
-        shift = steps - last
-        taken = [(step - shift, note, velocity) for step, note, velocity in played
-                 if first + shift - 0.5 <= step]
-        return [h for h in hits if not first - 0.5 <= h[0] < last] + taken
-
-    def place(bar, hits, rng):
-        for step, note, velocity in hits:
-            offset = step / STEPS_PER_BEAT
-            if step % 2 == 1:                    # swing: ritarda i sedicesimi in levare
-                offset += s['swing'] / 12.0
-            beat = bar * bar_len + offset
-            if start - 0.125 <= beat < start:    # primo colpo suonato un filo in anticipo
-                beat = start
-            if beat < start - 1e-9 or beat >= end - 2 * _MIN_LEN:
-                continue
-            if not s['kit'][_PART_OF[note]]:
-                continue
-            beat += rng.uniform(-max_jitter, max_jitter)
-            beat = min(end - 2 * _MIN_LEN, max(start, beat))
-            velocity = int(velocity * gain + rng.uniform(-jitter_velocity, jitter_velocity))
-            notes.append([round(beat, 6), note, min(127, max(1, velocity))])
-
-    pickup = start < first_full * bar_len - 1e-9
-    if pickup:                                                   # lancio in levare
-        rng = random.Random(f"{s['seed']}:pickup")
-        bar = first_full - 1
-        first = int(math.ceil((start - bar * bar_len) * STEPS_PER_BEAT - 1e-6))
-        last = min(steps, int(math.ceil((end - bar * bar_len) * STEPS_PER_BEAT - 1e-6)))
-        if last > first:
-            place(bar, fill([], first, last, rng, 1.0), rng)
-
-    for bar in range(first_full, last_bar + 1):
-        index = bar - first_full
-        # Un generatore per battuta: allungare la clip, o anticiparne l'inizio,
-        # non rimescola le altre.
-        rng = random.Random(f"{s['seed']}:{index}")
-        if bar == hit_bar:
-            place(bar, [(0, CRASH, 118), (0, KICK, 118)], rng)
-            continue
-        counting = index == 0 and s['intro'] == 'count'
-        building = index == 0 and s['intro'] == 'build'
-        if counting:
-            hits = [(beat * STEPS_PER_BEAT, RIM, 92) for beat in range(bar_len)]
-        elif building:
-            hits = fill([], 0, steps, rng, 1.0)
+    # ── finale ────────────────────────────────────────────────────────
+    T = None
+    if s['ending'] != 'none' and nxt is None:
+        if ctx is not None and ctx.last_onset is not None and start + 1 <= ctx.last_onset < end:
+            T = ctx.last_onset
+        elif s['ending'] == 'always' and last_bar > intro_end_bar:
+            T = float(last_bar * bar_len)
+    ending_hits, ending_from = [], None
+    if T is not None:
+        rng = random.Random(f"{s['seed']}:ending")
+        choice, hold = _choose_ending(pl, T, rng)
+        if choice == 'catch':
+            final = ctx.final_hits
+            for t in final[:-1]:
+                ending_hits += [(t, 's', 110, 0), (t, 'k', 110, 0)]
+            ending_hits += [(final[-1], 'c', 124, 0), (final[-1], 'k', 124, 0), (final[-1], 's', 118, 0)]
+            ending_from = final[0] - 0.01
         else:
-            hits = groove(index, rng)
-            if bar == fill_bar and end_fill:
-                first = max(0, fill_end - fill_beats * STEPS_PER_BEAT)
-                hits = fill(hits, first, fill_end, rng, trend)
-            elif index % 8 == 7 and rng.random() < s['fill'] * who['fill']:
-                hits = fill(hits, steps - min(2, fill_beats) * STEPS_PER_BEAT, steps, rng, 0.0)
-            elif not recorded and index % 4 == 3 and rng.random() < 0.35 + 0.5 * s['complexity']:
-                hits = _variation(hits, bar_len, s, rng)
-        # Arrivo: dopo un lancio, all'inizio di una nuova sezione, o dopo l'intro.
-        arrives = (index == 0 and (pickup or prev_settings is not None)
-                   and not (counting or building))
-        if arrives or (index == 1 and s['intro'] != 'none'):
-            hits = _arrival(hits)
-        place(bar, hits, rng)
+            rel = drum_db.render_ending(db, choice, bar_len, hold)
+            ending_hits = [(T + p, lane, v, g) for p, lane, v, g in rel]
+            ending_from = T + min(p for p, *_r in rel) - 1e-6
+        silent.append((ending_from, float('inf')))
 
+    # ── stacchi e colpi d'insieme ────────────────────────────────────
+    stops = [st for st in (ctx.stops if ctx else ()) if start <= st[0] < end
+             and st[0] >= intro_end_bar * bar_len and (ending_from is None or st[0] < ending_from)]
+    accents = [h for h in (ctx.hits if ctx else ()) if start <= h[0] < end
+               and h[0] >= intro_end_bar * bar_len and (ending_from is None or h[0] < ending_from)]
+
+    # ── entrata ───────────────────────────────────────────────────────
+    if first_full == intro_end_bar:
+        if prev is not None:
+            if _differs(prev, s) and (s['loudness'] >= prev['loudness'] - 0.05 or s['style'] != prev['style']):
+                arrivals.add(first_full)
+            elif not _differs(prev, s) and first_full > 0:
+                # La clip prima e' la stessa sezione: si sa gia' se ha chiuso con un fill che arriva qui.
+                before = _Player(prev, bar_len, ctx).fill_plan(first_full - 1)
+                if before and before[2]:
+                    arrivals.add(first_full)
+        elif start > first_full * bar_len - 1e-9 - bar_len and start < first_full * bar_len - 1e-9:
+            arrivals.add(first_full)                   # attacco in levare
+        elif ctx is not None and ctx.first_onset is not None and ctx.first_onset < start + bar_len \
+                and pl.level(first_full) >= 1:
+            arrivals.add(first_full)                   # la batteria entra con (o dopo) la band
+
+    # ── levare ────────────────────────────────────────────────────────
+    pickup_bar = first_full - 1
+    if start < first_full * bar_len - 1e-9 and intro_end_bar == first_full:
+        rng = random.Random(f"{s['seed']}:pickup")
+        span = first_full * bar_len - start
+        length = max(1, min(bar_len, int(math.ceil(span - 1e-9))))
+        fill = pl.choose_fill(length, 2, 1.0, rng)
+        if fill is not None:
+            shift = first_full * bar_len - fill['beats']
+            hits += [(shift + p, lane, v, g) for p, lane, v, g in fill['hits'] if shift + p >= start - 1e-9]
+
+    # ── battute ───────────────────────────────────────────────────────
+    for bar in range(intro_end_bar, last_bar + 1):
+        at = bar * bar_len
+        if ending_from is not None and at >= ending_from:
+            break
+        rng = random.Random(f"{s['seed']}:{bar}")
+        bar_hits = pl.groove(bar, rng)
+        bar_hits = pl.kick_follow(bar, bar_hits, rng)
+        plan = None
+        if bar == last_bar and nxt is not None and _differs(s, nxt) and end_fill:
+            trend = nxt['loudness'] - s['loudness']
+            trend = trend if abs(trend) >= 0.12 else 0.5        # cambio di stile: si sale
+            plan = pl.fill_plan(bar, transition=1.0 if trend > 0 else -1.0, forced=True)
+        elif not (bar == last_bar and not end_fill):
+            plan = pl.fill_plan(bar)
+        if plan is not None:
+            length, fill, arrival = plan
+            bar_hits = _apply_fill(bar_hits, fill, bar_len - length, bar_len)
+            if arrival:
+                arrivals.add(bar + 1)
+        elif (bar - pl.origin + 1) % 4 == 0 and rng.random() < 0.25 + 0.55 * s['complexity']:
+            bar_hits = pl.variation(bar, bar_hits, rng)
+        if bar in arrivals:
+            level = pl.level(bar)
+            crash = CRASH if (bar // 2) % 2 == 0 or level < 2 else CRASH_2
+            bar_hits = [h for h in bar_hits if not (abs(h[0]) < 0.01 and h[1] in ('h', 'o', 'r', 'b', 'c'))]
+            bar_hits += [(0, 'c2' if crash == CRASH_2 else 'c', 118 if level else 92, 0), (0, 'k', 112, 0)]
+        hits += [(at + p, lane, v, g) for p, lane, v, g in bar_hits]
+
+    # Stacco: il colpo con la band, silenzio, e un lancio per la ripresa.
+    for t, resume in stops:
+        level = pl.level(int(t // bar_len))
+        silent.append((t - 1e-6, resume - (1.0 if resume - t >= 2 else 0.0) - 1e-6))
+        ending_hits += [(t, 'c' if level else 's', 118 if level else 104, 0), (t, 'k', 112, 0)]
+        if resume - t >= 2 and resume < end:
+            rng = random.Random(f"{s['seed']}:stop:{t}")
+            fill = pl.choose_fill(1, 2, 1.0, rng)
+            if fill is not None:
+                ending_hits += [(resume - 1 + p, lane, v, g) for p, lane, v, g in fill['hits']]
+        if resume < end and (ending_from is None or resume < ending_from):
+            ending_hits += [(resume, 'c', 116, 0), (resume, 'k', 110, 0)]
+    for t, strength in accents:
+        hits = [h for h in hits if not (abs(h[0] - t) < 0.06 and h[1] in ('h', 'o', 'r', 'b'))]
+        hits += [(t, 'c', int(96 + 28 * strength), 0), (t, 'k', 108, 0)]
+
+    if silent:
+        hits = [h for h in hits if not any(a <= h[0] < b for a, b in silent)]
+    hits += ending_hits
+    # Dopo il finale, a parte il finale stesso, niente.
+    return _render(hits, s, pl, start, end, bpm, channel, db)
+
+
+def _render(hits, s, pl, start, end, bpm, channel, db):
+    """Swing, umanizzazione, dinamica e kit: dai colpi alle coppie di eventi."""
+    who, bar_len = pl.who, pl.bar_len
+    max_jitter = who['humanize'] / 1000.0 * float(bpm) / 60.0
+    lay = who['lay'] / 1000.0 * float(bpm) / 60.0
+    unit = db['swing_unit']
+    swing = s['swing'] if unit else 0.0
+    notes = []
+    voices = P.VOICES
+    kit = {lane: s['kit'][part_of(note)] for lane, note in voices.items()}
+    backbeat = {'s', 'x', 'cl'}
+    pulse = {'h', 'r', 'k'}
+    rngs, gains = {}, {}
+    seed, power, dyn = s['seed'], who['power'], who['dynamics']
+    last_ok = end - 2 * _MIN_LEN
+    grace_scale = float(bpm) / 120.0
+    hits.sort(key=lambda h: (h[0], h[1]))
+    for beat, lane, velocity, grace in hits:
+        if not kit[lane]:
+            continue
+        bar = int(beat // bar_len)
+        rnd = rngs.get(bar)
+        if rnd is None:                            # uno per battuta: le battute restano indipendenti
+            rnd = rngs[bar] = random.Random(f"{seed}:h:{bar}").random
+            loud = pl.loudness(bar)
+            gains[bar] = ((0.62 + 0.55 * loud) * power, 0.85 + 0.3 * loud)
+        frac = beat % 1.0
+        if swing:
+            q = frac * 4
+            iq = int(q + 0.5)
+            if unit == 16 and abs(q - iq) < 1e-6 and iq % 2 == 1:
+                beat += swing / 12.0
+            elif unit == 8 and abs(frac - 0.5) < 1e-6:
+                beat += swing / 6.0
+        if lane in backbeat:
+            beat += lay
+        if start - 0.125 <= beat < start:
+            beat = start                           # primo colpo appena in anticipo: sul bordo
+        if beat < start - 1e-9 or beat >= last_ok:
+            continue
+        beat += (rnd() * 2 - 1) * max_jitter
+        beat = last_ok if beat > last_ok else (start if beat < start else beat)
+        # Le ghost restano ghost anche nelle parti forti.
+        v = velocity * gains[bar][0 if velocity >= 50 else 1] + (rnd() * 2 - 1) * dyn
+        if frac < 1e-6 and lane in pulse:
+            v += 3
+        v = 127 if v > 127 else (1 if v < 1 else int(v))
+        note = voices[lane]
+        notes.append([round(beat, 6), note, v])
+        if grace:
+            for off in ((0.045,) if grace == 'flam' else (0.1, 0.055)):
+                g_beat = beat - off * grace_scale
+                if g_beat >= start:
+                    notes.append([round(g_beat, 6), note, max(1, int(v * 0.42))])
     return _to_events(notes, end, channel)
 
 

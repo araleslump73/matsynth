@@ -164,7 +164,7 @@ class DrummerClipTest(unittest.TestCase):
             self.daw.stop_playback()
 
     def test_save_and_reload(self):
-        cid = self.make(2, 32, style='pop', drummer='luca', intro='count', ending='hit')
+        cid = self.make(2, 32, style='pop', drummer='luca', intro='always', ending='always')
         events, settings = list(self.daw.tracks[CH]), clip_of(self.daw, cid)['drums']
         session = self.daw.snapshot_session()
         sound = {'soundfont': None, 'globals': dict(ps.DEFAULT_GLOBALS),
@@ -179,9 +179,58 @@ class DrummerClipTest(unittest.TestCase):
         self.assertEqual(clip_of(self.daw, cid)['drums'], settings)
         self.assertEqual([(b, list(d)) for b, d in self.daw.tracks[CH]], events)
         bad = json.loads(json.dumps(doc))
-        bad['tracks'][CH]['clips'][0]['drums']['style'] = 'metal'
+        bad['tracks'][CH]['clips'][0]['drums']['style'] = 'nessuno'
         with self.assertRaises(Exception):
             ps.validate_project(bad)
+
+    def test_old_project_opens_and_plays_the_new_drummer(self):
+        cid = self.make(0, 32)
+        session = self.daw.snapshot_session()
+        sound = {'soundfont': None, 'globals': dict(ps.DEFAULT_GLOBALS),
+                 'parts': [ps.default_part(n) for n in range(16)]}
+        doc = ps.build_project_doc(session, sound,
+                                   {'id': 'p-000000000001', 'name': 'x', 'created': '', 'modified': ''})
+        old = {'engine': 'library', 'style': 'highlife', 'drummer': 'sara', 'complexity': 0.5,
+               'loudness': 0.6, 'fill': 0.5, 'swing': 0.0, 'intro': 'none', 'ending': 'none',
+               'kit': {'kick_snare': True, 'toms': True, 'hats_ride': True, 'percussion': False}, 'seed': 4}
+        doc['tracks'][CH]['clips'][0]['drums'] = old
+        ps.validate_project(doc)
+        self.daw.load_session(ps.project_to_session(doc))
+        settings = clip_of(self.daw, cid)['drums']
+        self.assertEqual((settings['style'], settings['intro'], settings['ending'], settings['v']),
+                         ('afrobeat', 'auto', 'auto', 2))
+        self.assertFalse(settings['kit']['percussion'])
+        self.assertEqual(self.daw.tracks[CH], self.expected(cid, 0, 32))
+
+    def test_drums_follow_the_other_tracks(self):
+        cid = self.make(0, 32, fill=0.0)
+        alone = list(self.daw.tracks[CH])
+        # Una band che comincia alla battuta 2 e finisce con un accordo lungo a battuta 6.
+        for beat in range(8, 24):
+            self.daw.add_note(0, 60 + beat % 5, 90, float(beat), 0.9)
+            self.daw.add_note(1, 36, 100, float(beat), 0.5)
+        for pitch in (60, 64, 67):
+            self.daw.add_note(0, pitch, 110, 24.0, 4.0)
+        with_band = [h for h in hits(self.daw, cid)]
+        self.assertNotEqual(self.daw.tracks[CH], alone)
+        self.assertTrue([b for b, _n, _v in with_band if b < 8])                  # intro prima della band
+        self.assertTrue([b for b, n, _v in with_band if abs(b - 8) < 0.05 and n in (drummer.CRASH, drummer.CRASH_2)])
+        self.assertFalse([b for b, _n, _v in with_band if b > 28.5])          # dopo il finale tace
+        self.assertTrue([b for b, n, _v in with_band if abs(b - 24) < 0.05 and n == drummer.CRASH])
+        # Cambiare la melodia rigenera la batteria; Annulla torna alla versione di prima.
+        before = list(self.daw.tracks[CH])
+        self.daw.add_note(0, 72, 120, 30.0, 1.0)
+        self.assertNotEqual(self.daw.tracks[CH], before)
+        self.assertTrue(self.daw.undo())
+        self.assertEqual(self.daw.tracks[CH], before)
+        # Anche una modifica che non cambia il numero di eventi (la velocity) arriva al batterista.
+        notes = self.daw.get_track_notes(0)[0]['notes']
+        on, off = notes[0][4], notes[0][5]
+        self.assertTrue(self.daw.edit_note_pair(0, on, off, {'velocity': 7}))
+        self.assertIn(7, [v for _n, v, _s, _e in self.daw._drum_music()[0]])
+        # "Segui: nessuna" torna a suonare da solo.
+        self.daw.set_drum_clip(CH, cid, drums={'follow': 'none'})
+        self.assertEqual(self.daw.tracks[CH], self.expected(cid, 0, 32))
 
 
 if __name__ == '__main__':

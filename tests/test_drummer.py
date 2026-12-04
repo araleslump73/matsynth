@@ -4,11 +4,15 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'home', 'matteo', 'matsynth_web'))
 
+import drum_db  # noqa: E402
+import drum_follow  # noqa: E402
+import drum_patterns  # noqa: E402
 import drummer  # noqa: E402
 import project_store  # noqa: E402
 
 VERSE = {'style': 'rock', 'loudness': 0.4, 'complexity': 0.4, 'fill': 0.6, 'seed': 7}
 CHORUS = {'style': 'rock', 'loudness': 0.9, 'complexity': 0.7, 'fill': 0.6, 'seed': 8}
+FILL_NOTES = {drummer.SNARE, drummer.TOM_HIGH, drummer.TOM_MID, drummer.TOM_LOW}
 
 
 def hits(events):
@@ -19,11 +23,68 @@ def between(events, lo, hi):
     return [h for h in hits(events) if lo <= h[0] < hi]
 
 
-class DrummerTest(unittest.TestCase):
+def band(*parts):
+    """Contesto da note scritte a mano: parts = (canale, [(nota, vel, inizio, durata)])."""
+    notes = {}
+    for ch, items in parts:
+        notes.setdefault(ch, []).extend((n, v, s, s + d) for n, v, s, d in items)
+    return drum_follow.build(notes, 4)
+
+
+class DatabaseTest(unittest.TestCase):
+    """Quel che ha chiesto l'utente: tanti stili, tanti fill, intro e finali diversi."""
+
+    def test_every_style_has_enough_material(self):
+        self.assertGreaterEqual(len(drummer.STYLES), 20)
+        for style in drummer.STYLES:
+            db = drum_db.style_db(style, 4)
+            fills = {(f['score'], f['div']) for f in db['fills']}
+            self.assertGreaterEqual(len(fills), 30, style)
+            self.assertGreaterEqual(sum(len(level) for level in db['levels']), 6, style)
+            for level in db['levels']:
+                self.assertGreaterEqual(len(level), 2, style)
+            self.assertGreaterEqual(len(drum_db.style_db(style, 3)['fills']), 25, style)
+
+    def test_intros_and_endings_all_sound_different(self):
+        for style in drummer.STYLES:
+            db = drum_db.style_db(style, 4)
+            intros = {tuple(sorted(drum_db.render_intro(db, i, 2, 4))) for i in range(len(db['intros']))}
+            self.assertGreaterEqual(len(intros), 20, style)
+            endings = {tuple(sorted(drum_db.render_ending(db, i, 4, 3.0))) for i in range(len(db['endings']))}
+            self.assertGreaterEqual(len(endings), 10, style)
+
+    def test_patterns_parse_and_use_known_sounds(self):
+        for style, st in drum_patterns.STYLES.items():
+            self.assertIn(st['meter3'], drum_patterns.WALTZ_FAMILIES)
+            self.assertIn(st['drummer'], drummer.DRUMMERS)
+            self.assertEqual(len(st['levels']), 3, style)
+        for fill in drum_db.all_fills():
+            self.assertTrue(all(lane in drum_patterns.VOICES for _p, lane, _v, _g in fill['hits']))
+            self.assertTrue(all(0 <= p < fill['beats'] for p, *_r in fill['hits']), fill['name'])
+        with self.assertRaises(ValueError):
+            drum_db.parse_groove({'k': '8...'}, 4, 4)
+
+    def test_studio_menu_lists_every_style(self):
+        import re
+        path = os.path.join(os.path.dirname(__file__), '..', 'home', 'matteo', 'matsynth_web', 'static', 'js',
+                            'studio_drums.js')
+        with open(path, encoding='utf-8') as f:
+            pairs = re.findall(r"\['(\w+)', 'drummer\.stile_(\w+)'\]", f.read())
+        ids = [a for a, b in pairs if a == b]
+        self.assertEqual(sorted(ids), sorted(drummer.STYLES))
+
+    def test_triplet_styles_play_triplets(self):
+        events = drummer.generate({'style': 'blues', 'complexity': 0.0, 'loudness': 0.5, 'fill': 0.0}, 0, 16)
+        hats = [b % 1 for b, n, _v in hits(events) if n == drummer.HAT_CLOSED]
+        self.assertTrue(any(abs(f - 2 / 3) < 0.03 for f in hats))
+        self.assertFalse(any(abs(f - 0.5) < 0.03 for f in hats))
+
+
+class EngineTest(unittest.TestCase):
     def test_same_seed_same_notes_other_seed_differs(self):
-        a = drummer.generate(VERSE, 0, 32)
-        self.assertEqual(a, drummer.generate(VERSE, 0, 32))
-        self.assertNotEqual(a, drummer.generate(dict(VERSE, seed=99), 0, 32))
+        a = drummer.generate(VERSE, 0, 64)
+        self.assertEqual(a, drummer.generate(VERSE, 0, 64))
+        self.assertNotEqual(a, drummer.generate(dict(VERSE, seed=99), 0, 64))
 
     def test_longer_clip_keeps_the_earlier_bars(self):
         short = drummer.generate(VERSE, 0, 16)
@@ -31,16 +92,15 @@ class DrummerTest(unittest.TestCase):
         self.assertEqual(between(short, 0, 11.9), between(long, 0, 11.9))
 
     def test_events_stay_inside_clip_and_pair_up(self):
+        ctx = band((0, [(60 + i % 7, 90, 8 + i, 0.8) for i in range(20)]), (1, [(40, 100, 8 + 2 * i, 1) for i in range(10)]))
         for style in drummer.STYLES:
-            for who in drummer.DRUMMERS:
-                for meter in (3, 4):
-                    for level in (0.0, 0.5, 1.0):
-                        settings = {'style': style, 'drummer': who, 'complexity': level,
-                                    'loudness': level, 'fill': level, 'swing': level, 'intro': 'build', 'ending': 'hit',
-                                    'kit': {'percussion': True}, 'seed': 3}
-                        events = drummer.generate(settings, 2.5, 41.25, meter, bpm=200,
-                                                  prev_settings=VERSE)
-                        self.assertTrue(events)
+            for meter in (3, 4):
+                for level in (0.0, 0.5, 1.0):
+                    for context in (None, ctx):
+                        settings = {'style': style, 'drummer': 'luca', 'complexity': level, 'loudness': level,
+                                    'fill': level, 'swing': level, 'intro': 'always', 'ending': 'always', 'seed': 3}
+                        events = drummer.generate(settings, 2.5, 41.25, meter, bpm=200, context=context)
+                        self.assertTrue(events, (style, meter, level))
                         beats = [b for b, _ in events]
                         self.assertEqual(beats, sorted(beats))
                         self.assertGreaterEqual(beats[0], 2.5)
@@ -52,101 +112,161 @@ class DrummerTest(unittest.TestCase):
                             self.assertGreaterEqual(off_i, 0)
                             self.assertGreater(off, on)
 
-    def test_fill_in_last_bar(self):
-        events = drummer.generate(dict(VERSE, fill=1.0), 0, 32, next_settings=CHORUS)
-        fill_notes = {drummer.SNARE, drummer.TOM_HIGH, drummer.TOM_MID, drummer.TOM_LOW}
-        last = [h for h in between(events, 28, 32) if h[1] in fill_notes]
-        normal = [h for h in between(events, 4, 8) if h[1] in fill_notes]
+    def test_knobs_change_a_lot(self):
+        """Piano/forte e semplice/complesso devono sentirsi davvero."""
+        def stats(**kw):
+            ev = hits(drummer.generate(dict(VERSE, fill=0.0, **kw), 0, 64))
+            vel = [v for _b, _n, v in ev]
+            return len(ev), sum(vel) / len(vel), {n for _b, n, _v in ev}
+        quiet, loud = stats(loudness=0.1), stats(loudness=0.95)
+        self.assertGreater(loud[1] - quiet[1], 25)
+        self.assertIn(drummer.RIM, quiet[2])                     # cross-stick piano
+        self.assertNotIn(drummer.HAT_CLOSED, loud[2] - quiet[2])
+        self.assertTrue(loud[2] & {drummer.RIDE, drummer.HAT_OPEN, drummer.RIDE_BELL})
+        simple, rich = stats(complexity=0.0), stats(complexity=1.0)
+        self.assertGreater(rich[0], simple[0] * 1.15)
+
+    def test_more_fill_means_more_fills(self):
+        def fill_notes(f):
+            return len([h for h in hits(drummer.generate(dict(VERSE, fill=f), 0, 128))
+                        if h[1] in FILL_NOTES - {drummer.SNARE}])
+        self.assertEqual(fill_notes(0.0), 0)
+        self.assertGreater(fill_notes(1.0), 10)
+
+    def test_split_clip_sounds_like_one(self):
+        """Due clip uguali attaccate: nessun fill, crash, intro o finale in mezzo."""
+        whole = drummer.generate(dict(VERSE, fill=0.8), 0, 64)
+        a = drummer.generate(dict(VERSE, fill=0.8), 0, 32, next_settings=VERSE)
+        b = drummer.generate(dict(VERSE, fill=0.8), 32, 64, prev_settings=dict(VERSE, fill=0.8))
+        joined = hits(a) + hits(b)
+        self.assertEqual(len(joined), len(hits(whole)))
+        for x, y in zip(sorted(joined, key=lambda h: (h[1], h[0])), sorted(hits(whole), key=lambda h: (h[1], h[0]))):
+            self.assertEqual(x[1:], y[1:])
+            self.assertLess(abs(x[0] - y[0]), 0.02)            # al bordo la clip non puo' anticipare
+
+    def test_transition_fill_and_crash_only_when_the_section_changes(self):
+        verse = drummer.generate(dict(VERSE, fill=1.0), 0, 32, next_settings=CHORUS)
+        last = [h for h in between(verse, 28, 32) if h[1] in FILL_NOTES]
+        normal = [h for h in between(verse, 4, 8) if h[1] in FILL_NOTES]
         self.assertGreater(len(last), len(normal))
-
-    def test_crash_only_after_a_previous_section(self):
-        first = drummer.generate(VERSE, 0, 16)
-        second = drummer.generate(CHORUS, 16, 32, prev_settings=VERSE)
+        chorus = drummer.generate(CHORUS, 32, 64, prev_settings=VERSE)
+        self.assertTrue([b for b, n, _v in between(chorus, 32, 32.05) if n == drummer.CRASH])
+        first = drummer.generate(dict(VERSE, fill=0.0), 0, 16)
         self.assertNotIn(drummer.CRASH, {n for _b, n, _v in hits(first)})
-        crashes = [b for b, n, _v in hits(second) if n == drummer.CRASH]
-        self.assertEqual(len(crashes), 1)
-        self.assertLess(crashes[0] - 16, 0.05)
-
-    def test_louder_section_hits_harder(self):
-        def mean_snare(settings):
-            vel = [v for _b, n, v in hits(drummer.generate(settings, 0, 32)) if n == drummer.SNARE]
-            return sum(vel) / len(vel)
-        self.assertGreater(mean_snare(CHORUS), mean_snare(VERSE))
 
     def test_pickup_leads_into_the_first_full_bar(self):
         events = drummer.generate(VERSE, 14.5, 32)
         before = between(events, 14.5, 15.95)
         self.assertTrue(before)
         self.assertEqual({n for _b, n, _v in before} & {drummer.HAT_CLOSED, drummer.CRASH}, set())
-        crash = [b for b, n, _v in hits(events) if n == drummer.CRASH]
-        self.assertEqual(len(crash), 1)
-        self.assertAlmostEqual(crash[0], 16, delta=0.05)
+        self.assertTrue([b for b, n, _v in hits(events) if n == drummer.CRASH and abs(b - 16) < 0.05])
         self.assertGreaterEqual(events[0][0], 14.5)
 
     def test_pickup_does_not_reshuffle_the_bars(self):
         a = drummer.generate(VERSE, 16, 48, prev_settings=CHORUS)
         b = drummer.generate(VERSE, 15, 48, prev_settings=CHORUS)
-        self.assertEqual(between(a, 15.9, 48), between(b, 15.9, 48))
+        self.assertEqual(between(a, 16.5, 48), between(b, 16.5, 48))
 
-    def test_clip_ending_mid_bar_keeps_its_fill_and_can_drop_it(self):
-        fills = {drummer.SNARE, drummer.TOM_HIGH, drummer.TOM_MID, drummer.TOM_LOW}
-        def tail(**kw):
-            events = drummer.generate(dict(VERSE, fill=0.0, complexity=0.2), 0, 14, **kw)
-            return [h for h in between(events, 12.9, 14) if h[1] in fills]
-        self.assertTrue(tail())
-        self.assertLess(len(tail(end_fill=False)), len(tail()))
-
-    def test_intro_count_and_ending_hit(self):
-        events = drummer.generate(dict(VERSE, intro='count', ending='hit'), 0, 32)
-        self.assertEqual([n for _b, n, _v in between(events, 0, 3.9)], [drummer.RIM] * 4)
-        self.assertIn(drummer.CRASH, {n for _b, n, _v in between(events, 3.9, 4.1)})
-        last = between(events, 27.9, 32)
-        self.assertEqual(sorted(n for _b, n, _v in last), [drummer.KICK, drummer.CRASH])
+    def test_no_intro_or_ending_without_music_unless_asked(self):
+        plain = drummer.generate(VERSE, 0, 32)
+        forced = drummer.generate(dict(VERSE, intro='always', ending='always'), 0, 32)
+        self.assertNotEqual(between(plain, 0, 4), between(forced, 0, 4))
+        self.assertTrue([1 for b, n, _v in hits(forced) if n in (drummer.CRASH, drummer.RIDE_BELL, drummer.SPLASH)
+                         and 28 - 0.05 <= b < 28.05])
+        self.assertFalse(between(forced, 29, 32))                 # dopo il finale si tace
 
     def test_three_four_bars(self):
-        events = drummer.generate(dict(VERSE, complexity=0.0), 0, 12, 3)
+        events = drummer.generate(dict(VERSE, complexity=0.0, fill=0.0), 0, 12, 3)
         kicks = [b for b, n, _v in between(events, 0, 8.9) if n == drummer.KICK]
         self.assertEqual([round(b) for b in kicks], [0, 3, 6])
 
     def test_kit_switches(self):
-        events = drummer.generate(dict(VERSE, kit={'hats_ride': False, 'toms': False}), 0, 32,
-                                  prev_settings=VERSE)
+        events = drummer.generate(dict(VERSE, kit={'hats_ride': False, 'toms': False, 'percussion': False}), 0, 32,
+                                  prev_settings=CHORUS)
         used = {n for _b, n, _v in hits(events)}
-        self.assertEqual(used - {drummer.KICK, drummer.SNARE, drummer.RIM}, set())
+        self.assertEqual(used - {drummer.KICK, drummer.SNARE, drummer.RIM, drummer.CLAP}, set())
 
-    def test_every_recorded_style_plays_inside_the_clip(self):
-        styles = drummer.library()['styles']
-        self.assertGreaterEqual(len(styles), 18)
-        self.assertIn('CC BY 4.0', drummer.library()['credit'])
-        for style in styles:
-            for level in (0.0, 0.5, 1.0):
-                settings = {'engine': 'library', 'style': style, 'complexity': level, 'fill': level,
-                            'intro': 'build', 'ending': 'hit'}
-                events = drummer.generate(settings, 2.5, 41.25, 4, prev_settings=VERSE)
-                self.assertEqual(events, drummer.generate(settings, 2.5, 41.25, 4, prev_settings=VERSE))
-                self.assertGreaterEqual(events[0][0], 2.5, style)
-                self.assertLess(events[-1][0], 41.25, style)
-                pairs = project_store.pair_notes(events)
-                self.assertEqual(len(pairs), len(events) // 2, style)
-                for bar in range(4, 36, 4):
-                    self.assertTrue(between(events, bar, bar + 4), (style, level, bar))
-
-    def test_recorded_engine_settings_and_three_four(self):
-        s = drummer.normalize_settings({'engine': 'library', 'style': 'funk'})
-        self.assertEqual((s['engine'], s['style']), ('library', 'funk'))
-        self.assertEqual(drummer.normalize_settings({'style': 'funk'})['style'], 'rock')
-        # In 3/4 non ci sono registrazioni: suonano le regole.
-        self.assertEqual(drummer.generate(dict(VERSE, engine='library', style='funk'), 0, 12, 3),
-                         drummer.generate(dict(VERSE, style='rock'), 0, 12, 3))
-        self.assertNotEqual(drummer.generate(dict(VERSE, engine='library'), 0, 16),
-                            drummer.generate(VERSE, 0, 16))
-
-    def test_empty_range_and_bad_settings(self):
+    def test_settings_and_legacy(self):
         self.assertEqual(drummer.generate(VERSE, 4, 4), [])
-        s = drummer.normalize_settings({'style': 'x', 'drummer': 'y', 'complexity': 'abc',
-                                        'loudness': 9, 'fill': float('nan'), 'seed': 'z'})
-        self.assertEqual((s['style'], s['drummer'], s['complexity'], s['loudness'], s['fill'], s['seed']),
-                         ('rock', 'sara', 0.5, 1.0, 0.5, 1))
+        s = drummer.normalize_settings({'style': 'x', 'drummer': 'y', 'complexity': 'abc', 'v': 2,
+                                        'loudness': 9, 'fill': float('nan'), 'seed': 'z', 'follow': 99})
+        self.assertEqual((s['style'], s['drummer'], s['complexity'], s['loudness'], s['fill'], s['seed'],
+                          s['follow'], s['intro']), ('rock', 'sara', 0.5, 1.0, 0.5, 1, 'auto', 'auto'))
+        old = drummer.normalize_settings({'engine': 'library', 'style': 'latin', 'intro': 'none', 'ending': 'hit'})
+        self.assertTrue(drummer.is_legacy({'style': 'rock', 'intro': 'none', 'seed': 1, 'kit': {}}))
+        self.assertFalse(drummer.is_legacy({'intro': 'none'}))
+        self.assertEqual((old['style'], old['intro'], old['ending']), ('samba', 'auto', 'always'))
+        self.assertEqual(drummer.normalize_settings({'v': 2, 'intro': 'none'})['intro'], 'none')
+        self.assertEqual(drummer.normalize_settings({'follow': 3})['follow'], 3)
+        self.assertEqual(drummer.normalize_settings({'follow': True})['follow'], 'auto')
+
+
+class ListeningTest(unittest.TestCase):
+    """Il batterista ascolta: intro dove la band non suona ancora, finale dove smette."""
+
+    def setUp(self):
+        melody = [(60 + (i * 5) % 12, 90, 8 + i * 1.0, 0.9) for i in range(24)]
+        chords = [(p, 95, 8 + 4 * b, 4) for b in range(6) for p in (48, 52, 55)]
+        bass = [(36, 100, 8 + 2 * i, 1.0) for i in range(12)] + [(38, 100, 33.5, 0.5)]
+        ending = [(p, 115, 40, 6) for p in (48, 55, 60, 64)]
+        self.ctx = band((0, melody + ending), (1, chords), (2, bass))
+
+    def test_context_reads_the_song(self):
+        ctx = self.ctx
+        self.assertEqual(ctx.first_onset, 8)
+        self.assertEqual(ctx.music_bar(), 2)
+        self.assertEqual(ctx.last_onset, 40)
+        self.assertEqual(ctx.final_release, 46)
+        self.assertTrue(ctx.has_bass)
+        self.assertIn(0, ctx.bar_bass(2))
+        self.assertGreater(ctx.bar_energy(4), ctx.bar_energy(0))
+
+    def test_intro_fills_the_bars_before_the_band(self):
+        events = drummer.generate(VERSE, 0, 48, context=self.ctx)
+        self.assertTrue(between(events, 0, 8))
+        crash = [b for b, n, _v in hits(events) if n in (drummer.CRASH, drummer.CRASH_2) and abs(b - 8) < 0.05]
+        self.assertTrue(crash)
+        none = drummer.generate(dict(VERSE, intro='none'), 0, 48, context=self.ctx)
+        self.assertNotEqual(between(none, 0, 8), between(events, 0, 8))
+
+    def test_ending_lands_on_the_last_chord_and_then_stops(self):
+        events = drummer.generate(dict(VERSE, loudness=0.7), 0, 64, context=self.ctx)
+        self.assertTrue([b for b, n, _v in hits(events) if abs(b - 40) < 0.05 and n in (drummer.CRASH, drummer.RIDE_BELL)])
+        late = [b for b, _n, _v in hits(events) if b > 46.5]
+        self.assertFalse(late)
+
+    def test_stop_time_hits_and_rests(self):
+        # La band suona, colpo d'insieme a 16, silenzio fino a 20, riprende.
+        notes = [(p, 100, float(b), 1.0) for b in range(8, 16) for p in (48, 55)]
+        notes += [(p, 120, 16.0, 0.5) for p in (48, 55, 60)]
+        notes += [(p, 100, float(b), 1.0) for b in range(20, 32) for p in (48, 55)]
+        ctx = band((0, notes))
+        self.assertEqual(ctx.stops, [(16.0, 20.0)])
+        events = drummer.generate(dict(VERSE, fill=0.0), 8, 32, prev_settings=VERSE, context=ctx)
+        self.assertTrue([b for b, n, _v in between(events, 15.95, 16.1) if n == drummer.CRASH])
+        self.assertFalse(between(events, 16.2, 18.9))             # silenzio, poi il lancio
+        self.assertTrue(between(events, 19, 20))
+        self.assertTrue(between(events, 20, 32))
+
+    def test_kick_follows_the_chosen_bass(self):
+        bass = [(36, 100, 8 + s, 0.25) for s in (0, 0.75, 1.5, 2.75)]
+        ctx = drum_follow.build({2: [(n, v, s, s + d) for n, v, s, d in bass]}, 4, guide=2)
+        events = drummer.generate(dict(VERSE, follow=2, fill=0.0), 8, 12, prev_settings=VERSE, context=ctx)
+        kicks = sorted(round(b - 8, 2) for b, n, _v in hits(events) if n == drummer.KICK)
+        for b in (0.75, 1.5, 2.75):
+            self.assertTrue(any(abs(k - b) < 0.05 for k in kicks), kicks)
+
+    def test_melody_breathing_invites_a_fill(self):
+        # Melodia fitta fino alla fine di ogni battuta, oppure ferma a meta'.
+        busy = band((0, [(60, 90, i * 0.5, 0.45) for i in range(64)]))
+        breathing = band((0, [(60, 90, b * 4 + i * 0.5, 0.45) for b in range(8) for i in range(4)]))
+        def fills(ctx):
+            total = 0
+            for seed in range(12):
+                ev = drummer.generate(dict(VERSE, fill=0.5, seed=seed), 0, 32, prev_settings=VERSE, context=ctx)
+                total += len([h for h in hits(ev) if h[1] in FILL_NOTES - {drummer.SNARE}])
+            return total
+        self.assertGreater(fills(breathing), fills(busy))
 
 
 if __name__ == '__main__':

@@ -756,6 +756,8 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         self._stop_metronome()          # trasporto fermo: niente click residuo
 
         with self._edit():
+            # Le note registrate sono entrate fuori da _edit: il batterista riascolta tutto.
+            self._drum_before = {}
             # Prima le manopole toccate: il vecchio andamento nel tratto registrato viene sostituito
             # (gli indici di partenza del take si aggiornano di conseguenza).
             self._purge_replaced_controllers(stop_beat)
@@ -4256,7 +4258,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             if len(content['tracks'].get(ch, [])) != len(content['event_clips'].get(ch, [])):
                 raise DawError('INTERNAL', f'Sessione incoerente sulla traccia {ch}')
         with self._edit():
-            self._drum_before = None
+            self._drum_before = {}          # il batterista si rigenera sul brano aperto
             if self.is_playing or self.is_recording:
                 raise DawError('TRANSPORT_ACTIVE', 'Ferma Play/Record prima di aprire',
                                {'is_playing': self.is_playing, 'is_recording': self.is_recording})

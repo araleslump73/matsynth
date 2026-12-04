@@ -610,7 +610,7 @@
             el.clipStart.step = String(ui.snap > 0 ? ui.snap : 0.01);
             el.clipEnd.step = el.clipStart.step;
         }
-        if (MS.studioDrums) MS.studioDrums.update(el.drums, one && !model.isAudio(s.track) ? one : null, s.track, daw().beats_per_measure, !!(transport().is_recording || daw().is_counting_in), drumsOptions());
+        if (MS.studioDrums) MS.studioDrums.update(el.drums, one && !model.isAudio(s.track) ? one : null, s.track, daw().beats_per_measure, !!(transport().is_recording || daw().is_counting_in), drumsOptions(s.track));
         var hasTrack = s.kind !== 'none';
         el.trackEmpty.hidden = hasTrack;
         el.trackForm.hidden = !hasTrack;
@@ -1579,8 +1579,12 @@
         });
     }
 
-    function drumsOptions() {
+    // `track`: la traccia del batterista, esclusa dalle tracce da seguire.
+    function drumsOptions(track) {
+        var tracks = [];
+        for (var t = 0; t < 16; t++) if (t !== track && trackActive(t)) tracks.push([t, model.trackLabel(daw(), t)]);
         return {
+            tracks: tracks,
             send: function (url, body) {
                 body.expected_revision = daw().revision;
                 edit({ method: 'POST', url: url, body: body }, null, null).then(renderInspector);

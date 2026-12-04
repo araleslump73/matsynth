@@ -3,9 +3,11 @@
 Una clip batterista e' una clip MIDI con in piu' `clip['drums']` (impostazioni di
 drummer.normalize_settings). Le sue note sono normali eventi della traccia con
 l'ID della clip, riscritte quando cambia qualcosa che le determina: impostazioni,
-posizione, clip batterista vicine, metro. Il confronto e' fatto fra prima e dopo
-ogni modifica (`_edit`), cosi' sposta, ridimensiona, dividi, ecc. non devono
-saperne nulla, e un progetto riaperto tiene le note salvate.
+posizione, clip batterista vicine, metro, e la musica delle altre tracce che il
+batterista ascolta (drum_follow). Il confronto e' fatto fra prima e dopo ogni
+modifica (`_edit`), cosi' sposta, ridimensiona, dividi, modifiche alle note ecc.
+non devono saperne nulla. Aprendo un progetto e alla fine di una registrazione
+le clip batterista si rigenerano tutte.
 
 `clip['drums']` non si modifica mai sul posto: si assegna un dict nuovo (gli
 snapshot di Annulla copiano le clip in modo superficiale).
@@ -15,6 +17,7 @@ import math
 import time
 from array import array
 
+import drum_follow
 import drummer
 import project_store
 
@@ -25,30 +28,85 @@ class DrummerClipsMixin:
 
     _drum_before = None      # firme all'ingresso della modifica; None = non rigenerare
     _drum_live_gen = 0       # sale a ogni rigenerazione: il Play in corso ricarica gli eventi
+    _drum_ctx = {}           # {id clip: SongContext} dell'ultimo piano
 
     # ── rigenerazione ─────────────────────────────────────────────────
 
-    def _drum_plan(self):
-        """{id clip: argomenti della generazione} per tutte le clip batterista."""
-        bpb = self.beats_per_measure
-        plan = {}
+    def _drum_music(self):
+        """{canale: [(nota, vel, inizio, fine)]} delle tracce MIDI che il batterista puo'
+        ascoltare: attive, con note, senza clip batterista. Le note di un canale si
+        ricalcolano solo se la sua lista di eventi e' cambiata (le modifiche ne
+        creano una nuova; la registrazione la allunga)."""
+        cache = self.__dict__.setdefault('_drum_notes_cache', {})
+        out = {}
         for ch in range(16):
-            clips = sorted((c for c in self.clips[ch] if 'drums' in c),
-                           key=lambda c: (c['start_beat'], c['id']))
+            events = self.tracks.get(ch)
+            if not events or not self.track_active[ch] or any('drums' in c for c in self.clips[ch]):
+                cache.pop(ch, None)
+                continue
+            hit = cache.get(ch)
+            if hit is None or hit[0] is not events or hit[1] != len(events):
+                notes = self._build_notes_full(events)[0]
+                hit = cache[ch] = (events, len(events), [(n, v, s, e) for n, v, s, e, _a, _b in notes if v > 0])
+            out[ch] = hit[2]
+        return out
+
+    def _drum_context(self, follow, music, made):
+        """Il SongContext per una scelta di "Segui": 'auto' = tutte le tracce
+        tranne il canale 10 (di solito batteria), un numero = quella traccia."""
+        if follow == 'none':
+            return None
+        if follow in made:
+            return made[follow]
+        if follow == 'auto':
+            source, guide = {ch: n for ch, n in music.items() if ch != 9}, None
+        else:
+            source, guide = ({follow: music[follow]} if follow in music else {}), follow
+        bar = 3 if self.beats_per_measure == 3 else 4
+        key = (follow, bar, tuple((ch, id(n)) for ch, n in sorted(source.items())))
+        cache = self.__dict__.setdefault('_drum_ctx_cache', {})
+        if key not in cache:
+            if len(cache) > 32:
+                cache.clear()
+            cache[key] = drum_follow.build(source, bar, guide) if source else None
+        made[follow] = cache[key]
+        return made[follow]
+
+    def _drum_plan(self):
+        """{id clip: argomenti della generazione} per tutte le clip batterista; in
+        `self._drum_ctx` il brano ascoltato da ognuna. Gli argomenti contengono la
+        firma di cio' che la clip ascolta: se la musica intorno cambia, cambiano."""
+        bpb = self.beats_per_measure
+        per_channel = {ch: sorted((c for c in self.clips[ch] if 'drums' in c),
+                                  key=lambda c: (c['start_beat'], c['id'])) for ch in range(16)}
+        if not any(per_channel.values()):
+            self._drum_ctx = {}
+            return {}
+        music, made = self._drum_music(), {}
+        plan, contexts = {}, {}
+        for ch, clips in per_channel.items():
             for i, c in enumerate(clips):
                 prev = clips[i - 1] if i else None
                 nxt = clips[i + 1] if i + 1 < len(clips) else None
                 start = float(c['start_beat'])
                 end = min(float(c['end_beat']), start + MAX_DRUM_BEATS)
                 end_fill = True
+                if prev is not None and float(prev['end_beat']) < start - 1e-6:
+                    prev = None                                 # c'e' un vuoto: la clip prima non conta
                 if nxt is not None and float(nxt['start_beat']) <= end + 1e-6:
                     # La clip dopo entra qui: se anticipa, il lancio lo fa lei.
                     end = float(nxt['start_beat'])
                     off_grid = end % bpb
                     end_fill = min(off_grid, bpb - off_grid) < 1e-6
+                else:
+                    nxt = None
+                follow = c['drums'].get('follow', 'auto')
+                ctx = self._drum_context(follow if follow != ch else 'none', music, made)
+                contexts[int(c['id'])] = ctx
                 plan[int(c['id'])] = (ch, start, end, bpb, c['drums'],
-                                      prev['drums'] if prev else None,
-                                      nxt['drums']['loudness'] if nxt else None, end_fill)
+                                      prev['drums'] if prev else None, nxt['drums'] if nxt else None,
+                                      end_fill, ctx.signature(start, end) if ctx else None)
+        self._drum_ctx = contexts
         return plan
 
     def _sync_drums_locked(self):
@@ -64,11 +122,10 @@ class DrummerClipsMixin:
             keep = [i for i, cid in enumerate(ids) if cid not in mine]
             new_events = [events[i] for i in keep]
             new_ids = array('H', [ids[i] for i in keep])
-            for cid, (_ch, start, end, bpb, settings, prev, next_loudness, end_fill) in mine.items():
+            for cid, (_ch, start, end, bpb, settings, prev, nxt, end_fill, _sig) in mine.items():
                 generated = drummer.generate(
                     settings, start, end, bpb, self.bpm, channel=ch, prev_settings=prev,
-                    next_settings=None if next_loudness is None else {'loudness': next_loudness},
-                    end_fill=end_fill)
+                    next_settings=nxt, end_fill=end_fill, context=self._drum_ctx.get(cid))
                 new_events += generated
                 new_ids += array('H', [cid]) * len(generated)
             self._set_sorted(ch, new_events, new_ids)
@@ -118,7 +175,7 @@ class DrummerClipsMixin:
             if self._refuse_transport(allow_playing=live) or not self.check_revision(expected_revision):
                 return None
             if clip_id is None:
-                settings = drummer.normalize_settings(changes)
+                settings = drummer.normalize_settings({'v': drummer.SETTINGS_VERSION, **changes})
                 new_id = self._alloc_clip_id()              # PRIMA dell'undo
                 self._push_undo(label='Nuova clip batterista')
                 self.track_active[channel] = True
@@ -134,8 +191,8 @@ class DrummerClipsMixin:
                 if old is None:
                     return self._nope('BAD_REQUEST', 'Non e\' una clip del batterista', {'field': 'clip_id'})
                 merged = {**old, **changes, 'kit': {**old['kit'], **changes.get('kit', {})}}
-                if merged.get('drummer') != old['drummer'] and 'swing' not in changes:
-                    merged.pop('swing', None)               # lo swing di base del nuovo batterista
+                if merged.get('style') != old['style'] and 'swing' not in changes:
+                    merged.pop('swing', None)               # lo swing di base del nuovo stile
                 if reroll:
                     merged['seed'] = old['seed'] + 1
                 settings = drummer.normalize_settings(merged)

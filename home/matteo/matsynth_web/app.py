@@ -16,6 +16,8 @@ import audio_export
 import audio_fx
 import audio_import
 import audio_tracks
+import drum_db
+import drum_patterns
 import drummer
 import eq_link
 import jack_routes
@@ -2083,9 +2085,8 @@ def daw_create_clip():
 @app.route('/api/daw/drummer/options', methods=['GET'])
 def daw_drummer_options():
     """Cosa si puo' scegliere per una clip batterista."""
-    return jsonify(ok(styles=[{'id': k, 'drummer': v['drummer']} for k, v in drummer.STYLES.items()],
-                      library={'credit': drummer.library().get('credit'), 'styles': list(drummer.library()['styles'])},
-                      drummers=list(drummer.DRUMMERS), intros=list(drummer.INTROS),
+    styles = [dict(drum_db.catalog(k), id=k, drummer=drum_patterns.STYLES[k]['drummer']) for k in drummer.STYLES]
+    return jsonify(ok(styles=styles, drummers=list(drummer.DRUMMERS), intros=list(drummer.INTROS),
                       endings=list(drummer.ENDINGS), kit=list(drummer.KIT_PARTS))), 200
 
 

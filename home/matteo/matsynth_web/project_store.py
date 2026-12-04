@@ -490,6 +490,8 @@ def _validate_drums(d, path):
     (le chiavi mancanti vanno bene: versioni future possono aggiungerne)."""
     if not isinstance(d, dict):
         _fail(path, 'oggetto atteso')
+    if drummer.is_legacy(d):
+        return                  # salvate da una versione vecchia: all'apertura diventano nuove
     normal = drummer.normalize_settings(d)
     for key, value in d.items():
         if key not in normal or normal[key] != value:
