@@ -184,3 +184,68 @@ test('eventi: filtro, descrizione, modifica con validazione e batch', () => {
         { method: 'DELETE', url: '/api/daw/track/0/events/batch', body: { expected_revision: 4, indices: [1, 2] } });
     assert.ok(m.eventsEditRequest(0, 4, []).error);
 });
+
+// ── Lane dei controlli (sola lettura) ──
+test('ctrlLabel: nomi comuni, standard, Mug-73 e ripiego', () => {
+    assert.equal(m.ctrlLabel('cc:74'), 'Cutoff');
+    assert.equal(m.ctrlLabel('pb'), 'Pitch bend');
+    assert.equal(m.ctrlLabel('cc:68'), 'Legato (CC 68)');
+    assert.equal(m.ctrlLabel('cc:3'), 'CC 3');
+    assert.equal(m.ctrlLabel('m73:lfoRate'), 'lfoRate · Mug-73');
+});
+
+test('ctrlCatalogue: ordine dei gruppi e dei comuni, Mug-73 solo se serve, ricerca', () => {
+    const rec = [{ ctrl: 'cc:74', count: 12 }, { ctrl: 'm73:cutoff', count: 3 }];
+    const c = m.ctrlCatalogue(rec, false, '');
+    assert.deepEqual(c.recorded.map(e => [e.id, e.count]), [['cc:74', 12], ['m73:cutoff', 3]]);
+    assert.deepEqual(c.common.map(e => e.id), ['cc:7', 'cc:11', 'cc:10', 'cc:1', 'cc:64', 'pb', 'cc:91', 'cc:93', 'cc:74', 'cc:71', 'cc:73', 'cc:72']);
+    assert.equal(c.mug73.length, 0);
+    assert.equal(c.other.length, 128);
+    const mg = m.ctrlCatalogue([], true, '');
+    assert.equal(mg.mug73.length, m.MUG73_IDS.length);
+    assert.equal(mg.mug73[0].id, 'm73:tune');
+    assert.deepEqual(m.ctrlCatalogue([], true, '').common.slice(-4).map(e => e.id), ['cc:74', 'cc:71', 'cc:73', 'cc:72']);
+    assert.deepEqual(m.ctrlCatalogue([], false, 'cc 74').other.map(e => e.id), ['cc:74']);
+    assert.ok(m.ctrlCatalogue([], false, 'CUTOFF').common.some(e => e.id === 'cc:74'));
+    assert.equal(m.ctrlCatalogue([], true, 'zzzz').mug73.length, 0);
+});
+
+test('valueAt/formatValue/sortPoints', () => {
+    const p = m.sortPoints([{ beat: 4, value: 20 }, { beat: 1, value: 10 }, { beat: 'x', value: 1 }]);
+    assert.deepEqual(p.map(x => x.beat), [1, 4]);
+    assert.equal(m.valueAt(p, 0.5), null);
+    assert.equal(m.valueAt(p, 1), 10);
+    assert.equal(m.valueAt(p, 3.99), 10);
+    assert.equal(m.valueAt(p, 9), 20);
+    assert.equal(m.formatValue(96, true), '96');
+    assert.equal(m.formatValue(0.456, false), '0.46');
+    assert.equal(m.formatValue(2, false), '2');
+    assert.equal(m.formatValue(null, true), '—');
+});
+
+test('stepPath: gradini allineati alla scala del piano roll (zoom e scroll)', () => {
+    const pts = [{ beat: 1, value: 0 }, { beat: 2, value: 127 }];
+    const g = m.stepPath(pts, view({ ppb: 10, scrollX: 0 }), 100, 50, 0, 127, 0);
+    assert.deepEqual(g.path, [[10, 50], [20, 50], [20, 0], [100, 0]]);
+    assert.deepEqual(g.dots, [[10, 50], [20, 0]]);
+    // Scroll: il valore tenuto da un punto fuori vista a sinistra parte da x=0.
+    const s = m.stepPath(pts, view({ ppb: 10, scrollX: 15 }), 100, 50, 0, 127, 0);
+    assert.deepEqual(s.path[0], [0, 50]);
+    assert.deepEqual(s.dots, [[5, 0]]);
+    assert.deepEqual(m.stepPath(pts, view({ ppb: 10, scrollX: 500 }), 100, 50, 0, 127, 0).path, [[0, 0], [100, 0]]);
+    assert.deepEqual(m.stepPath([], view(), 100, 50, 0, 127).path, []);
+    // Pitch bend: valori negativi dentro la lane, valori fuori scala tagliati.
+    const pb = m.stepPath([{ beat: 0, value: -8192 }, { beat: 1, value: 99999 }], view({ ppb: 10 }), 40, 20, -8192, 8191, 0);
+    assert.deepEqual(pb.path.map(p => p[1]), [20, 20, 0, 0]);
+});
+
+test('stepPath: con piu\' punti che pixel tiene gli estremi di ogni colonna', () => {
+    const pts = [];
+    for (let i = 0; i < 4000; i++) pts.push({ beat: i / 100, value: i === 1234 ? 127 : (i % 2) * 10 });   // 4000 punti su 40 beat
+    const g = m.stepPath(pts, view({ ppb: 2 }), 80, 100, 0, 127, 0);
+    assert.equal(g.thinned, true);
+    assert.equal(g.dots.length, 0);
+    assert.ok(g.path.length < 700, 'vertici ridotti: ' + g.path.length);
+    assert.ok(g.path.some(p => p[1] === 0), 'il picco a 127 resta visibile');
+    for (let i = 1; i < g.path.length; i++) assert.ok(g.path[i][0] >= g.path[i - 1][0], 'x mai all\'indietro');
+});

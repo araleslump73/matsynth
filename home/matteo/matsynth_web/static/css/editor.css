@@ -32,6 +32,35 @@
 .ed-scroll.is-resize { cursor: ew-resize; }
 .ed-spacer { width: 1px; height: 1px; }
 .ed-playhead { position: absolute; top: 0; bottom: 0; left: 0; width: 2px; background: var(--ms-ok); pointer-events: none; z-index: 2; will-change: transform; }
+/* Fila dei controlli sopra la lane: chip a sinistra, "Altro" e valore a destra; il menu si apre SOPRA, senza spostare nulla. */
+.ed-ctrl-row { position: relative; flex: 0 0 auto; display: flex; align-items: center; gap: 6px; padding: 2px 8px; border-top: 1px solid var(--ms-border); background: #0f0f18; }
+.ed-ctrl-chips { flex: 1 1 0; min-width: 0; display: flex; gap: 6px; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.ed-chip {
+    flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; min-height: var(--ms-touch); padding: 0 14px;
+    border-radius: 22px; border: 1px solid var(--ms-border); background: var(--ms-surface-2); color: var(--ms-text);
+    font-size: 0.82rem; font-weight: 600; cursor: pointer; touch-action: manipulation; white-space: nowrap;
+}
+.ed-chip[aria-pressed="true"] { border-color: var(--ms-accent); color: var(--ms-accent); background: rgba(0, 212, 255, 0.12); }
+.ed-chip-more { flex: 0 0 auto; color: var(--ms-text-dim); }
+.ed-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ms-warn); flex: 0 0 auto; }
+.ed-ctrl-readout { flex: 0 0 132px; width: 132px; text-align: right; font-size: 0.78rem; color: var(--ms-text-dim); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ed-ctrl-menu {
+    position: absolute; left: 8px; bottom: 100%; z-index: 6; width: min(360px, calc(100% - 16px)); max-height: min(60vh, 420px);
+    display: flex; flex-direction: column; gap: 6px; padding: 10px;
+    border: 1px solid var(--ms-border); border-radius: var(--ms-radius); background: var(--ms-surface); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+.ed-ctrl-menu[hidden] { display: none; }
+.ed-ctrl-search { flex: 0 0 auto; min-height: var(--ms-touch); padding: 0 10px; border-radius: 8px; border: 1px solid var(--ms-border); background: var(--ms-bg); color: var(--ms-text); font-size: 0.9rem; }
+.ed-ctrl-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.ed-ctrl-group { padding: 8px 4px 2px; font-size: 0.68rem; color: var(--ms-text-dim); text-transform: uppercase; letter-spacing: 0.5px; }
+.ed-ctrl-item {
+    display: flex; align-items: center; gap: 8px; width: 100%; min-height: var(--ms-touch); padding: 0 8px; border: 0; border-radius: 8px;
+    background: transparent; color: var(--ms-text); font-size: 0.9rem; text-align: left; cursor: pointer; touch-action: manipulation;
+}
+.ed-ctrl-item[aria-pressed="true"] { background: rgba(0, 212, 255, 0.12); color: var(--ms-accent); }
+.ed-ctrl-item .ed-ctrl-count { margin-left: auto; font-size: 0.75rem; color: var(--ms-text-dim); }
+.ed-ctrl-empty { padding: 12px 4px; color: var(--ms-text-dim); font-size: 0.85rem; }
+.ed-vel.is-ctrl { cursor: default; }
 .ed-vel-row { flex: 0 0 64px; border-top: 1px solid var(--ms-border); background: #0d0d14; }
 .ed-vel { position: relative; flex: 1 1 auto; overflow: hidden; touch-action: none; cursor: ns-resize; }
 @media (max-height: 700px) { .ed-vel-row { flex-basis: 48px; } }

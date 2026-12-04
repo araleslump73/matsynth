@@ -13,7 +13,8 @@
  *    nessun timer periodico. Durante il Record l'editor e' in sola lettura. */
 (function (root) {
     'use strict';
-    var tx = (typeof module === 'object' && module.exports ? require('./i18n.js') : window.MatSynth.i18n).t;    // testi: cartella static/lang
+    var i18n = typeof module === 'object' && module.exports ? require('./i18n.js') : window.MatSynth.i18n;
+    var tx = i18n.t, tn = i18n.tn;    // testi: cartella static/lang
     var MS = root.MatSynth = root.MatSynth || {};
     var doc = root.document;
     var api = MS.api, state = MS.state, units = MS.units, M = MS.editorModel, SM = MS.studioModel, shell = MS.shell;
@@ -49,7 +50,11 @@
         drag: null, pointers: {}, raf: false,
         cursorBeat: null, fitPending: false,
         events: [], evRows: [], evSel: {}, evRev: null, evLoading: false, evAgain: false, evRaf: false,
-        previewBusy: false, reasonTimer: null, lastPreviewPitch: -1
+        previewBusy: false, reasonTimer: null, lastPreviewPitch: -1,
+        // Lane dei controlli (sola lettura): 'vel' = velocity delle note, altrimenti l'id del controllo ('cc:74', 'pb', 'm73:cutoff').
+        ctrl: 'vel', ctrlByTrack: {},
+        auto: { list: [], listKey: null, listBusy: false, points: [], range: [0, 127], integer: true, curveKey: null, curveCtrl: null, curveBusy: false },
+        menuOpen: false
     };
     if (M.ZOOM_X.indexOf(ui.ppb) < 0) ui.ppb = M.DEFAULT_X;
     if (M.ZOOM_Y.indexOf(ui.rowH) < 0) ui.rowH = M.DEFAULT_Y;
@@ -170,6 +175,7 @@
                 ui.loaded = true;
                 if (ui.fitPending) { ui.fitPending = false; fit(); }
                 renderAll();
+                loadAuto();
             }
             if (ui.reloadAgain || (ui.loaded && daw().revision !== undefined && daw().revision !== ui.rev && !recording())) {
                 ui.reloadAgain = false;
@@ -194,6 +200,126 @@
             } else if (!r.unknown_outcome) showReason(errorText(r), el.evReason);
             if (ui.evAgain) { ui.evAgain = false; loadEvents(); }
         });
+    }
+
+    /* ── Controlli registrati (lane in sola lettura) ───────────────── */
+    function autoBase() { return '/api/daw/track/' + ui.track + '/automation'; }
+    function autoQuery() { return ui.clipId !== null ? '?clip=' + ui.clipId : ''; }
+    function autoKey() { return ui.track + '|' + ui.clipId + '|' + ui.rev; }
+
+    // Riletti solo se cambia traccia, clip o revisione (come le note); una richiesta alla volta per tipo.
+    function loadAuto() {
+        if (!ui.loaded || ui.rev === null) return;
+        var a = ui.auto, key = autoKey();
+        if (a.listKey !== key && !a.listBusy) {
+            a.listBusy = true;
+            api.request('GET', autoBase() + autoQuery()).then(function (r) {
+                a.listBusy = false;
+                var b = r.ok && r.body ? r.body : {};
+                if (key === autoKey()) { a.list = Array.isArray(b.controllers) ? b.controllers : []; a.listKey = key; renderChips(); }
+                loadAuto();
+            });
+        }
+        if (ui.ctrl !== 'vel' && !a.curveBusy && (a.curveKey !== key || a.curveCtrl !== ui.ctrl)) {
+            var ctrl = ui.ctrl;
+            a.curveBusy = true;
+            api.request('GET', autoBase() + '/' + ctrl + autoQuery()).then(function (r) {
+                a.curveBusy = false;
+                var b = r.ok && r.body ? r.body : {};
+                if (key === autoKey() && ctrl === ui.ctrl) {
+                    var rg = M.ctrlRange(ctrl);
+                    a.points = M.sortPoints(b.points);
+                    a.range = isFinite(b.min) && isFinite(b.max) && b.max > b.min ? [Number(b.min), Number(b.max)] : rg;
+                    a.integer = b.integer !== undefined ? !!b.integer : !/^m73:/.test(ctrl);
+                    a.curveKey = key; a.curveCtrl = ctrl;
+                    renderReadout(); scheduleDraw();
+                }
+                loadAuto();
+            });
+        }
+    }
+
+    function resetAutoCurve() {
+        var a = ui.auto;
+        a.points = []; a.curveKey = null; a.curveCtrl = null;
+    }
+
+    function isMugTrack() {
+        var p = state.get('parts'), items = p && p.items ? p.items : [];
+        for (var i = 0; i < items.length; i++) {
+            if (items[i].part_id === ui.track) { var d = items[i].destination; return !!(d && d.kind === 'external' && d.device_alias === 'mug73'); }
+        }
+        return false;
+    }
+
+    function selectCtrl(id) {
+        closeMenu();
+        if (id === ui.ctrl) return;
+        ui.ctrl = id; ui.ctrlByTrack[ui.track] = id;
+        resetAutoCurve();
+        renderChips(); renderReadout();
+        if (el.velLane) el.velLane.classList.toggle('is-ctrl', id !== 'vel');
+        if (id !== 'vel') loadAuto();
+        scheduleDraw();
+    }
+
+    function chip(label, id, recorded, pressed) {
+        var b = doc.createElement('button');
+        b.type = 'button'; b.className = 'ed-chip'; b.setAttribute('data-ed-ctrl', id); b.setAttribute('aria-pressed', String(pressed));
+        if (recorded) { var dot = doc.createElement('span'); dot.className = 'ed-dot'; dot.setAttribute('aria-hidden', 'true'); b.appendChild(dot); }
+        b.appendChild(doc.createTextNode(label));
+        return b;
+    }
+    function renderChips() {
+        if (!el.chips) return;
+        var rec = ui.auto.list.map(function (c) { return c.ctrl; });
+        el.chips.textContent = '';
+        el.chips.appendChild(chip(tx('editor.auto_velocity'), 'vel', false, ui.ctrl === 'vel'));
+        rec.forEach(function (id) { el.chips.appendChild(chip(M.ctrlLabel(id), id, true, ui.ctrl === id)); });
+        if (ui.ctrl !== 'vel' && rec.indexOf(ui.ctrl) < 0) el.chips.appendChild(chip(M.ctrlLabel(ui.ctrl), ui.ctrl, false, true));
+        setText(el.velLabel, ui.ctrl === 'vel' ? tx('editor.vel') : M.ctrlLabel(ui.ctrl));
+        el.velLane.title = ui.ctrl === 'vel' ? tx('editor.trascina_in_verticale_per_cambiare') : tx('editor.auto_sola_lettura');
+    }
+
+    // Valore al cursore (o alla testina durante il play), nelle unita' del controllo.
+    function renderReadout() {
+        if (!el.readout) return;
+        if (ui.ctrl === 'vel') { setText(el.readout, ''); return; }
+        var beat = !transport().is_playing && ui.cursorBeat !== null ? ui.cursorBeat : posBeat();
+        var a = ui.auto, v = a.curveCtrl === ui.ctrl ? M.valueAt(a.points, beat) : null;
+        setText(el.readout, tx('editor.auto_valore', { value: M.formatValue(v, a.integer), pos: fmtBeat(beat) }));
+    }
+
+    function openMenu() {
+        ui.menuOpen = true; el.menu.hidden = false; el.more.setAttribute('aria-expanded', 'true');
+        el.search.value = '';
+        renderMenu();
+        el.search.focus();
+    }
+    function closeMenu() {
+        if (!ui.menuOpen) return;
+        ui.menuOpen = false; el.menu.hidden = true; el.more.setAttribute('aria-expanded', 'false');
+    }
+    function renderMenu() {
+        var cat = M.ctrlCatalogue(ui.auto.list, isMugTrack(), el.search.value);
+        var groups = [['recorded', 'editor.auto_registrati'], ['common', 'editor.auto_comuni'], ['mug73', 'editor.auto_mug73'], ['other', 'editor.auto_altri_cc']];
+        var list = el.list, any = false;
+        list.textContent = '';
+        groups.forEach(function (g) {
+            var items = cat[g[0]];
+            if (!items.length) return;
+            any = true;
+            var h = doc.createElement('div'); h.className = 'ed-ctrl-group'; h.textContent = tx(g[1]); list.appendChild(h);
+            items.forEach(function (it) {
+                var b = doc.createElement('button');
+                b.type = 'button'; b.className = 'ed-ctrl-item'; b.setAttribute('data-ed-ctrl', it.id); b.setAttribute('aria-pressed', String(it.id === ui.ctrl));
+                if (it.count !== undefined) { var dot = doc.createElement('span'); dot.className = 'ed-dot'; dot.setAttribute('aria-hidden', 'true'); b.appendChild(dot); }
+                b.appendChild(doc.createTextNode(it.label));
+                if (it.count !== undefined) { var c = doc.createElement('span'); c.className = 'ed-ctrl-count'; c.textContent = tn('editor.auto_eventi', it.count); b.appendChild(c); }
+                list.appendChild(b);
+            });
+        });
+        if (!any) { var e = doc.createElement('div'); e.className = 'ed-ctrl-empty'; e.textContent = tx('editor.auto_nessun_risultato'); list.appendChild(e); }
     }
 
     function preview(pitch, vel) {
@@ -350,7 +476,7 @@
         }
         drawKeys(v, h, nTop, nBot);
         drawRuler(v, w, b0, b1);
-        drawVel(v, vis, selSet);
+        if (ui.ctrl === 'vel') drawVel(v, vis, selSet); else drawCtrl(v, vis);
         renderPlayhead();
     }
 
@@ -412,8 +538,40 @@
         }
     }
 
+    // Lane dei controlli: curva a gradini del controllo scelto (solo la clip aperta), stessa scala orizzontale del piano roll.
+    function drawCtrl(v, vis) {
+        var w = el.velLane.clientWidth, h = el.velLane.clientHeight;
+        if (w < 2 || h < 2) return;
+        var ctx = sizeCanvas(el.velCanvas, w, h), a = ui.auto, ready = a.curveCtrl === ui.ctrl;
+        ctx.fillStyle = '#0d0d14'; ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = '#1f1f2e'; ctx.fillRect(0, 3, w, 1); ctx.fillRect(0, h - 4, w, 1);
+        ctx.fillStyle = 'rgba(255,255,255,0.10)';                       // inizio delle note, appena visibile
+        for (var k = 0; k < vis.length; k++) {
+            var x = Math.round(M.beatToX(v, ui.notes[vis[k]].start));
+            if (x >= 0 && x <= w) ctx.fillRect(x, 0, 1, h);
+        }
+        if (ui.cursorBeat !== null) { ctx.fillStyle = '#ffab40'; ctx.fillRect(Math.round(M.beatToX(v, ui.cursorBeat)), 0, 1, h); }
+        var lo = a.range[0], hi = a.range[1];
+        ctx.font = '9px sans-serif'; ctx.textBaseline = 'top'; ctx.fillStyle = '#9a9cb0';
+        ctx.fillText(M.formatValue(hi, a.integer), 3, 5);
+        ctx.textBaseline = 'bottom'; ctx.fillText(M.formatValue(lo, a.integer), 3, h - 5);
+        if (!ready || !a.points.length) {
+            if (ready) { ctx.textBaseline = 'middle'; ctx.textAlign = 'center'; ctx.fillText(tx('editor.auto_nessun_evento'), w / 2, h / 2); ctx.textAlign = 'left'; }
+            return;
+        }
+        var g = M.stepPath(a.points, v, w, h, lo, hi, 4);
+        if (!g.path.length) return;
+        ctx.strokeStyle = '#00d4ff'; ctx.lineWidth = 1.5; ctx.lineJoin = 'round';
+        ctx.beginPath();
+        g.path.forEach(function (p, i) { if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); });
+        ctx.stroke();
+        ctx.fillStyle = '#00d4ff';
+        g.dots.forEach(function (p) { ctx.beginPath(); ctx.arc(p[0], p[1], 3, 0, 6.2832); ctx.fill(); });
+    }
+
     function renderPlayhead() {
         if (!el.playhead) return;
+        renderReadout();
         var v = view(), x = M.beatToX(v, posBeat());
         var t = 'translateX(' + Math.round(x) + 'px)';
         var show = x >= 0 && x <= el.grid.clientWidth;
@@ -722,6 +880,7 @@
     function velFromY(y) { var h = el.velLane.clientHeight; return Math.max(1, Math.min(127, Math.round((1 - (y - 2) / (h - 4)) * 127))); }
     function onVelDown(e) {
         if (e.button !== undefined && e.button > 0) return;
+        if (ui.ctrl !== 'vel') return;       // lane dei controlli: sola lettura
         if (!canEdit()) return;
         var p = local(e, el.velLane), v = view();
         var vis = M.visibleIndices(ui.notes, M.xToBeat(v, p.x - 12), M.xToBeat(v, p.x + 12), ui.maxLen);
@@ -994,8 +1153,15 @@
     function open(opts) {
         var o = opts || {};
         var track = clampTrack(o.track !== undefined ? o.track : ui.track);
-        if (track !== ui.track) { ui.notes = []; ui.clips = []; ui.rev = null; ui.loaded = false; ui.events = []; ui.evRev = null; }
+        if (track !== ui.track) {
+            ui.notes = []; ui.clips = []; ui.rev = null; ui.loaded = false; ui.events = []; ui.evRev = null;
+            ui.track = track; ui.ctrl = ui.ctrlByTrack[track] || 'vel';
+            ui.auto.list = [];
+            closeMenu(); renderChips(); renderReadout();
+            el.velLane.classList.toggle('is-ctrl', ui.ctrl !== 'vel');
+        }
         ui.track = track;
+        ui.auto.listKey = null; resetAutoCurve();
         state.setPref('editor.track', track);
         ui.clipId = o.clipId !== undefined && o.clipId !== null ? Number(o.clipId) : null;
         ui.sel = []; ui.evSel = {}; ui.cursorBeat = o.startBeat !== undefined && o.startBeat !== null ? Number(o.startBeat) : null;
@@ -1010,6 +1176,8 @@
         el.root.addEventListener('click', function (e) {
             var b = e.target.closest('button');
             if (!b || !el.root.contains(b)) return;
+            if (b.hasAttribute('data-ed-ctrl')) return selectCtrl(b.getAttribute('data-ed-ctrl'));
+            if (b.hasAttribute('data-ed-ctrl-more')) return ui.menuOpen ? closeMenu() : openMenu();
             if (b.hasAttribute('data-ed-op')) return runOp(b.getAttribute('data-ed-op'), b);
             if (b.hasAttribute('data-ed-cmd')) return onCmd(b.getAttribute('data-ed-cmd'), b);
             if (b.hasAttribute('data-ed-tool')) return setTool(b.getAttribute('data-ed-tool'));
@@ -1026,6 +1194,11 @@
             e.preventDefault();
             setZoom(e.shiftKey ? 'y' : 'x', e.deltaY < 0 ? 1 : -1);
         }, { passive: false });
+        el.search.addEventListener('input', renderMenu);
+        el.search.addEventListener('keydown', function (e) { if (e.key === 'Escape') { closeMenu(); el.more.focus(); } });
+        doc.addEventListener('pointerdown', function (e) {
+            if (ui.menuOpen && !el.menu.contains(e.target) && !el.more.contains(e.target)) closeMenu();
+        }, true);
         el.velLane.addEventListener('pointerdown', onVelDown);
         el.velLane.addEventListener('pointermove', onVelMove);
         el.velLane.addEventListener('pointerup', onVelUp);
@@ -1094,6 +1267,8 @@
         el.notesPane = $('ed-notes-pane'); el.eventsPane = $('ed-events-pane');
         el.rulerCanvas = $('ed-ruler-canvas'); el.rulerPlayhead = $('ed-ruler-playhead');
         el.keysCanvas = $('ed-keys-canvas'); el.velLane = $('ed-vel-lane'); el.velCanvas = $('ed-vel-canvas');
+        el.velLabel = $('ed-vel-label'); el.chips = $('ed-ctrl-chips'); el.more = $('ed-ctrl-more'); el.readout = $('ed-ctrl-readout');
+        el.menu = $('ed-ctrl-menu'); el.search = $('ed-ctrl-search'); el.list = $('ed-ctrl-list');
         el.selText = $('ed-sel-text');
         el.qGrid = $('ed-q-grid'); el.qStrength = $('ed-q-strength'); el.qSwing = $('ed-q-swing');
         el.qStrengthOut = $('ed-q-strength-out'); el.qSwingOut = $('ed-q-swing-out');
@@ -1112,6 +1287,7 @@
         units.fillSnapSelect(el.qGrid, ui.snap > 0 ? ui.snap : 0.25, units.QUANT_OPTIONS);
         $('ed-audition').setAttribute('aria-pressed', String(ui.audition));
         setTool('select');
+        renderChips();
         wire();
         if (visible()) open({});
     }

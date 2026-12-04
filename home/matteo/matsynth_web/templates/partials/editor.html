@@ -61,8 +61,17 @@
                     </div>
                 </div>
             </div>
+            <div class="ed-ctrl-row" id="ed-ctrl-row">
+                <div class="ed-ctrl-chips" id="ed-ctrl-chips" role="group" aria-label="{{ t('editor.auto_controlli') }}"></div>
+                <button type="button" class="ed-chip ed-chip-more" id="ed-ctrl-more" data-ed-ctrl-more aria-haspopup="dialog" aria-expanded="false">{{ t('editor.auto_altro') }}</button>
+                <span class="ed-ctrl-readout" id="ed-ctrl-readout" aria-live="off"></span>
+                <div class="ed-ctrl-menu" id="ed-ctrl-menu" role="dialog" aria-label="{{ t('editor.auto_menu') }}" hidden>
+                    <input type="search" id="ed-ctrl-search" class="ed-ctrl-search" placeholder="{{ t('editor.auto_cerca') }}" aria-label="{{ t('editor.auto_cerca') }}" autocomplete="off">
+                    <div class="ed-ctrl-list" id="ed-ctrl-list"></div>
+                </div>
+            </div>
             <div class="ed-vel-row">
-                <div class="ed-vel-label">{{ t('editor.vel') }}</div>
+                <div class="ed-vel-label" id="ed-vel-label">{{ t('editor.vel') }}</div>
                 <div class="ed-vel" id="ed-vel-lane" title="{{ t('editor.trascina_in_verticale_per_cambiare') }}"><canvas id="ed-vel-canvas" aria-hidden="true"></canvas></div>
             </div>
         </div>

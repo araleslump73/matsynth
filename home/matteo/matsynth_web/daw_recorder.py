@@ -8,6 +8,7 @@ import mido
 import io
 import time
 import math
+import re
 import sys
 import threading
 from array import array
@@ -450,6 +451,53 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             if 'drums' not in c and c['start_beat'] <= beat < c['end_beat'] and int(c['id']) > best:
                 best = int(c['id'])
         return best
+
+    def _clip_free_notes(self, ch):
+        """Dopo un inserimento a mano (piano roll, incolla di note): ogni nota LIBERA fuori da ogni
+        cornice finisce in un clip, cosi' la timeline la mostra e la si puo' spostare (6.4). Il clip
+        che termina nella stessa battuta (o al suo inizio) si allunga, altrimenti ne nasce uno di
+        battute intere, senza sovrapporsi ai vicini. Il clip prende tutti gli eventi liberi della parte
+        nuova. Da chiamare sotto _edit, dopo _push_undo."""
+        bar = self.beats_per_measure
+        while True:
+            events, ids = self.tracks[ch], self._ids(ch)
+            free = [i for i, c in enumerate(ids) if c == 0]
+            sub = [events[i] for i in free]
+            pairs = [(on_b, on_l, off_l) for _n, _v, on_b, _fb, on_l, off_l in project_store.pair_notes(sub)]
+            loose = [p for p in pairs if not any(c['start_beat'] <= p[0] < c['end_beat'] for c in self.clips[ch])]
+            if not loose:
+                return
+            beat, _on, off = min(loose)
+            lo = float(beat // bar * bar)
+            hi = lo + bar
+            if off >= 0:                       # nota lunga: battute intere fino al suo rilascio
+                hi = max(hi, float(-(-sub[off][0] // bar) * bar))
+            hi = min([hi, project_store.MAX_BEAT]
+                     + [c['start_beat'] for c in self.clips[ch] if c['start_beat'] > beat])
+            before = [c for c in self.clips[ch] if c['end_beat'] <= beat]
+            prev = max(before, key=lambda c: c['end_beat'], default=None)
+            if hi <= beat:
+                return                     # nota oltre MAX_BEAT: resta libera (mai ciclare a vuoto)
+            if prev is not None and prev['end_beat'] >= lo and 'drums' not in prev:
+                new_from, cid = prev['end_beat'], int(prev['id'])
+                prev['end_beat'] = hi
+            else:
+                if self._next_clip_id > project_store.MAX_CLIP_ID:
+                    return                     # limite ID: la nota resta libera
+                new_from = max(lo, prev['end_beat']) if prev is not None else lo
+                cid = self._alloc_clip_id()
+                self.clips[ch].append({'id': cid, 'start_beat': new_from, 'end_beat': hi,
+                                       'name': f'Clip {cid}', 'created_at': time.time()})
+            take = {i for i, (b, d) in enumerate(sub)
+                    if new_from <= b < hi and not project_store._is_note_on(d)
+                    and not project_store._is_note_off(d)}
+            for on_b, on_l, off_l in pairs:
+                if new_from <= on_b < hi:
+                    take.update(l for l in (on_l, off_l) if l >= 0)
+            new_ids = array('H', ids)
+            for l in take:
+                new_ids[free[l]] = cid
+            self._set_track(ch, events, new_ids)
 
     def _emit_state_change(self):
         """Emette lo stato DAW corrente via WebSocket (differito all'uscita
@@ -1648,9 +1696,10 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         last = max((rel for rel, _d in payload), default=0.0)
         return frame, max(frame, last)
 
-    def paste_at(self, channel, target_beat, expected_revision=None):
+    def paste_at(self, channel, target_beat, expected_revision=None, make_clip=False):
         """Incolla (sez. 6.4) a traccia + beat dichiarati. Appunti da intervallo:
-        eventi inseriti, nessun clip creato (ID clip con la regola di add_note).
+        eventi inseriti con la regola ID di add_note; con `make_clip` (route) le note rimaste fuori da ogni clip
+        ne creano o allungano uno (_clip_free_notes), new_clip_id resta None.
         Appunti da clip: clip nuovo (nuovo ID, stessa durata, nome + " (copia)")
         proprietario di tutti gli eventi incollati; sovrapposizioni consentite.
         Appunti vuoti -> EMPTY_CLIPBOARD (A27). Vietato con Play/Record.
@@ -1692,6 +1741,8 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             else:
                 ids = self._payload_ids(channel, payload, target)
             self._insert_locked(channel, payload, target, ids)
+            if make_clip and not is_clip:
+                self._clip_free_notes(channel)
             self._emit_state_change()
         return {'pasted': len(payload), 'new_clip_id': new_id}
 
@@ -2445,6 +2496,78 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
     def get_events_decoded_with_revision(self, channel=-1):
         return self._events_decoded(channel)
 
+    # ── Automazioni visibili (sola lettura) ──────────────────────────
+    _CTRL_RE = re.compile(r'^(?:cc:(\d{1,3})|pb|at|m73:([A-Za-z0-9_]+))$')
+
+    @classmethod
+    def _parse_ctrl(cls, ctrl):
+        """ID controllo -> (min, max, integer) oppure None se non valido."""
+        m = cls._CTRL_RE.match(ctrl or '')
+        if not m:
+            return None
+        if m.group(1) is not None:
+            return (0, 127, True) if int(m.group(1)) <= 127 else None
+        if m.group(2) is not None:
+            i = mug73_params.INDEX.get(m.group(2))
+            if i is None:
+                return None
+            _, lo, hi, is_int = mug73_params.PARAMS[i]
+            return lo, hi, bool(is_int)
+        return (-8192, 8191, True) if ctrl == 'pb' else (0, 127, True)
+
+    def _automation_scan(self, channel, clip=None):
+        """Snapshot coerente di una traccia -> ([(ctrl, beat, value, clip)], revision).
+        I gruppi Mug-73 diventano un punto (m73:<id>) e non compaiono come CC 99/98/6/38."""
+        snap, snap_ids, _bpm, rev, _gen = self._tracks_snapshot([channel])
+        events, ids = snap[channel], snap_ids[channel]
+        out = []
+        i, n = 0, len(events)
+        while i < n:
+            beat, d = events[i]
+            owner = ids[i]
+            step = 1
+            g = mug73_params.group_at(events, i) if len(d) >= 3 and d[1] == mug73_params.NRPN_MSB else None
+            dec = mug73_params.decode(*g) if g else None
+            if dec:
+                step, ctrl, value = 4, 'm73:' + dec[0], dec[1]
+            else:
+                st = d[0] & 0xF0
+                if st == 0xB0 and len(d) >= 3:
+                    ctrl, value = f'cc:{d[1]}', d[2]
+                elif st == 0xE0 and len(d) >= 3:
+                    ctrl, value = 'pb', ((d[2] << 7) | d[1]) - 8192
+                elif st == 0xD0 and len(d) >= 2:
+                    ctrl, value = 'at', d[1]
+                else:
+                    ctrl = None
+            if ctrl is not None and (clip is None or owner == clip):
+                out.append((ctrl, beat, value, owner))
+            i += step
+        return out, rev
+
+    def get_automation_list(self, channel, clip=None):
+        """Controlli presenti sulla traccia: ([{ctrl, count, clips}], revision), per count decrescente."""
+        pts, rev = self._automation_scan(channel, clip)
+        acc = {}
+        for ctrl, _b, _v, owner in pts:
+            c = acc.setdefault(ctrl, [0, set()])
+            c[0] += 1
+            c[1].add(owner)
+        res = [{'ctrl': k, 'count': v[0], 'clips': sorted(v[1])} for k, v in acc.items()]
+        res.sort(key=lambda r: -r['count'])
+        return res, rev
+
+    def get_automation(self, channel, ctrl, clip=None):
+        """Punti di un controllo ordinati per beat, o None se `ctrl` non e' valido."""
+        meta = self._parse_ctrl(ctrl)
+        if meta is None:
+            return None
+        pts, rev = self._automation_scan(channel, clip)
+        points = [{'beat': b, 'value': v, 'clip': o} for c, b, v, o in pts if c == ctrl]
+        points.sort(key=lambda p: p['beat'])
+        return {'ctrl': ctrl, 'points': points, 'min': meta[0], 'max': meta[1],
+                'integer': meta[2], 'revision': rev}
+
     def get_state(self):
         """Ritorna lo stato completo del sistema (con `revision`, sez. 6.6).
         Letto sotto il lock di editing: stato coerente con la revisione."""
@@ -2672,7 +2795,8 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
 
     # ── Atomic note-pair operations (note = note_on + note_off) ──
 
-    def add_note(self, channel, note, velocity, start_beat, length_beats, expected_revision=None):
+    def add_note(self, channel, note, velocity, start_beat, length_beats, expected_revision=None,
+                 make_clip=False):
         """
         Add a complete note (note_on + note_off) to a track.
         Inserts both events, sorts once. Returns True on success.
@@ -2709,6 +2833,8 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             ids.append(cid)
             ids.append(cid)            # il note-off ha sempre l'ID del suo note-on
             self._set_sorted(channel, events, ids)
+            if make_clip:
+                self._clip_free_notes(channel)
             self._density_dirty = True
             self._emit_state_change()
         return True

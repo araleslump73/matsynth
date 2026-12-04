@@ -397,6 +397,129 @@
         return { method: 'DELETE', url: tUrl(track, '/events/batch'), body: { expected_revision: rev, indices: indices.slice() } };
     }
 
+    // ── Lane dei controlli (automazioni, sola lettura): catalogo, curva a gradini, formato dei valori ──
+    // Id del controllo (docs/proposte/automazioni-visibili.md 5.1): 'cc:N', 'pb', 'at', 'm73:<id>'.
+    var COMMON_CTRLS = [
+        ['cc:7', 'editor.auto_volume'], ['cc:11', 'editor.auto_expression'], ['cc:10', 'editor.auto_pan'],
+        ['cc:1', 'editor.auto_modulation'], ['cc:64', 'editor.auto_sustain'], ['pb', 'editor.auto_pitch_bend'],
+        ['cc:91', 'editor.auto_reverb'], ['cc:93', 'editor.auto_chorus'], ['cc:74', 'editor.auto_cutoff'],
+        ['cc:71', 'editor.auto_resonance'], ['cc:73', 'editor.auto_attack'], ['cc:72', 'editor.auto_release']
+    ];
+    // Stesso ordine di mug73_params.PARAMS (gli id che usa il pannello di Mug-73).
+    var MUG73_IDS = [
+        'tune', 'poly', 'voices', 'glide', 'modMix', 'lfoRate', 'lfoW', 'lfoSync', 'lfoDiv', 'lfoMix', 'lfoPwm',
+        'lfoRes', 'o3mod', 'oscMod', 'o3kbd', 'r1', 'r2', 'r3', 'f2', 'f3', 'w1', 'w2', 'w3', 'm1', 'm2', 'm3', 'mn',
+        's1', 's2', 's3', 'sn', 'xl', 'xd', 'drive', 'pink', 'cutoff', 'emph', 'contour', 'kbd1', 'kbd2', 'filtMod',
+        'fA', 'fD', 'fS', 'fR', 'aA', 'aD', 'aS', 'aR', 'lfoCut', 'lfoPit', 'lfoAmp', 'vol', 'a440', 'legato', 'uni',
+        'detune', 'spread', 'drift', 'fb', 'dOn', 'dType', 'dDrive', 'dTone', 'dLevel', 'cOn', 'cRate', 'cDepth',
+        'cMix', 'cMode', 'rOn', 'rSpeed', 'rBal', 'rSpread', 'rInertia', 'eOn', 'eMode', 'eTime', 'eSync', 'eFb',
+        'eTone', 'eMix', 'eTape', 'vOn', 'vDecay', 'vPre', 'vDamp', 'vMix', 'vType', 'kOn', 'kThr', 'kRat', 'kSpd',
+        'kGain', 'kMix', 'qOn', 'qLo', 'qMid', 'qHi', 'pOn', 'pMode', 'pRate', 'pDepth', 'pFb', 'pMix', 'arpOn',
+        'arpHold', 'arpMode', 'arpOct', 'arpBpm', 'arpDiv', 'arpGate', 'arpSwing', 'seqLen', 'seqDiv', 'seqDir',
+        'seqGate', 'ol', 'velAcc', 'seqPlay'
+    ];
+    var CC_NAMES = { 0: 'Bank Select', 1: 'Modulation', 2: 'Breath', 4: 'Foot controller', 5: 'Portamento time', 6: 'Data entry',
+        7: 'Volume', 8: 'Balance', 10: 'Pan', 11: 'Expression', 64: 'Sustain', 65: 'Portamento', 66: 'Sostenuto', 67: 'Soft pedal',
+        68: 'Legato', 69: 'Hold 2', 71: 'Resonance', 72: 'Release', 73: 'Attack', 74: 'Cutoff', 75: 'Decay', 76: 'Vibrato rate',
+        77: 'Vibrato depth', 78: 'Vibrato delay', 91: 'Reverb', 92: 'Tremolo', 93: 'Chorus', 94: 'Detune', 95: 'Phaser',
+        98: 'NRPN LSB', 99: 'NRPN MSB', 100: 'RPN LSB', 101: 'RPN MSB', 120: 'All sound off', 121: 'Reset controllers',
+        123: 'All notes off' };
+    var DEFAULT_RANGE = { pb: [-8192, 8191] };
+
+    function ccNumber(id) { var m = /^cc:(\d{1,3})$/.exec(String(id)); return m ? Number(m[1]) : -1; }
+    function commonKey(id) { for (var i = 0; i < COMMON_CTRLS.length; i++) if (COMMON_CTRLS[i][0] === id) return COMMON_CTRLS[i][1]; return null; }
+    // Nome mostrato: nome comune (tradotto), nome standard del CC, 'CC n', 'm73:x' -> x.
+    function ctrlLabel(id) {
+        var key = commonKey(id);
+        if (key) return tx(key);
+        if (id === 'pb') return tx('editor.auto_pitch_bend');
+        if (id === 'at') return tx('editor.auto_aftertouch');
+        if (/^m73:/.test(id)) return String(id).slice(4) + ' · Mug-73';
+        var n = ccNumber(id);
+        if (n >= 0) return CC_NAMES[n] ? CC_NAMES[n] + ' (CC ' + n + ')' : 'CC ' + n;
+        return String(id);
+    }
+    function ctrlRange(id) { var r = DEFAULT_RANGE[id]; return r ? r.slice() : (/^m73:/.test(id) ? [0, 1] : [0, 127]); }
+
+    // Voci del menu: {recorded, common, mug73, other}, ognuna [{id, label, count?}]. `recorded` = lista dell'API
+    // [{ctrl, count}]; `isMug` = la parte suona con Mug-73 (gruppo Mug-73, dopo i comuni). `query` filtra per nome/id.
+    function ctrlCatalogue(recorded, isMug, query) {
+        var q = String(query || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        function ok(id, label) {
+            if (!q) return true;
+            var n = ccNumber(id);
+            var hay = (label + ' ' + id + (n >= 0 ? ' cc ' + n + ' cc' + n + ' ' + n : '')).toLowerCase();
+            return hay.indexOf(q) >= 0;
+        }
+        function entry(id, count) { var e = { id: id, label: ctrlLabel(id) }; if (count !== undefined) e.count = count; return e; }
+        var out = { recorded: [], common: [], mug73: [], other: [] };
+        (recorded || []).forEach(function (c) { if (ok(c.ctrl, ctrlLabel(c.ctrl))) out.recorded.push(entry(c.ctrl, c.count)); });
+        COMMON_CTRLS.forEach(function (c) { if (ok(c[0], ctrlLabel(c[0]))) out.common.push(entry(c[0])); });
+        if (isMug) MUG73_IDS.forEach(function (m) { if (ok('m73:' + m, m)) out.mug73.push(entry('m73:' + m)); });
+        for (var n = 0; n < 128; n++) { if (ok('cc:' + n, ctrlLabel('cc:' + n))) out.other.push(entry('cc:' + n)); }
+        return out;
+    }
+
+    // Ultimo valore a `beat` (curva a gradini), null prima del primo punto. `points` ordinati per beat.
+    function valueAt(points, beat) {
+        var lo = 0, hi = points.length - 1, r = -1;
+        while (lo <= hi) { var mid = (lo + hi) >> 1; if (points[mid].beat <= beat + 1e-9) { r = mid; lo = mid + 1; } else hi = mid - 1; }
+        return r < 0 ? null : points[r].value;
+    }
+    function formatValue(v, integer) {
+        if (v === null || v === undefined || !isFinite(v)) return '\u2014';
+        if (integer || Math.abs(v - Math.round(v)) < 1e-9) return String(Math.round(v));
+        return String(Math.round(v * 100) / 100);
+    }
+    function sortPoints(points) {
+        return (points || []).map(function (p) { return { beat: Number(p.beat), value: Number(p.value), clip: p.clip }; })
+            .filter(function (p) { return isFinite(p.beat) && isFinite(p.value); })
+            .sort(function (a, b) { return a.beat - b.beat; });
+    }
+
+    // Curva a gradini nella larghezza `w` x altezza `h` (px) della lane, stessa scala del piano roll
+    // (view.ppb, view.scrollX). Valori [lo, hi] -> y da h-pad (lo) a pad (hi). Ritorna {path:[[x,y]...], dots:[[x,y]...],
+    // thinned}. Con piu' di 2 vertici per pixel di larghezza si tengono per colonna di pixel primo, minimo, massimo,
+    // ultimo valore (nessun punto andrebbe perso: l'estremo resta visibile) e i pallini non si disegnano.
+    function stepPath(points, view, w, h, lo, hi, pad) {
+        var p = pad === undefined ? 3 : pad, span = hi > lo ? hi - lo : 1;
+        function yOf(v) { return p + (1 - (clamp(v, lo, hi) - lo) / span) * (h - 2 * p); }
+        var xs = new Array(points.length), first = 0, last = -1, i;
+        for (i = 0; i < points.length; i++) {
+            xs[i] = beatToX(view, points[i].beat);
+            if (xs[i] < -1) first = i + 1;   // il valore tenuto a sinistra arriva dall'ultimo punto fuori vista
+            if (xs[i] <= w + 1) last = i;
+        }
+        var path = [], dots = [], held = null;
+        if (first > 0) held = yOf(points[first - 1].value);
+        if (last < first) { if (held !== null) path.push([0, held], [w, held]); return { path: path, dots: dots, thinned: false }; }
+        var vis = last - first + 1, thinned = vis > 2 * w;
+        if (held !== null) path.push([0, held]);
+        if (!thinned) {
+            for (i = first; i <= last; i++) {
+                var y = yOf(points[i].value), x = xs[i];
+                if (path.length) path.push([x, path[path.length - 1][1]]);
+                path.push([x, y]);
+                if (x >= 0 && x <= w) dots.push([x, y]);
+            }
+        } else {
+            i = first;
+            while (i <= last) {
+                var col = Math.floor(xs[i]), j = i, mn = points[i].value, mx = mn;
+                while (j + 1 <= last && Math.floor(xs[j + 1]) === col) { j++; mn = Math.min(mn, points[j].value); mx = Math.max(mx, points[j].value); }
+                var cx = col + 0.5, yFirst = yOf(points[i].value), yLast = yOf(points[j].value), yMin = yOf(mn), yMax = yOf(mx);
+                if (path.length) path.push([cx, path[path.length - 1][1]]);
+                path.push([cx, yFirst]);
+                // yMax (valore piu' alto = y piu' piccola): si finisce sull'estremo piu' vicino all'ultimo valore.
+                if (Math.abs(yLast - yMax) < Math.abs(yLast - yMin)) path.push([cx, yMin], [cx, yMax]); else path.push([cx, yMax], [cx, yMin]);
+                path.push([cx, yLast]);
+                i = j + 1;
+            }
+        }
+        path.push([w, path[path.length - 1][1]]);
+        return { path: path, dots: dots, thinned: thinned };
+    }
+
     return {
         MAX_BEAT: MAX_BEAT, MIN_LEN: MIN_LEN, ZOOM_X: ZOOM_X, ZOOM_Y: ZOOM_Y, DEFAULT_X: DEFAULT_X, DEFAULT_Y: DEFAULT_Y,
         TRANSPOSE_MAX: TRANSPOSE_MAX,
@@ -411,6 +534,8 @@
         pasteRequest: pasteRequest, addRequest: addRequest,
         eventKind: eventKind, filterEvents: filterEvents, valueField: valueField, eventValue: eventValue,
         describeEvent: describeEvent, eventEdit: eventEdit, eventsBatchEdits: eventsBatchEdits,
-        eventsEditRequest: eventsEditRequest, eventsDeleteRequest: eventsDeleteRequest
+        eventsEditRequest: eventsEditRequest, eventsDeleteRequest: eventsDeleteRequest,
+        COMMON_CTRLS: COMMON_CTRLS, MUG73_IDS: MUG73_IDS, ctrlLabel: ctrlLabel, ctrlRange: ctrlRange, ctrlCatalogue: ctrlCatalogue,
+        valueAt: valueAt, formatValue: formatValue, sortPoints: sortPoints, stepPath: stepPath
     };
 });

@@ -615,7 +615,7 @@ Il piano roll e l'editor usano le coppie `(on_idx, off_idx)` restituite da `get_
 
 ### 6.3 Appartenenza di un evento a un intervallo/clip (ownership)
 
-**Clip (D3): per ID.** Un evento appartiene al clip il cui ID e' in `event_clips[t]`; il note-off ha sempre lo stesso ID del suo note-on (coppia FIFO, 6.2). Le operazioni su clip (sposta, elimina, trasponi, copia/duplica clip) agiscono SOLO sugli eventi con quell'ID, anche se altri clip si sovrappongono. Gli eventi aggiunti nel piano roll dentro un clip ricevono l'ID del clip piu' recente (ID maggiore) che contiene il loro beat; fuori da ogni clip restano liberi.
+**Clip (D3): per ID.** Un evento appartiene al clip il cui ID e' in `event_clips[t]`; il note-off ha sempre lo stesso ID del suo note-on (coppia FIFO, 6.2). Le operazioni su clip (sposta, elimina, trasponi, copia/duplica clip) agiscono SOLO sugli eventi con quell'ID, anche se altri clip si sovrappongono. Gli eventi aggiunti nel piano roll dentro un clip ricevono l'ID del clip piu' recente (ID maggiore) che contiene il loro beat; le note aggiunte o incollate fuori da ogni clip ne allungano uno (quello che termina nella stessa battuta o al suo inizio, mai del batterista) oppure ne creano uno di battute intere, senza sovrapporsi ai vicini, nello stesso livello di undo; il clip prende anche le altre note libere della parte nuova, e vengono sistemate così anche le note già libere della traccia.
 
 **Intervalli** (copia/taglia/cancella intervallo, trasponi/quantizza intervallo, e scelta degli eventi da assegnare a un clip nuovo): regola unica gia' implementata da `_get_note_pair_indices_in_range` (oggi usata da `clear_range`, `move_clip`, `delete_clip`, `transpose_notes` con intervallo):
 
@@ -629,7 +629,7 @@ Sustain: copia/taglio di un intervallo il cui ultimo CC64 posseduto e' `>= 64` D
 
 ### 6.4 Clip
 
-Un clip e' un **marcatore di intervallo** sulla traccia (`{id, start_beat, end_beat, name, created_at}`), non un contenitore separato: gli eventi stanno in `self.tracks[t]` e appartengono al clip secondo 6.3. Possono esistere eventi fuori da ogni clip ("liberi": note aggiunte nel piano roll, dati vecchi); suonano normalmente e la timeline DEVE mostrarli (la mappa densita' li include gia').
+Un clip e' un **marcatore di intervallo** sulla traccia (`{id, start_beat, end_beat, name, created_at}`), non un contenitore separato: gli eventi stanno in `self.tracks[t]` e appartengono al clip secondo 6.3. Possono esistere eventi fuori da ogni clip ("liberi": dati vecchi, eventi non-nota); suonano normalmente e la timeline DEVE mostrarli (la mappa densita' li include gia').
 
 **Clip sovrapposti consentiti (D3).** Con l'ownership per ID (6.3) spostare un clip non trascina mai gli eventi di un altro clip (corregge A18). L'intervallo `[start_beat, end_beat)` del clip e' la sua cornice visiva: DEVE contenere tutti i note-on e gli eventi non-nota posseduti (i note-off possono uscirne). `CLIP_OVERLAP` non viene piu' prodotto dalle operazioni su clip; `CLIP_OVERLAP_PRESENT` resta solo come warning informativo all'apertura di progetti v1 senza `clip_id` (vedi "Migrazione" sotto).
 
@@ -927,6 +927,8 @@ Il fast path degli slider resta `cc_update` (Socket.IO, `chan` = ID parte). Per 
 | Metodo, path | Richiesta | Risposta |
 | --- | --- | --- |
 | GET `/api/daw/track/<t>/notes` | — | `{channel, revision, notes: [[note, vel, start, end, on_idx, off_idx, clip_id]], clips, max_beat, beats_per_measure}`: note di UNA traccia accoppiate FIFO (6.2), una copia sotto lock (`get_track_notes`). |
+| GET `/api/daw/track/<t>/automation[?clip=ID]` | — | `{controllers: [{ctrl, count, clips: [id]}], revision}` per `count` decrescente; `ctrl` = `cc:<0-127>`, `pb`, `at`, `m73:<id>` (i gruppi Mug-73 non compaiono come `cc:99/98/6/38`); `clips` = ID unici ordinati, 0 = libero. Sola lettura, snapshot coerente. |
+| GET `/api/daw/track/<t>/automation/<ctrl>[?clip=ID]` | — | `{ctrl, points: [{beat, value, clip}], min, max, integer, revision}`; punti per beat (stabile), beat non arrotondati; `pb` -8192..8191, `m73` in unita' della pagina (un punto per gruppo, clip del primo evento). `ctrl` non valido -> `422 VALIDATION_FAILED`; traccia fuori 0-15 -> `400 BAD_REQUEST`. |
 | POST `/api/daw/copy`, `/api/daw/cut` con `pairs` | `{channel, pairs: [{on_idx, off_idx}], expected_revision}` (`expected_revision` obbligatoria con `pairs`) | `{copied, removed, clipboard, revision}`: appunti `range` con origine = primo note-on; incolla con `paste_at` (regola ID di `add_note`). Taglia = un undo, i clip restano. `409 RECORDING_ACTIVE` in Record. |
 | PUT `/api/daw/track/<t>/events/batch` | `{expected_revision, edits: [{index, beat?, cc_num?, cc_value?, program?, pitch?, value?}]}` | `{modified, revision}`; indice di nota, ripetuto, fuori intervallo o campo non applicabile al tipo -> `422 VALIDATION_FAILED`, nessuna modifica. |
 | DELETE `/api/daw/track/<t>/events/batch` | `{expected_revision, indices: [..]}` | `{removed, revision}`; un evento di nota porta con se' il partner FIFO dello stesso clip. |

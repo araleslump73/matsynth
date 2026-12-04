@@ -1929,7 +1929,7 @@ def daw_paste():
         channel, _c, rev, bad = _studio_common(data, need_clip=False)
         if bad:
             return _respond(bad)
-        return _studio_result(daw.paste_at(channel, data.get('beat', 0), expected_revision=rev),
+        return _studio_result(daw.paste_at(channel, data.get('beat', 0), expected_revision=rev, make_clip=True),
                               'Incolla fallito')
     except Exception as e:
         return _respond(err('INTERNAL', str(e)))
@@ -2475,6 +2475,50 @@ def daw_track_events(channel):
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
+def _automation_args(channel):
+    """(clip, errore) per le GET delle automazioni: canale 0-15 e ?clip=ID opzionale."""
+    if not 0 <= channel <= 15:
+        return None, err('BAD_REQUEST', 'Traccia non valida (0-15)', {'field': 'channel'})
+    raw = request.args.get('clip')
+    if raw is None or raw == '':
+        return None, None
+    try:
+        clip = int(raw)
+        if clip < 0:
+            raise ValueError
+    except ValueError:
+        return None, err('VALIDATION_FAILED', 'clip: intero >= 0 atteso', {'field': 'clip'})
+    return clip, None
+
+
+@app.route('/api/daw/track/<int:channel>/automation', methods=['GET'])
+def daw_automation_list(channel):
+    """Controlli (CC, pb, at, Mug-73) presenti sulla traccia, per numero di eventi."""
+    try:
+        clip, bad = _automation_args(channel)
+        if bad:
+            return _respond(bad)
+        controllers, rev = daw.get_automation_list(channel, clip)
+        return jsonify(ok(controllers=controllers, revision=rev))
+    except Exception as e:
+        return _respond(err('INTERNAL', str(e)))
+
+
+@app.route('/api/daw/track/<int:channel>/automation/<path:ctrl>', methods=['GET'])
+def daw_automation_points(channel, ctrl):
+    """Punti di un controllo ordinati per beat (nessun arrotondamento)."""
+    try:
+        clip, bad = _automation_args(channel)
+        if bad:
+            return _respond(bad)
+        res = daw.get_automation(channel, ctrl, clip)
+        if res is None:
+            return _respond(err('VALIDATION_FAILED', 'Controllo non valido', {'field': 'ctrl'}))
+        return jsonify(ok(**res))
+    except Exception as e:
+        return _respond(err('INTERNAL', str(e)))
+
+
 @app.route('/api/daw/track/<int:channel>/events/<int:index>', methods=['PUT'])
 def daw_edit_event(channel, index):
     """Edit an event's properties (beat, velocity, note, cc_num, cc_value, pitch, program)."""
@@ -2527,7 +2571,7 @@ def daw_add_note(channel):
         if bad:
             return _respond(bad)
         return _daw_edit_result(daw.add_note(channel, note, velocity, start_beat, length_beats,
-                                             expected_revision=expected),
+                                             expected_revision=expected, make_clip=True),
                                 "Cannot add note (recording?)")
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500

@@ -782,7 +782,6 @@
         c.clearRect(0, 0, w, h);
         var nm = ui.noteMap && ui.noteMap.tracks;
         if (nm) {
-            var recording = !!transport().is_recording;
             for (var t = 0; t < 16; t++) {
                 if (isHidden(t)) continue;
                 var tr = nm[t] || nm[String(t)];
@@ -814,8 +813,8 @@
                         c.restore();
                     });
                 }
-                if (recording && notes) {
-                    // Take in corso: ancora senza clip (nasce allo Stop). Barre tenui sul fondo della corsia.
+                if (notes) {
+                    // Note fuori da ogni clip (take in corso, dati vecchi; 6.4): barre tenui sul fondo della corsia.
                     c.fillStyle = trackColor(d, t);
                     c.globalAlpha = 0.4;
                     for (var j = model.firstNoteFrom(notes, from - tr.maxLen); j < notes.length && notes[j][1] <= to; j++) {
