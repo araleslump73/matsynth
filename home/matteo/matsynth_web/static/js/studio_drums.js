@@ -17,17 +17,18 @@
     /* ══════════════════ Parte pura ══════════════════ */
 
     // Stessi nomi di drummer.py / drum_patterns.py, nell'ordine del menu.
-    var STYLES = [['rock', 'drummer.stile_rock'], ['hardrock', 'drummer.stile_hardrock'],
-        ['metal', 'drummer.stile_metal'], ['punk', 'drummer.stile_punk'], ['pop', 'drummer.stile_pop'],
-        ['ballad', 'drummer.stile_ballad'], ['dance', 'drummer.stile_dance'], ['funk', 'drummer.stile_funk'],
-        ['soul', 'drummer.stile_soul'], ['rnb', 'drummer.stile_rnb'], ['hiphop', 'drummer.stile_hiphop'],
-        ['gospel', 'drummer.stile_gospel'], ['blues', 'drummer.stile_blues'], ['jazz', 'drummer.stile_jazz'],
-        ['country', 'drummer.stile_country'], ['neworleans', 'drummer.stile_neworleans'],
-        ['reggae', 'drummer.stile_reggae'], ['bossa', 'drummer.stile_bossa'], ['samba', 'drummer.stile_samba'],
-        ['afrocuban', 'drummer.stile_afrocuban'], ['afrobeat', 'drummer.stile_afrobeat'],
-        ['middleeastern', 'drummer.stile_middleeastern']];
-    var CHARACTERS = [['marco', 'drummer.carattere_preciso'], ['sara', 'drummer.carattere_energico'],
-        ['luca', 'drummer.carattere_funky'], ['anna', 'drummer.carattere_delicato']];
+    var STYLES = [['rock', 'drummer.stile_rock', 'sara'], ['hardrock', 'drummer.stile_hardrock', 'sara'],
+        ['metal', 'drummer.stile_metal', 'sara'], ['punk', 'drummer.stile_punk', 'sara'], ['pop', 'drummer.stile_pop', 'marco'],
+        ['ballad', 'drummer.stile_ballad', 'anna'], ['dance', 'drummer.stile_dance', 'marco'], ['funk', 'drummer.stile_funk', 'luca'],
+        ['soul', 'drummer.stile_soul', 'marco'], ['rnb', 'drummer.stile_rnb', 'luca'], ['hiphop', 'drummer.stile_hiphop', 'luca'],
+        ['gospel', 'drummer.stile_gospel', 'luca'], ['blues', 'drummer.stile_blues', 'luca'], ['jazz', 'drummer.stile_jazz', 'anna'],
+        ['country', 'drummer.stile_country', 'marco'], ['neworleans', 'drummer.stile_neworleans', 'luca'],
+        ['reggae', 'drummer.stile_reggae', 'anna'], ['bossa', 'drummer.stile_bossa', 'anna'], ['samba', 'drummer.stile_samba', 'marco'],
+        ['afrocuban', 'drummer.stile_afrocuban', 'marco'], ['afrobeat', 'drummer.stile_afrobeat', 'luca'],
+        ['middleeastern', 'drummer.stile_middleeastern', 'anna']];
+    // I batteristi: nome (non si traduce), carattere, e gli stili di cui sono il batterista di base.
+    var CHARACTERS = [['marco', 'drummer.carattere_preciso', 'Marco'], ['sara', 'drummer.carattere_energico', 'Sara'],
+        ['luca', 'drummer.carattere_funky', 'Luca'], ['anna', 'drummer.carattere_delicato', 'Anna']];
     var INTROS = [['auto', 'drummer.automatica'], ['none', 'drummer.nessuna'], ['always', 'drummer.sempre_intro']];
     var ENDINGS = [['auto', 'drummer.automatico'], ['none', 'drummer.nessuno'], ['always', 'drummer.sempre_finale']];
     var SLIDERS = [['complexity', 'drummer.complessita'], ['loudness', 'drummer.forza'], ['fill', 'drummer.fill'], ['swing', 'drummer.swing']];
@@ -52,13 +53,30 @@
         return start < -EPS || start >= clip.end_beat - 0.125 ? null : Math.max(0, start);
     }
 
+    // Nome breve di uno stile per l'elenco: senza la parte fra parentesi.
+    function shortStyle(label) { return String(label).replace(/\s*\(.*\)\s*$/, ''); }
+
+    // Voci del menu "Batterista" per lo stile `style`: [valore, testo]. Prima chi ha quello stile come
+    // stile di base, poi gli altri; ognuno con carattere e fino a 3 stili suoi. `t` traduce le chiavi.
+    function characterOptions(style, t) {
+        var own = CHARACTERS.filter(function (c) {
+            return STYLES.some(function (st) { return st[0] === style && st[2] === c[0]; });
+        });
+        var rest = CHARACTERS.filter(function (c) { return own.indexOf(c) < 0; });
+        return own.concat(rest).map(function (c) {
+            var styles = STYLES.filter(function (st) { return st[2] === c[0]; }).slice(0, 3)
+                .map(function (st) { return shortStyle(t(st[1])); });
+            return [c[0], t('drummer.chi', { nome: c[2], carattere: t(c[1]), stili: styles.join(', ') })];
+        });
+    }
+
     function percent(v) { return Math.round((Number(v) || 0) * 100); }
 
         // Valore del menu "Segui" <-> impostazione: 'auto', 'none' o il numero della traccia.
     function followValue(v) { return v === undefined || v === null ? 'auto' : String(v); }
     function followSetting(value) { return value === 'auto' || value === 'none' ? value : Number(value); }
 
-    var api = { STYLES: STYLES, CHARACTERS: CHARACTERS, PICKUPS: PICKUPS, pickupOf: pickupOf, pickupStart: pickupStart,
+    var api = { STYLES: STYLES, CHARACTERS: CHARACTERS, PICKUPS: PICKUPS, characterOptions: characterOptions, pickupOf: pickupOf, pickupStart: pickupStart,
         followValue: followValue, followSetting: followSetting };
 
     /* ══════════════════ Parte DOM ══════════════════ */
@@ -105,7 +123,8 @@
         ui = { host: host, opts: opts, box: box, sliders: {}, kit: {}, controls: [], clip: null, channel: null };
         box.appendChild(el('h3', { class: 'ms-card-title' }, tx('drummer.titolo')));
         ui.style = select(box, tx('drummer.stile'), translated(STYLES));
-        ui.character = select(box, tx('drummer.carattere'), translated(CHARACTERS));
+        ui.character = select(box, tx('drummer.carattere'), []);
+        ui.characterKey = '';
         SLIDERS.forEach(function (s) {
             var input = el('input', { type: 'range', class: 'pp-range', min: '0', max: '100', step: '5' });
             field(box, tx(s[1]), input);
@@ -195,6 +214,15 @@
             ui.followKey = '';
         }
         setValue(ui.follow, follow);
+        // Il menu dei batteristi si riordina quando cambia lo stile.
+        if (ui.characterKey !== d.style) {
+            ui.characterKey = d.style;
+            while (ui.character.options.length) ui.character.remove(0);
+            characterOptions(d.style, tx).forEach(function (o) {
+                ui.character.appendChild(el('option', { value: o[0] }, o[1]));
+            });
+            ui.character.value = String(d.drummer);
+        }
         setValue(ui.character, d.drummer);
         setValue(ui.intro, d.intro);
         setValue(ui.ending, d.ending);

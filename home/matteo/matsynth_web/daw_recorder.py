@@ -1381,6 +1381,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         'delete_note_pair': 'Elimina nota', 'edit_notes_batch': 'Modifica note',
         'delete_notes_batch': 'Elimina note', 'copy_notes': 'Taglia note',
         'edit_events_batch': 'Modifica eventi', 'delete_events_batch': 'Elimina eventi',
+        'replace_automation': 'Modifica automazione',
         'import_midi': 'Importa MIDI',
     }
 
@@ -2567,6 +2568,152 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         points.sort(key=lambda p: p['beat'])
         return {'ctrl': ctrl, 'points': points, 'min': meta[0], 'max': meta[1],
                 'integer': meta[2], 'revision': rev}
+
+    MAX_AUTOMATION_POINTS = 8192
+
+    @staticmethod
+    def _ctrl_spans(events, ctrl):
+        """[(indice, quanti eventi, beat, valore)] degli eventi di `ctrl` (un gruppo Mug-73 = 4 eventi)."""
+        out = []
+        i, n = 0, len(events)
+        while i < n:
+            beat, d = events[i]
+            g = mug73_params.group_at(events, i) if len(d) >= 3 and d[1] == mug73_params.NRPN_MSB else None
+            dec = mug73_params.decode(*g) if g else None
+            if dec:
+                if 'm73:' + dec[0] == ctrl:
+                    out.append((i, 4, beat, dec[1]))
+                i += 4
+                continue
+            st = d[0] & 0xF0
+            if st == 0xB0 and len(d) >= 3 and ctrl == f'cc:{d[1]}':
+                out.append((i, 1, beat, d[2]))
+            elif st == 0xE0 and len(d) >= 3 and ctrl == 'pb':
+                out.append((i, 1, beat, ((d[2] << 7) | d[1]) - 8192))
+            elif st == 0xD0 and len(d) >= 2 and ctrl == 'at':
+                out.append((i, 1, beat, d[1]))
+            i += 1
+        return out
+
+    @staticmethod
+    def _ctrl_bytes(channel, ctrl, value):
+        """Byte grezzi (lista di messaggi) per un valore di `ctrl`, o None se il valore non e' codificabile."""
+        c = channel & 0x0F
+        if ctrl.startswith('cc:'):
+            return [[0xB0 | c, int(ctrl[3:]), int(value)]]
+        if ctrl == 'pb':
+            p = int(value) + 8192
+            return [[0xE0 | c, p & 0x7F, p >> 7]]
+        if ctrl == 'at':
+            return [[0xD0 | c, int(value)]]
+        enc = mug73_params.encode(ctrl[4:], value)
+        return mug73_params.group_bytes(channel, *enc) if enc else None
+
+    def replace_automation(self, channel, ctrl, from_beat, to_beat, points, clip=None, expected_revision=None):
+        """Sostituisce gli eventi di UN controllo in [from_beat, to_beat) con `points` [{beat, value}]
+        (vuoto = cancella). Ogni punto deve cadere dentro una clip (non batterista) e, con `clip`, dentro
+        quella clip; gli eventi tolti sono solo quelli di `ctrl` (di `clip`, se data). Se il valore in
+        vigore a `to_beat` cambierebbe, lo si ripristina con un punto a `to_beat` (il resto della curva
+        non cambia). Rifiutata durante Play/Record. Un livello di undo. Ritorna {removed, added} o None."""
+        self.last_error = None
+        if not self._channel_ok(channel):
+            return None
+        meta = self._parse_ctrl(ctrl)
+        if meta is None:
+            return self._nope('VALIDATION_FAILED', 'Controllo non valido', {'path': 'ctrl', 'reason': 'sconosciuto'})
+        lo, hi, integer = meta
+        fb = self._num_ok(from_beat, 'from_beat', 0.0, project_store.MAX_BEAT)
+        tb = self._num_ok(to_beat, 'to_beat', 0.0, project_store.MAX_BEAT)
+        if fb is None or tb is None:
+            return None
+        if not tb > fb:
+            return self._nope('VALIDATION_FAILED', 'Intervallo vuoto', {'path': 'to_beat', 'reason': 'to_beat <= from_beat'})
+        if clip is not None and (isinstance(clip, bool) or not isinstance(clip, int) or clip <= 0):
+            return self._nope('BAD_REQUEST', 'clip: intero > 0 atteso', {'field': 'clip'})
+        if not isinstance(points, list) or len(points) > self.MAX_AUTOMATION_POINTS:
+            return self._nope('BAD_REQUEST', f'points: lista di al massimo {self.MAX_AUTOMATION_POINTS} punti',
+                              {'field': 'points'})
+        parsed, prev = [], None
+        for k, p in enumerate(points):
+            path = f'points[{k}]'
+            if not isinstance(p, dict) or set(p) - {'beat', 'value'}:
+                return self._nope('BAD_REQUEST', f'{path}: oggetto {{beat, value}} atteso', {'field': path})
+            b = self._num_ok(p.get('beat'), f'{path}.beat', fb, None)
+            if b is None:
+                return None
+            if b >= tb or (prev is not None and b <= prev):
+                return self._nope('VALIDATION_FAILED', 'Punti fuori intervallo o non in ordine',
+                                  {'path': f'{path}.beat', 'reason': 'beat crescenti in [from_beat, to_beat)'})
+            v = p.get('value')
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not lo <= v <= hi \
+                    or (integer and v != int(v)):
+                return self._nope('VALIDATION_FAILED', 'Valore fuori scala', {'path': f'{path}.value',
+                                  'reason': f'{"intero " if integer else ""}{lo}..{hi}'})
+            parsed.append((b, int(v) if integer else float(v)))
+            prev = b
+        with self._edit():
+            if self._refuse_transport():
+                return None
+            if not self.check_revision(expected_revision):
+                return None
+            target = None
+            if clip is not None:
+                target = next((c for c in self.clips[channel] if int(c['id']) == clip and 'drums' not in c), None)
+                if target is None:
+                    return self._nope('NOT_FOUND', 'Clip inesistente', {'clip_id': clip}, http=404)
+            drum_ids = {int(c['id']) for c in self.clips[channel] if 'drums' in c}
+
+            def owner_at(b):
+                if target is not None:
+                    return clip if target['start_beat'] <= b < target['end_beat'] else 0
+                return self._clip_at(channel, b)
+
+            new_pts = []
+            for k, (b, v) in enumerate(parsed):
+                o = owner_at(b)
+                if not o:
+                    return self._nope('VALIDATION_FAILED', 'Punto fuori dalle clip',
+                                      {'path': f'points[{k}].beat', 'reason': 'fuori clip'})
+                new_pts.append((b, v, o))
+            events, ids = self.tracks[channel], self._ids(channel)
+            spans = self._ctrl_spans(events, ctrl)
+            drop, before = set(), None
+            for i, cnt, b, v in spans:
+                if ids[i] in drum_ids or (clip is not None and ids[i] != clip):
+                    continue
+                if fb <= b < tb:
+                    drop.update(range(i, i + cnt))
+                if b < tb:
+                    before = v            # valore in vigore a to_beat prima della modifica
+            at_to = any(b == tb and not ids[i] in drum_ids and (clip is None or ids[i] == clip)
+                        for i, _c, b, _v in spans)
+            after = new_pts[-1][1] if new_pts else None
+            if after is None:             # cancellazione: vale l'ultimo valore prima del tratto
+                for i, _c, b, v in spans:
+                    if b < fb and ids[i] not in drum_ids and (clip is None or ids[i] == clip):
+                        after = v
+            if before is not None and not at_to and before != after:
+                o = owner_at(tb)
+                if o:
+                    new_pts.append((tb, before, o))
+            if not drop and not new_pts:
+                return {'removed': 0, 'added': 0}
+            add_ev, add_ids = [], []
+            for b, v, o in new_pts:
+                msgs = self._ctrl_bytes(channel, ctrl, v)
+                if msgs is None:
+                    return self._nope('VALIDATION_FAILED', 'Valore non codificabile', {'path': 'points', 'reason': ctrl})
+                for m in msgs:
+                    add_ev.append((b, m))
+                    add_ids.append(o)
+            keep = [i for i in range(len(events)) if i not in drop]
+            self._push_undo()
+            self._set_sorted(channel, [events[i] for i in keep] + add_ev,
+                             array('H', [ids[i] for i in keep] + add_ids))
+            self._density_dirty = True
+            self._emit_state_change()
+        removed = len([s for s in spans if s[0] in drop])
+        return {'removed': removed, 'added': len(new_pts)}
 
     def get_state(self):
         """Ritorna lo stato completo del sistema (con `revision`, sez. 6.6).

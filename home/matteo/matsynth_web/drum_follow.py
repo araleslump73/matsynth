@@ -28,9 +28,12 @@ class SongContext:
         self.final_release = None  # quando smette di suonare l'ultimo accordo
         self.final_size = 0       # quante note nell'ultimo colpo
         self.final_hits = []      # gli attacchi forti degli ultimi 2 movimenti
-        self.stops = []           # [(colpo, ripresa)]: stacchi
+        self.stops = []           # [(colpo, ripresa)]: stacchi (colpo d'insieme, poi silenzio)
+        self.gaps = []            # [(da, ripresa)]: vuoti senza colpo d'insieme (la musica smette e riprende)
         self.hits = []            # [(inizio, forza 0-1)]: colpi d'insieme
         self.has_bass = False
+        self.changes = {}         # {battuta: +1 sale, -1 scende, 0 cambia carattere}: inizio di una sezione nuova
+        self.lifted = set()       # battute delle sezioni piu' piene della media (i "ritornelli")
 
     # Per battute fuori dal brano: silenzio.
     def bar_energy(self, bar):
@@ -64,7 +67,10 @@ class SongContext:
         return (bars, round(self.mean_energy * 10), self.first_onset, self.last_onset,
                 self.final_release, self.final_size, tuple(self.final_hits),
                 tuple(s for s in self.stops if near(s[0]) or near(s[1])),
-                tuple(h for h in self.hits if near(h[0])), self.has_bass)
+                tuple(g for g in self.gaps if near(g[0]) or near(g[1])),
+                tuple(h for h in self.hits if near(h[0])), self.has_bass,
+                tuple(sorted((b, d) for b, d in self.changes.items() if b0 <= b < b1 + 2)),
+                tuple(b for b in range(b0, b1) if b in self.lifted))
 
 
 def _groups(notes):
@@ -82,13 +88,32 @@ def _mean_pitch(notes):
     return sum(n[0] for n in notes) / len(notes) if notes else 0.0
 
 
-def build(channel_notes, bar_len, guide=None):
+def sustained(notes, pedal):
+    """Le note (nota, vel, inizio, fine) con il pedale del sustain: una nota
+    lasciata mentre il pedale e' giu' suona fino a quando il pedale si alza.
+    `pedal` = [(giu', su)] ordinati."""
+    if not pedal:
+        return notes
+    downs = [d for d, _u in pedal]
+    out = []
+    for n, v, s, e in notes:
+        i = bisect.bisect_right(downs, e) - 1
+        if i >= 0 and pedal[i][0] <= e < pedal[i][1]:
+            e = pedal[i][1]
+        out.append((n, v, s, e))
+    return out
+
+
+def build(channel_notes, bar_len, guide=None, pedal=None):
     """SongContext dalle note dei canali; `guide` = un canale solo da seguire
-    (None = tutti). None se non c'e' musica."""
+    (None = tutti); `pedal` = {canale: [(giu', su)]} del sustain. None se non
+    c'e' musica."""
     chans = [guide] if guide is not None else sorted(channel_notes)
     chans = [ch for ch in chans if channel_notes.get(ch)]
     if not chans:
         return None
+    if pedal:
+        channel_notes = {ch: sustained(channel_notes[ch], pedal.get(ch)) for ch in chans}
     notes = sorted((s, max(e, s + 0.05), p, v, ch) for ch in chans for p, v, s, e in channel_notes[ch])
     ctx = SongContext(bar_len)
     end = max(n[1] for n in notes)
@@ -126,6 +151,16 @@ def build(channel_notes, bar_len, guide=None):
             if step < bar_len * 4:
                 bass_steps[bar].add(step)
 
+    chans_in = [set() for _ in range(n_bars)]
+    pitch_sum = [0.0] * n_bars
+    for s, e, p, v, ch in notes:
+        bar = int(s // bar_len)
+        pitch_sum[bar] += p
+        b = bar
+        while b < n_bars and b * bar_len < e:
+            chans_in[b].add(ch)
+            b += 1
+
     raw = [vel_sum[b] + 0.5 * min(cover[b], 6.0) for b in range(n_bars)]
     playing = sorted(x for x in raw if x > 0)
     ref = playing[int(0.9 * (len(playing) - 1))] if playing else 1.0
@@ -139,6 +174,7 @@ def build(channel_notes, bar_len, guide=None):
 
     groups = _groups(notes)
     ctx.first_onset = round(groups[0][0], 4)
+    _sections(ctx, n_bars, vel_count, chans_in, pitch_sum)
     final_t, final = groups[-1]
     ctx.last_onset = round(final_t, 4)
     ctx.final_release = round(max(n[1] for n in final), 4)
@@ -158,20 +194,24 @@ def build(channel_notes, bar_len, guide=None):
         ctx.final_hits = [round(s, 4) for s, _e in stabs]
 
     # Stacchi: la band attacca insieme, poi silenzio per almeno un movimento.
+    # Vuoti: la musica smette (anche una nota tenuta, finche' suona, e' musica)
+    # e riprende; il batterista non si ferma di colpo (drummer.py).
     starts = [t for t, _g in groups]
     by_start = dict(groups)
     for (s0, e0), (s1, _e1) in zip(merged, merged[1:]):
         gap = s1 - e0
-        if gap < 0.9 or gap > 4 * bar_len:
+        if gap < 0.9:
             continue
         i = bisect.bisect_right(starts, e0) - 1
         if i < 0:
             continue
         t = starts[i]
         group = by_start[t]
-        chord = len(group) >= 2 or len({n[4] for n in group}) >= 2
-        if e0 - t <= 1.6 and chord and t > ctx.first_onset:
+        chord = len(group) >= 3 or len({n[4] for n in group}) >= 2
+        if e0 - t <= 1.6 and chord and t > ctx.first_onset and gap <= 2 * bar_len:
             ctx.stops.append((round(t, 4), round(s1, 4)))
+        else:
+            ctx.gaps.append((round(e0, 4), round(s1, 4)))
 
     # Colpi d'insieme: tanti strumenti insieme, piu' forte del resto della battuta.
     stop_times = {s[0] for s in ctx.stops}
@@ -185,3 +225,49 @@ def build(channel_notes, bar_len, guide=None):
         if vel >= max(96, mean + 14) and round(t, 4) not in stop_times:
             ctx.hits.append((round(t, 4), round(min(1.0, vel / 127.0), 2)))
     return ctx
+
+
+def _sections(ctx, n_bars, count, chans_in, pitch_sum):
+    """Cambi di sezione: dove le 2 battute dopo sono diverse dalle 2 prima per
+    energia, quantita' di note, strumenti che suonano e registro. Si tengono i
+    punti piu' netti (a distanza di almeno 4 battute), preferendo l'inizio delle
+    frasi da 4. Ogni sezione piu' piena della media e' "sollevata"."""
+    origin = ctx.music_bar()
+    E = ctx.energy
+
+    def window(lo, hi):
+        bars = [b for b in range(lo, hi) if 0 <= b < n_bars]
+        if not bars or any(E[b] <= 0.05 for b in bars):
+            return None
+        notes = sum(count[b] for b in bars)
+        chans = set().union(*(chans_in[b] for b in bars))
+        pitch = sum(pitch_sum[b] for b in bars) / notes if notes else 0.0
+        return sum(E[b] for b in bars) / len(bars), notes / len(bars), chans, pitch
+
+    scores = {}
+    for b in range(origin + 2, n_bars - 1):
+        before, after = window(b - 2, b), window(b, b + 2)
+        if before is None or after is None:
+            continue
+        d_energy = after[0] - before[0]
+        d_dens = abs(math.log((after[1] + 1) / (before[1] + 1)))
+        union = before[2] | after[2]
+        d_chans = len(before[2] ^ after[2]) / len(union) if union else 0.0
+        d_pitch = min(1.0, abs(after[3] - before[3]) / 12.0)
+        score = 1.5 * abs(d_energy) + 0.5 * d_dens + d_chans + 0.5 * d_pitch
+        if (b - origin) % 4 == 0:
+            score += 0.1
+        scores[b] = (score, 1 if d_energy > 0.08 else (-1 if d_energy < -0.08 else 0))
+    for b in sorted(scores, key=lambda x: (-scores[x][0], x)):
+        if scores[b][0] < 0.45:
+            break
+        if all(abs(b - c) >= 4 for c in ctx.changes):
+            ctx.changes[b] = scores[b][1]
+
+    # Sezioni piu' piene della media: ritornelli e simili.
+    bounds = [origin] + sorted(ctx.changes) + [n_bars]
+    if len(bounds) > 2:
+        for lo, hi in zip(bounds, bounds[1:]):
+            active = [E[b] for b in range(lo, hi) if E[b] > 0]
+            if active and sum(active) / len(active) >= ctx.mean_energy + 0.1:
+                ctx.lifted.update(range(lo, hi))

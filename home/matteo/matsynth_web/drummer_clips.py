@@ -24,6 +24,23 @@ import project_store
 MAX_DRUM_BEATS = 2048.0
 
 
+def _pedal(events):
+    """[(giu', su)] del pedale del sustain (CC 64) in una lista di eventi."""
+    out, down = [], None
+    for beat, data in events:
+        if not isinstance(data, (list, tuple)) or len(data) < 3 or (data[0] & 0xF0) != 0xB0 or data[1] != 64:
+            continue
+        if data[2] >= 64 and down is None:
+            down = beat
+        elif data[2] < 64 and down is not None:
+            if beat > down:
+                out.append((down, beat))
+            down = None
+    if down is not None and events:
+        out.append((down, max(down, events[-1][0])))
+    return out
+
+
 class DrummerClipsMixin:
 
     _drum_before = None      # firme all'ingresso della modifica; None = non rigenerare
@@ -38,7 +55,7 @@ class DrummerClipsMixin:
         ricalcolano solo se la sua lista di eventi e' cambiata (le modifiche ne
         creano una nuova; la registrazione la allunga)."""
         cache = self.__dict__.setdefault('_drum_notes_cache', {})
-        out = {}
+        out, pedal = {}, {}
         for ch in range(16):
             events = self.tracks.get(ch)
             if not events or not self.track_active[ch] or any('drums' in c for c in self.clips[ch]):
@@ -47,8 +64,12 @@ class DrummerClipsMixin:
             hit = cache.get(ch)
             if hit is None or hit[0] is not events or hit[1] != len(events):
                 notes = self._build_notes_full(events)[0]
-                hit = cache[ch] = (events, len(events), [(n, v, s, e) for n, v, s, e, _a, _b in notes if v > 0])
+                hit = cache[ch] = (events, len(events), [(n, v, s, e) for n, v, s, e, _a, _b in notes if v > 0],
+                                   _pedal(events))
             out[ch] = hit[2]
+            if hit[3]:
+                pedal[ch] = hit[3]
+        self._drum_pedal = pedal
         return out
 
     def _drum_context(self, follow, music, made):
@@ -68,7 +89,8 @@ class DrummerClipsMixin:
         if key not in cache:
             if len(cache) > 32:
                 cache.clear()
-            cache[key] = drum_follow.build(source, bar, guide) if source else None
+            pedal = {ch: p for ch, p in getattr(self, '_drum_pedal', {}).items() if ch in source}
+            cache[key] = drum_follow.build(source, bar, guide, pedal) if source else None
         made[follow] = cache[key]
         return made[follow]
 

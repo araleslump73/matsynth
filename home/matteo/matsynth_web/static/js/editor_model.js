@@ -429,12 +429,132 @@
     function ccNumber(id) { var m = /^cc:(\d{1,3})$/.exec(String(id)); return m ? Number(m[1]) : -1; }
     function commonKey(id) { for (var i = 0; i < COMMON_CTRLS.length; i++) if (COMMON_CTRLS[i][0] === id) return COMMON_CTRLS[i][1]; return null; }
     // Nome mostrato: nome comune (tradotto), nome standard del CC, 'CC n', 'm73:x' -> x.
+    // Nomi dei parametri di Mug-73 come nel suo pannello (crates/plugin/src/ui_data.rs: etichetta · sezione).
+    var MUG73_LABELS = {
+        "tune": "Tune · Controllers",
+        "poly": "Mode · Controllers",
+        "voices": "Voices · Controllers",
+        "glide": "Glide · Controllers",
+        "modMix": "Mod Mix · Controllers",
+        "lfoRate": "Rate · LFO",
+        "lfoW": "Wave · LFO",
+        "lfoSync": "Sync · LFO",
+        "lfoDiv": "Division · LFO",
+        "lfoMix": "→Mix · LFO",
+        "lfoPwm": "→PWM · LFO",
+        "lfoRes": "→Emphasis · LFO",
+        "o3mod": "Mod Source · Controllers",
+        "oscMod": "Osc Mod · Oscillators",
+        "o3kbd": "Osc 3 Kbd · Oscillators",
+        "r1": "Range Osc 1 · Oscillators",
+        "r2": "Range Osc 2 · Oscillators",
+        "r3": "Range Osc 3 · Oscillators",
+        "f2": "Freq Osc 2 · Oscillators",
+        "f3": "Freq Osc 3 · Oscillators",
+        "w1": "Waveform Osc 1 · Oscillators",
+        "w2": "Waveform Osc 2 · Oscillators",
+        "w3": "Waveform Osc 3 · Oscillators",
+        "m1": "Osc 1 · Mixer",
+        "m2": "Osc 2 · Mixer",
+        "m3": "Osc 3 · Mixer",
+        "mn": "Noise · Mixer",
+        "s1": "Osc 1 On · Mixer",
+        "s2": "Osc 2 On · Mixer",
+        "s3": "Osc 3 On · Mixer",
+        "sn": "Noise On · Mixer",
+        "xl": "Ext · Mixer",
+        "xd": "Ext VCA · Mixer",
+        "drive": "Overload · Mixer",
+        "pink": "Noise Color · Mixer",
+        "cutoff": "Cutoff · Filter",
+        "emph": "Emphasis · Filter",
+        "contour": "Contour Amt · Filter",
+        "kbd1": "Kbd Ctrl 1 · Filter",
+        "kbd2": "Kbd Ctrl 2 · Filter",
+        "filtMod": "Filter Mod · Filter",
+        "fA": "Attack · Filter Contour",
+        "fD": "Decay · Filter Contour",
+        "fS": "Sustain · Filter Contour",
+        "fR": "Release · Filter Contour",
+        "aA": "Attack · Loudness",
+        "aD": "Decay · Loudness",
+        "aS": "Sustain · Loudness",
+        "aR": "Release · Loudness",
+        "lfoCut": "→Cutoff · LFO",
+        "lfoPit": "→Pitch · LFO",
+        "lfoAmp": "→Amp · LFO",
+        "vol": "Volume · Output",
+        "a440": "A-440 · Output",
+        "legato": "Trigger · Output",
+        "uni": "Unison · Voicing",
+        "detune": "Detune · Voicing",
+        "spread": "Spread · Voicing",
+        "drift": "Drift · Voicing",
+        "fb": "Feedback · Voicing",
+        "dOn": "Effect · Drive",
+        "dType": "Type · Drive",
+        "dDrive": "Drive · Drive",
+        "dTone": "Tone · Drive",
+        "dLevel": "Level · Drive",
+        "cOn": "Effect · Chorus",
+        "cRate": "Rate · Chorus",
+        "cDepth": "Depth · Chorus",
+        "cMix": "Mix · Chorus",
+        "cMode": "Mode · Chorus",
+        "rOn": "Effect · Rotary",
+        "rSpeed": "Speed · Rotary",
+        "rBal": "Horn/Drum · Rotary",
+        "rSpread": "Spread · Rotary",
+        "rInertia": "Inertia · Rotary",
+        "eOn": "Effect · Delay",
+        "eMode": "Mode · Delay",
+        "eTime": "Time · Delay",
+        "eSync": "Sync · Delay",
+        "eFb": "Feedback · Delay",
+        "eTone": "Tone · Delay",
+        "eMix": "Mix · Delay",
+        "eTape": "Type · Delay",
+        "vOn": "Effect · Reverb",
+        "vDecay": "Decay · Reverb",
+        "vPre": "Pre-delay · Reverb",
+        "vDamp": "Damping · Reverb",
+        "vMix": "Mix · Reverb",
+        "vType": "Type · Reverb",
+        "kOn": "Effect · Compressor",
+        "kThr": "Threshold · Compressor",
+        "kRat": "Ratio · Compressor",
+        "kSpd": "Speed · Compressor",
+        "kGain": "Makeup · Compressor",
+        "kMix": "Mix · Compressor",
+        "qOn": "Effect · EQ",
+        "qLo": "Low · EQ",
+        "qMid": "Mid · EQ",
+        "qHi": "High · EQ",
+        "pOn": "Effect · Phaser",
+        "pMode": "Mode · Phaser",
+        "pRate": "Rate · Phaser",
+        "pDepth": "Depth · Phaser",
+        "pFb": "Feedback · Phaser",
+        "pMix": "Mix · Phaser",
+        "arpOn": "Arp · Arpeggiator",
+        "arpHold": "Hold · Arpeggiator",
+        "arpMode": "Mode · Arpeggiator",
+        "arpOct": "Octaves · Arpeggiator",
+        "arpBpm": "Tempo · Arpeggiator",
+        "arpDiv": "Division · Arpeggiator",
+        "arpGate": "Gate · Arpeggiator",
+        "arpSwing": "Swing · Arpeggiator",
+        "seqLen": "Length · Sequencer",
+        "seqDiv": "Division · Sequencer",
+        "seqDir": "Direction · Sequencer",
+        "seqGate": "Gate · Sequencer"
+    };
     function ctrlLabel(id) {
         var key = commonKey(id);
         if (key) return tx(key);
         if (id === 'pb') return tx('editor.auto_pitch_bend');
         if (id === 'at') return tx('editor.auto_aftertouch');
-        if (/^m73:/.test(id)) return String(id).slice(4) + ' · Mug-73';
+        if (/^m73:/.test(id)) return MUG73_LABELS[String(id).slice(4)] || String(id).slice(4);
         var n = ccNumber(id);
         if (n >= 0) return CC_NAMES[n] ? CC_NAMES[n] + ' (CC ' + n + ')' : 'CC ' + n;
         return String(id);
@@ -520,6 +640,142 @@
         return { path: path, dots: dots, thinned: thinned };
     }
 
+
+    // ── Modifica della curva di un controllo (fase 2) ──
+    // meta = {min, max, integer}; clip = [start, end) del clip aperto; i beat sono assoluti della traccia.
+    var MAX_AUTO_POINTS = 8192, FREE_STEP = 0.125;
+
+    function autoStep(snap) { return snap > 0 ? snap : FREE_STEP; }
+    function quantValue(v, meta) {
+        var x = clamp(Number(v), meta.min, meta.max);
+        return (meta.integer ? Math.round(x) : Math.round(x * 10000) / 10000) + 0;
+    }
+    // y del canvas (alto h, margine pad): max in alto, min in basso. Inverso: valore quantizzato dentro min..max.
+    function valueToY(v, meta, h, pad) {
+        var span = meta.max > meta.min ? meta.max - meta.min : 1, p = pad === undefined ? 4 : pad;
+        return p + (1 - (clamp(v, meta.min, meta.max) - meta.min) / span) * (h - 2 * p);
+    }
+    function yToValue(y, meta, h, pad) {
+        var p = pad === undefined ? 4 : pad, inner = h - 2 * p, f = inner > 0 ? 1 - (y - p) / inner : 0;
+        return quantValue(meta.min + clamp(f, 0, 1) * (meta.max - meta.min), meta);
+    }
+    // Intervallo [from, to) portato dentro il clip; null se resta vuoto.
+    function clampToClip(from, to, clip) {
+        var f = Math.max(from, clip[0]), t = Math.min(to, clip[1]);
+        return t > f + 1e-9 ? [r6(f), r6(t)] : null;
+    }
+    // Toglie i valori uguali al precedente (il primo resta sempre).
+    function dedupePoints(points) {
+        var out = [];
+        points.forEach(function (p) { if (!out.length || out[out.length - 1].value !== p.value) out.push(p); });
+        return out;
+    }
+    // Un punto ogni `step` da g0 a g1 (inclusi), valore da valueFn(beat); dentro il clip, senza ripetizioni.
+    function stepsFrom(g0, g1, step, clip, meta, valueFn) {
+        var pts = [], n = Math.min(Math.floor((g1 - g0) / step + 1e-9), MAX_AUTO_POINTS - 1), i;
+        for (i = 0; i <= n; i++) {
+            var b = r6(g0 + i * step);
+            if (b < clip[0] - 1e-9 || b >= clip[1] - 1e-9) continue;
+            pts.push({ beat: b, value: quantValue(valueFn(b, i), meta) });
+        }
+        pts = dedupePoints(pts);
+        if (!pts.length) return null;
+        return { from: pts[0].beat, to: Math.min(clip[1], r6(g0 + (n + 1) * step)), points: pts };
+    }
+    // Matita: `samples` [{beat, value}] nell'ordine del dito. Un punto ogni passo di snap; il valore di ogni passo e'
+    // l'ultimo campione fino a meta' passo successivo (sotto il dito). Ritorna {from, to, points} o null.
+    function pencilPoints(samples, step, clip, meta) {
+        var s = (samples || []).filter(function (x) { return isFinite(x.beat) && isFinite(x.value); });
+        if (!s.length || !(step > 0)) return null;
+        var bs = s.map(function (x) { return x.beat; });
+        var first = Math.min.apply(null, bs), last = Math.max.apply(null, bs);
+        var g0 = snapFloor(first, step), g1 = snapFloor(last, step);
+        var sorted = s.map(function (x, i) { return { beat: x.beat, value: x.value, i: i }; })
+            .sort(function (a, b) { return a.beat - b.beat || a.i - b.i; });
+        var k = 0, cur = sorted[0].value;
+        return stepsFrom(g0, g1, step, clip, meta, function (b) {
+            while (k < sorted.length && sorted[k].beat <= b + step / 2 + 1e-9) { cur = sorted[k].value; k++; }
+            return cur;
+        });
+    }
+    // Linea: rampa a gradini da a={beat,value} a b={beat,value}; il primo gradino vale A, l'ultimo B.
+    function rampPoints(a, b, step, clip, meta) {
+        if (!a || !b || !(step > 0)) return null;
+        var p = a.beat <= b.beat ? a : b, q = p === a ? b : a;
+        var g0 = snapFloor(p.beat, step), g1 = Math.max(g0, snapFloor(q.beat, step));
+        return stepsFrom(g0, g1, step, clip, meta, function (bt) {
+            if (g1 <= g0) return p.value;
+            return p.value + (q.value - p.value) * ((bt - g0) / (g1 - g0));
+        });
+    }
+    // Cambio di valore di un gradino: sostituisce [beat del gradino, gradino successivo o fine clip) con un punto.
+    function stepEdit(points, idx, value, clip, meta) {
+        var p = points[idx];
+        if (!p) return null;
+        var to = Math.min(idx + 1 < points.length ? points[idx + 1].beat : clip[1], clip[1]);
+        if (p.beat < clip[0] - 1e-9 || p.beat >= to - 1e-9) return null;
+        return { from: p.beat, to: r6(to), points: [{ beat: p.beat, value: quantValue(value, meta) }] };
+    }
+    // Valore fisso: un solo punto a `from` con `value` su tutto [from, to) (dentro il clip); il valore dopo `to` lo ripristina applyReplace/il server.
+    function fixedValuePoints(from, to, value, clip, meta) {
+        var rg = clampToClip(from, to, clip);
+        if (!rg) return null;
+        return { from: rg[0], to: rg[1], points: [{ beat: rg[0], value: quantValue(value, meta) }] };
+    }
+    // Spostare nel tempo il cambio di un gradino: passo (snap, o 1/32 se Libero) e limiti [min, max] del nuovo beat
+    // (dopo il punto precedente e prima del successivo, dentro il clip); null se non c'e' spazio.
+    var MOVE_FREE_STEP = 1 / 32;
+    function moveStep(snap) { return snap > 0 ? snap : MOVE_FREE_STEP; }
+    function stepMoveBounds(points, idx, clip, step) {
+        var p = points[idx];
+        if (!p) return null;
+        var prev = idx > 0 ? points[idx - 1] : null, next = idx + 1 < points.length ? points[idx + 1] : null;
+        var lo = prev && prev.beat >= clip[0] - 1e-9 ? prev.beat + step : clip[0];
+        var hi = Math.min(next ? next.beat : clip[1], clip[1]) - step;
+        return hi >= lo - 1e-9 ? [r6(lo), r6(Math.max(lo, hi))] : null;
+    }
+    // Il cambio del gradino `idx` passa da p.beat a `newBeat` (snappato e limitato): la curva resta identica salvo quel punto.
+    // In avanti: si toglie [vecchio, nuovo) e il server ripristina il valore a `nuovo`; indietro: [nuovo, gradino successivo o fine clip)
+    // con un punto a `nuovo`. Ritorna {from, to, points, move:{from, to}} o null (nessuno spostamento).
+    function moveStepPoints(points, idx, newBeat, clip, step) {
+        var p = points[idx], b = stepMoveBounds(points, idx, clip, step);
+        if (!p || !b || p.beat < clip[0] - 1e-9 || p.beat >= clip[1] - 1e-9) return null;
+        var nb = r6(clamp(snapBeat(newBeat, step), b[0], b[1]));
+        if (Math.abs(nb - p.beat) < 1e-9) return null;
+        if (nb > p.beat) return { from: p.beat, to: nb, points: [], move: { from: p.beat, to: nb } };
+        var to = Math.min(idx + 1 < points.length ? points[idx + 1].beat : clip[1], clip[1]);
+        return { from: nb, to: r6(to), points: [{ beat: nb, value: p.value }], move: { from: p.beat, to: nb } };
+    }
+    // Corpo della GET di una curva -> {points, range, integer} (estremi e interi dal server, altrimenti dal catalogo).
+    function parseCurve(ctrl, body) {
+        var b = body || {}, rg = ctrlRange(ctrl);
+        return {
+            points: sortPoints(b.points),
+            range: isFinite(b.min) && isFinite(b.max) && b.max > b.min ? [Number(b.min), Number(b.max)] : rg,
+            integer: b.integer !== undefined ? !!b.integer : !/^m73:/.test(ctrl)
+        };
+    }
+    // Indice del gradino sotto `beat` (ultimo punto con beat <= beat) o -1.
+    function stepIndexAt(points, beat) {
+        var lo = 0, hi = points.length - 1, r = -1;
+        while (lo <= hi) { var mid = (lo + hi) >> 1; if (points[mid].beat <= beat + 1e-9) { r = mid; lo = mid + 1; } else hi = mid - 1; }
+        return r;
+    }
+    // Anteprima locale della richiesta (come il server): toglie [from, to), inserisce i punti e ripristina il valore a `to`.
+    function applyReplace(points, req, clipId, clipEnd) {
+        var out = points.filter(function (p) { return p.beat < req.from - 1e-9 || p.beat >= req.to - 1e-9; });
+        var hasTo = points.some(function (p) { return Math.abs(p.beat - req.to) < 1e-9; });
+        var v = valueAt(points, req.to - 1e-9);
+        req.points.forEach(function (p) { out.push({ beat: p.beat, value: p.value, clip: clipId }); });
+        if (!hasTo && v !== null && !(clipEnd !== undefined && req.to >= clipEnd - 1e-9)) out.push({ beat: req.to, value: v, clip: clipId });
+        return sortPoints(out);
+    }
+    // Corpo della PUT /api/daw/track/<ch>/automation/<ctrl>.
+    function automationRequest(track, ctrl, clipId, rev, req) {
+        return { method: 'PUT', url: '/api/daw/track/' + track + '/automation/' + ctrl,
+            body: { from_beat: req.from, to_beat: req.to, points: req.points.map(function (p) { return { beat: p.beat, value: p.value }; }), clip: clipId, expected_revision: rev } };
+    }
+
     return {
         MAX_BEAT: MAX_BEAT, MIN_LEN: MIN_LEN, ZOOM_X: ZOOM_X, ZOOM_Y: ZOOM_Y, DEFAULT_X: DEFAULT_X, DEFAULT_Y: DEFAULT_Y,
         TRANSPOSE_MAX: TRANSPOSE_MAX,
@@ -536,6 +792,10 @@
         describeEvent: describeEvent, eventEdit: eventEdit, eventsBatchEdits: eventsBatchEdits,
         eventsEditRequest: eventsEditRequest, eventsDeleteRequest: eventsDeleteRequest,
         COMMON_CTRLS: COMMON_CTRLS, MUG73_IDS: MUG73_IDS, ctrlLabel: ctrlLabel, ctrlRange: ctrlRange, ctrlCatalogue: ctrlCatalogue,
-        valueAt: valueAt, formatValue: formatValue, sortPoints: sortPoints, stepPath: stepPath
+        valueAt: valueAt, formatValue: formatValue, sortPoints: sortPoints, stepPath: stepPath,
+        FREE_STEP: FREE_STEP, MAX_AUTO_POINTS: MAX_AUTO_POINTS, autoStep: autoStep, quantValue: quantValue, valueToY: valueToY, yToValue: yToValue,
+        clampToClip: clampToClip, dedupePoints: dedupePoints, pencilPoints: pencilPoints, rampPoints: rampPoints, stepEdit: stepEdit,
+        stepIndexAt: stepIndexAt, applyReplace: applyReplace, automationRequest: automationRequest,
+        fixedValuePoints: fixedValuePoints, moveStep: moveStep, stepMoveBounds: stepMoveBounds, moveStepPoints: moveStepPoints, parseCurve: parseCurve
     };
 });

@@ -63,7 +63,7 @@
         return TRACK_SIZE_ORDER[(i < 0 ? 0 : i + 1) % TRACK_SIZE_ORDER.length];
     }
 
-    function trackGeometry(sizes, hidden) {
+    function trackGeometry(sizes, hidden, extra) {
         var tops = [], heights = [], totalHeight = 0;
         var rows = hidden && hidden.length > 16 ? hidden.length : 16;
         for (var t = 0; t < rows; t++) {
@@ -71,7 +71,7 @@
             var height = TRACK_SIZES[size];
             tops[t] = totalHeight;
             heights[t] = height;
-            if (!(hidden && hidden[t])) totalHeight += height;
+            if (!(hidden && hidden[t])) totalHeight += height + (extra && extra[t] > 0 ? extra[t] : 0);   // extra: lane delle automazioni sotto la riga
         }
         return { tops: tops, heights: heights, totalHeight: totalHeight };
     }

@@ -69,9 +69,11 @@ class DatabaseTest(unittest.TestCase):
         path = os.path.join(os.path.dirname(__file__), '..', 'home', 'matteo', 'matsynth_web', 'static', 'js',
                             'studio_drums.js')
         with open(path, encoding='utf-8') as f:
-            pairs = re.findall(r"\['(\w+)', 'drummer\.stile_(\w+)'\]", f.read())
-        ids = [a for a, b in pairs if a == b]
+            pairs = re.findall(r"\['(\w+)', 'drummer\.stile_(\w+)', '(\w+)'\]", f.read())
+        ids = [a for a, b, _who in pairs if a == b]
         self.assertEqual(sorted(ids), sorted(drummer.STYLES))
+        # Il menu dei batteristi mette in cima quello di base dello stile: lo stesso del motore.
+        self.assertEqual({a: who for a, _b, who in pairs}, {k: v['drummer'] for k, v in drum_patterns.STYLES.items()})
 
     def test_triplet_styles_play_triplets(self):
         events = drummer.generate({'style': 'blues', 'complexity': 0.0, 'loudness': 0.5, 'fill': 0.0}, 0, 16)
@@ -244,9 +246,85 @@ class ListeningTest(unittest.TestCase):
         self.assertEqual(ctx.stops, [(16.0, 20.0)])
         events = drummer.generate(dict(VERSE, fill=0.0), 8, 32, prev_settings=VERSE, context=ctx)
         self.assertTrue([b for b, n, _v in between(events, 15.95, 16.1) if n == drummer.CRASH])
-        self.assertFalse(between(events, 16.2, 18.9))             # silenzio, poi il lancio
-        self.assertTrue(between(events, 19, 20))
+        self.assertFalse(between(events, 16.2, 17.9))             # silenzio, poi il lancio (2 movimenti)
+        self.assertTrue(between(events, 18, 20))
         self.assertTrue(between(events, 20, 32))
+
+    def test_sustain_pedal_keeps_the_music_going(self):
+        # Accordi brevi col pedale giu': per il batterista suonano fino al pedale su, niente vuoti.
+        notes = [(p, 100, float(b), b + 0.5) for b in range(0, 32, 4) for p in (48, 55, 60)]
+        bare = drum_follow.build({0: notes}, 4)
+        self.assertTrue(bare.stops or bare.gaps)
+        held = drum_follow.build({0: notes}, 4, pedal={0: [(float(b), b + 3.9) for b in range(0, 32, 4)]})
+        self.assertEqual((held.stops, held.gaps), ([], []))
+        self.assertEqual(drum_follow.sustained([(60, 90, 0.0, 1.0)], [(0.5, 3.0)]), [(60, 90, 0.0, 3.0)])
+        self.assertEqual(drum_follow.sustained([(60, 90, 0.0, 1.0)], [(1.5, 3.0)]), [(60, 90, 0.0, 1.0)])
+
+    def test_pedal_read_from_track_events(self):
+        import drummer_clips
+        events = [(0.0, [0xB0, 64, 127]), (1.0, [0x90, 60, 90]), (2.0, [0x80, 60, 0]), (3.0, [0xB0, 64, 0]),
+                  (4.0, [0xB0, 7, 100]), (5.0, [0xB1, 64, 100]), (6.0, (1, 2))]
+        self.assertEqual(drummer_clips._pedal(events), [(0.0, 3.0), (5.0, 6.0)])
+
+    def test_short_gap_keeps_playing_with_a_fill(self):
+        # La melodia tace per 3 movimenti (da 17 a 20): la batteria non si ferma, fa un fill e arriva col crash.
+        notes = [(72, 90, b * 0.5, b * 0.5 + 0.45) for b in range(16, 34)]
+        notes += [(72, 90, b * 0.5, b * 0.5 + 0.45) for b in range(40, 64)]
+        ctx = drum_follow.build({0: notes}, 4, guide=0)
+        self.assertEqual(ctx.stops, [])
+        self.assertEqual(ctx.gaps, [(16.95, 20.0)])
+        events = drummer.generate(dict(VERSE, fill=0.0, follow=0), 8, 32, prev_settings=VERSE, context=ctx)
+        for beat in (17, 18, 19):
+            self.assertTrue(between(events, beat, beat + 1), beat)
+        self.assertTrue([b for b, n, _v in hits(events) if n == drummer.CRASH and abs(b - 20) < 0.05])
+        self.assertTrue([b for b, n, _v in between(events, 17, 20) if n in FILL_NOTES])
+
+    def test_long_gap_closes_rests_and_counts_back_in(self):
+        # Musica fino a 16, poi 3 battute di vuoto, ripresa a 28.
+        notes = [(72, 90, b * 0.5, b * 0.5 + 0.45) for b in range(16, 32)]
+        notes += [(72, 90, b * 0.5, b * 0.5 + 0.45) for b in range(56, 80)]
+        ctx = drum_follow.build({0: notes}, 4, guide=0)
+        self.assertEqual(ctx.gaps, [(15.95, 28.0)])
+        events = drummer.generate(dict(VERSE, fill=0.0, follow=0), 8, 40, prev_settings=VERSE, context=ctx)
+        self.assertTrue(between(events, 15.9, 16.2))              # il colpo di chiusura
+        self.assertFalse(between(events, 16.5, 23.9))             # silenzio
+        self.assertTrue(between(events, 24, 28))                  # conta col charleston e fill
+        self.assertTrue([b for b, n, _v in hits(events) if n == drummer.CRASH and abs(b - 28) < 0.05])
+
+    def test_soft_held_last_chord_rings_until_it_ends(self):
+        notes = [(60, 50, float(b), b + 1.0) for b in range(8, 24)] + [(p, 50, 24.0, 30.0) for p in (48, 55, 60)]
+        ctx = drum_follow.build({0: notes}, 4)
+        events = drummer.generate(dict(VERSE, loudness=0.1), 8, 40, prev_settings=VERSE, context=ctx)
+        self.assertTrue(between(events, 26, 29.9))
+        self.assertTrue([b for b, n, _v in hits(events) if abs(b - 30) < 0.05])
+        self.assertFalse([b for b, _n, _v in hits(events) if b > 30.5])
+
+    def test_section_changes_get_a_fill_and_a_crash(self):
+        # Strofa (accordi tenuti e melodia) e ritornello (piu' forte, con il basso), due volte.
+        def verse(b0):
+            return ([(p, 70, b * 4.0, b * 4 + 3.9) for b in range(b0, b0 + 8) for p in (60, 64, 67)],
+                    [(72 + i, 75, b * 4.0 + i, b * 4 + i + 0.9) for b in range(b0, b0 + 8) for i in range(4)], [])
+        def chorus(b0):
+            return ([(p, 100, b * 4.0 + h, b * 4 + h + 1.9) for b in range(b0, b0 + 8) for h in (0, 2)
+                     for p in (60, 64, 67, 72)],
+                    [(76 + i % 3, 105, b * 4 + i * 0.5, b * 4 + i * 0.5 + 0.45) for b in range(b0, b0 + 8)
+                     for i in range(8)],
+                    [(36, 105, b * 4 + i * 0.5, b * 4 + i * 0.5 + 0.4) for b in range(b0, b0 + 8) for i in range(8)])
+        song = {0: [], 1: [], 2: []}
+        for part in (verse(2), chorus(10), verse(18), chorus(26)):
+            for ch, notes in enumerate(part):
+                song[ch] += notes
+        ctx = drum_follow.build(song, 4)
+        self.assertEqual(ctx.changes, {10: 1, 18: -1, 26: 1})
+        self.assertTrue(set(range(10, 18)) <= ctx.lifted and not ctx.lifted & set(range(2, 10)))
+        events = drummer.generate(dict(VERSE, fill=0.0), 0, 136, context=ctx)
+        for bar in (10, 26):                                    # si sale: crash all'arrivo
+            at = bar * 4
+            self.assertTrue([b for b, n, _v in hits(events) if n in (drummer.CRASH, drummer.CRASH_2)
+                             and abs(b - at) < 0.05], bar)
+        # Con fill a zero, i fill ci sono solo prima dei cambi in salita.
+        plain = drummer.generate(dict(VERSE, fill=0.0), 0, 136, context=None)
+        self.assertNotEqual(between(events, 38, 40), between(plain, 38, 40))
 
     def test_kick_follows_the_chosen_bass(self):
         bass = [(36, 100, 8 + s, 0.25) for s in (0, 0.75, 1.5, 2.75)]

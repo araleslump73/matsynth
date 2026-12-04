@@ -191,7 +191,10 @@ test('ctrlLabel: nomi comuni, standard, Mug-73 e ripiego', () => {
     assert.equal(m.ctrlLabel('pb'), 'Pitch bend');
     assert.equal(m.ctrlLabel('cc:68'), 'Legato (CC 68)');
     assert.equal(m.ctrlLabel('cc:3'), 'CC 3');
-    assert.equal(m.ctrlLabel('m73:lfoRate'), 'lfoRate · Mug-73');
+    assert.equal(m.ctrlLabel('m73:lfoRate'), 'Rate · LFO');
+    assert.equal(m.ctrlLabel('m73:aA'), 'Attack · Loudness');
+    assert.equal(m.ctrlLabel('m73:fA'), 'Attack · Filter Contour');
+    assert.equal(m.ctrlLabel('m73:ol'), 'ol');
 });
 
 test('ctrlCatalogue: ordine dei gruppi e dei comuni, Mug-73 solo se serve, ricerca', () => {
@@ -248,4 +251,170 @@ test('stepPath: con piu\' punti che pixel tiene gli estremi di ogni colonna', ()
     assert.ok(g.path.length < 700, 'vertici ridotti: ' + g.path.length);
     assert.ok(g.path.some(p => p[1] === 0), 'il picco a 127 resta visibile');
     for (let i = 1; i < g.path.length; i++) assert.ok(g.path[i][0] >= g.path[i - 1][0], 'x mai all\'indietro');
+});
+
+// ── Modifica della curva (fase 2) ──
+const META = { min: 0, max: 127, integer: true };
+const CLIP = [4, 12];
+
+test('valueToY/yToValue: min in basso, max in alto, intero e limiti', () => {
+    assert.equal(m.valueToY(127, META, 100, 4), 4);
+    assert.equal(m.valueToY(0, META, 100, 4), 96);
+    assert.equal(m.valueToY(999, META, 100, 4), 4);
+    assert.equal(m.yToValue(4, META, 100, 4), 127);
+    assert.equal(m.yToValue(96, META, 100, 4), 0);
+    assert.equal(m.yToValue(-50, META, 100, 4), 127);
+    assert.equal(m.yToValue(500, META, 100, 4), 0);
+    assert.equal(m.yToValue(50, META, 100, 4), 64);
+    const pb = { min: -8192, max: 8191, integer: true };
+    assert.equal(m.yToValue(50, pb, 100, 4), 0);
+    const f = { min: 0, max: 1, integer: false };
+    assert.equal(m.yToValue(50, f, 100, 4), 0.5);
+    assert.equal(m.quantValue(0.123456, f), 0.1235);
+});
+
+test('autoStep: snap libero = 1/32 di beat', () => {
+    assert.equal(m.autoStep(0.25), 0.25);
+    assert.equal(m.autoStep(0), 0.125);
+});
+
+test('pencilPoints: un punto per passo, valore sotto il dito, doppioni tolti, range [primo, ultimo + passo)', () => {
+    const s = [{ beat: 5.02, value: 10 }, { beat: 5.3, value: 20 }, { beat: 5.55, value: 20 }, { beat: 6.1, value: 90 }];
+    const r = m.pencilPoints(s, 0.5, CLIP, META);
+    assert.deepEqual(r.points, [{ beat: 5, value: 10 }, { beat: 5.5, value: 20 }, { beat: 6, value: 90 }]);
+    assert.equal(r.from, 5);
+    assert.equal(r.to, 6.5);
+    // un solo campione = un solo passo
+    const one = m.pencilPoints([{ beat: 5.1, value: 7 }], 0.25, CLIP, META);
+    assert.deepEqual(one, { from: 5, to: 5.25, points: [{ beat: 5, value: 7 }] });
+    assert.equal(m.pencilPoints([], 0.25, CLIP, META), null);
+});
+
+test('pencilPoints: dito all\'indietro, fuori clip tagliato, valori dentro min/max', () => {
+    const back = m.pencilPoints([{ beat: 6, value: 100 }, { beat: 5, value: 50 }], 1, CLIP, META);
+    assert.deepEqual(back.points.map(p => p.beat), [5, 6]);
+    const out = m.pencilPoints([{ beat: 2, value: 5 }, { beat: 4.5, value: 200 }, { beat: 13, value: -3 }], 1, CLIP, META);
+    assert.ok(out.points.every(p => p.beat >= 4 && p.beat < 12), 'solo dentro il clip');
+    assert.equal(out.from, 4);
+    assert.equal(out.to, 12);
+    assert.ok(out.points.every(p => p.value >= 0 && p.value <= 127 && Number.isInteger(p.value)));
+    assert.equal(m.pencilPoints([{ beat: 1, value: 5 }, { beat: 2, value: 5 }], 1, CLIP, META), null, 'tutto fuori clip');
+});
+
+test('pencilPoints: al massimo 8192 punti', () => {
+    const s = []; for (let i = 0; i < 20000; i++) s.push({ beat: i * 0.125, value: i % 100 });
+    const r = m.pencilPoints(s, 0.125, [0, 5000], META);
+    assert.equal(r.points.length, 8192);
+    assert.equal(r.to, 8192 * 0.125);
+});
+
+test('rampPoints: gradini da A a B, estremi esatti, inverso, passo fisso', () => {
+    const r = m.rampPoints({ beat: 4, value: 0 }, { beat: 6, value: 100 }, 0.5, CLIP, META);
+    assert.deepEqual(r.points.map(p => p.beat), [4, 4.5, 5, 5.5, 6]);
+    assert.deepEqual(r.points.map(p => p.value), [0, 25, 50, 75, 100]);
+    assert.deepEqual([r.from, r.to], [4, 6.5]);
+    const inv = m.rampPoints({ beat: 6, value: 100 }, { beat: 4, value: 0 }, 0.5, CLIP, META);
+    assert.deepEqual(inv.points.map(p => p.value), [0, 25, 50, 75, 100], 'si ordina per beat');
+    const same = m.rampPoints({ beat: 5, value: 40 }, { beat: 7, value: 40 }, 0.5, CLIP, META);
+    assert.equal(same.points.length, 1, 'valori uguali: un solo punto');
+    assert.equal(same.to, 7.5);
+    const one = m.rampPoints({ beat: 5, value: 40 }, { beat: 5.1, value: 80 }, 0.5, CLIP, META);
+    assert.deepEqual(one.points, [{ beat: 5, value: 40 }]);
+    const wide = m.rampPoints({ beat: 3, value: 0 }, { beat: 14, value: 127 }, 1, CLIP, META);
+    assert.ok(wide.points.every(p => p.beat >= 4 && p.beat < 12));
+    assert.equal(wide.to, 12);
+});
+
+test('stepEdit: sostituisce [gradino, gradino successivo o fine clip) con un punto', () => {
+    const pts = [{ beat: 4, value: 10 }, { beat: 6, value: 20 }];
+    assert.deepEqual(m.stepEdit(pts, 0, 99, CLIP, META), { from: 4, to: 6, points: [{ beat: 4, value: 99 }] });
+    assert.deepEqual(m.stepEdit(pts, 1, 500, CLIP, META), { from: 6, to: 12, points: [{ beat: 6, value: 127 }] });
+    assert.equal(m.stepEdit(pts, 5, 1, CLIP, META), null);
+    assert.equal(m.stepEdit([{ beat: 13, value: 1 }], 0, 1, CLIP, META), null);
+});
+
+test('clampToClip e stepIndexAt', () => {
+    assert.deepEqual(m.clampToClip(2, 20, CLIP), [4, 12]);
+    assert.deepEqual(m.clampToClip(5, 6, CLIP), [5, 6]);
+    assert.equal(m.clampToClip(12, 14, CLIP), null);
+    const pts = [{ beat: 4, value: 1 }, { beat: 6, value: 2 }];
+    assert.equal(m.stepIndexAt(pts, 3), -1);
+    assert.equal(m.stepIndexAt(pts, 5.9), 0);
+    assert.equal(m.stepIndexAt(pts, 6), 1);
+});
+
+test('applyReplace: come il server, toglie il tratto e ripristina il valore a to_beat', () => {
+    const old = [{ beat: 4, value: 10 }, { beat: 6, value: 20 }, { beat: 8, value: 30 }];
+    const r = m.applyReplace(old, { from: 5, to: 7, points: [{ beat: 5, value: 99 }] }, 1, 12);
+    assert.deepEqual(r.map(p => [p.beat, p.value]), [[4, 10], [5, 99], [7, 20], [8, 30]]);
+    const del = m.applyReplace(old, { from: 4, to: 7, points: [] }, 1, 12);
+    assert.deepEqual(del.map(p => [p.beat, p.value]), [[7, 20], [8, 30]]);
+    const atPoint = m.applyReplace(old, { from: 4, to: 6, points: [{ beat: 4, value: 1 }] }, 1, 12);
+    assert.deepEqual(atPoint.map(p => [p.beat, p.value]), [[4, 1], [6, 20], [8, 30]]);
+    const empty = m.applyReplace([], { from: 4, to: 6, points: [{ beat: 4, value: 1 }] }, 1, 12);
+    assert.deepEqual(empty.map(p => [p.beat, p.value]), [[4, 1]]);
+});
+
+test('automationRequest: PUT con clip e revisione', () => {
+    const q = m.automationRequest(2, 'cc:73', 7, 41, { from: 4, to: 5, points: [{ beat: 4, value: 9, clip: 7 }] });
+    assert.equal(q.method, 'PUT');
+    assert.equal(q.url, '/api/daw/track/2/automation/cc:73');
+    assert.deepEqual(q.body, { from_beat: 4, to_beat: 5, points: [{ beat: 4, value: 9 }], clip: 7, expected_revision: 41 });
+});
+
+test('fixedValuePoints: un solo punto a from su tutto il tratto, dentro il clip', () => {
+    assert.deepEqual(m.fixedValuePoints(5, 7, 64.4, CLIP, META), { from: 5, to: 7, points: [{ beat: 5, value: 64 }] });
+    assert.deepEqual(m.fixedValuePoints(2, 6, 500, CLIP, META), { from: 4, to: 6, points: [{ beat: 4, value: 127 }] });
+    assert.equal(m.fixedValuePoints(12, 14, 1, CLIP, META), null);
+    // il valore dopo `to` resta quello di prima (applyReplace come il server)
+    const old = [{ beat: 4, value: 10 }, { beat: 6, value: 20 }];
+    const r = m.applyReplace(old, m.fixedValuePoints(5, 8, 99, CLIP, META), 1, 12);
+    assert.deepEqual(r.map(p => [p.beat, p.value]), [[4, 10], [5, 99], [8, 20]]);
+});
+
+test('moveStep: passo = snap, 1/32 se Libero', () => {
+    assert.equal(m.moveStep(0.25), 0.25);
+    assert.equal(m.moveStep(0), 1 / 32);
+});
+
+test('moveStepPoints: in avanti toglie [vecchio, nuovo) e la curva e\' quella di prima con il cambio spostato', () => {
+    const pts = [{ beat: 4, value: 10 }, { beat: 6, value: 20 }, { beat: 9, value: 30 }];
+    const req = m.moveStepPoints(pts, 1, 7.1, CLIP, 0.25);
+    assert.deepEqual(req, { from: 6, to: 7, points: [], move: { from: 6, to: 7 } });
+    const after = m.applyReplace(pts, req, 1, 12);
+    assert.deepEqual(after.map(p => [p.beat, p.value]), [[4, 10], [7, 20], [9, 30]]);
+});
+
+test('moveStepPoints: indietro sostituisce [nuovo, gradino successivo) con un punto a nuovo', () => {
+    const pts = [{ beat: 4, value: 10 }, { beat: 6, value: 20 }, { beat: 9, value: 30 }];
+    const req = m.moveStepPoints(pts, 1, 5, CLIP, 0.25);
+    assert.deepEqual(req, { from: 5, to: 9, points: [{ beat: 5, value: 20 }], move: { from: 6, to: 5 } });
+    assert.deepEqual(m.applyReplace(pts, req, 1, 12).map(p => [p.beat, p.value]), [[4, 10], [5, 20], [9, 30]]);
+    // ultimo gradino: fino a fine clip, nessun ripristino
+    const last = m.moveStepPoints(pts, 2, 8, CLIP, 0.25);
+    assert.deepEqual(last, { from: 8, to: 12, points: [{ beat: 8, value: 30 }], move: { from: 9, to: 8 } });
+    assert.deepEqual(m.applyReplace(pts, last, 1, 12).map(p => [p.beat, p.value]), [[4, 10], [6, 20], [8, 30]]);
+});
+
+test('moveStepPoints: limiti fra punto precedente, successivo e clip; snap Libero 1/32; nessuno spostamento = null', () => {
+    const pts = [{ beat: 4, value: 10 }, { beat: 6, value: 20 }, { beat: 9, value: 30 }];
+    assert.equal(m.moveStepPoints(pts, 1, 6.01, CLIP, 0.25), null);                     // snap: resta dov'e'
+    assert.equal(m.moveStepPoints(pts, 1, 50, CLIP, 0.25).to, 8.75);                     // fermo prima del successivo
+    assert.equal(m.moveStepPoints(pts, 1, -50, CLIP, 0.25).from, 4.25);                  // fermo dopo il precedente
+    assert.equal(m.moveStepPoints(pts, 0, -50, CLIP, 0.25), null);                       // primo punto sul bordo del clip
+    assert.equal(m.moveStepPoints(pts, 2, 99, CLIP, 0.25).to, 11.75);                    // ultimo: dentro il clip
+    const free = m.moveStepPoints(pts, 1, 6.1, CLIP, m.moveStep(0));
+    assert.equal(free.to, 6.09375);
+    assert.deepEqual(m.stepMoveBounds(pts, 1, CLIP, 0.25), [4.25, 8.75]);
+    assert.equal(m.stepMoveBounds([{ beat: 4, value: 1 }, { beat: 4.1, value: 2 }], 0, CLIP, 0.25), null);
+    assert.equal(m.stepMoveBounds([{ beat: 4, value: 1 }], 0, [4, 4.5], 1), null);
+});
+
+test('parseCurve: estremi e interi dal server, altrimenti dal catalogo', () => {
+    const c = m.parseCurve('m73:cutoff', { points: [{ beat: 2, value: 1 }, { beat: 1, value: 0 }], min: 0, max: 1, integer: false });
+    assert.deepEqual(c.points.map(p => p.beat), [1, 2]);
+    assert.deepEqual(c.range, [0, 1]);
+    assert.equal(c.integer, false);
+    const d = m.parseCurve('cc:7', null);
+    assert.deepEqual(d, { points: [], range: [0, 127], integer: true });
 });

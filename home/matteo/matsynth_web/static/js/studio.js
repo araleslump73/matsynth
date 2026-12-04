@@ -150,7 +150,8 @@
     function posBeat() { return model.positionBeats(daw(), posSec()); }
     function cursorOrPlayhead() { return ui.cursorBeat !== null ? ui.cursorBeat : posBeat(); }
     function fmtBeat(b) { return units.beatsToBBT(b, daw().beats_per_measure || 4).text; }
-    function trackLayout() { return model.trackGeometry(ui.rowSizes, hiddenNow()); }
+    function trackLayout() { return model.trackGeometry(ui.rowSizes, hiddenNow(), laneExtra()); }
+    function laneExtra() { var ex = []; if (lanes) for (var t = 0; t < 16; t++) ex[t] = lanes.extra(t); return ex; }
 
     // Sorgente e suono nell'intestazione (stessi dati del mixer di Suona): "Pi · Grand Piano", "Tastiera", alias.
     function headSound(t) {
@@ -275,6 +276,7 @@
                 '<button type="button" class="st-head-name" data-st-select-track="' + t + '"><span class="st-head-num">' + (t + 1) + '</span><span class="st-led" aria-hidden="true"></span><span class="st-head-label"></span></button>' +
                 '<button type="button" class="st-head-sound" data-st-sound-track="' + t + '" title="' + tx('studio.suono_traccia_tocca') + '"><span class="st-head-src"></span><span class="st-head-snd"></span></button>' +
                 '<input type="range" class="st-head-vol pp-range" min="0" max="127" value="100" data-st-vol="' + t + '" aria-label="' + tx('studio.volume_traccia_n', { n: t + 1 }) + '">' +
+                '<button type="button" class="st-auto-btn" data-st-auto="' + t + '" aria-pressed="false" title="' + tx('studio.auto_pulsante') + '" aria-label="' + tx('studio.auto_pulsante_n', { n: t + 1 }) + '"><i class="fas fa-chart-line" aria-hidden="true"></i></button>' +
                 '</div>' +
                 '<div class="st-head-btns">' +
                 '<button type="button" class="st-mini st-arm" data-st-flag="arm" data-t="' + t + '" aria-pressed="false" aria-label="' + tx('studio.arma_traccia_n', { n: t + 1 }) + '">R</button>' +
@@ -357,6 +359,7 @@
                 rg.style.width = Math.max(2, model.beatToX(s.end_beat - s.start_beat, ui.ppb)) + 'px';
             }
         }
+        if (lanes) lanes.layout(HEAD_W + width, el.scroll.clientWidth - HEAD_W);
         renderHiddenTracks();
         // "+ Traccia" sotto l'ultima intestazione (come GarageBand); sparisce a 16 tracce, spento durante il Record.
         el.addRow.hidden = activeCount() >= 16 && audioCount() >= ((d.audio && d.audio.max) || 8);
@@ -726,7 +729,57 @@
         renderInspector();
         renderEmpty();
         scheduleCanvas();
+        if (lanes) lanes.refresh();
     }
+
+    /* ── Lane delle automazioni (auto_lane.js) ────────────────────────── */
+    var lanes = null;
+    function isMugTrack(t) {
+        var p = state.get('parts'), items = p && p.items ? p.items : [];
+        for (var i = 0; i < items.length; i++) {
+            if (items[i].part_id === t) { var dst = items[i].destination; return !!(dst && dst.kind === 'external' && dst.device_alias === 'mug73'); }
+        }
+        return false;
+    }
+    // Tracce MIDI con la riga (almeno in parte) dentro l'area visibile: solo per queste si cerca se hanno controlli registrati.
+    function visibleTracks() {
+        var out = [], box = el.scroll.getBoundingClientRect();
+        for (var t = 0; t < 16; t++) {
+            var row = el.rowEls[t];
+            if (row.hidden) continue;
+            var b = row.getBoundingClientRect();
+            if (b.height > 0 && b.bottom > box.top && b.top < box.bottom) out.push(t);
+        }
+        return out;
+    }
+    function initLanes() {
+        if (lanes || !MS.autoLane || !MS.editorModel || !el.rows) return;
+        lanes = MS.autoLane.create({
+            M: MS.editorModel, api: api, root: el.root, rows: el.rows,
+            daw: daw, transport: transport, recording: function () { return !!transport().is_recording; },
+            ppb: function () { return ui.ppb; }, scrollLeft: function () { return el.scroll.scrollLeft; }, snap: function () { return ui.snap; },
+            clipsOf: function (t) { return model.clipsOf(daw(), t); }, isMug: isMugTrack, fmtBeat: fmtBeat, posBeat: posBeat,
+            cursorBeat: function () { return ui.cursorBeat; }, color: function (t) { return trackColor(daw(), t); },
+            hidden: isHidden, visible: visible, visibleTracks: visibleTracks,
+            contentWidth: function () { return HEAD_W + Math.ceil(ui.totalBeats * ui.ppb); }, viewWidth: function () { return el.scroll.clientWidth - HEAD_W; },
+            relayout: renderAll, busy: function () { return ui.busy; }, showReason: showReason,
+            edit: function (req) { return edit(req, null, null); }, beatsPerMeasure: function () { return daw().beats_per_measure || 4; },
+            seekPlay: function (beat) {
+                return transportCmd('seek_beat', { beat: beat }).then(function (r) {
+                    if (!r || !r.ok) return false;
+                    return transportCmd('play_start').then(function () { return true; });
+                });
+            },
+            stop: function () { transportCmd('play_stop'); }
+        });
+        for (var t = 0; t < model.ROWS; t++) {
+            if (model.isAudio(t)) continue;
+            var node = lanes.buildNode(t), row = el.rowEls[t];
+            row.parentNode.insertBefore(node, row.nextSibling);
+        }
+        renderAll();
+    }
+    function onAutoClick(b) { if (lanes) lanes.toggle(Number(b.getAttribute('data-st-auto'))); }
 
     /* ── Canvas: righello e densita' (solo la parte visibile) ────────── */
     function scheduleCanvas() {
@@ -828,6 +881,7 @@
             c.globalAlpha = 1;
         }
         drawRecNotes(c, d, geometry, from, to, sl);
+        if (lanes) lanes.draw();
         renderPlayhead();
         renderNav();
     }
@@ -1957,6 +2011,7 @@
             if (b.hasAttribute('data-st-op')) return runOp(b.getAttribute('data-st-op'), b);
             if (b.hasAttribute('data-st-cmd')) return onTransport(b.getAttribute('data-st-cmd'), b);
             if (b.hasAttribute('data-st-flag')) return onFlag(b);
+            if (b.hasAttribute('data-st-auto')) return onAutoClick(b);
             if (b.hasAttribute('data-st-load')) {
                 var lt = Number(b.getAttribute('data-st-load'));
                 state.setSelection({ kind: 'track', track: lt });
@@ -2005,6 +2060,7 @@
         el.ruler.addEventListener('pointerup', onRulerUp);
         el.ruler.addEventListener('pointercancel', function () { ui.rulerDown = null; ui.loopDrag = null; scheduleCanvas(); });
         el.scroll.addEventListener('scroll', scheduleCanvas, { passive: true });
+        el.scroll.addEventListener('scroll', function () { if (lanes) lanes.refresh(); }, { passive: true });
         el.nav.addEventListener('pointerdown', onNavDown);
         el.nav.addEventListener('pointermove', onNavMove);
         el.nav.addEventListener('pointerup', onNavUp);
@@ -2141,7 +2197,7 @@
         // battuta e tempo 10 volte al secondo; la registrazione che cresce.
         var lastText = 0;
         if (state.onFrame) state.onFrame(function () {
-            if (visible()) { renderPlayhead(); renderRecGrow(); }
+            if (visible()) { renderPlayhead(); renderRecGrow(); if (lanes) lanes.frame(); }
             var now = Date.now();
             if (now - lastText >= 100) {                                        // battuta e tempo: barra in alto
                 lastText = now;
@@ -2234,4 +2290,6 @@
     };
 
     init();
+    // editor_model.js e auto_lane.js vengono caricati dopo questo file: le lane si montano a pagina caricata.
+    if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', initLanes); else initLanes();
 })(window);

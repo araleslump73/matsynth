@@ -2519,6 +2519,23 @@ def daw_automation_points(channel, ctrl):
         return _respond(err('INTERNAL', str(e)))
 
 
+@app.route('/api/daw/track/<int:channel>/automation/<path:ctrl>', methods=['PUT'])
+def daw_automation_replace(channel, ctrl):
+    """Sostituisce un tratto di un controllo: {from_beat, to_beat, points:[{beat,value}], clip?,
+    expected_revision}. Solo dentro le clip, mai durante Play/Record, un livello di undo."""
+    try:
+        data = _studio_json()
+        _pts, rev, bad = _batch_request(channel, 'points')
+        if bad:
+            return _respond(bad)
+        return _studio_result(daw.replace_automation(channel, ctrl, data.get('from_beat'), data.get('to_beat'),
+                                                     data.get('points'), clip=data.get('clip'),
+                                                     expected_revision=rev),
+                              'Modifica automazione fallita')
+    except Exception as e:
+        return _respond(err('INTERNAL', str(e)))
+
+
 @app.route('/api/daw/track/<int:channel>/events/<int:index>', methods=['PUT'])
 def daw_edit_event(channel, index):
     """Edit an event's properties (beat, velocity, note, cc_num, cc_value, pitch, program)."""

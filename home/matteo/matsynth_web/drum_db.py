@@ -171,7 +171,7 @@ ENDINGS = [
     ('push', 'push', 1, 3), ('chacha', 'chacha', 0, 2), ('stabs', 'stabs', 0, 3),
     ('rumble', 'rumble', 0, 3), ('soft', 'soft', 1, 1), ('roll', 'roll', 1, 2),
     ('troll', 'troll', 1, 2), ('big', 'big', 2, 3), ('fade', 'fade', 0, 1),
-    ('splash', 'splash', 0, 1), ('unison', 'unison', 2, 3),
+    ('splash', 'splash', 0, 1), ('unison', 'unison', 2, 3), ('swell', 'swell', 0, 1),
 ]
 
 
@@ -307,6 +307,14 @@ def render_ending(db, index, bar_len, hold=None):
             scale = 0.35 + 0.65 * i / steps
             out += [(i / 4, 't3', max(1, int(v['7'] * scale)), 0), (i / 4, 'r', max(1, int(v['6'] * scale)), 0)]
         out += [(length, 'c', v['9'], 0), (length, 's', v['9'], 0), (length, 'k', v['9'], 0)]
+    elif kind == 'swell':
+        # Accordo tenuto piano: colpo leggero, ride in crescendo finche' l'accordo suona, piatto alla fine.
+        length = hold if hold and hold >= 1 else bar_len
+        steps = int(length * 2)
+        out += [(0, 'c', v['5'], 0), (0, 'k', v['5'], 0)]
+        for i in range(1, steps):
+            out.append((i / 2, 'r', max(1, int(v['3'] + (v['6'] - v['3']) * i / steps)), 0))
+        out += [(length, 'c', v['7'], 0), (length, 'k', v['6'], 0)]
     elif kind == 'soft':
         out += [(0, 'b', v['6'], 0), (0, 'k', v['6'], 0)]
     elif kind == 'roll':

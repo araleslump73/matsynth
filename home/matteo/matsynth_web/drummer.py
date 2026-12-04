@@ -155,7 +155,8 @@ class _Player:
         self.db = drum_db.style_db(s['style'], bar_len)
         self.who = DRUMMERS[s['drummer']]
         self.origin = ctx.music_bar() if ctx else 0
-        self.F = min(1.0, s['fill'] * self.who['fill'])
+        # Lo slider conta piu' del carattere: chi ha poca voglia di fill ne fa meno, ma lo slider si sente sempre.
+        self.F = min(1.0, s['fill'] * (0.5 + 0.5 * self.who['fill']))
         self._loud = {}
 
     # ── dinamica ──────────────────────────────────────────────────────
@@ -209,10 +210,88 @@ class _Player:
                     continue
                 if rng.random() < (cx - 0.6) * 0.5 * who['ghost']:
                     hits.append((pos, 's', P.DIGIT_VELOCITY[str(rng.choice((1, 2, 2, 3)))], 0))
-        # Nelle parti forti chi ama il ride lascia l'hi-hat.
-        if level == 2 and who['ride'] > 0.55:
+        # Nelle parti forti chi ama il ride lascia l'hi-hat; nelle sezioni piu' piene del
+        # brano (i ritornelli) anche chi lo ama meno.
+        lifted = self.ctx is not None and bar in self.ctx.lifted and level >= 1
+        if (level == 2 and who['ride'] > 0.55) or (lifted and who['ride'] >= 0.3):
             hits = [(p, 'r' if lane == 'h' else lane, v, g) for p, lane, v, g in hits]
+        hits = self.details(bar, hits)
         return _exclusive(hits)
+
+    def details(self, bar, hits):
+        """Piccoli tocchi che seguono gli slider passo per passo: una cassa in piu' o
+        in meno, una ghost, un hi-hat aperto, un piatto, una rullatina. Ogni battuta ha
+        i suoi candidati, ognuno con una soglia fissa (dal seed e dalla battuta): un
+        tocco c'e' se lo slider supera la sua soglia. Cosi' ogni piccolo spostamento
+        aggiunge o toglie qualcosa, e tornando indietro si ritrova la stessa battuta."""
+        s, bar_len = self.s, self.bar_len
+        cx, loud = s['complexity'], self.loudness(bar)
+        rnd = random.Random(f"{s['seed']}:det:{bar}")
+        grid = self.db['grid']
+        k = bar - self.origin + 1
+        out = list(hits)
+        lanes = {h[1] for h in out}
+        keep = 'r' if 'r' in lanes and 'h' not in lanes else ('h' if 'h' in lanes else None)
+        offbeats = [st / grid for st in range(bar_len * grid) if st % grid]
+        taken = lambda pos, which: any(abs(h[0] - pos) < 0.02 and h[1] in which for h in out)  # noqa: E731
+        loud_hit = lambda pos: any(abs(h[0] - pos) < 0.2 and h[1] in ('s', 'cl') and h[2] > 70  # noqa: E731
+                                   for h in out)
+
+        # Tutte le estrazioni subito e sempre nello stesso ordine: una soglia superata
+        # non deve spostare le scelte degli altri tocchi.
+        r = [rnd.random() for _ in range(24)]
+        pick = lambda seq, x: seq[min(len(seq) - 1, int(x * len(seq)))]  # noqa: E731
+        span = lambda x, lo, hi: lo + x * (hi - lo)  # noqa: E731
+
+        # ── complessita' ─────────────────────────────────────────────
+        # Cassa in piu' su un controtempo libero (non attaccata al rullante).
+        pos = pick(offbeats, r[0])
+        if cx > span(r[1], 0.03, 0.95) and not taken(pos, ('k',)) and not loud_hit(pos):
+            out.append((pos, 'k', 84, 0))
+        # Cassa in meno: con poca complessita' le casse in controtempo spariscono.
+        extra = sorted((h for h in out if h[1] == 'k' and h[0] % 1 > 0.01), key=lambda h: h[0])
+        if extra and cx < span(r[3], 0.0, 0.45):
+            out.remove(pick(extra, r[2]))
+        # Ghost sul rullante.
+        pos = pick(offbeats, r[4])
+        if cx > span(r[5], 0.08, 1.0) and not taken(pos, ('s', 'x', 'cl')) and not loud_hit(pos):
+            out.append((pos, 's', 38, 0))
+        # Rullante del backbeat con l'abbellimento (flam o drag).
+        backbeat = sorted((h for h in out if h[1] in ('s', 'cl') and h[2] > 70 and not h[3]), key=lambda h: h[0])
+        if backbeat and cx > span(r[6], 0.25, 1.0):
+            h = backbeat[-1]
+            out[out.index(h)] = (h[0], h[1], h[2], 'flam' if r[7] < 0.6 else 'drag')
+        # Hi-hat aperto su un controtempo.
+        pos = pick([p for p in offbeats if p >= 1] or offbeats, r[8])
+        if keep == 'h' and cx > span(r[9], 0.12, 1.0) and not taken(pos, ('o',)):
+            out = [h for h in out if not (abs(h[0] - pos) < 0.02 and h[1] == 'h')]
+            out.append((pos, 'o', 86, 0))
+        # Rullatina sugli ultimi sedicesimi (a fine coppia di battute).
+        if k % 2 == 0 and grid == 4 and cx > span(r[10], 0.18, 1.0) and not taken(bar_len - 0.25, ('s',)):
+            out += [(bar_len - 0.5, 's', 44, 0), (bar_len - 0.25, 's', 58, 0)]
+
+        # ── forza ────────────────────────────────────────────────────
+        # Piatto sull'1 a inizio frase (e, piu' forte, a inizio coppia di battute).
+        if ((k - 1) % 4 == 0 and loud > span(r[11], 0.08, 0.9)) or                 ((k - 1) % 2 == 0 and loud > span(r[12], 0.5, 1.1)):
+            if not taken(0, ('c', 'c2')):
+                out = [h for h in out if not (abs(h[0]) < 0.02 and h[1] in ('h', 'o', 'r'))]
+                out.append((0, 'c', 100, 0))
+        # Piano piano l'hi-hat si sfoltisce: un controtempo alla volta sparisce.
+        thin = sorted((h for h in out if h[1] in ('h', 'r') and h[0] % 1 > 0.01), key=lambda h: h[0])
+        for a, b in ((r[13], r[14]), (r[15], r[16])):
+            if thin and loud < span(b, 0.0, 0.5):
+                gone = pick(thin, a)
+                thin.remove(gone)
+                out.remove(gone)
+        # Splash o campana del ride ogni tanto.
+        pos = pick(offbeats, r[17])
+        if loud > span(r[18], 0.15, 1.05):
+            out.append((pos, 'sp' if keep != 'r' else 'b', 80, 0))
+        # Cassa a terra in piu' sui movimenti quando si spinge (in 3 il valzer resta valzer).
+        pos = float(1 + min(bar_len - 2, int(r[19] * (bar_len - 1))))
+        if bar_len == 4 and loud > span(r[20], 0.3, 1.0) and not taken(pos, ('k',)):
+            out.append((pos, 'k', 92, 0))
+        return out
 
     def kick_follow(self, bar, hits, rng):
         """La cassa sugli attacchi del basso: aggiunti sempre se la traccia da
@@ -250,26 +329,35 @@ class _Player:
         if not forced and transition == 0 and after != level and k % 4 == 0:
             transition = 1.0 if after > level else -1.0
         F = self.F
+        # Lo slider dice quanto spesso: 0 = solo nei passaggi fra sezioni; a meta' un fill ogni 8
+        # battute e qualcuno a fine frase da 4; al massimo un fill a ogni frase e fill corti (un
+        # movimento) anche a meta' frase. Stessa estrazione per ogni valore: alzando lo slider i
+        # fill che c'erano restano e se ne aggiungono altri.
+        mini = False
         if transition > 0:
             p = 0.55 + 0.45 * F
         elif transition < 0:
             p = 0.35 + 0.4 * F
         elif k % 16 == 0:
-            p = 0.3 + 0.65 * F
+            p = 0.15 + 1.1 * F
         elif k % 8 == 0:
-            p = 0.15 + 0.65 * F
+            p = 1.4 * F
         elif k % 4 == 0:
-            p = 0.45 * F
+            p = 1.5 * (F - 0.2)
+        elif k % 2 == 0:
+            p, mini = 1.6 * (F - 0.55), True
         else:
             p = 0.0
         tail = ctx.bar_tail(bar) if ctx else None
         if ctx is not None and transition == 0:
+            # La melodia che respira invita al fill; quella fitta lo accorcia (piu' sotto) e
+            # lo rende un po' piu' raro, ma non lo cancella.
             if tail >= 1.5:
-                p += 0.3 * F + 0.1 if k % 4 == 0 else (0.18 * F if tail >= 2 else 0.0)
+                p += 0.25 * F + (0.1 if k % 4 == 0 else 0.0)
             elif tail < 0.6:
-                p *= 0.4                                   # la melodia arriva fino in fondo: niente fill
+                p *= 0.75
             if ctx.bar_busy(bar) >= 4:
-                p *= 0.5
+                p *= 0.8
         if forced:
             p = 1.0
         if F <= 0.02 and not forced:
@@ -281,10 +369,15 @@ class _Player:
             length += 1
         if transition > 0:
             length += 1
-        if tail is not None and transition == 0 and tail >= 0.9:
-            length = min(length, max(1, int(tail + 0.25)))
+        if tail is not None and transition == 0:
+            if tail >= 0.9:
+                length = min(length, max(1, int(tail + 0.25)))
+            elif tail < 0.6:
+                length = min(length, 2)                    # melodia fino in fondo: fill corto
         if transition < 0:
             length = 1 + (rng.random() < 0.3 * F)
+        if mini:
+            length = 1
         length = max(1, min(bar_len, length))
         target = 3 if transition > 0 else (1 if transition < 0 else min(3, level + 1 + (k % 8 == 0)))
         fill = self.choose_fill(length, target, transition, rng)
@@ -295,6 +388,11 @@ class _Player:
         return length, fill, arrival
 
     def choose_fill(self, length, target, transition, rng):
+        # Non per tutte le lunghezze ci sono fill (in 4/4 non ce ne sono da 3 movimenti):
+        # si prende la lunghezza disponibile piu' vicina, meglio piu' corta.
+        sizes = {f['beats'] for f in self.db['fills']}
+        if sizes and length not in sizes:
+            length = min(sizes, key=lambda b: (abs(b - length) + (0.5 if b > length else 0), b))
         pool = [f for f in self.db['fills'] if f['beats'] == length]
         if transition < 0:
             soft = [f for f in pool if f['energy'] == 1 or f['contour'] == 'dim']
@@ -356,12 +454,61 @@ def _choose_ending(player, T, rng):
         hold = ctx.final_release - T
         if len(ctx.final_hits) >= 3:
             return 'catch', hold
-        if hold >= 2 and level >= 1:
-            return names['rumble'], hold
+        if hold >= 2:
+            # Accordo tenuto: si suona fino a quando smette (forte col rullo sui tom, piano col ride).
+            return names['rumble' if level >= 1 else 'swell'], hold
     options = {0: ('soft', 'splash', 'fade', 'hit1', 'soft'),
                1: ('hit1', 'hit2', 'roll', 'troll', 'chacha', 'dry'),
                2: ('hit2', 'hit4', 'big', 'unison', 'stabs', 'hit2')}[level]
     return names[rng.choice(options)], hold
+
+
+def _gap(player, a, b, start, end):
+    """Un vuoto della musica da `a` alla ripresa `b`: (colpi, tagli del groove, silenzi).
+
+    Corto (meno di 2 battute): la batteria continua e riempie il vuoto con un fill
+    che porta alla ripresa, con il crash all'arrivo. Lungo: chiude con un piccolo
+    finale dove la musica smette, tace, conta l'ultima battuta col charleston e
+    riparte col crash."""
+    s, bar_len, db = player.s, player.bar_len, player.db
+    rng = random.Random(f"{s['seed']}:gap:{a}")
+    level = player.level(int(a // bar_len))
+    out, cuts, silent = [], [], []
+    resume = b < end - 1e-6
+    if b - a < 2 * bar_len:
+        land = float(round(b)) if abs(b - round(b)) < 0.26 else b
+        length = max(1, min(bar_len, int(land - a + 0.25)))
+        fill = player.choose_fill(length, min(3, level + 1), 0.5, rng)
+        if fill is not None and resume:
+            first = land - fill['beats']
+            cuts.append((max(first, start), land))
+            out += [(first + p, lane, v, g) for p, lane, v, g in fill['hits'] if first + p >= start - 1e-9]
+        if resume:
+            out += [(land, 'c', 112 if level else 96, 0), (land, 'k', 108, 0)]
+        return out, cuts, silent
+    # Vuoto lungo: piccolo finale dove la musica smette.
+    stop_at = math.ceil(a * 2 - 1e-6) / 2.0
+    names = {e[0]: i for i, e in enumerate(db['endings'])}
+    kind = rng.choice(('soft', 'splash') if level == 0 else ('hit1', 'roll', 'troll'))
+    rel = drum_db.render_ending(db, names[kind], bar_len)
+    first = stop_at + min(p for p, *_r in rel)
+    cuts.append((max(first, start), stop_at))
+    out += [(stop_at + p, lane, v, g) for p, lane, v, g in rel if stop_at + p >= start - 1e-9]
+    if not resume:
+        silent.append((stop_at + 0.01, end))
+        return out, cuts, silent
+    count = b - bar_len
+    silent.append((stop_at + 0.01, b - 1e-6))
+    # Conta l'ultima battuta: charleston sui movimenti in crescendo, poi un fill di un movimento.
+    fill = player.choose_fill(1, 2, 1.0, rng)
+    beats = int(bar_len - (1 if fill else 0))
+    for i in range(beats):
+        if count + i > stop_at + 0.5:
+            out.append((count + i, 'h', 54 + int(30 * i / max(1, beats)), 0))
+    if fill is not None:
+        out += [(b - fill['beats'] + p, lane, v, g) for p, lane, v, g in fill['hits']]
+    out += [(b, 'c', 114, 0), (b, 'k', 110, 0)]
+    return out, cuts, silent
 
 
 def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
@@ -440,6 +587,8 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
     # ── stacchi e colpi d'insieme ────────────────────────────────────
     stops = [st for st in (ctx.stops if ctx else ()) if start <= st[0] < end
              and st[0] >= intro_end_bar * bar_len and (ending_from is None or st[0] < ending_from)]
+    gaps = [g for g in (ctx.gaps if ctx else ()) if start <= g[0] < end and g[1] > g[0]
+            and g[0] >= intro_end_bar * bar_len and (ending_from is None or g[1] < ending_from)]
     accents = [h for h in (ctx.hits if ctx else ()) if start <= h[0] < end
                and h[0] >= intro_end_bar * bar_len and (ending_from is None or h[0] < ending_from)]
 
@@ -479,10 +628,17 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
         bar_hits = pl.groove(bar, rng)
         bar_hits = pl.kick_follow(bar, bar_hits, rng)
         plan = None
+        # Cambio di sezione nella musica: prima si avvisa, poi il fill porta dentro.
+        change = ctx.changes.get(bar + 1) if ctx is not None else None
+        if change is not None and any(abs(g[1] - (bar + 1) * bar_len) < bar_len for g in gaps):
+            change = None                                   # dopo un vuoto ci pensa il vuoto
+        soon = ctx.changes.get(bar + 2) if ctx is not None else None
         if bar == last_bar and nxt is not None and _differs(s, nxt) and end_fill:
             trend = nxt['loudness'] - s['loudness']
             trend = trend if abs(trend) >= 0.12 else 0.5        # cambio di stile: si sale
             plan = pl.fill_plan(bar, transition=1.0 if trend > 0 else -1.0, forced=True)
+        elif change is not None and not (bar == last_bar and not end_fill):
+            plan = pl.fill_plan(bar, transition=float(change) if change else 0.5, forced=True)
         elif not (bar == last_bar and not end_fill):
             plan = pl.fill_plan(bar)
         if plan is not None:
@@ -492,6 +648,8 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
                 arrivals.add(bar + 1)
         elif (bar - pl.origin + 1) % 4 == 0 and rng.random() < 0.25 + 0.55 * s['complexity']:
             bar_hits = pl.variation(bar, bar_hits, rng)
+        if plan is None and soon is not None and soon >= 0 and bar < last_bar:
+            bar_hits = pl.variation(bar, bar_hits, random.Random(f"{s['seed']}:soon:{bar}"))
         if bar in arrivals:
             level = pl.level(bar)
             crash = CRASH if (bar // 2) % 2 == 0 or level < 2 else CRASH_2
@@ -502,15 +660,31 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
     # Stacco: il colpo con la band, silenzio, e un lancio per la ripresa.
     for t, resume in stops:
         level = pl.level(int(t // bar_len))
-        silent.append((t - 1e-6, resume - (1.0 if resume - t >= 2 else 0.0) - 1e-6))
+        # Lancio verso la ripresa: un movimento, due se lo stacco e' lungo.
+        launch = 2 if resume - t >= 3.5 else (1 if resume - t >= 2 else 0)
+        silent.append((t - 1e-6, resume - launch - 1e-6))
         ending_hits += [(t, 'c' if level else 's', 118 if level else 104, 0), (t, 'k', 112, 0)]
-        if resume - t >= 2 and resume < end:
+        # Uno stacco lungo: il charleston col pedale tiene il tempo, piano.
+        beat = math.floor(t) + 1.0
+        while resume - t > bar_len and beat < resume - launch - 1e-6:
+            ending_hits.append((beat, 'p', 50, 0))
+            beat += 1.0
+        if launch and resume < end:
             rng = random.Random(f"{s['seed']}:stop:{t}")
-            fill = pl.choose_fill(1, 2, 1.0, rng)
+            fill = pl.choose_fill(launch, 2, 1.0, rng)
             if fill is not None:
-                ending_hits += [(resume - 1 + p, lane, v, g) for p, lane, v, g in fill['hits']]
+                ending_hits += [(resume - fill['beats'] + p, lane, v, g) for p, lane, v, g in fill['hits']]
         if resume < end and (ending_from is None or resume < ending_from):
             ending_hits += [(resume, 'c', 116, 0), (resume, 'k', 110, 0)]
+    # Vuoti: la batteria non si ferma di colpo.
+    cuts = []                                      # [(da, a)]: qui il groove lascia il posto ai colpi del vuoto
+    for a, b in gaps:
+        g_hits, g_cuts, g_silent = _gap(pl, a, b, start, end)
+        ending_hits += g_hits
+        cuts += g_cuts
+        silent += g_silent
+    if cuts:
+        hits = [h for h in hits if h[1] == 'p' or not any(x - 1e-9 <= h[0] < y - 1e-9 for x, y in cuts)]
     for t, strength in accents:
         hits = [h for h in hits if not (abs(h[0] - t) < 0.06 and h[1] in ('h', 'o', 'r', 'b'))]
         hits += [(t, 'c', int(96 + 28 * strength), 0), (t, 'k', 108, 0)]

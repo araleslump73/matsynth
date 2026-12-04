@@ -64,6 +64,12 @@
             <div class="ed-ctrl-row" id="ed-ctrl-row">
                 <div class="ed-ctrl-chips" id="ed-ctrl-chips" role="group" aria-label="{{ t('editor.auto_controlli') }}"></div>
                 <button type="button" class="ed-chip ed-chip-more" id="ed-ctrl-more" data-ed-ctrl-more aria-haspopup="dialog" aria-expanded="false">{{ t('editor.auto_altro') }}</button>
+                <div class="ed-atools" id="ed-atools" role="group" aria-label="{{ t('editor.ae_strumenti') }}">
+                    <button type="button" class="ed-atool" data-ed-atool="select" aria-pressed="true" title="{{ t('editor.ae_seleziona') }}" aria-label="{{ t('editor.ae_seleziona') }}"><i class="fas fa-mouse-pointer" aria-hidden="true"></i></button>
+                    <button type="button" class="ed-atool" data-ed-atool="pencil" aria-pressed="false" title="{{ t('editor.ae_matita') }}" aria-label="{{ t('editor.ae_matita') }}"><i class="fas fa-pencil-alt" aria-hidden="true"></i></button>
+                    <button type="button" class="ed-atool" data-ed-atool="line" aria-pressed="false" title="{{ t('editor.ae_linea') }}" aria-label="{{ t('editor.ae_linea') }}"><i class="fas fa-chart-line" aria-hidden="true"></i></button>
+                    <button type="button" class="ed-atool" data-ed-atool="erase" aria-pressed="false" title="{{ t('editor.ae_cancella') }}" aria-label="{{ t('editor.ae_cancella') }}"><i class="fas fa-eraser" aria-hidden="true"></i></button>
+                </div>
                 <span class="ed-ctrl-readout" id="ed-ctrl-readout" aria-live="off"></span>
                 <div class="ed-ctrl-menu" id="ed-ctrl-menu" role="dialog" aria-label="{{ t('editor.auto_menu') }}" hidden>
                     <input type="search" id="ed-ctrl-search" class="ed-ctrl-search" placeholder="{{ t('editor.auto_cerca') }}" aria-label="{{ t('editor.auto_cerca') }}" autocomplete="off">
@@ -73,6 +79,13 @@
             <div class="ed-vel-row">
                 <div class="ed-vel-label" id="ed-vel-label">{{ t('editor.vel') }}</div>
                 <div class="ed-vel" id="ed-vel-lane" title="{{ t('editor.trascina_in_verticale_per_cambiare') }}"><canvas id="ed-vel-canvas" aria-hidden="true"></canvas></div>
+            </div>
+            <div class="ed-abar" id="ed-abar" role="status" aria-live="polite">
+                <span class="ed-abar-text" id="ed-abar-text"></span>
+                <button type="button" class="st-btn ed-abar-btn" id="ed-abar-fixed" data-ed-abar="fixed" aria-pressed="false" hidden><i class="fas fa-grip-lines" aria-hidden="true"></i><span class="st-btn-label st-always">{{ t('editor.ae_valore_fisso') }}</span></button>
+                <button type="button" class="st-btn ed-abar-btn" id="ed-abar-cancel" data-ed-abar="cancel"><span class="st-btn-label st-always">{{ t('editor.ae_annulla') }}</span></button>
+                <button type="button" class="st-btn ed-abar-btn" id="ed-abar-ok" data-ed-abar="ok"><i class="fas fa-check" aria-hidden="true"></i><span class="st-btn-label st-always">{{ t('editor.ae_fatto') }}</span></button>
+                <button type="button" class="st-btn ed-abar-btn" id="ed-abar-listen" data-ed-abar="listen"><i class="fas fa-headphones" aria-hidden="true"></i><span class="st-btn-label st-always">{{ t('editor.ae_ascolta') }}</span></button>
             </div>
         </div>
         <div class="st-context ed-context" role="toolbar" aria-label="{{ t('editor.operazioni_sulle_note_selezionate') }}">

@@ -134,7 +134,8 @@
                       linear-gradient(to right, var(--st-sub-color, transparent) 1px, transparent 1px);
     background-size: var(--st-measure, 256px) 100%, var(--st-beat, 64px) 100%, var(--st-sub, 64px) 100%;
 }
-#st-rows .st-row:nth-child(even) .st-lane { background-color: rgba(255, 255, 255, 0.018); }
+#st-rows .st-row:not(.st-row-audio):nth-child(4n+3) .st-lane, #st-rows .st-row-audio:nth-child(even) .st-lane {   /* le lane delle automazioni stanno tra le righe MIDI */
+    background-color: rgba(255, 255, 255, 0.018); }
 .st-root[data-tool="select"] .st-lane { touch-action: pan-y; }
 .st-range { position: absolute; top: 0; bottom: 0; background: rgba(0, 212, 255, 0.18); border: 1px solid var(--ms-accent); pointer-events: none; z-index: 2; }
 .st-range[hidden] { display: none; }
@@ -445,3 +446,48 @@
 .st-clip-drums { border-style: dashed; }
 .st-drums { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 .st-drums-kit { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; }
+
+/* ── Lane delle automazioni (auto_lane.js): sotto la riga della traccia, alta sempre LANE_H (136 px) ──
+ * Il pulsante sta a destra della riga del suono (della riga del nome se la traccia e' compatta): non sposta R/M/S ne' il volume (area di tocco
+ * estesa con ::before fino a ~44 px). Parte sinistra = larghezza dell'intestazione; parte destra sticky, larga quanto l'area visibile
+ * (curva + barra di conferma), cosi' la barra resta in vista scorrendo la timeline. */
+.st-head-main { position: relative; }
+.st-row:not(.st-row-audio) .st-head-sound { padding-right: 34px; }            /* il pulsante sta sopra la riga del suono (tronca quella, non il nome) */
+.st-row[data-size="compact"]:not(.st-row-audio) .st-head-name { padding-right: 34px; }   /* compatta: niente riga del suono, quindi accanto al nome */
+.st-auto-btn {
+    position: absolute; top: 27px; right: 0; width: 30px; height: 25px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 6px; border: 1px solid var(--ms-border); background: var(--ms-surface-2); color: var(--ms-text-dim); font-size: 0.8rem; cursor: pointer; touch-action: manipulation;
+}
+.st-row[data-size="compact"] .st-auto-btn { top: 0; height: 28px; }
+.st-auto-btn::before { content: ""; position: absolute; inset: -8px; }
+.st-auto-btn[aria-pressed="true"] { border-color: var(--ms-accent); color: var(--ms-accent); background: rgba(0, 212, 255, 0.12); }
+.st-auto-btn.has-rec::after { content: ""; position: absolute; top: -3px; right: -3px; width: 9px; height: 9px; border-radius: 50%; background: var(--ms-warn); border: 1px solid var(--ms-surface); }
+.st-alane { display: flex; height: 136px; box-sizing: border-box; border-bottom: 1px solid #1d1d2c; background: #0d0d14; }
+.st-alane[hidden] { display: none !important; }
+.st-ahead {
+    position: sticky; left: 0; z-index: 5; flex: 0 0 var(--st-head); width: var(--st-head); min-width: 0; max-width: var(--st-head); box-sizing: border-box;
+    display: flex; flex-direction: column; gap: 3px; padding: 4px 6px; overflow: hidden;
+    background: var(--ms-surface); border-right: 1px solid var(--ms-border);
+}
+.st-asel {
+    flex: 0 0 44px; display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; padding: 0 10px;
+    border-radius: 8px; border: 1px solid var(--ms-border); background: var(--ms-surface-2); color: var(--ms-text); font-size: 0.82rem; font-weight: 700; cursor: pointer; touch-action: manipulation;
+}
+.st-asel[aria-expanded="true"] { border-color: var(--ms-accent); }
+.st-asel-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-ainfo { flex: 0 0 30px; display: flex; flex-direction: column; justify-content: center; min-width: 0; font-size: 0.72rem; line-height: 15px; color: var(--ms-text-dim); font-variant-numeric: tabular-nums; }
+.st-ainfo > span { height: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-aval { color: var(--ms-text); }
+.st-atools { flex: 0 0 44px; display: flex; gap: 4px; }
+.st-aview { position: sticky; left: var(--st-head); z-index: 1; flex: 0 0 auto; height: 136px; display: flex; flex-direction: column; overflow: hidden; }
+.st-acurve { position: relative; flex: 0 0 92px; height: 92px; overflow: hidden; touch-action: pan-x pan-y; }
+.st-acurve.is-edit { touch-action: none; cursor: crosshair; }
+.st-acurve canvas { display: block; }
+.st-abar { position: relative; z-index: 5; flex: 0 0 44px; height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 8px; box-sizing: border-box; border-top: 1px solid var(--ms-border); background: #0f0f18; overflow: hidden; }
+.st-root #st-rows .st-ahead, .st-root #st-rows .st-ahead * , .st-root #st-rows .st-abar, .st-root #st-rows .st-abar * { touch-action: pan-x pan-y; }
+.st-root #st-rows .st-acurve.is-edit { touch-action: none; }
+.st-actl-menu {
+    position: fixed; z-index: 3200; display: flex; flex-direction: column; gap: 6px; padding: 10px;
+    border: 1px solid var(--ms-border); border-radius: var(--ms-radius); background: var(--ms-surface); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+.st-actl-menu[hidden] { display: none; }

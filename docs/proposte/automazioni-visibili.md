@@ -1,6 +1,6 @@
 # Proposta: vedere e modificare le automazioni
 
-Stato (2026-12-04): **fase 1 scritta** (API di lettura + lane in sola lettura nell'editor MIDI), test verdi, non provata sul Pi né committata. Decisioni nella sezione 8.
+Stato (2026-12-04): **fasi 1-3 scritte** (lettura, modifica nell'editor MIDI, lane in Studio), test verdi, non provate sul Pi né committate. Decisioni nella sezione 8.
 
 ## 1. Obiettivo
 

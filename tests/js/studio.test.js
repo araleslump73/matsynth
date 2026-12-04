@@ -466,3 +466,46 @@ test('D38 preconteggio: preferenza condivisa, inviata con record_start, annullab
     assert.match(st, /is_counting_in/);
     assert.ok(!/record_start/.test(lv));
 });
+
+test('trackGeometry: la lane delle automazioni spinge giu\' le righe sotto e conta nell\'altezza totale', () => {
+    const base = m.trackGeometry(null, null);
+    const withLane = m.trackGeometry(null, null, { 1: 136 });
+    assert.equal(withLane.tops[1], base.tops[1]);
+    assert.equal(withLane.tops[2], base.tops[2] + 136);
+    assert.equal(withLane.heights[1], base.heights[1]);
+    assert.equal(withLane.totalHeight, base.totalHeight + 136);
+    const hidden = Array(16).fill(false); hidden[1] = true;
+    assert.equal(m.trackGeometry(null, hidden, { 1: 136 }).totalHeight, m.trackGeometry(null, hidden).totalHeight);   // riga nascosta: niente lane
+});
+
+test('lane delle automazioni: script caricato dopo editor_model.js e testi in entrambe le lingue', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const web = path.join(__dirname, '..', '..', 'home', 'matteo', 'matsynth_web');
+    const html = fs.readFileSync(path.join(web, 'templates', 'index.html'), 'utf8');
+    assert.ok(html.indexOf('auto_lane.js') > html.indexOf('editor_model.js'));
+    const js = fs.readFileSync(path.join(web, 'static', 'js', 'auto_lane.js'), 'utf8');
+    const keys = new Set([...js.matchAll(/tn?\('((?:studio|editor)\.[a-z0-9_]+)'/g)].map((x) => x[1]));
+    for (const lang of ['it', 'en']) {
+        const dict = JSON.parse(fs.readFileSync(path.join(web, 'static', 'lang', lang + '.json'), 'utf8'));
+        for (const k of keys) assert.ok(dict[k] !== undefined || dict[k + '.one'] !== undefined, lang + ' manca ' + k);
+    }
+});
+
+test('menu batterista: nome, carattere e stili; prima chi ha lo stile scelto', () => {
+    const drums = require('../../home/matteo/matsynth_web/static/js/studio_drums.js');
+    const it = JSON.parse(fs.readFileSync(path.join(__dirname, '../../home/matteo/matsynth_web/static/lang/it.json'), 'utf8'));
+    const t = (k, p) => String(it[k] || k).replace(/\{(\w+)\}/g, (m, n) => (p && n in p ? p[n] : m));
+    const funk = drums.characterOptions('funk', t);
+    assert.deepEqual(funk.map(o => o[0]).sort(), ['anna', 'luca', 'marco', 'sara']);
+    assert.equal(funk[0][0], 'luca');
+    assert.match(funk[0][1], /^Luca, Funky \(Funk, /);
+    const rock = drums.characterOptions('rock', t);
+    assert.equal(rock[0][0], 'sara');
+    assert.equal(rock[0][1], 'Sara, Energico (Rock, Hard rock, Metal)');
+    // Niente parentesi annidate dai nomi lunghi degli stili.
+    drums.characterOptions('jazz', t).forEach(o => assert.ok((o[1].match(/\(/g) || []).length === 1, o[1]));
+    // Ogni stile ha un batterista di base fra quelli del menu.
+    const names = drums.CHARACTERS.map(c => c[0]);
+    drums.STYLES.forEach(st => assert.ok(names.includes(st[2]), st[0]));
+});

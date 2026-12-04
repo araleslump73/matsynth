@@ -53,9 +53,11 @@
         previewBusy: false, reasonTimer: null, lastPreviewPitch: -1,
         // Lane dei controlli (sola lettura): 'vel' = velocity delle note, altrimenti l'id del controllo ('cc:74', 'pb', 'm73:cutoff').
         ctrl: 'vel', ctrlByTrack: {},
-        auto: { list: [], listKey: null, listBusy: false, points: [], range: [0, 127], integer: true, curveKey: null, curveCtrl: null, curveBusy: false },
+        // list: controlli registrati; la curva letta e la sua modifica stanno in `lane` (auto_lane.js, condiviso con Studio).
+        auto: { list: [], listKey: null, listBusy: false, curveKey: null, curveBusy: false },
         menuOpen: false
     };
+    var lane = null;
     if (M.ZOOM_X.indexOf(ui.ppb) < 0) ui.ppb = M.DEFAULT_X;
     if (M.ZOOM_Y.indexOf(ui.rowH) < 0) ui.rowH = M.DEFAULT_Y;
 
@@ -104,6 +106,7 @@
         if (e.code === 'TRANSPORT_ACTIVE') return tx('midi_editor.ferma_play_record_prima_di');
         if (e.code === 'RECORDING_ACTIVE') return tx('midi_editor.non_disponibile_durante_il_record');
         if (e.code === 'EMPTY_CLIPBOARD') return tx('midi_editor.appunti_vuoti');
+        if (d.reason === 'fuori clip') return tx('editor.ae_fuori_clip');
         if (d.reason === 'pairing') return tx('midi_editor.modifica_rifiutata_due_note_uguali');
         if (d.reason === 'max_events') return tx('midi_editor.troppi_eventi_nel_progetto');
         return e.message || tx('midi_editor.operazione_non_riuscita');
@@ -220,18 +223,15 @@
                 loadAuto();
             });
         }
-        if (ui.ctrl !== 'vel' && !a.curveBusy && (a.curveKey !== key || a.curveCtrl !== ui.ctrl)) {
+        if (ui.ctrl !== 'vel' && !a.curveBusy && (a.curveKey !== key || lane.curveCtrl() !== ui.ctrl)) {
             var ctrl = ui.ctrl;
             a.curveBusy = true;
             api.request('GET', autoBase() + '/' + ctrl + autoQuery()).then(function (r) {
                 a.curveBusy = false;
                 var b = r.ok && r.body ? r.body : {};
                 if (key === autoKey() && ctrl === ui.ctrl) {
-                    var rg = M.ctrlRange(ctrl);
-                    a.points = M.sortPoints(b.points);
-                    a.range = isFinite(b.min) && isFinite(b.max) && b.max > b.min ? [Number(b.min), Number(b.max)] : rg;
-                    a.integer = b.integer !== undefined ? !!b.integer : !/^m73:/.test(ctrl);
-                    a.curveKey = key; a.curveCtrl = ctrl;
+                    lane.setCurve(ctrl, b);
+                    a.curveKey = key;
                     renderReadout(); scheduleDraw();
                 }
                 loadAuto();
@@ -239,10 +239,8 @@
         }
     }
 
-    function resetAutoCurve() {
-        var a = ui.auto;
-        a.points = []; a.curveKey = null; a.curveCtrl = null;
-    }
+    // Allinea la lane condivisa a traccia e controllo scelti (azzera curva e modifica in corso); 'vel' = lane spenta.
+    function syncLane() { lane.setTrack(ui.track); lane.setCtrl(ui.ctrl === 'vel' ? null : ui.ctrl); }
 
     function isMugTrack() {
         var p = state.get('parts'), items = p && p.items ? p.items : [];
@@ -256,9 +254,9 @@
         closeMenu();
         if (id === ui.ctrl) return;
         ui.ctrl = id; ui.ctrlByTrack[ui.track] = id;
-        resetAutoCurve();
+        ui.auto.curveKey = null; syncLane();
         renderChips(); renderReadout();
-        if (el.velLane) el.velLane.classList.toggle('is-ctrl', id !== 'vel');
+        laneMode();
         if (id !== 'vel') loadAuto();
         scheduleDraw();
     }
@@ -278,16 +276,23 @@
         rec.forEach(function (id) { el.chips.appendChild(chip(M.ctrlLabel(id), id, true, ui.ctrl === id)); });
         if (ui.ctrl !== 'vel' && rec.indexOf(ui.ctrl) < 0) el.chips.appendChild(chip(M.ctrlLabel(ui.ctrl), ui.ctrl, false, true));
         setText(el.velLabel, ui.ctrl === 'vel' ? tx('editor.vel') : M.ctrlLabel(ui.ctrl));
-        el.velLane.title = ui.ctrl === 'vel' ? tx('editor.trascina_in_verticale_per_cambiare') : tx('editor.auto_sola_lettura');
+        el.velLane.title = ui.ctrl === 'vel' ? tx('editor.trascina_in_verticale_per_cambiare') : tx('editor.ae_lane');
+        renderAutoBar();
+    }
+
+    // Lane dei controlli: piu' alta (CSS .is-ctrl), barra di conferma e strumenti attivi.
+    function laneMode() {
+        var on = ui.ctrl !== 'vel';
+        el.velLane.classList.toggle('is-ctrl', on);
+        el.velLane.parentNode.classList.toggle('is-ctrl', on);
+        renderAutoBar();
     }
 
     // Valore al cursore (o alla testina durante il play), nelle unita' del controllo.
     function renderReadout() {
-        if (!el.readout) return;
+        if (!el.readout || !lane) return;
         if (ui.ctrl === 'vel') { setText(el.readout, ''); return; }
-        var beat = !transport().is_playing && ui.cursorBeat !== null ? ui.cursorBeat : posBeat();
-        var a = ui.auto, v = a.curveCtrl === ui.ctrl ? M.valueAt(a.points, beat) : null;
-        setText(el.readout, tx('editor.auto_valore', { value: M.formatValue(v, a.integer), pos: fmtBeat(beat) }));
+        lane.readout();
     }
 
     function openMenu() {
@@ -476,7 +481,8 @@
         }
         drawKeys(v, h, nTop, nBot);
         drawRuler(v, w, b0, b1);
-        if (ui.ctrl === 'vel') drawVel(v, vis, selSet); else drawCtrl(v, vis);
+        ui.vis = vis;
+        if (ui.ctrl === 'vel') drawVel(v, vis, selSet); else lane.draw();
         renderPlayhead();
     }
 
@@ -538,40 +544,27 @@
         }
     }
 
-    // Lane dei controlli: curva a gradini del controllo scelto (solo la clip aperta), stessa scala orizzontale del piano roll.
-    function drawCtrl(v, vis) {
-        var w = el.velLane.clientWidth, h = el.velLane.clientHeight;
-        if (w < 2 || h < 2) return;
-        var ctx = sizeCanvas(el.velCanvas, w, h), a = ui.auto, ready = a.curveCtrl === ui.ctrl;
-        ctx.fillStyle = '#0d0d14'; ctx.fillRect(0, 0, w, h);
-        ctx.fillStyle = '#1f1f2e'; ctx.fillRect(0, 3, w, 1); ctx.fillRect(0, h - 4, w, 1);
+    // Sfondo e cursore della lane dei controlli (il resto lo disegna auto_lane.js): fuori dalla clip aperta la lane non si modifica.
+    function ctrlBack(ctx, v, w, h) {
+        var clip = ui.clipId !== null ? findClip(ui.clipId) : null, vis = ui.vis || [];
+        if (clip) {
+            ctx.fillStyle = 'rgba(0,0,0,0.45)';
+            var cx0 = Math.max(0, Math.min(w, M.beatToX(v, clip.start_beat))), cx1 = Math.max(0, Math.min(w, M.beatToX(v, clip.end_beat)));
+            ctx.fillRect(0, 0, cx0, h); ctx.fillRect(cx1, 0, w - cx1, h);
+        }
         ctx.fillStyle = 'rgba(255,255,255,0.10)';                       // inizio delle note, appena visibile
         for (var k = 0; k < vis.length; k++) {
             var x = Math.round(M.beatToX(v, ui.notes[vis[k]].start));
             if (x >= 0 && x <= w) ctx.fillRect(x, 0, 1, h);
         }
+    }
+    function ctrlFront(ctx, v, w, h) {
         if (ui.cursorBeat !== null) { ctx.fillStyle = '#ffab40'; ctx.fillRect(Math.round(M.beatToX(v, ui.cursorBeat)), 0, 1, h); }
-        var lo = a.range[0], hi = a.range[1];
-        ctx.font = '9px sans-serif'; ctx.textBaseline = 'top'; ctx.fillStyle = '#9a9cb0';
-        ctx.fillText(M.formatValue(hi, a.integer), 3, 5);
-        ctx.textBaseline = 'bottom'; ctx.fillText(M.formatValue(lo, a.integer), 3, h - 5);
-        if (!ready || !a.points.length) {
-            if (ready) { ctx.textBaseline = 'middle'; ctx.textAlign = 'center'; ctx.fillText(tx('editor.auto_nessun_evento'), w / 2, h / 2); ctx.textAlign = 'left'; }
-            return;
-        }
-        var g = M.stepPath(a.points, v, w, h, lo, hi, 4);
-        if (!g.path.length) return;
-        ctx.strokeStyle = '#00d4ff'; ctx.lineWidth = 1.5; ctx.lineJoin = 'round';
-        ctx.beginPath();
-        g.path.forEach(function (p, i) { if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); });
-        ctx.stroke();
-        ctx.fillStyle = '#00d4ff';
-        g.dots.forEach(function (p) { ctx.beginPath(); ctx.arc(p[0], p[1], 3, 0, 6.2832); ctx.fill(); });
     }
 
     function renderPlayhead() {
         if (!el.playhead) return;
-        renderReadout();
+        lane.frame();
         var v = view(), x = M.beatToX(v, posBeat());
         var t = 'translateX(' + Math.round(x) + 'px)';
         var show = x >= 0 && x <= el.grid.clientWidth;
@@ -624,6 +617,7 @@
         }
         if (n && ui.cursorBeat !== null) setText(el.selText, el.selText.textContent + tx('midi_editor.incolla_a') + fmtBeat(ui.cursorBeat));
         el.root.classList.toggle('is-readonly', rec);
+        renderAutoBar();
     }
 
     function renderHeader() {
@@ -880,7 +874,7 @@
     function velFromY(y) { var h = el.velLane.clientHeight; return Math.max(1, Math.min(127, Math.round((1 - (y - 2) / (h - 4)) * 127))); }
     function onVelDown(e) {
         if (e.button !== undefined && e.button > 0) return;
-        if (ui.ctrl !== 'vel') return;       // lane dei controlli: sola lettura
+        if (ui.ctrl !== 'vel') return lane.down(e);       // lane dei controlli: strumenti di modifica della curva
         if (!canEdit()) return;
         var p = local(e, el.velLane), v = view();
         var vis = M.visibleIndices(ui.notes, M.xToBeat(v, p.x - 12), M.xToBeat(v, p.x + 12), ui.maxLen);
@@ -899,12 +893,14 @@
         renderCommands(); scheduleDraw();
     }
     function onVelMove(e) {
+        if (ui.ctrl !== 'vel') return lane.move(e);
         if (!ui.drag || ui.drag.kind !== 'vel') return;
         ui.drag.value = velFromY(local(e, el.velLane).y);
         setText(el.reason, 'Velocity ' + ui.drag.value);
         scheduleDraw();
     }
     function onVelUp(e) {
+        if (ui.ctrl !== 'vel') return lane.up(e);
         var d = ui.drag;
         if (!d || d.kind !== 'vel') return;
         ui.drag = null;
@@ -912,6 +908,35 @@
         var res = M.velocityEdits(ui.notes, d.list, d.value, 'set');
         if (res.edits.length) edit(M.editRequest(ui.track, ui.rev, res.edits), 'Velocity ' + d.value, res.keys);
         scheduleDraw();
+    }
+
+    /* ── Lane dei controlli: disegno, gesti, strumenti, barra di conferma e "Ascolta" stanno in auto_lane.js (anche Studio) ── */
+    function renderAutoBar() { if (lane) lane.render(); }
+    function createLane() {
+        var ctl = MS.autoLane.create({
+            M: M, api: api, daw: daw, transport: transport, recording: recording,
+            ppb: function () { return ui.ppb; }, scrollLeft: function () { return el.scroll.scrollLeft; }, snap: function () { return ui.snap; },
+            clipsOf: function () { var c = ui.clipId !== null ? findClip(ui.clipId) : null; return c ? [c] : []; },   // la clip aperta: la sola modificabile
+            revision: function () { return ui.rev; }, busy: function () { return ui.busy; }, fmtBeat: fmtBeat, posBeat: posBeat,
+            cursorBeat: function () { return ui.cursorBeat; }, beatsPerMeasure: function () { return ui.bpmeas || 4; },
+            color: trackColor, showReason: showReason, requestDraw: scheduleDraw,
+            edit: function (req) { return edit(req, null, null); },
+            seekPlay: function (beat) {
+                var seek = api.command ? api.command('transport_cmd', { cmd: 'seek_beat', beat: beat }, { method: 'POST', url: '/api/daw/seek_beat', body: { beat: beat } })
+                    : api.request('POST', '/api/daw/seek_beat', { beat: beat });
+                return seek.then(function (r) {
+                    if (!r.ok) { toast(errorText(r), 'error'); return false; }
+                    return transportCmd('play_start').then(function () { return true; });
+                });
+            },
+            stop: function () { transportCmd('play_stop'); }
+        });
+        return ctl.attach({
+            curve: el.velLane, canvas: el.velCanvas, bar: el.abar, barText: el.abarText, toolsWrap: el.atools, readout: el.readout,
+            bFixed: el.abarFixed, bCancel: el.abarCancel, bOk: el.abarOk, bListen: el.abarListen,
+            tools: el.atools.querySelectorAll('[data-ed-atool]'), emptyKey: 'editor.auto_nessun_evento',
+            drawBack: ctrlBack, drawFront: ctrlFront
+        });
     }
 
     /* ── Operazioni della barra ─────────────────────────────────────── */
@@ -1003,6 +1028,7 @@
             case 'fit': return fit();
         }
     }
+
 
     function setTool(tool) {
         ui.tool = tool;
@@ -1157,11 +1183,11 @@
             ui.notes = []; ui.clips = []; ui.rev = null; ui.loaded = false; ui.events = []; ui.evRev = null;
             ui.track = track; ui.ctrl = ui.ctrlByTrack[track] || 'vel';
             ui.auto.list = [];
-            closeMenu(); renderChips(); renderReadout();
-            el.velLane.classList.toggle('is-ctrl', ui.ctrl !== 'vel');
+            closeMenu(); syncLane(); renderChips(); renderReadout();
+            laneMode();
         }
         ui.track = track;
-        ui.auto.listKey = null; resetAutoCurve();
+        ui.auto.listKey = null; ui.auto.curveKey = null; syncLane();
         state.setPref('editor.track', track);
         ui.clipId = o.clipId !== undefined && o.clipId !== null ? Number(o.clipId) : null;
         ui.sel = []; ui.evSel = {}; ui.cursorBeat = o.startBeat !== undefined && o.startBeat !== null ? Number(o.startBeat) : null;
@@ -1180,6 +1206,8 @@
             if (b.hasAttribute('data-ed-ctrl-more')) return ui.menuOpen ? closeMenu() : openMenu();
             if (b.hasAttribute('data-ed-op')) return runOp(b.getAttribute('data-ed-op'), b);
             if (b.hasAttribute('data-ed-cmd')) return onCmd(b.getAttribute('data-ed-cmd'), b);
+            if (b.hasAttribute('data-ed-atool')) return b.disabled ? null : lane.tool(b.getAttribute('data-ed-atool'));
+            if (b.hasAttribute('data-ed-abar')) return b.disabled ? null : lane.action(b.getAttribute('data-ed-abar'));
             if (b.hasAttribute('data-ed-tool')) return setTool(b.getAttribute('data-ed-tool'));
             if (b.hasAttribute('data-ed-tab')) return setTab(b.getAttribute('data-ed-tab'));
             if (b.hasAttribute('data-ed-ev')) return onEvAction(b.getAttribute('data-ed-ev'));
@@ -1269,6 +1297,8 @@
         el.keysCanvas = $('ed-keys-canvas'); el.velLane = $('ed-vel-lane'); el.velCanvas = $('ed-vel-canvas');
         el.velLabel = $('ed-vel-label'); el.chips = $('ed-ctrl-chips'); el.more = $('ed-ctrl-more'); el.readout = $('ed-ctrl-readout');
         el.menu = $('ed-ctrl-menu'); el.search = $('ed-ctrl-search'); el.list = $('ed-ctrl-list');
+        el.atools = $('ed-atools'); el.abar = $('ed-abar'); el.abarText = $('ed-abar-text');
+        el.abarFixed = $('ed-abar-fixed'); el.abarCancel = $('ed-abar-cancel'); el.abarOk = $('ed-abar-ok'); el.abarListen = $('ed-abar-listen');
         el.selText = $('ed-sel-text');
         el.qGrid = $('ed-q-grid'); el.qStrength = $('ed-q-strength'); el.qSwing = $('ed-q-swing');
         el.qStrengthOut = $('ed-q-strength-out'); el.qSwingOut = $('ed-q-swing-out');
@@ -1287,7 +1317,8 @@
         units.fillSnapSelect(el.qGrid, ui.snap > 0 ? ui.snap : 0.25, units.QUANT_OPTIONS);
         $('ed-audition').setAttribute('aria-pressed', String(ui.audition));
         setTool('select');
-        renderChips();
+        lane = createLane(); syncLane();
+        renderChips(); laneMode();
         wire();
         if (visible()) open({});
     }

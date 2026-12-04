@@ -62,8 +62,26 @@
 .ed-ctrl-empty { padding: 12px 4px; color: var(--ms-text-dim); font-size: 0.85rem; }
 .ed-vel.is-ctrl { cursor: default; }
 .ed-vel-row { flex: 0 0 64px; border-top: 1px solid var(--ms-border); background: #0d0d14; }
+.ed-vel-row.is-ctrl { flex-basis: 140px; }
 .ed-vel { position: relative; flex: 1 1 auto; overflow: hidden; touch-action: none; cursor: ns-resize; }
-@media (max-height: 700px) { .ed-vel-row { flex-basis: 48px; } }
+@media (max-height: 700px) { .ed-vel-row { flex-basis: 48px; } .ed-vel-row.is-ctrl { flex-basis: 100px; } }
+/* Strumenti della curva: sempre nel layout (visibility), cosi' passare da Velocity a un controllo non sposta la fila. */
+.ed-atools { flex: 0 0 auto; display: flex; gap: 4px; }
+.ed-atools.is-off { visibility: hidden; }
+.ed-atool {
+    flex: 0 0 auto; width: var(--ms-touch); height: var(--ms-touch); display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 10px; border: 1px solid var(--ms-border); background: var(--ms-surface-2); color: var(--ms-text);
+    font-size: 1rem; cursor: pointer; touch-action: manipulation;
+}
+.ed-atool[aria-pressed="true"] { border-color: var(--ms-accent); color: var(--ms-accent); background: rgba(0, 212, 255, 0.12); }
+.ed-atool:disabled { opacity: 0.4; cursor: default; }
+/* Barra sotto la lane: spazio riservato (altezza fissa) solo con un controllo scelto; testo troncato, pulsanti sempre a destra. */
+.ed-abar { flex: 0 0 auto; display: none; align-items: center; gap: 8px; height: 52px; padding: 0 8px; border-top: 1px solid var(--ms-border); background: #0f0f18; overflow: hidden; }
+.ed-abar.is-on { display: flex; }
+.ed-abar-text { flex: 1 1 0; min-width: 0; font-size: 0.8rem; color: var(--ms-text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ed-abar-text.is-strong { color: var(--ms-text); }
+.ed-abar-btn { flex: 0 0 auto; }
+.ed-abar-btn[hidden] { display: none; }
 
 .ed-context { flex: 0 0 auto; }
 .ed-pop {
