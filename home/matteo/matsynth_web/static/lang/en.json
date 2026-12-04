@@ -1238,6 +1238,8 @@
  "library_midi.esporta_midi_2": " Export MIDI",
  "library_midi.nome_del_file_midi": "MIDI file name (notes only)",
  "library_midi.esportato": "Exported: {name}",
+"library_midi.audio_salvato": "Audio exported",
+"library_midi.audio_nella_cartella": "The file «{name}» is in the «{folder}» folder.",
  "library_midi.esporta_audio": "Export audio (WAV)",
  "library_midi.esporta_audio_2": " Export audio",
  "library_midi.nome_del_file_audio": "File name. The song plays from the start while it is recorded (it takes as long as the song). Don't play meanwhile; Stop cancels.",

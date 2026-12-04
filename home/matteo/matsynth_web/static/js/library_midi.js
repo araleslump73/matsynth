@@ -344,8 +344,8 @@
             myJob = null;
             if (s.state === 'done') {
                 var warns = (s.warnings || []).map(audioWarningText).filter(Boolean).join(' ');
-                ui.notify(tx('library_midi.esportato', { name: s.filename }) + (warns ? ' ' + warns : ''), warns ? 'warn' : 'ok');
-                if (env.download) env.download('/api/audio_files/' + enc(s.filename), s.filename);
+                // WAV e MP3: nessun download sul dispositivo, il file resta sul Pi nella cartella "File audio".
+                problem(tx('library_midi.audio_salvato'), [tx('library_midi.audio_nella_cartella', { name: s.filename, folder: tx('library_midi.file_audio') }), warns].filter(Boolean).join(' '));
             } else if (s.state === 'error') {
                 ui.notify(tx(s.kind === 'convert' ? 'library_midi.mp3_non_creato' : 'library_midi.audio_non_esportato') + ': ' + ((s.error && s.error.message) || tx('library_midi.errore')), 'error');
             } else if (s.state === 'cancelled') {

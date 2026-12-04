@@ -1238,6 +1238,8 @@
  "library_midi.esporta_midi_2": " Esporta MIDI",
  "library_midi.nome_del_file_midi": "Nome del file MIDI (solo le note)",
  "library_midi.esportato": "Esportato: {name}",
+"library_midi.audio_salvato": "Audio esportato",
+"library_midi.audio_nella_cartella": "Il file «{name}» è nella cartella «{folder}».",
  "library_midi.esporta_audio": "Esporta audio (WAV)",
  "library_midi.esporta_audio_2": " Esporta audio",
  "library_midi.nome_del_file_audio": "Nome del file. Il brano suona dall'inizio e viene registrato (dura quanto il brano). Non suonare nel frattempo; Stop annulla.",
