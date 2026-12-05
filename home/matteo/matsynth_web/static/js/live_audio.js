@@ -34,17 +34,6 @@
         return Math.round(Math.max(0, Math.min(1, (rect.bottom - 8 - clientY) / span)) * 127);
     }
 
-    var EQ_BANDS = ['low', 'mid', 'high'];
-    // EQ della traccia in dB; il campo manca quando e' piatta.
-    function eqOf(t) {
-        var out = {};
-        EQ_BANDS.forEach(function (b) { out[b] = t && t.eq && t.eq[b] ? t.eq[b] : 0; });
-        return out;
-    }
-    function dbText(v) { return (v > 0 ? '+' : '') + v + ' dB'; }
-
-    api.eqOf = eqOf;
-    api.dbText = dbText;
     api.tracksOf = tracksOf;
     api.trackOf = trackOf;
     api.inputLabel = inputLabel;
@@ -82,17 +71,6 @@
             send('PATCH', url(slot), { volume: v }).then(function () {
                 delete busy[slot];
                 if (q.next !== null) sendVolume(slot, q.next);
-            });
-        }
-        var eqBusy = {};                              // come il volume, una coda per traccia e banda
-        function sendEq(slot, band, v) {
-            var key = slot + band;
-            if (eqBusy[key]) { eqBusy[key].next = v; return; }
-            var q = eqBusy[key] = { next: null }, body = { eq: {} };
-            body.eq[band] = v;
-            send('PATCH', url(slot), body).then(function () {
-                delete eqBusy[key];
-                if (q.next !== null) sendEq(slot, band, q.next);
             });
         }
         function toggle(slot, flag) {
@@ -190,19 +168,9 @@
 
         /* ── Pannello della traccia selezionata ── */
         var pName = h('input', { type: 'text', class: 'ms-select lv-au-name', maxlength: '32', 'aria-label': tx('audio.nome_traccia_audio') });
-        var pVol = h('input', { type: 'range', class: 'pp-range lv-au-vol', min: '0', max: '127', step: '1', 'aria-label': tx('audio.volume') });
-        var pVolText = h('output', { class: 'lv-au-voltext' });
-        var pEq = {};
-        var EQ_LABELS = { low: tx('live.eq_bassi'), mid: tx('live.eq_medi'), high: tx('live.eq_alti') };
-        var pEqRows = EQ_BANDS.map(function (band) {
-            var input = h('input', { type: 'range', class: 'pp-range lv-au-eq', min: '-12', max: '12', step: '1', 'aria-label': 'EQ ' + EQ_LABELS[band] });
-            var text = h('output', { class: 'lv-au-voltext lv-au-eqtext' });
-            function set(v) { input.value = String(v); text.textContent = dbText(v); sendEq(selected, band, v); }
-            input.addEventListener('input', function () { set(+input.value); });
-            input.addEventListener('dblclick', function () { set(0); });
-            pEq[band] = { input: input, text: text };
-            return h('label', { class: 'lv-au-volrow' }, [h('span', { class: 'lv-au-eqlabel', text: EQ_LABELS[band] }), input, text]);
-        });
+        var pVol = h('input', { type: 'range', class: 'au-range lv-au-vol', min: '0', max: '127', step: '1', 'aria-label': tx('audio.volume') });
+        var pVolText = h('output', { class: 'au-vol-val' });
+        var pEqCard = MS.studioAudio.eqCard({ send: function (slot, body) { return send('PATCH', url(slot), body); } });
         var pInfo = h('p', { class: 'ms-note' });
         var pLoad = h('button', { type: 'button', class: 'lv-btn' }, [icon('file-import'), ' ' + tx('audio.carica_file')]);
         var pStudio = h('button', { type: 'button', class: 'lv-btn' }, [icon('sliders-h'), ' ' + tx('audio.apri_in_studio')]);
@@ -211,8 +179,8 @@
         var pLevel = h('span', { class: 'lv-au-level lv-au-level-wide', 'aria-hidden': 'true' }, [h('span')]);
         [
             h('label', { class: 'ms-field' }, [h('span', { text: tx('audio.nome_traccia_audio') }), pName]),
-            h('label', { class: 'ms-field' }, [h('span', { text: tx('audio.volume') }), h('span', { class: 'lv-au-volrow' }, [pVol, pVolText])]),
-            h('div', { class: 'ms-field', title: tx('audio.eq_aiuto') }, [h('span', { text: tx('audio.eq') })].concat(pEqRows)),
+            h('label', { class: 'au-volrow' }, [h('span', { class: 'au-vol-label', text: tx('audio.volume') }), pVol, pVolText]),
+            pEqCard.el,
             pInfo,
             h('div', { class: 'lv-au-actions' }, [pLoad, pStudio]),
             h('label', { class: 'ms-field' }, [h('span', { text: tx('audio.ingresso') }), pInput]),
@@ -221,7 +189,7 @@
         ].forEach(function (n) { opts.host.appendChild(n); });
 
         pName.addEventListener('change', function () { if (pName.value.trim()) send('PATCH', url(selected), { name: pName.value.trim() }); });
-        pVol.addEventListener('input', function () { pVolText.textContent = pVol.value; sendVolume(selected, +pVol.value); });
+        pVol.addEventListener('input', function () { pVolText.textContent = pVol.value; MS.studioAudio.paintRange(pVol); sendVolume(selected, +pVol.value); });
         pLoad.addEventListener('click', function () { loadFile(selected); });
         pStudio.addEventListener('click', function () {
             MS.shell.showView('studio');
@@ -247,14 +215,8 @@
             opts.host.hidden = !t;
             if (!t) return;
             if (doc.activeElement !== pName && pName.value !== t.name) pName.value = t.name;
-            if (doc.activeElement !== pVol) { pVol.value = String(t.volume); pVolText.textContent = String(t.volume); }
-            var eq = eqOf(t);
-            EQ_BANDS.forEach(function (band) {
-                var e = pEq[band];
-                if (doc.activeElement === e.input) return;
-                e.input.value = String(eq[band]);
-                setText(e.text, dbText(eq[band]));
-            });
+            if (doc.activeElement !== pVol) { pVol.value = String(t.volume); pVolText.textContent = String(t.volume); MS.studioAudio.paintRange(pVol); }
+            pEqCard.update(t, false);
             var n = t.clips.length;
             setText(pInfo, n ? tx('audio.clip_sulla_traccia', { count: n }) : tx('audio.nessuna_clip'));
             pLoad.disabled = !!(transport().is_playing || transport().is_recording);

@@ -775,6 +775,9 @@
                 var a = audioSel ? model.audioTrack(d, s.track) : null;
                 el.inspVol.value = String(a ? a.volume : partVolume(s.track));
             }
+            setText(el.inspVolText, el.inspVol.value);
+            MS.studioAudio.paintRange(el.inspVol);
+            if (audioSel) inspEq().update(model.audioTrack(d, s.track), false);
             el.inspVol.disabled = !audioSel && !volumeAllowed(s.track);      // come il cursore di Suona
             el.inspLoad.setAttribute('data-st-load', String(s.track));
             el.inspLoad.disabled = isActive();
@@ -783,6 +786,17 @@
         el.soundAudio.hidden = !showInput;
         if (showInput && !ui.inputShown) loadInput();
         ui.inputShown = showInput;
+    }
+
+    // EQ della traccia audio selezionata: lo stesso riquadro di Suona, creato alla prima traccia audio aperta.
+    function inspEq() {
+        if (!ui.eqCard) {
+            ui.eqCard = MS.studioAudio.eqCard({ send: function (slot, body) {
+                return api.request('PATCH', '/api/audio_tracks/' + slot, body).then(function (r) { if (!r.ok) showReason(r.message); return r; });
+            } });
+            el.inspEq.appendChild(ui.eqCard.el);
+        }
+        return ui.eqCard;
     }
 
     function volumeAllowed(t) {
@@ -2243,6 +2257,8 @@
         ['input', 'change'].forEach(function (name) {
             el.inspVol.addEventListener(name, function () {
                 var s = sel();
+                setText(el.inspVolText, el.inspVol.value);
+                MS.studioAudio.paintRange(el.inspVol);
                 if (s.kind !== 'none') sendVolume(s.track, Number(el.inspVol.value), name === 'change');
             });
         });
@@ -2368,7 +2384,7 @@
         if (!el.root) return;
         ['rows', 'scroll', 'content', 'playhead', 'cursor', 'density', 'ruler', 'bpm', 'meter', 'snap', 'play',
             'record', 'undo', 'redo', 'click', 'loop', 'bbt', 'time', 'reason', 'swatches', 'cutline', 'quant', 'selbar', 'inspector', 'empty', 'tempo', 'more'].forEach(function (k) { el[k] = $('st-' + k); });
-        el.inspector = $('st-inspector'); el.clipOps = $('st-clip-ops'); el.inspVol = $('st-insp-vol'); el.inspLoad = $('st-insp-load');
+        el.inspector = $('st-inspector'); el.clipOps = $('st-clip-ops'); el.inspVol = $('st-insp-vol'); el.inspVolText = $('st-insp-voltext'); el.inspEq = $('st-insp-eq'); el.inspLoad = $('st-insp-load');
         el.soundAudio = $('st-sound-audio'); el.inputSel = $('st-au-input-insp'); el.inputNote = $('st-au-input-note');
         el.nav = $('st-nav'); el.navThumb = $('st-nav-thumb'); el.navCanvas = $('st-nav-canvas'); el.navPlayhead = $('st-nav-playhead');
         el.rulerCanvas = $('st-ruler-canvas');

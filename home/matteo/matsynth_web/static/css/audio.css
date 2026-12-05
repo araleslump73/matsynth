@@ -91,11 +91,83 @@
 .lv-au-volrow { display: flex; align-items: center; gap: 10px; }
 .lv-au-volrow .pp-range { flex: 1 1 auto; }
 .lv-au-voltext { width: 3em; text-align: right; font-variant-numeric: tabular-nums; }
-.lv-au-eqlabel { width: 4.5em; }
-.lv-au-eqtext { width: 4.5em; white-space: nowrap; }
 .lv-au-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .lv-au-actions .lv-btn { min-height: var(--ms-touch); }
 @media (min-width: 1700px) {
     /* con le tracce audio le strisce non stanno piu' in 16 colonne: tornano a scorrere */
     .lv-strips.has-audio { display: flex; overflow-x: auto; }
 }
+
+/* ── Volume ed EQ della traccia audio (Suona e Studio) ─────────────────────────────────────────────────────────
+ * Lo stesso linguaggio del batterista: riquadri scuri, riga nome | barra | valore, manopole colorate per banda.
+ * Misure fisse (niente si sposta mentre cambiano i valori), nessuna transizione ne' filter. */
+.au-volrow { display: grid; grid-template-columns: 5.6em minmax(0, 1fr) 3em; align-items: center; column-gap: 10px; height: 48px; margin: 0;
+    padding: 0 12px; border: 1px solid #26263a; border-radius: 14px; background: #151522; }
+.au-vol-label { font-size: 0.84rem; font-weight: 700; color: var(--ms-text); }
+.au-vol-val { font-size: 0.9rem; font-weight: 800; color: #b794ff; text-align: right; font-variant-numeric: tabular-nums; }
+.au-range { --p: 78%; width: 100%; height: 44px; margin: 0; background: transparent; cursor: pointer; touch-action: pan-y; -webkit-appearance: none; appearance: none; }
+.au-range::-webkit-slider-runnable-track { height: 8px; border-radius: 4px;
+    background: linear-gradient(to right, var(--ms-accent), #b794ff) 0 0 / var(--p) 100% no-repeat, #2a2a40; }
+.au-range::-moz-range-track { height: 8px; border-radius: 4px; background: #2a2a40; }
+.au-range::-moz-range-progress { height: 8px; border-radius: 4px; background: linear-gradient(to right, var(--ms-accent), #b794ff); }
+.au-range::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 22px; height: 22px; margin-top: -7px; box-sizing: border-box;
+    border-radius: 50%; background: #fff; border: 4px solid #b794ff; box-shadow: 0 0 0 4px rgba(183, 148, 255, 0.16), 0 2px 5px rgba(0, 0, 0, 0.6); }
+.au-range::-moz-range-thumb { width: 22px; height: 22px; box-sizing: border-box; border-radius: 50%; background: #fff; border: 4px solid #b794ff; }
+.au-range:disabled { cursor: not-allowed; opacity: 0.4; }
+.au-range:focus-visible { outline: none; }
+.au-range:focus-visible::-webkit-slider-thumb { box-shadow: var(--ms-focus); }
+#st-track-form .au-volrow { margin: 10px 0; }
+#st-insp-eq { margin: 0 0 12px; }
+
+.au-eq { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid #26263a; border-radius: 14px; background: #151522; }
+.au-eq-head { display: flex; align-items: center; gap: 10px; min-height: 32px; cursor: help; }
+.au-eq-icon { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 9px; flex: none;
+    background: linear-gradient(135deg, #ff9f43, #4cd99a 50%, #29b6f6); color: #0b0b12; font-size: 0.85rem; }
+.au-eq-title { font-size: 0.84rem; font-weight: 800; letter-spacing: 1.2px; text-transform: uppercase; color: #fff; }
+.au-eq-badge { padding: 2px 8px; border-radius: 999px; font-size: 0.66rem; font-weight: 800; letter-spacing: 0.6px; text-transform: uppercase;
+    color: var(--ms-text-dim); background: #20202f; }
+.au-eq.is-on .au-eq-badge { color: #0b0b12; background: var(--ms-ok); }
+.au-eq-flat { margin-left: auto; min-height: 32px; padding: 0 12px; border: 1px solid #33334a; border-radius: 9px; background: #1c1c2b;
+    color: var(--ms-text); font: inherit; font-size: 0.78rem; font-weight: 700; cursor: pointer; touch-action: manipulation; }
+.au-eq-flat:disabled { opacity: 0.4; cursor: default; }
+.au-eq-flat:focus-visible { outline: none; box-shadow: var(--ms-focus); }
+
+.au-eq-graphbox { position: relative; height: 96px; border-radius: 10px; background: radial-gradient(ellipse at 50% 50%, #1b1b2e, #0e0e18); overflow: hidden; }
+.au-eq-graph { display: block; width: 100%; height: 100%; }
+.au-eq-grid { stroke: #24243a; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.au-eq-zero { stroke: #3a3a58; stroke-width: 1; stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
+.au-eq-line { fill: none; stroke-width: 2.5; stroke-linejoin: round; vector-effect: non-scaling-stroke; opacity: 0.45; }
+.au-eq-area { opacity: 0.08; }
+.au-eq.is-on .au-eq-line { opacity: 1; }
+.au-eq.is-on .au-eq-area { opacity: 0.22; }
+.au-eq-dot { stroke: #0b0b12; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.au-eq-hz { position: absolute; bottom: 3px; transform: translateX(-50%); font-size: 0.6rem; font-weight: 700; color: #55566e; pointer-events: none; }
+
+.au-eq-knobs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.au-eq-band { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 4px 6px; border-radius: 12px; background: #1a1a28; }
+.au-eq-band .kb { order: 0; }
+.au-eq-band .kb-dial { --ksize: 58px; order: 1; }
+.au-eq-band .kb-lbl { order: 2; margin-top: 4px; font-size: 0.72rem; color: var(--ms-text); }
+.au-eq-band .kb-val { font-size: 0.9rem; }
+.au-eq-bandhz { font-size: 0.64rem; font-weight: 700; color: var(--ms-text-dim); }
+.au-eq-low .kb-lbl { color: #ff9f43; }
+.au-eq-mid .kb-lbl { color: #4cd99a; }
+.au-eq-high .kb-lbl { color: #29b6f6; }
+.au-eq.is-disabled { opacity: 0.5; }
+
+/* Versione compatta (strip master): larga quanto i tre fader, curva bassa, manopole piccole, Azzera come icona. */
+.au-eq-compact { gap: 6px; width: 156px; box-sizing: border-box; padding: 8px; border-color: #5a4a20; background: #15130c; }
+.au-eq-compact .au-eq-head { gap: 6px; min-height: 26px; }
+.au-eq-compact .au-eq-icon { width: 24px; height: 24px; border-radius: 7px; font-size: 0.7rem; }
+.au-eq-compact .au-eq-title { font-size: 0.74rem; color: #e0c46a; }
+.au-eq-compact .au-eq-badge { padding: 1px 6px; font-size: 0.58rem; }
+.au-eq-compact .au-eq-flat { min-height: 26px; width: 30px; padding: 0; font-size: 0.72rem; }
+.au-eq-compact .au-eq-graphbox { height: 52px; border-radius: 8px; }
+.au-eq-compact .au-eq-hz { font-size: 0.52rem; bottom: 1px; }
+.au-eq-compact .au-eq-dot { r: 7px; }
+.au-eq-compact .au-eq-knobs { gap: 4px; }
+.au-eq-compact .au-eq-band { padding: 4px 0 2px; border-radius: 9px; background: transparent; }
+.au-eq-compact .au-eq-band .kb-dial { --ksize: 42px; }
+.au-eq-compact .au-eq-band .kb-val { font-size: 0.74rem; }
+.au-eq-compact .au-eq-band .kb-lbl { margin-top: 2px; font-size: 0.6rem; letter-spacing: 0.3px; }
+@media (max-width: 767px) { .au-eq-compact { width: auto; } }

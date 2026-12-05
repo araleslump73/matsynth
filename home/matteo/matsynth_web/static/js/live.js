@@ -44,9 +44,6 @@
     }
 
     function formatMaster(def, v) { return Number(v).toFixed(def.digits); }
-    // Guadagno dell'EQ nella manopola: "+3", "0", "-5" (dB).
-    function eqDb(v) { return (v > 0 ? '+' : '') + v; }
-
     // Valori master da `/get_state` (chiavi di last_state.json). Chiave assente = valore predefinito + `known:false`.
     function masterFromState(st) {
         var out = {};
@@ -799,35 +796,22 @@
          * parte a ogni passo (coalescato) e si salva solo a manopola rilasciata. Senza mateq (JACK spento, non installato)
          * restano spente e dicono perche'. */
         var eqHost = $('lv-master-eq');
-        var EQ_BANDS = [{ key: 'low', label: tx('live.eq_bassi') }, { key: 'mid', label: tx('live.eq_medi') }, { key: 'high', label: tx('live.eq_alti') }];
-        var eqKnobs = {};
-        var eqDrag = {};
-        var eqCoal = pp.createCoalescer(function (key, v, meta) {
-            var body = { save: !!meta.final };
-            body[key] = v;
-            api.request('POST', '/api/eq', body).then(function (r) { if (!r.ok) masterSay('EQ: ' + pp.errorText(r), 'error'); });
-        }, pp.THROTTLE_MS * 2);
-        var eqRow = h('div', { class: 'lv-eq-knobs' });
-        EQ_BANDS.forEach(function (b) {
-            var k = pp.createKnob({ label: b.label, ariaLabel: 'EQ ' + b.label, min: -12, max: 12, def: 0, bipolar: true, color: '#e0c46a', format: eqDb,
-                onChange: function (v, final) { eqCoal.push(b.key, v, { final: !!final }, !!final); },
-                onDrag: function (on) { eqDrag[b.key] = on; },
-                onBlocked: function () { masterSay(tx('live.eq_non_disponibile'), 'warn'); } });
-            k.setEnabled(false);                      // spente finche' il server non dice che mateq c'e'
-            eqKnobs[b.key] = k;
-            eqRow.appendChild(k.el);
-        });
-        eqHost.appendChild(h('div', { class: 'lv-eq-title', title: tx('live.eq_aiuto'), text: 'EQ' }));
-        eqHost.appendChild(eqRow);
+        var eqCard = root.MatSynth.studioAudio.eqCard({ compact: true, title: 'EQ', help: tx('live.eq_aiuto'),
+            onBlocked: function () { masterSay(tx('live.eq_non_disponibile'), 'warn'); },
+            send: function (slot, body, final) {
+                var req = { save: !!final };
+                Object.keys(body.eq).forEach(function (k) { req[k] = body.eq[k]; });
+                return api.request('POST', '/api/eq', req).then(function (r) { if (!r.ok) masterSay('EQ: ' + pp.errorText(r), 'error'); return r; });
+            } });
+        eqCard.update({ id: 'main' }, true);          // spento finche' il server non dice che mateq c'e'
+        eqHost.appendChild(eqCard.el);
         function loadEq() {
             api.request('GET', '/api/eq').then(function (r) {
                 var b = r.ok && r.body && typeof r.body === 'object' ? r.body : null;
                 var on = !!(b && b.available && b.eq && b.eq.enabled !== false);
-                EQ_BANDS.forEach(function (d) {
-                    var k = eqKnobs[d.key];
-                    if (b && b.eq && !eqDrag[d.key]) k.set(pp.knobClamp(b.eq[d.key], -12, 12));
-                    k.setEnabled(on);
-                });
+                var eq = {};
+                ['low', 'mid', 'high'].forEach(function (k) { eq[k] = b && b.eq ? pp.knobClamp(b.eq[k], -12, 12) : 0; });
+                eqCard.update({ id: 'main', eq: eq }, !on);
                 eqHost.setAttribute('data-eq', on ? 'on' : 'off');
             });
         }

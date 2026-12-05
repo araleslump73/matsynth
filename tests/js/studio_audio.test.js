@@ -71,3 +71,19 @@ test('cambio di tempo con audio: messaggi di avanzamento e di esito', () => {
     assert.match(bad.text, /cambiato/);
     assert.strictEqual(fx.statusMessage({ effect: 'dc', state: 'working' }), null);     // gli effetti: nel pannello
 });
+
+test('EQ della traccia: valori, curva come mateq/eq.h', () => {
+    assert.deepStrictEqual(au.eqOf({}), { low: 0, mid: 0, high: 0 });
+    assert.deepStrictEqual(au.eqOf({ eq: { low: 3, mid: 0, high: -2 } }), { low: 3, mid: 0, high: -2 });
+    assert.ok(au.eqFlat({ low: 0, mid: 0, high: 0 }) && !au.eqFlat({ low: 0, mid: 1, high: 0 }));
+    assert.strictEqual(au.eqDb(3), '+3');
+    assert.strictEqual(au.eqDb(-2), '-2');
+    const near = (a, b, tol) => assert.ok(Math.abs(a - b) < tol, a + ' ~ ' + b);
+    au.eqResponse({ low: 0, mid: 0, high: 0 }, [20, 1000, 20000]).forEach((db) => near(db, 0, 1e-9));
+    const [lo, mid, hi] = au.eqResponse({ low: 12, mid: -6, high: 9 }, [20, 1000, 20000]);
+    near(lo, 12, 0.6);          // shelf: tutto il guadagno sotto la frequenza
+    near(mid, -6, 0.6);         // campana: il guadagno pieno al centro
+    near(hi, 9, 0.8);
+    const path = au.eqPath({ low: 0, mid: 0, high: 0 }, 300, 96, 10);
+    assert.ok(path.startsWith('M0.0 48.0') && path.split('L').length === 11);
+});

@@ -217,7 +217,8 @@
                         <button type="button" class="ms-btn ms-btn-secondary" data-st-cmd="track-flag" data-flag="mute" aria-pressed="false">{{ t('studio.m_muto') }}</button>
                         <button type="button" class="ms-btn ms-btn-secondary" data-st-cmd="track-flag" data-flag="solo" aria-pressed="false">{{ t('studio.s_solo') }}</button>
                     </div>
-                    <label class="ms-field"><span>{{ t('audio.volume') }}</span><input type="range" class="pp-range" id="st-insp-vol" min="0" max="127" step="1"></label>
+                    <label class="au-volrow"><span class="au-vol-label">{{ t('audio.volume') }}</span><input type="range" class="au-range" id="st-insp-vol" min="0" max="127" step="1"><output class="au-vol-val" id="st-insp-voltext"></output></label>
+                    <div class="st-audio-only" id="st-insp-eq"></div>
                     <div class="ms-actions st-audio-only"><button type="button" class="ms-btn ms-btn-secondary" id="st-insp-load"><i class="fas fa-file-import" aria-hidden="true"></i> {{ t('audio.carica_file') }}</button></div>
                     <label class="ms-field"><span>{{ t('studio.nome_traccia') }}</span><input type="text" class="ms-select" id="st-track-name" maxlength="32"></label>
                     <div class="ms-field"><span>{{ t('studio.colore') }}</span><div class="st-swatches" id="st-swatches"></div></div>
