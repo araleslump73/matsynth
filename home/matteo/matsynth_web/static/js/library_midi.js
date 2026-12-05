@@ -505,17 +505,29 @@
             // Contenitore proprio per ogni apertura: i listener si perdono con lui.
             var box = h('div', { class: 'lb-root' });
             host.appendChild(box);
-            var cur = h('p', { class: 'lv-curline' });
-            var buttons = h('div', { class: 'lb-headbtns' }, [
-                h('button', { type: 'button', class: 'lv-btn lv-btn-primary', 'data-song': 'save' }, [icon('save'), tx('library_midi.salva_2')]),
-                h('button', { type: 'button', class: 'lv-btn', 'data-song': 'saveas' }, [icon('plus'), tx('library_midi.salva_come_2')]),
-                h('button', { type: 'button', class: 'lv-btn', 'data-song': 'new' }, [icon('file'), tx('library_midi.nuovo_brano_3')]),
-                h('button', { type: 'button', class: 'lv-btn', 'data-song': 'import' }, [icon('upload'), tx('library_midi.importa_dal_pc')]),
-                h('button', { type: 'button', class: 'lv-btn', 'data-song': 'export' }, [icon('file-audio'), tx('library_midi.esporta_midi_2')]),
-                h('button', { type: 'button', class: 'lv-btn', 'data-song': 'audio' }, [icon('wave-square'), tx('library_midi.esporta_audio_2')])]);
-            box.appendChild(h('div', { class: 'lb-head' }, [cur, buttons]));
+            var cur = h('p', { class: 'lb-hero-name' });
+            function btn(act, iconName, label, cls) {
+                return h('button', { type: 'button', class: 'lv-btn' + (cls ? ' ' + cls : ''), 'data-song': act, title: label.trim() },
+                    [icon(iconName), h('span', { class: 'lb-btn-label', text: label.trim() })]);
+            }
+            // Comandi del brano raggruppati: salvataggio | crea/importa | esporta.
+            var buttons = h('div', { class: 'lb-toolbar', role: 'toolbar', 'aria-label': tx('library_midi.brani_midi') }, [
+                h('div', { class: 'lb-group', role: 'group' }, [
+                    btn('save', 'save', tx('library_midi.salva_2'), 'lv-btn-primary'),
+                    btn('saveas', 'copy', tx('library_midi.salva_come_2'))]),
+                h('div', { class: 'lb-group', role: 'group' }, [
+                    btn('new', 'file', tx('library_midi.nuovo_brano_3')),
+                    btn('import', 'upload', tx('library_midi.importa_dal_pc'))]),
+                h('div', { class: 'lb-group', role: 'group' }, [
+                    btn('export', 'file-export', tx('library_midi.esporta_midi_2')),
+                    btn('audio', 'wave-square', tx('library_midi.esporta_audio_2'))])]);
+            box.appendChild(h('div', { class: 'lb-hero' }, [
+                h('div', { class: 'lb-hero-id' }, [
+                    h('span', { class: 'lb-hero-ico' }, [icon('music')]),
+                    h('div', { class: 'lb-hero-text' }, [h('span', { class: 'lb-kicker', text: tx('library_midi.brano_aperto_2').trim() }), cur])]),
+                buttons]));
             var recText = h('span', { role: 'status' });
-            var rec = h('p', { class: 'lv-curline', hidden: true }, [recText,
+            var rec = h('div', { class: 'lb-status', hidden: true }, [h('span', { class: 'lb-status-dot', 'aria-hidden': 'true' }), recText,
                 h('button', { type: 'button', class: 'lv-btn', 'data-song': 'audio-cancel' }, [icon('times'), tx('library_midi.annulla')])]);
             box.appendChild(rec);
 
@@ -564,8 +576,7 @@
             function draw() {
                 var p = service.current();
                 cur.textContent = '';
-                cur.appendChild(h('span', { class: 'lv-scenepick-label', text: tx('library_midi.brano_aperto_2') }));
-                cur.appendChild(h('strong', { text: p.id ? p.name : tx('library_midi.senza_nome_non_ancora_salvato') }));
+                cur.appendChild(h('strong', { class: p.id ? '' : 'lb-dim', text: p.id ? p.name : tx('library_midi.senza_nome_non_ancora_salvato') }));
                 if (p.dirty) cur.appendChild(h('span', { class: 'lv-pill lv-pill-warn' }, [icon('pen'), tx('library_midi.modificato')]));
                 var job = service.audioJob(), working = audioBusy(job), recording = working && job.state === 'recording';
                 rec.hidden = !working;
@@ -596,7 +607,7 @@
             service.refresh();            // dati freschi a ogni apertura
         }
 
-        if (library && library.registerSection) library.registerSection('progetti', { title: tx('library_midi.brani_midi'), render: render });
+        if (library && library.registerSection) library.registerSection('progetti', { title: tx('library_midi.brani_midi'), icon: 'music', render: render });
 
         MS.songs = {
             save: service.save, saveAs: service.saveAs, newProject: newProject, importFromPc: pickAndImport, reload: service.refresh,

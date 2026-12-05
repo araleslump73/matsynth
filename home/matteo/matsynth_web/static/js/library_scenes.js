@@ -682,11 +682,16 @@
             // Contenitore proprio per ogni apertura: i listener si perdono con lui (il corpo della Libreria e' condiviso).
             var box = h('div', { class: 'lb-root' });
             host.appendChild(box);
-            var cur = h('p', { class: 'lv-curline' });
-            var saveB = h('button', { type: 'button', class: 'lv-btn lv-btn-primary' }, [icon('save'), ' ']);
-            var saveAsB = h('button', { type: 'button', class: 'lv-btn' }, [icon('plus'), tx('library_scenes.salva_come_nuova')]);
+            var cur = h('p', { class: 'lb-hero-name' });
+            var saveB = h('button', { type: 'button', class: 'lv-btn lv-btn-primary' }, [icon('save'), h('span', { class: 'lb-btn-label' })]);
+            var saveAsB = h('button', { type: 'button', class: 'lv-btn' }, [icon('copy'), h('span', { class: 'lb-btn-label', text: tx('library_scenes.salva_come_nuova').trim() })]);
             var stopRow = h('div', { class: 'lv-notice', role: 'status', hidden: true });
-            box.appendChild(h('div', { class: 'lb-head' }, [cur, h('div', { class: 'lb-headbtns' }, [saveB, saveAsB])]));
+            box.appendChild(h('div', { class: 'lb-hero' }, [
+                h('div', { class: 'lb-hero-id' }, [
+                    h('span', { class: 'lb-hero-ico' }, [icon('sliders-h')]),
+                    h('div', { class: 'lb-hero-text' }, [h('span', { class: 'lb-kicker', text: tx('library_scenes.scena_attuale') }), cur])]),
+                h('div', { class: 'lb-toolbar', role: 'toolbar', 'aria-label': tx('library_scenes.scene_2') }, [
+                    h('div', { class: 'lb-group', role: 'group' }, [saveB, saveAsB])])]));
             box.appendChild(stopRow);
 
             function recall(id) { service.recall(id).then(function (r) { if (r && r.ok && MS.shell) MS.shell.closePanel(); }); }
@@ -715,11 +720,11 @@
                 var s = state.get('scene') || {};
                 var tr = state.get('transport');
                 cur.textContent = '';
-                cur.appendChild(h('span', { class: 'lv-curname', text: s.name ? tx('library_scenes.scena_attuale') + s.name : tx('library_scenes.nessuna_scena_caricata_suono_del') }));
+                cur.appendChild(h('strong', { class: s.name ? '' : 'lb-dim', text: s.name || tx('library_scenes.nessuna_scena_caricata_suono_del') }));
                 if (s.dirty) cur.appendChild(h('span', { class: 'lv-pill lv-pill-warn' }, [icon('pen'), tx('library_scenes.modificata')]));
                 saveB.disabled = service.isBusy();
                 saveAsB.disabled = service.isBusy();
-                saveB.lastChild.textContent = ' ' + (s.scene_id ? tx('library_scenes.salva_2') + s.name + '»' : tx('library_scenes.salva_scena_attuale_2'));
+                saveB.lastChild.textContent = s.scene_id ? tx('library_scenes.salva') : tx('library_scenes.salva_scena_attuale_2');
                 stopRow.hidden = !transportBusy(tr);
                 if (!stopRow.hidden && !stopRow.firstChild) {
                     var b = h('button', { type: 'button', class: 'lv-btn lv-btn-danger' }, [icon('stop'), tx('library_scenes.stop_2')]);
@@ -762,11 +767,14 @@
         function renderSoundfont(host) {
             var box = h('div', { class: 'lb-root' });
             host.appendChild(box);
-            var stateLine = h('p', { class: 'lv-sfstate', role: 'status' });
-            var note = h('p', { class: 'ms-note', text: tx('library_scenes.un_solo_soundfont_e_attivo') });
+            var stateLine = h('p', { class: 'lv-sfstate lb-hero-name', role: 'status' });
+            var note = h('p', { class: 'ms-note lb-hero-note', text: tx('library_scenes.un_solo_soundfont_e_attivo') });
             var notice = h('div', { class: 'lv-notice', role: 'status', hidden: true });
-            box.appendChild(stateLine);
-            box.appendChild(note);
+            box.appendChild(h('div', { class: 'lb-hero' }, [
+                h('div', { class: 'lb-hero-id' }, [
+                    h('span', { class: 'lb-hero-ico' }, [icon('wave-square')]),
+                    h('div', { class: 'lb-hero-text' }, [h('span', { class: 'lb-kicker', text: 'SoundFont' }), stateLine])]),
+                note]));
             box.appendChild(notice);
 
             function currentFile() {
@@ -855,8 +863,8 @@
         state.subscribe('soundfont', drawSf);
 
         if (library) {
-            library.registerSection('scene', { title: tx('library_scenes.scene_2'), render: renderScenes });
-            library.registerSection('soundfont', { title: 'SoundFont', render: renderSoundfont });
+            library.registerSection('scene', { title: tx('library_scenes.scene_2'), icon: 'sliders-h', render: renderScenes });
+            library.registerSection('soundfont', { title: 'SoundFont', icon: 'wave-square', render: renderSoundfont });
         }
 
         MS.scenes = service;

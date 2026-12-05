@@ -124,11 +124,11 @@
         var tree = h('nav', { class: 'fx-tree', 'aria-label': tx('explorer.cartelle') });
         var list = h('ul', { class: 'fx-list' });
         var actions = h('div', { class: 'fx-actions', hidden: true });
+        // Tutti i comandi stanno in alto: barra del percorso, poi le azioni sull'elemento scelto (o sulla cartella aperta).
         var box = h('div', { class: 'fx', 'data-mode': saveMode ? 'save' : 'browse' }, [
             h('div', { class: 'fx-bar' }, [up, trail, search, newB].concat(opts.toolbar || [])),
-            newRow, info,
-            h('div', { class: 'fx-body' }, [tree, list]),
-            actions]);
+            newRow, actions, info,
+            h('div', { class: 'fx-body' }, [tree, list])]);
         host.appendChild(box);
 
         function data() { var d = opts.data(); return { items: d.items || [], folders: d.folders || [], loading: d.loading, error: d.error }; }
@@ -155,10 +155,12 @@
             draw();
         }
 
-        function row(attrs, iconName, name, meta, badges) {
-            return h('li', null, [h('button', attrs, [icon(iconName),
-                h('span', { class: 'fx-name' }, [h('strong', { text: name })].concat(badges || [])),
-                meta ? h('small', { class: 'fx-meta', text: meta }) : null])]);
+        function row(attrs, iconName, name, meta, badges, chevron) {
+            return h('li', null, [h('button', attrs, [h('span', { class: 'fx-ico' }, [icon(iconName)]),
+                h('span', { class: 'fx-text' }, [
+                    h('span', { class: 'fx-name' }, [h('strong', { text: name })].concat(badges || [])),
+                    meta ? h('small', { class: 'fx-meta', text: meta }) : null]),
+                chevron ? h('i', { class: 'fas fa-chevron-right fx-chev', 'aria-hidden': 'true' }) : null])]);
         }
         function itemRow(it, query) {
             var badges = (it.badges || []).map(function (b) { return h('span', { class: 'lv-pill' + (b.tone ? ' lv-pill-' + b.tone : ''), title: b.title, text: b.text }); });
@@ -168,7 +170,8 @@
                 it.icon || opts.icon || 'file', it.name, [where, it.meta].filter(Boolean).join(' · '), badges);
         }
         function folderRow(p, count) {
-            return row({ type: 'button', class: 'fx-row fx-folder', 'data-folder': p }, virtualOf(p) ? 'file-audio' : 'folder', folderName(p), String(count));
+            return row({ type: 'button', class: 'fx-row fx-folder', 'data-folder': p }, virtualOf(p) ? 'file-audio' : 'folder', folderName(p), null,
+                [h('span', { class: 'fx-count', text: String(count) })], true);
         }
 
         function draw() {
@@ -232,7 +235,8 @@
             }
             actions.hidden = !btns.length;
             if (!btns.length) return;
-            actions.appendChild(h('strong', { class: 'fx-selname', text: it ? it.name : folderName(path) }));
+            actions.setAttribute('data-target', it ? 'item' : 'folder');
+            actions.appendChild(h('span', { class: 'fx-selname' }, [icon(it ? (it.icon || opts.icon || 'file') : 'folder-open'), h('strong', { text: it ? it.name : folderName(path) })]));
             actions.appendChild(h('div', { class: 'fx-btns' }, btns));
         }
 
@@ -302,7 +306,7 @@
             });
             cancel.addEventListener('click', endEdit);
             actions.textContent = '';
-            [h('strong', { class: 'fx-selname', text: it.name }), h('div', { class: 'fx-btns' }, [sel, ok, cancel])].forEach(function (n) { actions.appendChild(n); });
+            [h('span', { class: 'fx-selname' }, [icon(it.icon || opts.icon || 'file'), h('strong', { text: it.name })]), h('div', { class: 'fx-btns' }, [sel, ok, cancel])].forEach(function (n) { actions.appendChild(n); });
             sel.focus();
         }
 

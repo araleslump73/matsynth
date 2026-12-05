@@ -31,7 +31,7 @@
     function registerSection(id, def) {
         if (typeof id !== 'string' || !id) throw new Error(tx('library.library_registersection_id_mancant'));
         if (!def || typeof def.render !== 'function') throw new Error(tx('library.library_registersection_render_man'));
-        var entry = { id: id, title: def.title || id, render: def.render, onShow: def.onShow || null };
+        var entry = { id: id, title: def.title || id, icon: def.icon || null, render: def.render, onShow: def.onShow || null };
         var i = find(id);
         if (i >= 0) sections[i] = entry; else sections.push(entry);
         delete rendered[id];                       // nuova definizione: da ridisegnare alla prossima apertura
@@ -54,7 +54,15 @@
             b.setAttribute('aria-selected', s.id === active ? 'true' : 'false');
             b.tabIndex = s.id === active ? 0 : -1;
             b.dataset.section = s.id;
-            b.textContent = s.title;
+            if (s.icon) {
+                var i = root.document.createElement('i');
+                i.className = 'fas fa-' + s.icon;
+                i.setAttribute('aria-hidden', 'true');
+                b.appendChild(i);
+            }
+            var label = root.document.createElement('span');
+            label.textContent = s.title;
+            b.appendChild(label);
             tabs.appendChild(b);
         });
     }
