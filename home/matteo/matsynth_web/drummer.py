@@ -397,7 +397,9 @@ class _Player:
             return None
         arrival = not fill['tags'] & {'push', 'drop'} and (
             transition > 0 or (after >= 1 and (length >= 2 or k % 8 == 0)) or (after == 2 and k % 4 == 0))
-        return length, fill, arrival
+        # La lunghezza e' quella del fill scelto (non sempre quella chiesta: in 4/4 non ci sono
+        # fill da 3): il groove si toglie solo dove suona il fill, altrimenti resta un buco.
+        return min(bar_len, fill['beats']), fill, arrival
 
     def choose_fill(self, length, target, transition, rng):
         # Non per tutte le lunghezze ci sono fill (in 4/4 non ce ne sono da 3 movimenti):
@@ -450,9 +452,13 @@ def _exclusive(hits):
 
 
 def _apply_fill(hits, fill, first, last):
-    """Il fill occupa [first, last) della battuta; il pedale dell'hi-hat resta."""
-    kept = [h for h in hits if not first - 1e-9 <= h[0] < last or h[1] == 'p']
+    """Il fill occupa [first, last) della battuta; il pedale dell'hi-hat resta.
+    Un fill che comincia in ritardo (pause scritte in testa) lascia suonare il groove
+    fino alla sua prima nota: tranne 'drop' e 'push', dove quel silenzio e' voluto."""
     shift = last - fill['beats']
+    if fill['hits'] and not fill['tags'] & {'drop', 'push'}:
+        first = max(first, shift + min(p for p, *_r in fill['hits']))
+    kept = [h for h in hits if not first - 1e-9 <= h[0] < last or h[1] == 'p']
     return kept + [(shift + p, lane, v, g) for p, lane, v, g in fill['hits'] if p + shift >= first - 1e-9]
 
 
@@ -591,6 +597,15 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
             ending_hits += [(final[-1], 'c', 124, 0), (final[-1], 'k', 124, 0), (final[-1], 's', 118, 0)]
             ending_from = final[0] - 0.01
         else:
+            if db['endings'][choice][1] in ('rumble', 'swell') and hold is not None:
+                # Il finale sull'accordo tenuto chiude col suo colpo: se la clip finisce prima,
+                # il finale si accorcia per starci dentro (prima veniva tagliato a meta').
+                room = math.floor((end - T - 0.01) * 4) / 4
+                if room < 1:
+                    names = {e[0]: i for i, e in enumerate(db['endings'])}
+                    choice, hold = names['hit1' if pl.level(int(T // bar_len)) else 'soft'], None
+                else:
+                    hold = min(hold, room)
             rel = drum_db.render_ending(db, choice, bar_len, hold)
             ending_hits = [(T + p, lane, v, g) for p, lane, v, g in rel]
             ending_from = T + min(p for p, *_r in rel) - 1e-6

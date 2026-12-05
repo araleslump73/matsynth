@@ -58,7 +58,7 @@ class FeelTest(unittest.TestCase):
         self.assertGreater(ghosts(0.9), ghosts(0.5))
 
     def test_loud_accents_do_not_flatten_on_127(self):
-        events = drummer.generate({'style': 'rock', 'drummer': 'sara', 'loudness': 1.0, 'seed': 2}, 0, 64)
+        events = drummer.generate({'style': 'rock', 'drummer': 'sara', 'loudness': 1.0, 'seed': 2}, 0, 128)
         snares = [d[2] for _b, d in events if d[0] & 0xF0 == 0x90 and d[1] == drummer.SNARE]
         self.assertLess(sum(1 for v in snares if v == 127), len(snares) / 2)
         self.assertGreater(len(set(v for v in snares if v >= 90)), 12)   # i colpi forti non sono tutti uguali
@@ -180,6 +180,43 @@ class EngineTest(unittest.TestCase):
                         if h[1] in FILL_NOTES - {drummer.SNARE}])
         self.assertEqual(fill_notes(0.0), 0)
         self.assertGreater(fill_notes(1.0), 10)
+
+    def test_fill_takes_only_the_beats_it_plays(self):
+        """Il groove si toglie solo dove suona il fill: in 4/4 non ci sono fill da 3 movimenti e un
+        passaggio ne chiedeva 3, ne riceveva 2 e lasciava un movimento muto."""
+        for bpb in (4, 3):
+            for style in drummer.STYLES:
+                s = drummer.normalize_settings(dict(VERSE, style=style, fill=1.0))
+                pl = drummer._Player(s, bpb, None)
+                for bar in range(16):
+                    plan = pl.fill_plan(bar, transition=1.0, forced=True)
+                    self.assertIsNotNone(plan)
+                    self.assertEqual(plan[0], min(bpb, plan[1]['beats']), (style, bpb, bar, plan[1]['name']))
+
+    def test_late_fill_lets_the_groove_play_until_it_starts(self):
+        groove = [(p / 2, 'h', 80, 0) for p in range(8)] + [(0.0, 'k', 100, 0), (2.0, 's', 100, 0)]
+        late = next(f for f in drum_db.all_fills() if f['name'] == 'half_fill')     # pause fino a 2,5
+        start = min(p for p, *_r in late['hits'])
+        kept = drummer._apply_fill(groove, late, 0, 4)
+        self.assertTrue([h for h in kept if h[1] == 'h' and h[0] == 2.0])
+        self.assertFalse([h for h in kept if h[1] == 'h' and h[0] >= start])
+        drop = next(f for f in drum_db.all_fills() if 'drop' in f['tags'] and f['beats'] == 4)
+        dropped = drummer._apply_fill(groove, drop, 0, 4)                            # il vuoto e' voluto
+        self.assertFalse([h for h in dropped if h[1] == 'h'])
+
+    def test_no_silent_beat_before_any_fill(self):
+        """Per ogni fill dell'archivio (tranne drop e push, che il vuoto lo vogliono) il groove
+        suona fino alla sua prima nota, qualunque spazio gli sia stato tolto."""
+        groove = [(p / 4, 'h', 80, 0) for p in range(16)]
+        for f in drum_db.all_fills():
+            if not f['hits'] or f['tags'] & {'drop', 'push'}:
+                continue
+            last = float(max(4, f['beats']))
+            out = drummer._apply_fill(groove, f, 0.0, last)
+            start = last - f['beats'] + min(p for p, *_r in f['hits'])
+            before = [h[0] for h in out if h[0] < start - 1e-9]
+            if start >= 0.25:
+                self.assertLess(start - max(before), 0.25 + 1e-9, f['name'])
 
     def test_split_clip_sounds_like_one(self):
         """Due clip uguali attaccate: nessun fill, crash, intro o finale in mezzo."""
@@ -344,6 +381,18 @@ class ListeningTest(unittest.TestCase):
         self.assertTrue(between(events, 26, 29.9))
         self.assertTrue([b for b, n, _v in hits(events) if abs(b - 30) < 0.05])
         self.assertFalse([b for b, _n, _v in hits(events) if b > 30.5])
+
+    def test_held_last_chord_longer_than_the_clip_still_closes(self):
+        """L'accordo finale suona oltre la fine della clip: il finale si accorcia e il colpo
+        di chiusura resta dentro la clip, invece di essere tagliato a meta' rullo."""
+        notes = [(60, 90, float(b), b + 1.0) for b in range(8, 24)] + [(p, 90, 24.0, 32.0) for p in (48, 55, 60)]
+        ctx = drum_follow.build({0: notes}, 4)
+        for loud, end in ((0.9, 28.0), (0.1, 28.0), (0.9, 24.5)):
+            events = drummer.generate(dict(VERSE, loudness=loud), 8, end, prev_settings=VERSE, context=ctx)
+            last = max(b for b, _n, _v in hits(events))
+            closing = {n for b, n, _v in hits(events) if abs(b - last) < 0.05}
+            self.assertGreater(last, 23.9, (loud, end))
+            self.assertTrue(closing & {drummer.CRASH, drummer.KICK}, (loud, end, closing))
 
     def test_section_changes_get_a_fill_and_a_crash(self):
         # Strofa (accordi tenuti e melodia) e ritornello (piu' forte, con il basso), due volte.
