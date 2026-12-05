@@ -85,6 +85,13 @@
 
     function statusMessage(s) {
         if (!s) return null;
+        if (s.effect === 'tempo') {                      // cambio di BPM con l'audio adattato
+            if (s.state === 'working') return { text: tx('fx.tempo_calcolo', { bpm: s.bpm, n: Math.min(s.done_n + 1, s.total_n), tot: s.total_n }), kind: 'ok' };
+            if (s.state === 'done') return { text: tx('fx.tempo_fatto', { bpm: s.bpm }), kind: 'ok' };
+            if (s.state === 'cancelled') return { text: tx('fx.tempo_annullato'), kind: 'ok' };
+            if (s.state === 'error') return { text: tx('fx.tempo_non_riuscito', { reason: (s.error && s.error.message) || '' }), kind: 'error' };
+            return null;
+        }
         if (s.state === 'done') return { text: tx('fx.applicato'), kind: 'ok' };
         if (s.state === 'cancelled') return { text: tx('fx.annullato'), kind: 'ok' };
         if (s.state === 'error') return { text: tx('fx.non_riuscito', { reason: (s.error && s.error.message) || '' }), kind: 'error' };
@@ -269,7 +276,7 @@
     api.update = function (s) {
         status = s || { state: 'idle' };
         if (!ui) return;
-        if (status.state === 'done') return close();
+        if (status.state === 'done' && status.effect !== 'tempo') return close();
         renderBusy();
         if (status.state === 'error') note(statusMessage(status).text, true);
         if (status.state === 'cancelled') note(statusMessage(status).text);

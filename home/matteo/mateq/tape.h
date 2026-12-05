@@ -5,7 +5,8 @@
  * Due thread: il "disco" chiama tape_fill e rec_drain (unico a toccare i file), l'audio chiama tape_mix/tape_skip
  * e rec_push (nessuna allocazione, nessun I/O, nessun blocco). In mezzo buffer circolari con un solo scrittore e
  * un solo lettore. In riproduzione un fotogramma contiene i campioni stereo a 16 bit di TUTTE le tracce, che quindi
- * restano allineate per costruzione. Volume e muto si applicano alla somma e hanno effetto subito.
+ * restano allineate per costruzione. EQ (3 bande, eq.h, uno per traccia), volume e muto si applicano alla somma e
+ * hanno effetto subito.
  *
  * Una clip e' un tratto di un file: comincia a `start` sulla timeline, suona `len` fotogrammi a partire da `in`.
  * Su una traccia le clip non si sovrappongono. I bordi tagliati (non l'inizio e la fine del file) si sfumano
@@ -26,6 +27,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "eq.h"
 #include "wav.h"
 
 #define TAPE_SLOTS 8
@@ -35,6 +37,7 @@
 #define TAPE_CHUNK 4096u                            /* fotogrammi letti per volta */
 #define TAPE_WIDTH (TAPE_SLOTS * 2)                 /* campioni per fotogramma del buffer */
 #define TAPE_FADE 144                               /* 3 ms a 48 kHz */
+#define TAPE_EQ_BLOCK 256u                          /* fotogrammi filtrati per volta */
 #define REC_FRAMES (1u << 18)                       /* 5,5 s: la SD puo' fermarsi */
 
 typedef struct {
@@ -59,6 +62,7 @@ typedef struct {
     int64_t loop_start, loop_end;                   /* loop_end <= loop_start = nessun loop */
     _Atomic float gain[TAPE_SLOTS];                 /* volume voluto (0 = muta) */
     float now[TAPE_SLOTS];                          /* volume applicato (lato audio), per le rampe */
+    eq_t eq[TAPE_SLOTS];                            /* si imposta con eq_set */
     uint32_t deficit;                               /* (lato audio) fotogrammi mancati da scartare per restare a tempo */
     atomic_ulong underruns;                         /* fotogrammi suonati come silenzio perche' il disco era in ritardo */
     int16_t io[TAPE_CHUNK * 2];                     /* appoggio della lettura (lato disco) */
@@ -70,6 +74,7 @@ static inline int tape_init(tape_t *t) {
     for (int i = 0; i < TAPE_SLOTS; i++) {
         atomic_store(&t->gain[i], 1.0f);
         t->now[i] = 1.0f;
+        eq_init(&t->eq[i]);
     }
     return t->ring ? 0 : -1;
 }
@@ -184,10 +189,13 @@ static inline void tape_join(tape_t *t, int i) {
     }
 }
 
-/* Il volume voluto vale subito, senza rampa: per partire. Solo con il lato audio fermo (un volume o un muto
+/* Il volume e l'EQ voluti valgono subito, senza rampa: per partire. Solo con il lato audio fermo (un volume o un muto
  * cambiati a trasporto fermo non devono far sentire il primo periodo con il valore di prima). */
 static inline void tape_snap_gains(tape_t *t) {
-    for (int i = 0; i < TAPE_SLOTS; i++) t->now[i] = atomic_load(&t->gain[i]);
+    for (int i = 0; i < TAPE_SLOTS; i++) {
+        t->now[i] = atomic_load(&t->gain[i]);
+        eq_snap(&t->eq[i]);
+    }
 }
 
 /* Riparte da `pos`: svuota il buffer. Solo con il lato audio fermo. */
@@ -275,15 +283,39 @@ static inline void tape_mix(tape_t *t, float *l, float *r, uint32_t n, float mas
     for (int i = 0; i < TAPE_SLOTS; i++) {
         float target = atomic_load(&t->gain[i]), g = t->now[i];
         t->now[i] = target;
-        if (!t->n_clips[i] || (g == 0.0f && target == 0.0f)) continue;    /* le clip cambiano solo a fermo */
+        if (!t->n_clips[i] || (g == 0.0f && target == 0.0f)) {            /* le clip cambiano solo a fermo */
+            eq_clear_state(&t->eq[i]);
+            continue;
+        }
         float step = (target - g) / (float)n, m = master0, mstep = (master1 - master0) / (float)n;
-        for (uint32_t j = 0; j < k; j++) {
-            const int16_t *f = t->ring + (size_t)((tail + j) & (TAPE_RING_FRAMES - 1)) * TAPE_WIDTH;
-            float v = g * m * (1.0f / 32768.0f);
-            l[j] += v * f[2 * i];
-            r[j] += v * f[2 * i + 1];
-            g += step;
-            m += mstep;
+        if (eq_idle(&t->eq[i])) {                                       /* EQ piatto: somma diretta */
+            for (uint32_t j = 0; j < k; j++) {
+                const int16_t *f = t->ring + (size_t)((tail + j) & (TAPE_RING_FRAMES - 1)) * TAPE_WIDTH;
+                float v = g * m * (1.0f / 32768.0f);
+                l[j] += v * f[2 * i];
+                r[j] += v * f[2 * i + 1];
+                g += step;
+                m += mstep;
+            }
+            continue;
+        }
+        float el[TAPE_EQ_BLOCK], er[TAPE_EQ_BLOCK];                      /* prima l'EQ, poi il volume */
+        for (uint32_t done = 0; done < k;) {
+            uint32_t c = k - done < TAPE_EQ_BLOCK ? k - done : TAPE_EQ_BLOCK;
+            for (uint32_t j = 0; j < c; j++) {
+                const int16_t *f = t->ring + (size_t)((tail + done + j) & (TAPE_RING_FRAMES - 1)) * TAPE_WIDTH;
+                el[j] = f[2 * i] * (1.0f / 32768.0f);
+                er[j] = f[2 * i + 1] * (1.0f / 32768.0f);
+            }
+            eq_process(&t->eq[i], el, er, el, er, c);
+            for (uint32_t j = 0; j < c; j++) {
+                float v = g * m;
+                l[done + j] += v * el[j];
+                r[done + j] += v * er[j];
+                g += step;
+                m += mstep;
+            }
+            done += c;
         }
     }
     atomic_store(&t->tail, tail + k);

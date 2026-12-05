@@ -59,3 +59,15 @@ test('audio: forma d\'onda e scelte dell\'ingresso', () => {
     assert.strictEqual(au.importMessage({ state: 'idle' }), null);
     assert.match(au.importMessage({ state: 'converting', name: 'x.mp3' }).text, /x\.mp3/);
 });
+
+test('cambio di tempo con audio: messaggi di avanzamento e di esito', () => {
+    const fx = js('studio_fx.js');
+    const s = { effect: 'tempo', bpm: 100, done_n: 0, total_n: 2, error: null };
+    assert.strictEqual(fx.statusMessage(Object.assign({}, s, { state: 'working' })).kind, 'ok');
+    assert.match(fx.statusMessage(Object.assign({}, s, { state: 'working' })).text, /100/);
+    assert.match(fx.statusMessage(Object.assign({}, s, { state: 'done' })).text, /100/);
+    const bad = fx.statusMessage(Object.assign({}, s, { state: 'error', error: { message: 'cambiato' } }));
+    assert.strictEqual(bad.kind, 'error');
+    assert.match(bad.text, /cambiato/);
+    assert.strictEqual(fx.statusMessage({ effect: 'dc', state: 'working' }), null);     // gli effetti: nel pannello
+});

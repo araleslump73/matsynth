@@ -471,7 +471,7 @@ def _validate_audio(tracks):
     seen, clip_ids = set(), set()
     for i, tr in enumerate(tracks):
         path = _join('audio', i)
-        _keys(tr, path, audio_tracks.TRACK_KEYS)
+        _keys(tr, path, audio_tracks.TRACK_KEYS, audio_tracks.OPTIONAL_KEYS)
         bad = audio_tracks.invalid_field(tr)
         if bad:
             _fail(_join(path, bad), 'valore non valido')

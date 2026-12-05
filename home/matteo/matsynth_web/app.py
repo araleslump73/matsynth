@@ -1677,14 +1677,37 @@ def daw_clear_range(channel):
 
 @app.route('/api/daw/bpm', methods=['POST'])
 def daw_set_bpm():
-    """Imposta il tempo (BPM)"""
+    """Imposta il tempo (BPM). Con `audio: "stretch"` e clip audio presenti adatta anche l'audio: il calcolo va in
+    un thread (stato con l'evento `audio_fx`, effect "tempo") e BPM e clip cambiano insieme alla fine (202)."""
     try:
         data = request.get_json(silent=True) or {}
         bpm = data.get('bpm', 120)
-        if not isinstance(bpm, (int, float)) or isinstance(bpm, bool) or bpm != bpm:
+        if not isinstance(bpm, (int, float)) or isinstance(bpm, bool) or bpm != bpm or abs(bpm) == float('inf'):
             return _respond(err('BAD_REQUEST', 'bpm: numero atteso', {'field': 'bpm'}))
+        mode = data.get('audio', 'keep')
+        if mode not in ('keep', 'stretch'):
+            return _respond(err('BAD_REQUEST', 'audio: "keep" o "stretch"', {'field': 'audio'}))
+        if effects.busy() and effects.status()['effect'] == 'tempo':
+            return _respond(err('OPERATION_IN_PROGRESS', "Sto gia' adattando l'audio a un nuovo tempo."))
 
-        success = daw.set_bpm(bpm)
+        new_bpm = max(30, min(300, bpm))
+        if mode == 'stretch' and daw.audio_has_clips() and new_bpm != daw.bpm:
+            if daw.is_playing or daw.is_recording or daw.is_counting_in:
+                return _respond(err('TRANSPORT_ACTIVE', 'Ferma Play/Record prima di cambiare il BPM.',
+                                    {'is_playing': daw.is_playing, 'is_recording': daw.is_recording}))
+            if exporter.busy() or importer.busy():
+                return _respond(err('OPERATION_IN_PROGRESS', "C'e' gia' un'operazione audio in corso."))
+            before = daw.audio_clips_by_track()
+            spans = audio_tracks.file_spans([{'clips': c} for c in before.values()])
+            try:
+                status = effects.start_tempo(daw.bpm, new_bpm, before, spans)
+            except audio_import.ImportRefused as e:
+                return _respond(err(e.code, e.message, e.details))
+            except OSError as e:
+                return _respond(err('DISK_ERROR', f'Audio non adattato: {e}'))
+            return jsonify(ok('Adatto l\'audio al nuovo tempo', fx=status)), 202
+
+        success = daw.set_bpm(new_bpm)
 
         if success:
             return jsonify(ok(f"BPM impostato a {daw.bpm}", bpm=daw.bpm))
@@ -4501,8 +4524,15 @@ def _fx_apply(track_id, results, label):
     return e.get('code', 'INTERNAL'), e.get('message', 'Effetto non applicato')
 
 
+def _fx_apply_tempo(old_bpm, new_bpm, before, rendered):
+    if daw.audio_apply_tempo(old_bpm, new_bpm, before, rendered) is not None:
+        return None
+    e = daw.last_error or {}
+    return e.get('code', 'INTERNAL'), e.get('message', 'Tempo non cambiato')
+
+
 effects = audio_fx.AudioFx(
-    lambda: AUDIO_TRACKS_DIR, _jack_rate, _fx_clips, _fx_apply, peaks=_audio_peaks,
+    lambda: AUDIO_TRACKS_DIR, _jack_rate, _fx_clips, _fx_apply, peaks=_audio_peaks, apply_tempo=_fx_apply_tempo,
     emit=lambda status: socketio.emit('audio_fx', status, namespace='/'))
 
 

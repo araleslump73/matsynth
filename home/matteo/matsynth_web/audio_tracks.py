@@ -27,6 +27,8 @@ import tempfile
 import threading
 import time
 
+import eq_link
+
 MAX_TRACKS = 8
 AUDIO_BASE = 16                 # numero di traccia di Studio = AUDIO_BASE + id
 MAX_CLIPS = 64                  # per traccia (come TAPE_CLIPS in tape.h)
@@ -39,7 +41,9 @@ JOIN_S = 0.002                  # tolleranza di "contigui" (Unisci)
 UNITY_VOLUME = 100              # 0..127 come i volumi MIDI; 100 = il file com'e'
 TRACK_KEYS = ('id', 'name', 'volume', 'mute', 'solo', 'clips')
 CLIP_KEYS = ('id', 'file', 'name', 'channels', 'file_s', 'start_s', 'offset_s', 'dur_s')
-EDITABLE = ('name', 'volume', 'mute', 'solo')
+OPTIONAL_KEYS = ('eq',)         # {'low', 'mid', 'high'} in dB; manca se la traccia e' piatta
+EDITABLE = ('name', 'volume', 'mute', 'solo', 'eq')
+FLAT_EQ = (0, 0, 0)
 
 READY_TIMEOUT = 5.0
 RETRY_AFTER = 10.0              # dopo un avvio fallito non si riprova a ogni cambio di stato
@@ -85,9 +89,25 @@ def invalid_clip(clip):
     return None
 
 
+def merge_eq(old, change):
+    """EQ di una traccia dopo `change` (anche solo alcune bande) -> dict completo, o None se non valido."""
+    if not isinstance(change, dict) or not change or set(change) - set(eq_link.BANDS):
+        return None
+    out = dict(old or dict.fromkeys(eq_link.BANDS, 0))
+    for band, value in change.items():
+        out[band] = eq_link.db_value(value)
+        if out[band] is None:
+            return None
+    return out
+
+
+def _valid_eq(eq):
+    return isinstance(eq, dict) and set(eq) == set(eq_link.BANDS) and None not in map(eq_link.db_value, eq.values())
+
+
 def invalid_field(track):
     """Nome del primo campo non valido di una traccia (clip comprese), o None."""
-    if not isinstance(track, dict) or set(track) != set(TRACK_KEYS):
+    if not isinstance(track, dict) or set(track) - set(OPTIONAL_KEYS) != set(TRACK_KEYS):
         return 'chiavi'
     checks = {
         'id': lambda v: _is_int(v) and 0 <= v < MAX_TRACKS,
@@ -100,6 +120,8 @@ def invalid_field(track):
     for key in TRACK_KEYS:
         if not checks[key](track[key]):
             return key
+    if 'eq' in track and not _valid_eq(track['eq']):
+        return 'eq'
     for i, clip in enumerate(track['clips']):
         bad = invalid_clip(clip)
         if bad:
@@ -178,14 +200,54 @@ def gain(track, any_solo=False):
 
 
 def desired(tracks, any_solo, directory):
-    """-> {traccia: (clip, guadagno)}, clip = ((percorso, inizio, punto_nel_file, durata), ...) con file presente."""
+    """-> {traccia: (clip, guadagno[, eq])}, clip = ((percorso, inizio, punto_nel_file, durata), ...) con file
+    presente; eq = (bassi, medi, alti) in dB, solo se la traccia non e' piatta."""
     out = {}
     for t in tracks:
         clips = tuple((os.path.join(directory, c['file']), c['start_s'], c['offset_s'], c['dur_s'])
                       for c in t['clips'] if os.path.isfile(os.path.join(directory, c['file'])))
         if clips:
-            out[t['id']] = (clips, round(gain(t, any_solo), 4))
+            eq = t.get('eq')
+            out[t['id']] = (clips, round(gain(t, any_solo), 4)) + (
+                (tuple(eq[b] for b in eq_link.BANDS),) if eq else ())
     return out
+
+
+def file_spans(tracks):
+    """Tratti dei file usati dalle clip, uniti dove si toccano o si sovrappongono: [(file, da, a)] in secondi nel
+    file. Al cambio di tempo si rende un file nuovo per tratto: i pezzi di un taglio restano contigui."""
+    by_file = {}
+    for t in tracks:
+        for c in t['clips']:
+            by_file.setdefault(c['file'], []).append((c['offset_s'], c['offset_s'] + c['dur_s']))
+    out = []
+    for file in sorted(by_file):
+        spans = sorted(by_file[file])
+        lo, hi = spans[0]
+        for a, b in spans[1:]:
+            if a <= hi + JOIN_S:
+                hi = max(hi, b)
+            else:
+                out.append((file, round(lo, 6), round(hi, 6)))
+                lo, hi = a, b
+        out.append((file, round(lo, 6), round(hi, 6)))
+    return out
+
+
+def span_of(spans, clip):
+    """Il tratto di `file_spans` che contiene la clip."""
+    return next(s for s in spans if s[0] == clip['file'] and s[1] - JOIN_S <= clip['offset_s']
+                and clip['offset_s'] + clip['dur_s'] <= s[2] + JOIN_S)
+
+
+def stretch_clip(clip, factor, span, rendered):
+    """La clip al nuovo tempo (`factor` = BPM nuovo / vecchio): resta sulla stessa battuta e punta al tratto reso.
+    `rendered`: (file, canali, secondi) del tratto `span` gia' allungato o accorciato di 1/factor."""
+    file, channels, seconds = rendered
+    offset = min(max(0.0, (clip['offset_s'] - span[1]) / factor), seconds)
+    dur = min(clip['dur_s'] / factor, seconds - offset)
+    return _round(dict(clip, file=file, channels=channels, file_s=seconds, start_s=clip['start_s'] / factor,
+                       offset_s=offset, dur_s=dur))
 
 
 def take_position(start_s, frames, latency, rate, correction_ms=0):
@@ -227,7 +289,7 @@ class AudioEngine:
 
     `binary` e' una funzione; `on_start()` e' chiamata quando matape e' pronto (collega uscite e ingresso). I metodi
     si possono chiamare da piu' thread e non sollevano: un guasto dell'audio non deve fermare il MIDI. Mentre suona
-    si mandano solo i volumi: cambiare le clip fermerebbe la riproduzione, il resto si applica a trasporto fermo."""
+    si mandano solo volumi ed EQ: cambiare le clip fermerebbe la riproduzione, il resto si applica a trasporto fermo."""
 
     def __init__(self, binary, spawn=subprocess.Popen, on_start=None, clock=time.monotonic):
         self._binary, self._spawn, self._on_start, self._clock = binary, spawn, on_start, clock
@@ -245,6 +307,7 @@ class AudioEngine:
 
     def _forget(self):
         self._clips, self._gains, self._loop, self._armed = {}, {}, (0.0, 0.0), None
+        self._eqs = {}
         self._monitor = False
         with self._ack:
             self._arms_sent = self._arms_done = 0
@@ -391,7 +454,7 @@ class AudioEngine:
                     if self._send(f'clear {slot}'):
                         del self._clips[slot]
                         self._armed = None
-                for slot, (clips, _g) in sorted(wanted.items()):
+                for slot, (clips, *_) in sorted(wanted.items()):
                     if self._clips.get(slot) == clips:
                         continue
                     if not self._send(f'clear {slot}'):
@@ -401,9 +464,12 @@ class AudioEngine:
                             return
                     self._clips[slot] = clips
                     self._armed = None
-            for slot, (_clips, g) in sorted(wanted.items()):
+            for slot, (_clips, g, *rest) in sorted(wanted.items()):
                 if self._gains.get(slot) != g and self._send(f'gain {slot} {g:.4f}'):
                     self._gains[slot] = g
+                eq = rest[0] if rest else FLAT_EQ           # matape parte piatto
+                if self._eqs.get(slot, FLAT_EQ) != eq and self._send(f'eq {slot} {eq[0]} {eq[1]} {eq[2]}'):
+                    self._eqs[slot] = eq
             if not self.playing and self.alive():
                 self._set_loop(loop)
                 self._arm(position)
@@ -540,7 +606,7 @@ class AudioTracksMixin:
         return True
 
     def audio_update_track(self, track_id, changes):
-        """Nome, volume, muto e solo: anche mentre suona, non annullabili (come il muto MIDI). -> traccia o None."""
+        """Nome, volume, muto, solo ed EQ: anche mentre suona, non annullabili (come il muto MIDI). -> traccia o None."""
         self.last_error = None
         if not isinstance(changes, dict) or not changes or set(changes) - set(EDITABLE):
             return self._nope('BAD_REQUEST', f'Campi ammessi: {", ".join(EDITABLE)}', {'field': ''})
@@ -550,6 +616,14 @@ class AudioTracksMixin:
             if not old:
                 return self._audio_missing(track_id)
             new = dict(old, **changes)
+            if 'eq' in changes:
+                eq = merge_eq(old.get('eq'), changes['eq'])
+                if eq is None:
+                    return self._nope('BAD_REQUEST', 'Valore non valido: eq', {'field': 'eq'})
+                if any(eq.values()):
+                    new['eq'] = eq
+                else:
+                    del new['eq']                          # piatta: come una traccia senza EQ
             if isinstance(new['name'], str):
                 new['name'] = new['name'].strip()[:MAX_NAME]
             bad = invalid_field(new)
@@ -679,6 +753,44 @@ class AudioTracksMixin:
             if not self._audio_commit({track_id: clips}, label):
                 return None
         return {'changed': len(done)}
+
+    def audio_clips_by_track(self):
+        """{traccia: clip} cosi' come sono: al cambio di tempo si confrontano prima e dopo il calcolo."""
+        with self._edit_lock:
+            return {t['id']: t['clips'] for t in self.audio_tracks}
+
+    def audio_apply_tempo(self, old_bpm, new_bpm, before, rendered):
+        """Nuovo BPM e clip adattate, in un solo livello di annulla (che riporta anche il BPM). `before`: le clip
+        all'inizio del calcolo (audio_clips_by_track); `rendered`: {(file, da, a): (file reso, canali, secondi)}
+        per ogni tratto di file_spans. -> {'bpm', 'changed'} o None."""
+        self.last_error = None
+        with self._edit():
+            if self.is_playing or self.is_recording or self.is_counting_in:
+                return self._nope('TRANSPORT_ACTIVE', 'Play o Record partito durante il calcolo: tempo non cambiato,'
+                                  ' riprova a trasporto fermo')
+            if self.bpm != old_bpm or {t['id']: t['clips'] for t in self.audio_tracks} != before:
+                return self._nope('REVISION_CONFLICT', 'Il brano e\' cambiato durante il calcolo: tempo non cambiato')
+            factor = new_bpm / old_bpm
+            spans = list(rendered)
+            new_tracks, changed = [], 0
+            for t in self.audio_tracks:
+                clips = []
+                for c in t['clips']:
+                    span = span_of(spans, c)
+                    clips.append(stretch_clip(c, factor, span, rendered[span]))
+                    bad = invalid_clip(clips[-1])
+                    if bad:
+                        return self._nope('BAD_REQUEST', f'Valore non valido: {bad}', {'field': bad})
+                changed += len(clips)
+                new_tracks.append(dict(t, clips=ordered(clips)))
+            self._push_undo(transport=True, label='Cambia tempo')
+            self.bpm = new_bpm
+            self.beat_duration = 60.0 / self.bpm
+            self.audio_tracks = new_tracks
+            self.audio_forget_files()
+            self._emit_state_change()
+        print(f'[DAW] BPM impostato a {self.bpm}, audio adattato ({changed} clip)')
+        return {'bpm': self.bpm, 'changed': changed}
 
     def audio_move_clip(self, track_id, clip_id, target_beat, target_track=None, expected_revision=None):
         self.last_error = None

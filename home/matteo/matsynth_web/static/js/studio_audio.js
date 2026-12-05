@@ -202,5 +202,41 @@
         if (first) first.focus();
     };
 
+    // Cambio di BPM con clip audio: `pick('stretch' | 'keep')` adatta l'audio o lo lascia com'e'; `cancel()` con
+    // Annulla, tocco fuori o Esc (il BPM resta quello di prima).
+    api.chooseTempo = function (from, to, pick, cancel) {
+        var overlay = el('div', { class: 'st-au-chooser' });
+        var title = tx('audio.tempo_titolo', { from: from, to: to });
+        var box = el('div', { class: 'st-au-chooser-box', role: 'dialog', 'aria-modal': 'true', 'aria-label': title });
+        box.appendChild(el('h3', {}, title));
+        var done = false;
+        function close(choice) {
+            if (done) return;
+            done = true;
+            doc.removeEventListener('keydown', onKey, true);
+            if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+            if (choice) pick(choice);
+            else if (cancel) cancel();
+        }
+        function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(null); } }
+        [['stretch', 'fa-wave-square', tx('audio.tempo_adatta'), tx('audio.tempo_adatta_desc')],
+         ['keep', 'fa-lock', tx('audio.tempo_lascia'), tx('audio.tempo_lascia_desc')]].forEach(function (k) {
+            var b = el('button', { type: 'button', class: 'st-au-kind', 'data-tempo': k[0] });
+            b.appendChild(el('i', { class: 'fas ' + k[1], 'aria-hidden': 'true' }));
+            b.appendChild(el('strong', {}, k[2]));
+            b.appendChild(el('small', {}, k[3]));
+            b.addEventListener('click', function () { close(k[0]); });
+            box.appendChild(b);
+        });
+        var no = el('button', { type: 'button', class: 'ms-btn ms-btn-secondary', 'data-tempo': 'cancel' }, tx('audio.tempo_annulla'));
+        no.addEventListener('click', function () { close(null); });
+        box.appendChild(no);
+        overlay.appendChild(box);
+        overlay.addEventListener('click', function (e) { if (e.target === overlay) close(null); });
+        doc.addEventListener('keydown', onKey, true);
+        doc.body.appendChild(overlay);
+        box.querySelector('button').focus();
+    };
+
     return api;
 });

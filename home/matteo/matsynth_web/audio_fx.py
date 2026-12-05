@@ -101,6 +101,12 @@ def output_seconds(effect, params, dur):
     return dur
 
 
+def tempo_args(factor, span_dur):
+    """Effetti sox per adattare un tratto lungo `span_dur` secondi a un tempo `factor` volte piu' veloce. L'uscita
+    e' riportata esattamente a span_dur/factor: le clip del tratto restano contigue e sulla loro battuta."""
+    return ['tempo', f'{factor:.6f}', 'pad', '0', '0.1', 'trim', '0', f'{span_dur / factor:.6f}']
+
+
 def effect_args(effect, params, dur, profile=None):
     """Gli effetti sox da mettere dopo il `trim` della clip. `dur`: secondi della clip."""
     p = params
@@ -169,13 +175,15 @@ class AudioFx:
     cambia la durata)."""
 
     def __init__(self, directory, rate, clips, apply, emit=None, spawn=subprocess.Popen, which=shutil.which,
-                 poll=0.1, peaks=None):
+                 poll=0.1, peaks=None, apply_tempo=None):
         self._directory, self._rate, self._clips, self._apply = directory, rate, clips, apply
+        self._apply_tempo = apply_tempo
         self._emit_fn, self._peaks = emit, peaks
         self._spawn, self._which, self.poll = spawn, which, poll
         self._lock = threading.Lock()
         self._cancel = threading.Event()
-        self._status = {'state': 'idle', 'track': None, 'effect': None, 'done_n': 0, 'total_n': 0, 'error': None}
+        self._status = {'state': 'idle', 'track': None, 'effect': None, 'done_n': 0, 'total_n': 0, 'error': None,
+                        'bpm': None}
         self.thread = None
 
     def status(self):
@@ -273,7 +281,7 @@ class AudioFx:
                 raise ImportRefused('OPERATION_IN_PROGRESS', "C'e' gia' un effetto in calcolo.")
             previous = dict(self._status)
             self._status = {'state': 'working', 'track': track_id, 'effect': effect, 'done_n': 0,
-                            'total_n': len(clip_ids), 'error': None}
+                            'total_n': len(clip_ids), 'error': None, 'bpm': None}
             self._cancel.clear()
         try:
             clips = self._clips(track_id, clip_ids)
@@ -293,6 +301,89 @@ class AudioFx:
         self.thread = threading.Thread(target=self._run, args=(track_id, clips, effect, params, rate), daemon=True)
         self.thread.start()
         return started
+
+    # ── cambio di tempo: tutte le clip di tutte le tracce ──
+
+    def start_tempo(self, old_bpm, new_bpm, before, spans):
+        """Adatta l'audio al nuovo BPM. `before`: {traccia: clip} ora; `spans`: i tratti di file da rendere
+        (audio_tracks.file_spans). A calcolo finito `apply_tempo(old, new, before, {tratto: (file, canali,
+        secondi)})` cambia BPM e clip insieme, oppure risponde (codice, messaggio)."""
+        if not spans:
+            raise ImportRefused('BAD_REQUEST', 'Nessuna clip audio da adattare.')
+        with self._lock:
+            if self._status['state'] == 'working':
+                raise ImportRefused('OPERATION_IN_PROGRESS', "C'e' gia' un calcolo audio in corso.")
+            previous = dict(self._status)
+            self._status = {'state': 'working', 'track': None, 'effect': 'tempo', 'done_n': 0,
+                            'total_n': len(spans), 'error': None, 'bpm': new_bpm}
+            self._cancel.clear()
+        try:
+            self._sox()
+            rate = self._rate()
+            names = {c['file']: c['name'] for clips in before.values() for c in clips}
+            for file, _lo, _hi in spans:
+                self._source({'file': file, 'name': names.get(file, file)})
+        except BaseException:
+            with self._lock:
+                self._status = previous
+            raise
+        self._set()
+        started = self.status()
+        self.thread = threading.Thread(target=self._run_tempo, args=(old_bpm, new_bpm, before, spans, rate),
+                                       daemon=True)
+        self.thread.start()
+        return started
+
+    def _render_tempo(self, span, factor, rate, made):
+        file, lo, hi = span
+        directory = self._directory()
+        source = self._source({'file': file, 'name': file})
+        token = secrets.token_hex(16)
+        output = os.path.join(directory, f'.fx_{token}.wav')
+        final = os.path.join(directory, f'{token}.wav')
+        dur = hi - lo
+        out_s = dur / factor
+        need = int(out_s * rate * 4) + int(max(dur, out_s) * rate * 8)     # piu' il file di appoggio di sox
+        if shutil.disk_usage(directory).free < need + audio_import.DISK_MARGIN:
+            raise ImportRefused('DISK_FULL', f'Spazio insufficiente: servono circa {need // (1024 * 1024)} MB liberi.')
+        try:
+            self._run_sox(['-G', source, '-b', '16', '-e', 'signed-integer', '-r', str(rate), output,
+                           'trim', f'{lo:.6f}', f'{dur:.6f}'] + tempo_args(factor, dur),
+                          BASE_TIMEOUT + 4 * max(dur, out_s), self._cancel)
+            info = audio_import.wav_info(output)
+            if not audio_import.playable(info, rate) or not info['frames']:
+                raise ImportRefused('AUDIO_FAILED', 'Il file adattato non e\' leggibile.')
+            os.replace(output, final)
+            made.append(final)
+            if self._peaks:
+                self._peaks(final)
+            return os.path.basename(final), info['channels'], info['frames'] / rate
+        finally:
+            audio_import._remove(output)
+
+    def _run_tempo(self, old_bpm, new_bpm, before, spans, rate):
+        made, rendered = [], {}
+        try:
+            for n, span in enumerate(spans):
+                if self._cancel.is_set():
+                    raise ImportRefused('CANCELLED', 'Calcolo annullato.')
+                rendered[span] = self._render_tempo(span, new_bpm / old_bpm, rate, made)
+                self._set(done_n=n + 1)
+            if self._cancel.is_set():
+                raise ImportRefused('CANCELLED', 'Calcolo annullato.')
+            refused = self._apply_tempo(old_bpm, new_bpm, before, rendered)
+            if refused:
+                raise ImportRefused(*refused)
+            self._set(state='done')
+        except ImportRefused as e:
+            cancelled = e.code == 'CANCELLED'
+            self._discard(made)
+            self._set(state='cancelled' if cancelled else 'error',
+                      error=None if cancelled else {'code': e.code, 'message': e.message})
+        except Exception as e:
+            print(f'[audio_fx] errore: {e}')
+            self._discard(made)
+            self._set(state='error', error={'code': 'INTERNAL', 'message': str(e)})
 
     def _render(self, clip, effect, params, rate, made):
         """Scrive il file nuovo di una clip -> (nome, canali, secondi). `made`: ci va il percorso finale."""

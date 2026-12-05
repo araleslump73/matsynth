@@ -2213,11 +2213,16 @@
         el.bpm.addEventListener('change', function () {
             var v = Number(el.bpm.value);
             if (!(v >= 20 && v <= 300)) { showReason(tx('studio.bpm_tra_20_e_300')); renderTransport(); return; }
-            var au = daw().audio;
+            var au = daw().audio, old = daw().bpm;
             var hasAudio = !!(au && au.tracks.some(function (x) { return x.clips.length > 0; }));
-            // L'audio non segue il BPM: cambiandolo le tracce MIDI si spostano rispetto all'audio.
-            if (hasAudio && !root.confirm(tx('audio.confermi_il_cambio_di_bpm'))) { renderTransport(); el.bpm.value = String(Math.round(daw().bpm)); return; }
-            simple(null, api.request('POST', '/api/daw/bpm', { bpm: v }), refreshIfNoUpdate);
+            if (!hasAudio || v === old) return simple(null, api.request('POST', '/api/daw/bpm', { bpm: v }), refreshIfNoUpdate);
+            // Con clip audio si sceglie: adattarle al nuovo tempo (calcolo sul Pi, BPM e clip cambiano insieme alla
+            // fine) o lasciarle in secondi (le tracce MIDI si spostano rispetto all'audio).
+            MS.studioAudio.chooseTempo(Math.round(old), v, function (mode) {
+                simple(null, api.request('POST', '/api/daw/bpm', { bpm: v, audio: mode }), refreshIfNoUpdate).then(function (r) {
+                    if (!r.ok || mode === 'stretch') el.bpm.value = String(Math.round(daw().bpm));      // cambia a calcolo finito
+                });
+            }, function () { renderTransport(); el.bpm.value = String(Math.round(daw().bpm)); });
         });
         el.meter.addEventListener('change', function () {
             simple(null, api.request('POST', '/api/daw/time_signature', { beats_per_measure: Number(el.meter.value) }), refreshIfNoUpdate);

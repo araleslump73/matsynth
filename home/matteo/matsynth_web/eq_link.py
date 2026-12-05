@@ -28,6 +28,9 @@ def _db(v):
     return int(v) if float(v).is_integer() else round(float(v), 1)
 
 
+db_value = _db          # la stessa regola vale per l'EQ delle tracce audio (audio_tracks.py)
+
+
 def view(state):
     """Valori salvati con i predefiniti (EQ acceso, tutto piatto) per quanto manca o non e' valido."""
     out = dict(DEFAULT)

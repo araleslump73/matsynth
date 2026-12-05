@@ -91,6 +91,8 @@
 .lv-au-volrow { display: flex; align-items: center; gap: 10px; }
 .lv-au-volrow .pp-range { flex: 1 1 auto; }
 .lv-au-voltext { width: 3em; text-align: right; font-variant-numeric: tabular-nums; }
+.lv-au-eqlabel { width: 4.5em; }
+.lv-au-eqtext { width: 4.5em; white-space: nowrap; }
 .lv-au-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .lv-au-actions .lv-btn { min-height: var(--ms-touch); }
 @media (min-width: 1700px) {

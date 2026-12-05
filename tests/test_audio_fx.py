@@ -213,6 +213,41 @@ class JobTest(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 'AUDIO_UNAVAILABLE')
         self.assertEqual(job.status()['state'], 'idle')
 
+    def test_tempo_renders_each_span_then_applies_once(self):
+        self.out = (4.8, 1)
+        tempo = []
+        job = audio_fx.AudioFx(lambda: self.tmp, lambda: 48000, None, None, emit=self.states.append,
+                               spawn=self.spawn, which={'sox': 'sox'}.get, poll=0.001,
+                               apply_tempo=lambda *a: tempo.append(a))
+        before = {0: self.clips}
+        status = job.start_tempo(120, 100, before, [(SOURCE, 0.0, 4.0)])
+        self.assertEqual((status['effect'], status['bpm'], status['total_n']), ('tempo', 100, 1))
+        with self.assertRaises(audio_import.ImportRefused) as ctx:
+            job.start_tempo(120, 90, before, [(SOURCE, 0.0, 4.0)])
+        self.assertEqual(ctx.exception.code, 'OPERATION_IN_PROGRESS')
+        job.thread.join(5)
+        self.assertEqual(job.status()['state'], 'done', job.status())
+        (old, new, got, rendered), = tempo
+        self.assertEqual((old, new, got), (120, 100, before))
+        (span, (name, channels, seconds)), = rendered.items()
+        self.assertEqual((span, channels, seconds), ((SOURCE, 0.0, 4.0), 1, 4.8))
+        cmd = self.commands[0]
+        self.assertEqual(cmd[cmd.index('trim'):], ['trim', '0.000000', '4.000000', 'tempo', '0.833333',
+                                                   'pad', '0', '0.1', 'trim', '0', '4.800000'])
+        self.assertIn(name, self.pool())
+
+    def test_tempo_refused_or_failed_leaves_no_file(self):
+        job = audio_fx.AudioFx(lambda: self.tmp, lambda: 48000, None, None, spawn=self.spawn,
+                               which={'sox': 'sox'}.get, poll=0.001, apply_tempo=lambda *a: ('REVISION_CONFLICT', 'x'))
+        with self.assertRaises(audio_import.ImportRefused) as ctx:
+            job.start_tempo(120, 100, {0: [clip(file='c' * 32 + '.wav')]}, [('c' * 32 + '.wav', 1.0, 5.0)])
+        self.assertEqual((ctx.exception.code, job.status()['state']), ('NOT_FOUND', 'idle'))
+        self.assertIn('voce', ctx.exception.message)
+        job.start_tempo(120, 100, {0: self.clips}, [(SOURCE, 0.0, 5.0)])
+        job.thread.join(5)
+        self.assertEqual(job.status()['error']['code'], 'REVISION_CONFLICT')
+        self.assertEqual(self.pool(), [SOURCE, SOURCE + '.peaks'])
+
     def test_leftovers_are_removed_at_start(self):
         open(os.path.join(self.tmp, '.fx_abc.wav'), 'wb').close()
         audio_import.remove_leftovers(self.tmp)

@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "tape.h"
 
@@ -153,6 +154,28 @@ int main(void) {
     play(t, 64);
     assert(L[0] == 0 && L[63] == 0);
     atomic_store(&t->gain[0], 1.0f);
+
+    /* EQ per traccia: con i bassi a +12 dB un segnale continuo esce 3,98 volte piu' forte; le altre tracce no */
+    one(t, 0, "t_flat.wav", 0, 0, 4000);
+    one(t, 1, "t_flat.wav", 0, 0, 4000);
+    atomic_store(&t->gain[0], 0.25f);
+    atomic_store(&t->gain[1], 0.0f);
+    eq_set(&t->eq[0], RATE, 12, 0, 0);
+    tape_reset(t, 0);                                               /* a fermo: vale dal primo campione */
+    assert(!t->eq[0].ramping && !t->eq[0].cur_flat[0] && eq_idle(&t->eq[1]));
+    play(t, 3000);
+    assert(abs(s16(L[2999]) - (int)lrint(14400 * 0.25 * pow(10, 12 / 20.0))) < 20 && L[2999] == R[2999]);
+    /* tornato piatto mentre suona: una rampa e poi di nuovo il segnale esatto */
+    tape_reset(t, 0);
+    play(t, 1500);
+    eq_set(&t->eq[0], RATE, 0, 0, 0);
+    play(t, 1000);
+    play(t, 64);
+    assert(eq_idle(&t->eq[0]) && s16(L[0]) == 3600);
+    atomic_store(&t->gain[0], 1.0f);
+    atomic_store(&t->gain[1], 1.0f);
+    tape_clear(t, 1);
+    one(t, 0, "t_mono.wav", 0, 0, 4000);
 
     /* disco in ritardo: silenzio, contato, e al ritorno dei dati si resta a tempo */
     tape_reset(t, 1000);

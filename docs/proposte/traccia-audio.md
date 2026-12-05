@@ -89,7 +89,7 @@ Nuovo client JACK in C, accanto a `matrec` e con la stessa struttura (thread aud
 | carica un file in una traccia | apre il WAV e precarica l'inizio |
 | play da una posizione | riproduce allineato al trasporto |
 | record | scrive l'ingresso scelto in un nuovo WAV, con il file dei picchi |
-| loop; volume e mute per traccia | applicati dal vivo |
+| loop; volume, mute ed EQ a 3 bande per traccia | applicati dal vivo |
 | stop | chiude il file, anche se muore chi lo ha avviato |
 
 Un solo processo suona **tutte le tracce audio** e le somma in un'unica uscita stereo: ogni traccia in più costa un buffer, non un processo né porte JACK. Tutte le tracce audio vanno quindi alle stesse uscite, come oggi le tracce di FluidSynth.
@@ -164,7 +164,7 @@ Per le altre schede la stessa verifica può diventare un pulsante **Verifica ing
 - In Studio: riga propria con arma, mute, volume, livello di ingresso con avviso di saturazione, elimina.
 - Si arma **una traccia audio alla volta**; Record la registra, da sola o insieme alle tracce MIDI armate. Le altre tracce audio suonano.
 - Registrare di nuovo sostituisce la ripresa (con annulla di un livello: il file precedente resta fino al salvataggio).
-- L'audio non segue il BPM. Con una traccia audio presente, cambiare il BPM **chiede conferma**: le tracce MIDI si spostano rispetto all'audio.
+- L'audio non segue il BPM da solo. Con una traccia audio presente, cambiare il BPM **chiede se adattare l'audio** (sezione 16) o lasciarlo com'e'.
 - Gli avvisi non spostano i comandi.
 
 ### Progetto
@@ -362,3 +362,14 @@ Scelte:
 - Se a fine calcolo e' partito il Play, l'effetto si aggancia subito e si sente dallo Stop; durante un Record viene rifiutato.
 
 Provato con sox 14.4.2 (Debian Bookworm, in Docker su PC): tutti gli effetti su clip mono e stereo, anche a pieno volume. **Non ancora provato sul Pi**: tempi, RAM, ascolto, xrun durante il calcolo.
+
+## 16. Cambio di tempo con l'audio (2026-12-05)
+
+Cambiando il BPM in Studio con clip audio presenti si sceglie: **Adatta l'audio** oppure **Lascia l'audio com'e'** (il comportamento di prima: le tracce MIDI si spostano rispetto all'audio).
+
+- **Adatta:** sox (`tempo`, cambia la durata senza cambiare il tono) calcola sul Pi un file nuovo per ogni tratto di file usato dalle clip; i tratti che si toccano si rendono insieme, cosi' i pezzi di un taglio restano contigui. L'uscita e' riportata alla durata esatta, e ogni clip resta sulla sua battuta.
+- BPM e clip cambiano **insieme a calcolo finito**: fino ad allora il brano resta com'era. Un solo Annulla riporta BPM e clip; gli originali non si toccano.
+- Avanzamento ed esito nei messaggi di Studio. Rifiutato se nel frattempo cambiano le clip o il BPM, o parte Play/Record.
+
+Limiti: ogni cambio rende dal file attuale, quindi piu' cambi di fila sommano gli artefatti (meglio annullare e rifare dal tempo originale); con rapporti forti (oltre circa 0,7-1,4) l'algoritmo si sente. **Non ancora provato sul Pi**: tempi di calcolo e ascolto.
+

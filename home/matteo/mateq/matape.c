@@ -8,6 +8,7 @@
  *   clear <traccia>                          toglie le clip della traccia
  *   clip <traccia> <inizio> <nel_file> <durata> <percorso>      WAV 16 bit alla frequenza di JACK
  *   gain <traccia> <0..4>                    0 = muta; ha effetto subito
+ *   eq <traccia> <bassi> <medi> <alti>       dB da -12 a 12; ha effetto subito
  *   loop <inizio> <fine>                     "loop 0 0" = nessun loop
  *   arm <posizione>                          prepara il buffer: il play successivo da li' non aspetta la SD
  *   monitor <0|1>                            misura il livello dell'ingresso
@@ -104,6 +105,7 @@ static int process(jack_nframes_t n, void *arg) {
     return 0;
 }
 
+static void thread_init(void *arg) { (void)arg; eq_set_ftz(); }   /* code dei filtri senza picchi di CPU */
 static void on_shutdown(void *arg) { (void)arg; atomic_store(&g_shutdown, 1); }
 static void on_signal(int s) { (void)s; g_signal = 1; }
 
@@ -200,6 +202,9 @@ static void command(char *line) {
     } else if (!strcmp(verb, "gain")) {
         if (sscanf(rest, "%d %lf", &i, &a) != 2 || i < 0 || i >= TAPE_SLOTS || !(a >= 0 && a <= 4)) return;
         atomic_store(&g_tape.gain[i], (float)a);
+    } else if (!strcmp(verb, "eq")) {
+        if (sscanf(rest, "%d %lf %lf %lf", &i, &a, &b, &c) != 4 || i < 0 || i >= TAPE_SLOTS) return;
+        eq_set(&g_tape.eq[i], (double)g_rate, a, b, c);
     } else if (!strcmp(verb, "loop")) {
         if (sscanf(rest, "%lf %lf", &a, &b) != 2) return;
         int64_t s = frames_of(a), e = frames_of(b);
@@ -262,6 +267,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "matape: porte JACK non registrate (limite di porte di jackd raggiunto?)\n");
         return 1;
     }
+    jack_set_thread_init_callback(g_client, thread_init, NULL);
     jack_set_process_callback(g_client, process, NULL);
     jack_on_shutdown(g_client, on_shutdown, NULL);
     if (jack_activate(g_client)) { fprintf(stderr, "matape: attivazione fallita\n"); return 1; }

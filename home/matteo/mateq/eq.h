@@ -196,4 +196,24 @@ static void eq_process(eq_t *e, const float *inL, const float *inR, float *outL,
     }
 }
 
+/* Thread audio: niente da fare (piatto, nessuna rampa, nessun valore nuovo): si puo' non chiamare eq_process. */
+static inline int eq_idle(eq_t *e) {
+    return !e->ramping && e->cur_flat[0] && e->cur_flat[1] && e->cur_flat[2]
+        && atomic_load_explicit(&e->seq, memory_order_acquire) == e->seen;
+}
+
+/* Thread audio: dimentica la coda dei filtri (la sorgente tace). */
+static inline void eq_clear_state(eq_t *e) { memset(e->z, 0, sizeof e->z); }
+
+/* Solo con il lato audio fermo: i valori voluti valgono dal primo campione, senza rampa e senza code. */
+static inline void eq_snap(eq_t *e) {
+    eq_pickup(e, 1);
+    if (e->ramping) {
+        memcpy(e->cur, e->tgt, sizeof e->cur);
+        memcpy(e->cur_flat, e->tgt_flat, sizeof e->cur_flat);
+        e->ramping = 0;
+    }
+    eq_clear_state(e);
+}
+
 #endif

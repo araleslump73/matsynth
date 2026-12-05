@@ -219,9 +219,29 @@ class EngineTest(unittest.TestCase, _Engine):
 
 
 class ModelTest(unittest.TestCase):
+    def test_eq_validation_and_desired(self):
+        t = audio_tracks.new_track(0)
+        eq = {'low': 3, 'mid': 0, 'high': -2.5}
+        self.assertIsNone(audio_tracks.invalid_field(dict(t, eq=eq)))
+        for bad in ({'low': 3}, dict(eq, low=13), dict(eq, mid=True), [0, 0, 0]):
+            self.assertEqual(audio_tracks.invalid_field(dict(t, eq=bad)), 'eq')
+        self.assertEqual(audio_tracks.merge_eq(eq, {'mid': 4}), dict(eq, mid=4))
+        self.assertEqual(audio_tracks.merge_eq(None, {'high': 1}), {'low': 0, 'mid': 0, 'high': 1})
+        for bad in ({}, {'bass': 1}, {'low': 'x'}, None):
+            self.assertIsNone(audio_tracks.merge_eq(eq, bad))
+
     def ids(self):
         counter = iter(range(100, 200))
         return lambda: next(counter)
+
+    def test_file_spans_join_what_touches(self):
+        tracks = [{'clips': [clip(1, 0, 2, offset=0), clip(2, 2, 3, offset=2), clip(3, 9, 1, offset=8)]},
+                  {'clips': [clip(4, 0, 1, offset=1, file=OTHER), clip(5, 5, 1, offset=4.5)]}]
+        self.assertEqual(audio_tracks.file_spans(tracks), [(NAME, 0.0, 5.5), (NAME, 8.0, 9.0), (OTHER, 1.0, 2.0)])
+        spans_ = audio_tracks.file_spans(tracks)
+        self.assertEqual(audio_tracks.span_of(spans_, clip(3, 9, 1, offset=8)), (NAME, 8.0, 9.0))
+        faster = audio_tracks.stretch_clip(clip(3, 9, 1, offset=8), 2.0, (NAME, 8.0, 9.0), (OTHER, 1, 0.5))
+        self.assertEqual(spans([faster]) + [(faster['file'], faster['file_s'])], [(4.5, 0.0, 0.5), (OTHER, 0.5)])
 
     def test_carve_trims_splits_and_removes(self):
         clips = [clip(1, 0, 4), clip(2, 6, 2)]
@@ -433,6 +453,25 @@ class ToolsTest(_DawCase):
         self.assertEqual(self.procs, [])
         self.assertFalse(self.daw.start_playback())
 
+    def test_eq_goes_to_matape_and_into_the_project(self):
+        tid, _cid = self.add(seconds=2.5)
+        self.assertNotIn('eq', [line.split()[0] for line in self.tape().lines])
+        self.daw.audio_update_track(tid, {'eq': {'low': 6}})
+        self.assertEqual(self.tape().lines[-1], f'eq {tid} 6 0 0')
+        self.assertIsNone(self.daw.audio_update_track(tid, {'eq': {'low': 40}}))
+        self.daw.audio_update_track(tid, {'eq': {'high': -3}})
+        self.assertEqual(self.tape().lines[-1], f'eq {tid} 6 0 -3')
+        doc = project_store.build_project_doc(self.daw.snapshot_session(), {}, {'id': 'x', 'name': 'x'})
+        self.assertEqual(doc['audio'][0]['eq'], {'low': 6, 'mid': 0, 'high': -3})
+        project_store._validate_audio(doc['audio'])
+        content = project_store.project_to_session(dict(doc, transport={
+            'bpm': 120, 'beats_per_measure': 4, 'loop': {'enabled': False, 'start_beat': 0, 'end_beat': 0}}))
+        self.daw.load_session(content)
+        self.assertEqual(self.daw.audio_tracks[0]['eq'], {'low': 6, 'mid': 0, 'high': -3})
+        track = self.daw.audio_update_track(tid, {'eq': {'low': 0, 'high': 0}})
+        self.assertNotIn('eq', track)
+        self.assertEqual(self.tape().lines[-1], f'eq {tid} 0 0 0')
+
     def test_project_roundtrip_with_clip_ids(self):
         tid, cid = self.add(seconds=2.5)
         self.daw.audio_split_clip(tid, cid, 1.0)
@@ -603,6 +642,43 @@ class AppTest(_AppCase):
         first, second = daw.audio_clip_copies(tid, [one, two])
         self.assertEqual((first['file'], first['dur_s']), (OTHER, 5.0))
         self.assertEqual((second['start_s'], second['offset_s'], second['dur_s']), (5.0, 1.0, 3.0))
+
+    def test_tempo_change_stretches_clips_and_bpm_in_one_undo_step(self):
+        daw = self.app.daw
+        tid = daw.audio_add_track('Voce')['id']
+        one = daw.audio_add_clip(tid, NAME, 'a', 1, 4.0, beat=4)['new_clip_id']        # 2 s con 120 BPM
+        two = daw.audio_split_clip(tid, one, 6)['new_clip_id']                          # taglio a 3 s
+        before = daw.audio_clips_by_track()
+        spans_ = audio_tracks.file_spans([{'clips': c} for c in before.values()])
+        self.assertEqual(spans_, [(NAME, 0.0, 4.0)])                                    # un solo tratto
+        rendered = {spans_[0]: (OTHER, 1, 4.8)}                                         # 120 -> 100 BPM
+        self.assertIsNone(daw.audio_apply_tempo(130, 100, before, rendered))            # BPM cambiato nel frattempo
+        self.assertEqual(daw.last_error['code'], 'REVISION_CONFLICT')
+        self.assertEqual(daw.audio_apply_tempo(120, 100, before, rendered), {'bpm': 100, 'changed': 2})
+        self.assertEqual(daw.bpm, 100)
+        first, second = daw.audio_clip_copies(tid, [one, two])
+        self.assertEqual(spans([first, second]), [(2.4, 0.0, 1.2), (3.6, 1.2, 3.6)])
+        self.assertTrue(audio_tracks.can_join(first, second))                           # il taglio resta senza buchi
+        beats = daw.audio_clips_beats()[audio_tracks.AUDIO_BASE + tid]
+        self.assertEqual([(b['start_beat'], b['end_beat']) for b in beats], [(4.0, 6.0), (6.0, 12.0)])
+        daw.undo()
+        self.assertEqual((daw.bpm, daw.audio_clips_by_track()), (120, before))
+
+    def test_bpm_route_starts_the_tempo_job_only_when_asked(self):
+        daw = self.app.daw
+        tid = daw.audio_add_track('Voce')['id']
+        daw.audio_add_clip(tid, NAME, 'a', 1, 4.0)
+        self.assertEqual(self.client.post('/api/daw/bpm', json={'bpm': 100, 'audio': 'boh'}).status_code, 400)
+        effects = self.app.effects
+        self.addCleanup(setattr, effects, '_which', effects._which)
+        self.addCleanup(setattr, effects, '_rate', effects._rate)
+        effects._which, effects._rate = {'sox': 'sox'}.get, lambda: 48000           # senza sox ne' JACK
+        r = self.client.post('/api/daw/bpm', json={'bpm': 100, 'audio': 'stretch'})     # il file non c'e'
+        self.assertEqual((r.status_code, r.get_json()['error']['code']), (404, 'NOT_FOUND'), r.get_json())
+        self.assertEqual(daw.bpm, 120)
+        r = self.client.post('/api/daw/bpm', json={'bpm': 100})                        # come prima: solo il BPM
+        self.assertEqual((r.status_code, daw.bpm), (200, 100))
+        self.assertEqual(daw.audio_clips_by_track()[tid][0]['start_s'], 0.0)
 
     def test_effect_routes_refuse_bad_requests(self):
         for body, status in (({'channel': 3, 'clip_ids': [1], 'effect': 'dc'}, 400),
