@@ -124,6 +124,7 @@ dmypy.json
 last_state.json
 midi_devices.json
 *.log
+/matteo@matsynth
 
 # OS files
 .DS_Store
