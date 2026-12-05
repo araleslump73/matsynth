@@ -57,7 +57,7 @@
         <div class="st-main">
             <div class="st-ruler-wrap">
                 {# Griglia/snap sempre in vista sopra le tracce (come nell'editor note): cambia le linee e l'aggancio. #}
-                <label class="st-ruler-head" id="st-ruler-head"><span>{{ t('studio.snap') }}</span><select id="st-snap" title="{{ t('studio.snap') }}"></select></label>
+                <label class="st-ruler-head" id="st-ruler-head"><span>{{ t('studio.snap') }}</span><select id="st-snap" title="{{ t('studio.snap') }}"></select><span class="st-grip st-head-grip" id="st-head-grip" role="separator" aria-orientation="vertical" aria-label="{{ t('studio.ridimensiona_tracce') }}" title="{{ t('studio.ridimensiona_aiuto') }}"></span></label>
                 <div class="st-ruler" id="st-ruler" title="{{ t('studio.tocca_per_spostare_la_posizione') }}">
                     <canvas id="st-ruler-canvas" height="32"></canvas>
                     <div class="st-ruler-playhead" id="st-ruler-playhead"></div>
@@ -153,6 +153,7 @@
         </div>
 
         <aside class="st-inspector" id="st-inspector" aria-label="{{ t('studio.dettagli') }}" hidden>
+            <span class="st-grip st-insp-grip" id="st-insp-grip" role="separator" aria-label="{{ t('studio.ridimensiona_dettagli') }}" title="{{ t('studio.ridimensiona_aiuto') }}"></span>
             <div class="st-insp-head">
                 <div class="st-tabs" role="tablist">
                     <button type="button" class="st-tab" role="tab" data-st-tab="clip" aria-selected="true">{{ t('studio.clip') }}</button>

@@ -52,7 +52,8 @@
         partPanelTrack: null,
         ccTimers: {},
         ledTimers: {},
-        reasonTimer: null
+        reasonTimer: null,
+        laneW: null
     };
     if (model.ZOOM_LEVELS.indexOf(ui.ppb) < 0) ui.ppb = model.DEFAULT_ZOOM;
 
@@ -179,7 +180,119 @@
         }
     }
     // Larghezza intestazione: piu' stretta sul telefono (corsie piu' larghe).
-    function headWidth() { return root.matchMedia && root.matchMedia('(max-width: 767px)').matches ? 200 : 236; }
+    // Intestazioni tracce: larghezza scelta dall'utente (trascinando la maniglia nel righello), una per fascia
+    // di schermo: stretta (<=767 px, predefinita 200) e larga (predefinita 236).
+    function headBand() { return root.matchMedia && root.matchMedia('(max-width: 767px)').matches ? 'narrow' : 'wide'; }
+    function headWidth() {
+        var band = headBand(), def = band === 'narrow' ? 200 : 236;
+        return model.clampPanel('head', state.getPref('studio.headW.' + band, def)) || def;
+    }
+    function applyHeadW(w) {
+        HEAD_W = w;
+        el.root.style.setProperty('--st-head', w + 'px');
+        el.root.classList.toggle('is-head-narrow', w < 200);
+        ui.laneW = null;
+    }
+
+    // Larghezza delle corsie visibile, misurata solo quando cambia la disposizione (dettagli aperti/chiusi,
+    // resize, maniglie), non a ogni tick del trasporto. Con la vista nascosta non si mette in cache.
+    function laneW() {
+        if (ui.laneW) return ui.laneW;
+        var cw = el.scroll.clientWidth;
+        if (!cw) return Math.max(0, cw - HEAD_W);
+        var ir = ui.inspector && !el.inspector.hidden ? el.inspector.getBoundingClientRect() : null;
+        ui.laneW = model.visibleLaneWidth(cw, HEAD_W, el.scroll.getBoundingClientRect(), ir);
+        return ui.laneW;
+    }
+
+    // Dettagli (inspector): a destra come cassetto (larghezza in px) o in basso come foglio (altezza in %
+    // della zona di lavoro), secondo la stessa media query del CSS.
+    function inspIsSheet() {
+        return !!(root.matchMedia && root.matchMedia('(max-width: 700px), (max-width: 1023px) and (orientation: portrait)').matches);
+    }
+    function workW() { return el.work ? el.work.clientWidth : 0; }
+    function applyInspW(w) {
+        var v = model.clampPanel('inspW', w, workW());
+        if (v === null) el.root.style.removeProperty('--st-insp-w'); else el.root.style.setProperty('--st-insp-w', v + 'px');
+        ui.laneW = null;
+    }
+    function applyInspH(pct) {
+        var v = model.clampPanel('inspH', pct);
+        if (v === null) el.root.style.removeProperty('--st-insp-h'); else el.root.style.setProperty('--st-insp-h', v + '%');
+        ui.laneW = null;
+    }
+    function applyPanelSizes() {
+        var w = state.getPref('studio.inspW', null), h = state.getPref('studio.inspH', null);
+        applyInspW(w === null ? NaN : w);
+        applyInspH(h === null ? NaN : h);
+    }
+
+    // Maniglia di ridimensionamento: dito, mouse o penna (pointer events). L'anteprima segue il dito a un
+    // aggiornamento per frame; la misura si salva solo al rilascio. Doppio tocco = misura predefinita.
+    function makeResizer(handle, o) {
+        var drag = null, raf = 0;
+        handle.addEventListener('pointerdown', function (e) {
+            if (e.button > 0) return;
+            e.preventDefault();
+            e.stopPropagation();
+            drag = { id: e.pointerId, x: e.clientX, y: e.clientY, v0: o.get(), v: null };
+            try { handle.setPointerCapture(e.pointerId); } catch (err) { /* puntatore gia' rilasciato */ }
+            handle.classList.add('is-dragging');
+        });
+        handle.addEventListener('pointermove', function (e) {
+            if (!drag || e.pointerId !== drag.id) return;
+            drag.v = o.compute(drag.v0, e.clientX - drag.x, e.clientY - drag.y);
+            if (raf) return;
+            raf = root.requestAnimationFrame(function () { raf = 0; if (drag && drag.v !== null) o.apply(drag.v); });
+        });
+        function end(e) {
+            if (!drag || e.pointerId !== drag.id) return;
+            var v = drag.v;
+            drag = null;
+            handle.classList.remove('is-dragging');
+            if (v !== null) { o.apply(v); o.commit(v); }
+        }
+        handle.addEventListener('pointerup', end);
+        handle.addEventListener('pointercancel', end);
+        // Dentro l'etichetta del righello un clic aprirebbe il menu dello snap.
+        handle.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); });
+        handle.addEventListener('dblclick', function (e) { e.preventDefault(); e.stopPropagation(); o.reset(); });
+    }
+
+    function wireResizers() {
+        var headGrip = $('st-head-grip'), inspGrip = $('st-insp-grip');
+        if (headGrip) makeResizer(headGrip, {
+            get: function () { return HEAD_W; },
+            compute: function (v0, dx) { return model.clampPanel('head', v0 + dx); },
+            apply: function (v) { if (v !== HEAD_W) { applyHeadW(v); if (visible()) renderAll(); } },
+            commit: function (v) { state.setPref('studio.headW.' + headBand(), v); },
+            reset: function () {
+                state.setPref('studio.headW.' + headBand(), undefined);
+                applyHeadW(headWidth());
+                if (visible()) renderAll();
+            }
+        });
+        if (inspGrip) makeResizer(inspGrip, {
+            get: function () {
+                var r = el.inspector.getBoundingClientRect();
+                if (!inspIsSheet()) return r.width;
+                var h = el.work.clientHeight;
+                return h ? 100 * r.height / h : 60;
+            },
+            compute: function (v0, dx, dy) {
+                if (!inspIsSheet()) return model.clampPanel('inspW', v0 - dx, workW());
+                var h = el.work.clientHeight;
+                return model.clampPanel('inspH', h ? v0 - 100 * dy / h : v0);
+            },
+            apply: function (v) { if (inspIsSheet()) applyInspH(v); else applyInspW(v); scheduleCanvas(); },
+            commit: function (v) { state.setPref(inspIsSheet() ? 'studio.inspH' : 'studio.inspW', v); },
+            reset: function () {
+                state.setPref(inspIsSheet() ? 'studio.inspH' : 'studio.inspW', undefined);
+                applyPanelSizes();
+                scheduleCanvas();
+            }
+        });
+    }
 
     function showReason(text) {
         setText(el.reason, text || '');
@@ -435,7 +548,7 @@
         // Segue il cursore in Play/Record e, appena si ferma (es. ritorno al punto di
         // partenza del Rec), riporta in vista la posizione.
         if (ui.follow && (active || ui.wasActive) && !ui.drag) {
-            var viewW = el.scroll.clientWidth - HEAD_W;
+            var viewW = laneW();          // senza la parte coperta dai dettagli: la linea non finisce sotto il cassetto
             if (x < sl || x > sl + viewW - 24) el.scroll.scrollLeft = Math.max(0, x - 24);
         }
         ui.wasActive = active;
@@ -588,6 +701,7 @@
         state.setPref('studio.inspector', ui.inspector);
         el.inspector.hidden = !ui.inspector;
         el.root.classList.toggle('has-inspector', ui.inspector);
+        ui.laneW = null;
         $('st-insp-btn').setAttribute('aria-pressed', String(ui.inspector));
         if (ui.inspector) {
             var k = selKind(sel());
@@ -1904,8 +2018,8 @@
 
     function setZoom(ppb) {
         if (ppb === ui.ppb) return;
-        // Mantiene fermo il beat al centro della parte visibile.
-        var w = el.scroll.clientWidth - HEAD_W;
+        // Mantiene fermo il beat al centro della parte visibile (dettagli esclusi).
+        var w = laneW();
         var centre = model.xToBeat(el.scroll.scrollLeft + w / 2, ui.ppb);
         ui.ppb = ppb;
         state.setPref('studio.zoom', ppb);
@@ -2153,10 +2267,11 @@
             });
         });
         root.addEventListener('resize', function () {
+            ui.laneW = null;
+            applyPanelSizes();                      // il massimo dei dettagli dipende dalla larghezza
             var w = headWidth();
             if (w === HEAD_W) return;
-            HEAD_W = w;
-            el.root.style.setProperty('--st-head', HEAD_W + 'px');
+            applyHeadW(w);
             if (visible()) renderAll();
         });
         doc.body.addEventListener('keydown', onKeydown);
@@ -2266,8 +2381,9 @@
         el.tempoBtn = $('st-tempo-btn'); el.tempoBpm = $('st-tempo-bpm'); el.tempoMeter = $('st-tempo-meter');
         el.drums = $('st-drums');
         el.soundEmpty = $('st-sound-empty'); el.soundHost = $('st-sound-host'); el.soundBrowser = $('st-browser-host');
-        HEAD_W = headWidth();
-        el.root.style.setProperty('--st-head', HEAD_W + 'px');
+        el.work = el.root.querySelector('.st-work');
+        applyHeadW(headWidth());
+        applyPanelSizes();
         el.root.style.setProperty('--st-row', ROW_H + 'px');
         // Nome accessibile stabile: le etichette si nascondono sugli schermi stretti e il title dei
         // pulsanti disabilitati diventa la motivazione, quindi il nome va fissato in aria-label.
@@ -2286,6 +2402,7 @@
         setTool('select');
         wire();
         wireQuant();
+        wireResizers();
         // Popover: un tocco fuori li chiude (non i tocchi sul loro pulsante, che fa da interruttore).
         doc.addEventListener('pointerdown', function (e) {
             if (ui.ctxOpen && !el.selbar.contains(e.target)) closeCtx();

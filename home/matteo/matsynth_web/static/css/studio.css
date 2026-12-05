@@ -65,7 +65,7 @@
 .st-work { flex: 1 1 auto; display: flex; min-height: 0; min-width: 0; }
 .st-main { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .st-ruler-wrap { display: flex; flex: 0 0 auto; height: 32px; border-bottom: 1px solid var(--ms-border); background: #0f0f18; }
-.st-ruler-head { flex: 0 0 var(--st-head); display: flex; align-items: center; gap: 8px; box-sizing: border-box; margin: 0; padding: 0 6px 0 10px; font-size: 0.72rem; color: var(--ms-text-dim); text-transform: uppercase; letter-spacing: 0.8px; border-right: 1px solid var(--ms-border); }
+.st-ruler-head { position: relative; flex: 0 0 var(--st-head); display: flex; align-items: center; gap: 8px; box-sizing: border-box; margin: 0; padding: 0 6px 0 10px; font-size: 0.72rem; color: var(--ms-text-dim); text-transform: uppercase; letter-spacing: 0.8px; border-right: 1px solid var(--ms-border); }
 .st-ruler-head select {
     flex: 1 1 0; min-width: 0; height: 30px; padding: 0 6px; border-radius: 8px; cursor: pointer;
     border: 1px solid var(--ms-border); background: var(--ms-surface-2); color: var(--ms-text); font-size: 0.85rem; font-weight: 600;
@@ -287,6 +287,7 @@
 .st-row[data-size="compact"] .st-head-sound { display: none; }
 .st-head-btns { grid-template-columns: repeat(3, 36px); gap: 3px; }
 .st-mini { width: 36px; }
+/* Intestazioni strette: schermi piccoli oppure ristrette a mano con la maniglia del righello (studio.js applyHeadW). */
 @media (max-width: 767px) {
     .st-head { gap: 2px; padding-right: 2px; }
     .st-head-btns { grid-template-columns: repeat(3, 28px); gap: 2px; }
@@ -294,6 +295,11 @@
     .st-head-num { min-width: 1.1em; }
     .st-head-name { padding: 0 2px; gap: 4px; }
 }
+.st-root.is-head-narrow .st-head { gap: 2px; padding-right: 2px; }
+.st-root.is-head-narrow .st-head-btns { grid-template-columns: repeat(3, 28px); gap: 2px; }
+.st-root.is-head-narrow .st-mini { width: 28px; }
+.st-root.is-head-narrow .st-head-num { min-width: 1.1em; }
+.st-root.is-head-narrow .st-head-name { padding: 0 2px; gap: 4px; }
 
 /* S3 - barra flottante sulla selezione: in basso sulla timeline, solo con una selezione */
 .st-main { position: relative; }
@@ -316,7 +322,7 @@
 /* S5 - inspector a scomparsa: cassetto a destra (sopra la timeline), foglio in basso su telefono/tablet verticale */
 .st-work { position: relative; }
 .st-inspector {
-    position: absolute; z-index: 35; top: 0; right: 0; bottom: 0; width: min(360px, 92vw);
+    position: absolute; z-index: 35; top: 0; right: 0; bottom: 0; width: min(var(--st-insp-w, 360px), 92vw);
     display: flex; flex-direction: column; min-height: 0;
     background: var(--ms-surface); border-left: 2px solid var(--ms-accent); box-shadow: -10px 0 28px rgba(0, 0, 0, 0.55);
 }
@@ -326,11 +332,28 @@
 .st-insp-head > .st-btn { border: 0; border-radius: 0; background: transparent; }
 /* Schermi larghi: il cassetto affianca la timeline invece di coprirla. */
 @media (min-width: 1400px) {
-    .st-root.has-inspector .st-main { margin-right: 360px; }
+    .st-root.has-inspector .st-main { margin-right: min(var(--st-insp-w, 360px), 92vw); }
     .st-inspector { box-shadow: none; border-left: 1px solid var(--ms-border); }
 }
 @media (max-width: 700px), (max-width: 1023px) and (orientation: portrait) {
-    .st-inspector { top: auto; left: 0; width: auto; max-height: 60%; border-left: 0; border-top: 2px solid var(--ms-accent); box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.55); }
+    .st-inspector { top: auto; left: 0; width: auto; height: var(--st-insp-h, auto); max-height: var(--st-insp-h, 60%); border-left: 0; border-top: 2px solid var(--ms-accent); box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.55); }
+}
+
+/* Maniglie per ridimensionare i pannelli: linea sottile, presa larga (pseudo-elemento), solo dove servono.
+ * Intestazioni: bordo destro del righello. Dettagli: bordo sinistro (cassetto) o bordo alto (foglio in basso). */
+.st-grip { position: absolute; z-index: 6; touch-action: none; background: transparent; }
+.st-grip::before { content: ""; position: absolute; }
+.st-grip::after { content: ""; position: absolute; border-radius: 2px; background: #6b6b92; transition: background 0.12s; }
+.st-grip:hover::after, .st-grip.is-dragging::after { background: var(--ms-accent); }
+.st-head-grip, .st-insp-grip { top: 0; bottom: 0; width: 8px; cursor: ew-resize; }
+.st-head-grip { right: -5px; }
+.st-insp-grip { left: -6px; }
+.st-head-grip::before, .st-insp-grip::before { top: 0; bottom: 0; left: -8px; right: -8px; }
+.st-head-grip::after, .st-insp-grip::after { top: 50%; left: 2px; width: 4px; height: 22px; margin-top: -11px; }
+@media (max-width: 700px), (max-width: 1023px) and (orientation: portrait) {
+    .st-insp-grip { top: -6px; bottom: auto; left: 0; right: 0; width: auto; height: 12px; cursor: ns-resize; }
+    .st-insp-grip::before { top: -8px; bottom: -8px; left: 0; right: 0; }
+    .st-insp-grip::after { top: 4px; left: 50%; width: 44px; height: 4px; margin: 0 0 0 -22px; }
 }
 .st-kv-dim { opacity: 0.6; font-size: 0.75rem; }
 .st-adv { margin: 10px 0; }

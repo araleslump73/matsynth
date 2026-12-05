@@ -549,3 +549,55 @@ test('dragLoopEdge: muove un solo margine, sullo snap, senza scavalcare l\'altro
     assert.deepEqual(m.dragLoopEdge('end', 0.4, 1.3, 7.7, 4), { start: 1.3, end: 8 });   // l'altro resta fuori griglia
     assert.deepEqual(m.dragLoopEdge('end', -20, 4, 8, 0), { start: 4, end: 4.25 });
 });
+
+test('visibleLaneWidth: il cassetto dei dettagli toglie la parte coperta, foglio in basso e affiancato no', () => {
+    const scroll = { left: 0, top: 50, right: 1280, bottom: 750, width: 1280 };
+    // senza dettagli: larghezza meno intestazioni
+    assert.equal(m.visibleLaneWidth(1270, 236, scroll, null), 1034);
+    // cassetto a destra largo 360 sopra la timeline
+    assert.equal(m.visibleLaneWidth(1270, 236, scroll, { left: 920, top: 50, width: 360, bottom: 750 }), 1270 - 236 - 350);
+    // foglio in basso: parte da sinistra, non copre in larghezza
+    assert.equal(m.visibleLaneWidth(1270, 236, scroll, { left: 0, top: 400, width: 1280, bottom: 750 }), 1034);
+    // affiancato (schermi larghi): comincia dopo la timeline
+    assert.equal(m.visibleLaneWidth(1270, 236, scroll, { left: 1290, top: 50, width: 360, bottom: 750 }), 1034);
+    // mai sotto il minimo
+    assert.equal(m.visibleLaneWidth(400, 236, scroll, { left: 300, top: 50, width: 360, bottom: 750 }), 120);
+});
+
+test('clampPanel: limiti delle intestazioni, dei dettagli a destra (60% dello spazio) e in basso (%)', () => {
+    const L = m.PANEL_LIMITS;
+    assert.equal(m.clampPanel('head', 50), L.head.min);
+    assert.equal(m.clampPanel('head', 999), L.head.max);
+    assert.equal(m.clampPanel('head', 250.4), 250);
+    assert.equal(m.clampPanel('inspW', 800, 1000), 600);
+    assert.equal(m.clampPanel('inspW', 100, 1000), L.inspW.min);
+    assert.equal(m.clampPanel('inspW', 300, 300), L.inspW.min);      // schermo stretto: il minimo vince
+    assert.equal(m.clampPanel('inspH', 95), L.inspH.max);
+    assert.equal(m.clampPanel('inspH', 10), L.inspH.min);
+    assert.equal(m.clampPanel('inspH', NaN), null);
+    assert.equal(m.clampPanel('nope', 3), null);
+});
+
+test('pannelli ridimensionabili: maniglie nel righello e nei dettagli, misura salvata solo al rilascio, la vista segue solo la parte visibile', () => {
+    const html = fs.readFileSync(path.join(WEB_DIR_S4, 'templates/partials/studio.html'), 'utf8');
+    assert.match(html, /id="st-head-grip"/);
+    assert.match(html, /id="st-insp-grip"/);
+    const js = fs.readFileSync(path.join(WEB_DIR_S4, 'static/js/studio.js'), 'utf8');
+    const follow = /function renderPlayhead\(\)[\s\S]*?\n    \}/.exec(js)[0];
+    assert.match(follow, /laneW\(\)/);
+    assert.ok(!/clientWidth - HEAD_W/.test(follow), 'il follow non deve ignorare i dettagli');
+    const resizer = /function makeResizer\([\s\S]*?\n    \}/.exec(js)[0];
+    assert.ok(!/setPref/.test(/'pointermove'[\s\S]*?\}\);/.exec(resizer)[0]), 'niente salvataggio durante il trascinamento');
+    assert.match(resizer, /pointerup/);
+    assert.match(resizer, /pointercancel/);
+    assert.match(resizer, /dblclick/);
+    assert.match(js, /'studio\.headW\.' \+ (band|headBand\(\))/);
+    const css = fs.readFileSync(path.join(WEB_DIR_S4, 'static/css/studio.css'), 'utf8');
+    assert.match(css, /width: min\(var\(--st-insp-w, 360px\), 92vw\)/);
+    assert.match(css, /margin-right: min\(var\(--st-insp-w, 360px\), 92vw\)/);
+    assert.match(css, /max-height: var\(--st-insp-h, 60%\)/);
+    for (const lang of ['it', 'en']) {
+        const j = JSON.parse(fs.readFileSync(path.join(WEB_DIR_S4, 'static/lang/' + lang + '.json'), 'utf8'));
+        ['studio.ridimensiona_tracce', 'studio.ridimensiona_dettagli', 'studio.ridimensiona_aiuto'].forEach((k) => assert.ok(j[k], lang + ' ' + k));
+    }
+});

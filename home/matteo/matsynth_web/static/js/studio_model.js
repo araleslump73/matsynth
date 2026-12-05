@@ -443,7 +443,39 @@
         return { kind: 'clip', track: track, clip_ids: ids };
     }
 
+    // Pannelli ridimensionabili. head = intestazioni tracce (px), inspW = dettagli a destra (px, al massimo
+    // maxFrac della zona di lavoro), inspH = dettagli in basso (% dell'altezza della zona di lavoro).
+    var PANEL_LIMITS = {
+        head: { min: 160, max: 360 },
+        inspW: { min: 260, max: 900, maxFrac: 0.6 },
+        inspH: { min: 25, max: 80 }
+    };
+    var LANE_MIN_W = 120;
+
+    function clampPanel(kind, value, avail) {
+        var lim = PANEL_LIMITS[kind];
+        var v = Number(value);
+        if (!lim || !isFinite(v)) return null;
+        var max = lim.max;
+        if (lim.maxFrac && avail > 0) max = Math.max(lim.min, Math.min(max, Math.floor(avail * lim.maxFrac)));
+        return Math.round(Math.max(lim.min, Math.min(max, v)));
+    }
+
+    // Larghezza delle corsie davvero visibile: tolte le intestazioni a sinistra e, se i dettagli coprono la
+    // timeline di lato (cassetto sopra le corsie), la parte coperta. Il foglio in basso e i dettagli affiancati
+    // (schermi larghi) non coprono in larghezza. Rettangoli come getBoundingClientRect.
+    function visibleLaneWidth(clientW, headW, scrollRect, inspRect) {
+        var w = clientW - headW;
+        if (scrollRect && inspRect && inspRect.width > 0 && inspRect.left > scrollRect.left + headW && inspRect.top < scrollRect.bottom) {
+            w -= Math.max(0, scrollRect.left + clientW - inspRect.left);
+        }
+        return Math.max(LANE_MIN_W, Math.round(w));
+    }
+
     return {
+        PANEL_LIMITS: PANEL_LIMITS,
+        clampPanel: clampPanel,
+        visibleLaneWidth: visibleLaneWidth,
         AUDIO_BASE: AUDIO_BASE,
         ROWS: ROWS,
         isAudio: isAudio,
