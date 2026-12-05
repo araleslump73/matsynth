@@ -767,7 +767,7 @@
         function renderSoundfont(host) {
             var box = h('div', { class: 'lb-root' });
             host.appendChild(box);
-            var stateLine = h('p', { class: 'lv-sfstate lb-hero-name', role: 'status' });
+            var stateLine = h('p', { class: 'lv-sfstate lb-hero-name', role: 'status', title: tx('library_scenes.un_solo_soundfont_e_attivo') });
             var note = h('p', { class: 'ms-note lb-hero-note', text: tx('library_scenes.un_solo_soundfont_e_attivo') });
             var notice = h('div', { class: 'lv-notice', role: 'status', hidden: true });
             box.appendChild(h('div', { class: 'lb-hero' }, [

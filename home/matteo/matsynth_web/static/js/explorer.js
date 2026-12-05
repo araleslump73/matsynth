@@ -109,6 +109,7 @@
         function button(label, cls, iconName, attrs) {
             var a = { type: 'button', class: 'lv-btn' + (cls ? ' ' + cls : '') };
             if (attrs) Object.keys(attrs).forEach(function (k) { a[k] = attrs[k]; });
+            if (label && !a.title) a.title = label;          // su schermi bassi resta solo l'icona: il nome nel suggerimento
             return h('button', a, [iconName ? icon(iconName) : null, label ? h('span', { text: label }) : null]);
         }
 

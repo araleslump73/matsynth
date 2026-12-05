@@ -74,7 +74,7 @@
 
 /* ── Esplora risorse ── */
 .fx {
-    display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden;
+    display: flex; flex-direction: column; flex: 1 1 auto; min-height: 280px; overflow: hidden;
     border: 1px solid var(--ms-border); border-radius: 14px; background: var(--ms-surface);
 }
 .fx [hidden] { display: none !important; }
@@ -109,7 +109,7 @@
 .fx-btns { display: flex; flex-wrap: wrap; gap: 6px; }
 .fx-btns > .lv-btn, .fx-inline > .lv-btn, .fx-actions > .lv-btn { flex: 0 0 auto; min-height: var(--ms-touch); padding: 0 12px; font-size: 0.88rem; }
 
-.fx-body { display: flex; flex: 1 1 auto; min-height: 180px; }
+.fx-body { display: flex; flex: 1 1 auto; min-height: 160px; }
 .fx-tree { display: none; flex: 0 0 220px; overflow-y: auto; border-right: 1px solid var(--ms-border); padding: 6px; background: #0e0e17; }
 @media (min-width: 768px) { .fx-tree { display: block; } }
 .fx-node {
@@ -166,6 +166,77 @@
     .lb-group > .lv-btn { flex: 1 1 0; padding: 0 8px; }
     .lb-group > .lv-btn:not(.lv-btn-primary) .lb-btn-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
     .fx-new span { font-size: 0.82rem; }
+}
+
+/* Schermi bassi (tablet in orizzontale, telefono coricato): la finestra usa tutta l'altezza, titolo e schede stanno
+ * su una riga sola, la testata della sezione diventa una riga con i comandi a sola icona (nome in title/aria). */
+@media (max-height: 820px) and (min-width: 601px) {
+    #ms-panel-library { align-items: stretch; }
+    /* Colonna a sinistra: chiudi in alto, poi le sezioni in verticale. Il titolo resta solo per i lettori di schermo. */
+    #ms-panel-library .ms-panel-sheet {
+        height: 100vh; height: 100dvh; max-height: none; max-width: none; border-radius: 0; border: 0; background: #0b0b13;
+        display: grid; grid-template-columns: 76px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
+    }
+    #ms-panel-library .ms-panel-head { display: contents; }
+    #ms-panel-library .ms-panel-head h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    #ms-panel-library .ms-panel-head .ms-icon-btn { grid-column: 1; grid-row: 1; justify-self: center; margin: 8px 0 6px; }
+    #ms-library-tabs {
+        grid-column: 1; grid-row: 2; flex-direction: column; flex-wrap: nowrap; align-content: stretch; gap: 4px;
+        margin: 0; padding: 6px; border: 0; border-top: 1px solid var(--ms-border); border-radius: 0; background: transparent; overflow-y: auto;
+    }
+    #ms-library-tabs .ms-tab {
+        flex: 0 0 auto; flex-direction: column; gap: 4px; min-height: 58px; padding: 6px 2px;
+        font-size: 0.66rem; line-height: 1.1; text-align: center; overflow-wrap: anywhere;
+    }
+    #ms-library-tabs .ms-tab i { font-size: 1.15rem; }
+    #ms-panel-library .ms-panel-body {
+        grid-column: 2; grid-row: 1 / -1; padding: 8px 10px 10px; background: #10101a; border-left: 1px solid var(--ms-border);
+    }
+    #ms-panel-library .lb-root { gap: 8px; }
+
+    .lb-hero { flex-wrap: nowrap; padding: 6px 8px 6px 10px; gap: 10px; border-radius: 12px; }
+    .lb-hero-id { flex: 1 1 auto; gap: 10px; }
+    .lb-hero-ico { flex-basis: 34px; height: 34px; border-radius: 9px; font-size: 0.95rem; }
+    .lb-kicker { font-size: 0.62rem; letter-spacing: 1px; }
+    .lb-hero-name { font-size: 1rem; gap: 6px; }
+    .lb-hero-name > strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 32ch; }
+    .lb-toolbar { flex: 0 0 auto; flex-wrap: nowrap; gap: 6px; }
+    .lb-group { padding: 2px; gap: 2px; border-radius: 10px; }
+    .lb-group > .lv-btn { min-height: 40px; min-width: 40px; padding: 0 10px; }
+    .lb-group > .lv-btn:not(.lv-btn-primary) .lb-btn-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    .lb-hero-note { display: none; }          /* spiegazione lunga del SoundFont: resta in title */
+
+    .lb-status { padding: 4px 4px 4px 12px; border-radius: 10px; font-size: 0.85rem; }
+    .lb-status > .lv-btn, #ms-panel-library .lv-notice > .lv-btn { min-height: 36px; padding: 0 10px; font-size: 0.85rem; }
+    #ms-panel-library .lv-notice { margin: 0; padding: 4px 4px 4px 10px; font-size: 0.85rem; }
+
+    .fx { min-height: 220px; border-radius: 12px; }
+    .fx-bar { flex-wrap: nowrap; padding: 5px; gap: 6px; }
+    .fx-bar > .lv-btn, .fx .fx-search, .fx-crumbs { min-height: 38px; }
+    .fx-bar > .lv-btn-icon { flex-basis: 38px; }
+    .fx-new span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    .fx-new { padding: 0 12px; }
+    .fx-crumb { min-height: 30px; }
+    .fx-actions { flex-wrap: nowrap; padding: 4px 5px 4px 10px; gap: 8px; }
+    .fx-selname strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .fx-btns { flex-wrap: nowrap; gap: 4px; }
+    .fx-btns > .lv-btn { min-height: 38px; padding: 0 10px; font-size: 0.82rem; }
+    .fx-tree { flex-basis: 190px; padding: 4px; }
+    .fx-node { min-height: 34px; }
+    .fx-list { padding: 4px; }
+    .fx-list > li + li { margin-top: 0; }
+    .fx-row { min-height: 44px; padding: 3px 8px; gap: 10px; }
+    .fx-ico { flex-basis: 30px; height: 30px; border-radius: 8px; font-size: 0.85rem; }
+    .fx-text { flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+    .fx-info { padding: 10px; }
+}
+/* Colonna delle sezioni + albero delle cartelle insieme lasciano poco ai file: sotto gli 860px l'albero si nasconde. */
+@media (max-height: 820px) and (min-width: 601px) and (max-width: 860px) { .fx-tree { display: none !important; } }
+/* Molto bassi (telefono coricato): sotto i 520px anche le azioni sul file diventano solo icona. */
+@media (max-height: 520px) and (min-width: 601px) {
+    .lb-kicker { display: none; }
+    .fx-btns > .lv-btn:not(.lv-btn-primary) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    .fx-tree { display: none; }
 }
 
 /* Selettore rapido delle scene in Suona: le cartelle prima delle scene. */
