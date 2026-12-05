@@ -472,8 +472,9 @@ def _choose_ending(player, T, rng):
         hold = ctx.final_release - T
         if len(ctx.final_hits) >= 3:
             return 'catch', hold
-        if hold >= 2:
+        if hold >= 2 and getattr(ctx, 'final_held', True):
             # Accordo tenuto: si suona fino a quando smette (forte col rullo sui tom, piano col ride).
+            # La coda di un suono che si spegne (pianoforte col pedale) non e' un accordo tenuto.
             return names['rumble' if level >= 1 else 'swell'], hold
     options = {0: ('soft', 'splash', 'fade', 'hit1', 'soft'),
                1: ('hit1', 'hit2', 'roll', 'troll', 'chacha', 'dry'),

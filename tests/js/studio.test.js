@@ -510,6 +510,11 @@ test('menu batterista: nome, carattere e stili; prima chi ha lo stile scelto', (
     // Ogni stile ha un batterista di base fra quelli del menu.
     const names = drums.CHARACTERS.map(c => c[0]);
     drums.STYLES.forEach(st => assert.ok(names.includes(st[2]), st[0]));
+    // Le schede "chi suona": stessi dati del menu, stella sul batterista di base dello stile.
+    const sara = drums.characterInfo(drums.CHARACTERS.find(c => c[0] === 'sara'), t);
+    assert.deepEqual(sara, { id: 'sara', name: 'Sara', character: 'Energico', styles: ['Rock', 'Hard rock', 'Metal'] });
+    assert.equal(drums.baseDrummer('funk'), 'luca');
+    assert.equal(drums.baseDrummer('nessuno'), null);
 });
 
 test('pad del batterista: x = complessita, y = forza (alto = forte), dentro 0..1', () => {

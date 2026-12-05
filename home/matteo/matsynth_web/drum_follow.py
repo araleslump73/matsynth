@@ -28,6 +28,7 @@ class SongContext:
         self.final_release = None  # quando smette di suonare l'ultimo accordo
         self.final_size = 0       # quante note nell'ultimo colpo
         self.final_hits = []      # gli attacchi forti degli ultimi 2 movimenti
+        self.final_held = True    # l'ultimo accordo e' tenuto davvero (non e' solo la coda di un suono che si spegne)
         self.stops = []           # [(colpo, ripresa)]: stacchi (colpo d'insieme, poi silenzio)
         self.gaps = []            # [(da, ripresa)]: vuoti senza colpo d'insieme (la musica smette e riprende)
         self.hits = []            # [(inizio, forza 0-1)]: colpi d'insieme
@@ -65,7 +66,7 @@ class SongContext:
                       min(4, self.bar_busy(b)), self.bar_bass(b)) for b in range(b0, b1))
         near = lambda t: lo - 2 * self.bar_len <= t < hi + self.bar_len  # noqa: E731
         return (bars, round(self.mean_energy * 10), self.first_onset, self.last_onset,
-                self.final_release, self.final_size, tuple(self.final_hits),
+                self.final_release, self.final_size, tuple(self.final_hits), self.final_held,
                 tuple(s for s in self.stops if near(s[0]) or near(s[1])),
                 tuple(g for g in self.gaps if near(g[0]) or near(g[1])),
                 tuple(h for h in self.hits if near(h[0])), self.has_bass,
@@ -88,32 +89,41 @@ def _mean_pitch(notes):
     return sum(n[0] for n in notes) / len(notes) if notes else 0.0
 
 
-def sustained(notes, pedal):
-    """Le note (nota, vel, inizio, fine) con il pedale del sustain: una nota
-    lasciata mentre il pedale e' giu' suona fino a quando il pedale si alza.
-    `pedal` = [(giu', su)] ordinati."""
-    if not pedal:
+def sustained(notes, pedal, ring=None):
+    """Le note (nota, vel, inizio, fine) come suonano: una nota lasciata mentre il
+    pedale del sustain e' giu' suona fino a quando il pedale si alza; con `ring`
+    (altezza -> movimenti in cui il suono cala troppo, inf se tiene) un suono che si
+    spegne da solo (pianoforte, chitarra) non dura piu' di cosi', dita o pedale che
+    sia. `pedal` = [(giu', su)] ordinati."""
+    if not pedal and ring is None:
         return notes
-    downs = [d for d, _u in pedal]
+    downs = [d for d, _u in pedal or ()]
     out = []
     for n, v, s, e in notes:
         i = bisect.bisect_right(downs, e) - 1
         if i >= 0 and pedal[i][0] <= e < pedal[i][1]:
             e = pedal[i][1]
+        if ring is not None:
+            r = ring(n)
+            if r is not None and not math.isinf(r):
+                e = max(s + 0.05, min(e, s + r))
         out.append((n, v, s, e))
     return out
 
 
-def build(channel_notes, bar_len, guide=None, pedal=None):
+def build(channel_notes, bar_len, guide=None, pedal=None, ring=None):
     """SongContext dalle note dei canali; `guide` = un canale solo da seguire
-    (None = tutti); `pedal` = {canale: [(giu', su)]} del sustain. None se non
-    c'e' musica."""
+    (None = tutti); `pedal` = {canale: [(giu', su)]} del sustain; `ring` =
+    {canale: altezza -> movimenti di tenuta del suono (inf = tiene)}, per i
+    canali di cui si conosce il suono. None se non c'e' musica."""
     chans = [guide] if guide is not None else sorted(channel_notes)
     chans = [ch for ch in chans if channel_notes.get(ch)]
     if not chans:
         return None
-    if pedal:
-        channel_notes = {ch: sustained(channel_notes[ch], pedal.get(ch)) for ch in chans}
+    ring = ring or {}
+    keys = channel_notes
+    if pedal or ring:
+        channel_notes = {ch: sustained(channel_notes[ch], (pedal or {}).get(ch), ring.get(ch)) for ch in chans}
     notes = sorted((s, max(e, s + 0.05), p, v, ch) for ch in chans for p, v, s, e in channel_notes[ch])
     ctx = SongContext(bar_len)
     end = max(n[1] for n in notes)
@@ -177,8 +187,27 @@ def build(channel_notes, bar_len, guide=None, pedal=None):
     _sections(ctx, n_bars, vel_count, chans_in, pitch_sum)
     final_t, final = groups[-1]
     ctx.last_onset = round(final_t, 4)
-    ctx.final_release = round(max(n[1] for n in final), 4)
     ctx.final_size = len(final)
+    # L'ultimo accordo: quanto suona e se e' tenuto davvero. Un suono che si spegne da
+    # solo (pianoforte) da' solo una coda; di uno sconosciuto (synth esterno) contano
+    # le dita: il pedale da solo e' una coda.
+    key_ends = {}
+    for ch in {n[4] for n in final}:
+        for p, _v, s, e in keys[ch]:
+            if abs(s - final_t) <= 4 * _TOGETHER:
+                key_ends[(ch, p, round(s, 6))] = e
+    release, held = [], False
+    for s, e, p, _v, ch in final:
+        r = ring[ch](p) if ch in ring else None
+        if r is None:                                   # suono sconosciuto: contano le dita
+            key_end = max(s + 0.05, key_ends.get((ch, p, round(s, 6)), e))
+            release.append(key_end)
+            held = held or key_end - s >= 2
+        else:
+            release.append(e)
+            held = held or math.isinf(r)
+    ctx.final_release = round(max(release), 4)
+    ctx.final_held = held
 
     merged = []                       # dove suona qualcosa: intervalli senza buchi
     for s, e, *_rest in notes:

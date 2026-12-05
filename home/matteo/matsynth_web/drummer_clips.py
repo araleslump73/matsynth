@@ -20,6 +20,7 @@ from array import array
 import drum_follow
 import drummer
 import project_store
+import sound_ring
 
 MAX_DRUM_BEATS = 2048.0
 
@@ -46,6 +47,7 @@ class DrummerClipsMixin:
     _drum_before = None      # firme all'ingresso della modifica; None = non rigenerare
     _drum_live_gen = 0       # sale a ogni rigenerazione: il Play in corso ricarica gli eventi
     _drum_ctx = {}           # {id clip: SongContext} dell'ultimo piano
+    soundfont_path = None    # funzione -> percorso del SoundFont caricato (la imposta app.py), o None
 
     # ── rigenerazione ─────────────────────────────────────────────────
 
@@ -70,7 +72,27 @@ class DrummerClipsMixin:
             if hit[3]:
                 pedal[ch] = hit[3]
         self._drum_pedal = pedal
+        self._drum_rings = self._drum_ring_sources(out)
         return out
+
+    def _drum_ring_sources(self, channels):
+        """{canale: (chiave, altezza -> secondi)} per le tracce di cui si conosce il suono:
+        quanto tiene una nota prima di spegnersi (sound_ring). Le altre mancano."""
+        rings = {}
+        try:
+            parts = self.router.get_parts() if self.router is not None else []
+            path = self.soundfont_path() if callable(self.soundfont_path) else None
+        except Exception:                                  # il suono e' un di piu': senza, si segue come prima
+            return rings
+        for ch in channels:
+            if ch < len(parts):
+                try:
+                    got = sound_ring.ring_for(parts[ch], path, self._sound_analyzed)
+                except Exception:
+                    got = None
+                if got is not None:
+                    rings[ch] = got
+        return rings
 
     def _drum_context(self, follow, music, made):
         """Il SongContext per una scelta di "Segui": 'auto' = tutte le tracce
@@ -84,13 +106,16 @@ class DrummerClipsMixin:
         else:
             source, guide = ({follow: music[follow]} if follow in music else {}), follow
         bar = 3 if self.beats_per_measure == 3 else 4
-        key = (follow, bar, tuple((ch, id(n)) for ch, n in sorted(source.items())))
+        rings = {ch: r for ch, r in getattr(self, '_drum_rings', {}).items() if ch in source}
+        key = (follow, bar, tuple((ch, id(n)) for ch, n in sorted(source.items())),
+               float(self.bpm), tuple(sorted((ch, r[0]) for ch, r in rings.items())))
         cache = self.__dict__.setdefault('_drum_ctx_cache', {})
         if key not in cache:
             if len(cache) > 32:
                 cache.clear()
             pedal = {ch: p for ch, p in getattr(self, '_drum_pedal', {}).items() if ch in source}
-            cache[key] = drum_follow.build(source, bar, guide, pedal) if source else None
+            ring = {ch: sound_ring.in_beats(r[1], self.bpm) for ch, r in rings.items()}
+            cache[key] = drum_follow.build(source, bar, guide, pedal, ring) if source else None
         made[follow] = cache[key]
         return made[follow]
 
@@ -152,9 +177,31 @@ class DrummerClipsMixin:
                 new_ids += array('H', [cid]) * len(generated)
             self._set_sorted(ch, new_events, new_ids)
             self._density_dirty = True
+        self._drum_synced = plan
         if changed:
             # Le note in coda sono nuove: un Play in corso deve passare a queste.
             self._drum_live_gen += 1
+        return changed
+
+    def _sound_analyzed(self):
+        """Finita in un thread l'analisi di un suono: il batterista ora sa se tiene o si spegne."""
+        try:
+            self.refresh_drums_for_sound()
+        except Exception as e:
+            print(f"[DAW] batterista: aggiornamento dopo l'analisi del suono fallito: {e}")
+
+    def refresh_drums_for_sound(self):
+        """Cambiato il suono di una traccia o il SoundFont: il batterista che la ascolta
+        sente se l'accordo tiene o si spegne, quindi le sue clip si rigenerano (solo
+        quelle per cui cambia qualcosa). Nessun Annulla: non e' una modifica del brano."""
+        if not any('drums' in c for ch in range(16) for c in self.clips[ch]):
+            return
+        with self._edit():
+            self._drum_before = getattr(self, '_drum_synced', None) or {}
+            self._emit_state_change()
+        if self.is_playing:
+            channels = [ch for ch in range(16) if any('drums' in c for c in self.clips[ch])]
+            self.router.release_tracks(channels)
 
     def _refuse_drum_edit(self, channel, indices):
         """True (con errore) se fra gli eventi `indices` ce n'e' di una clip batterista."""

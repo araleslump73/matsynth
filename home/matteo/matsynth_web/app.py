@@ -306,6 +306,21 @@ scene_state = ps.SceneState(on_change=_on_scene_state)
 scene_state.restore(get_last_state().get('scene'))
 project_state = ps.ProjectState(on_change=lambda pub: socketio.emit('project_state', pub))
 sf_state = ps.SoundfontState(on_change=lambda pub: socketio.emit('soundfont_status', pub))
+
+
+def _loaded_soundfont_path():
+    f = sf_state.loaded_file()
+    return os.path.join(SF2_DIR, f) if f else None
+
+
+daw.soundfont_path = _loaded_soundfont_path    # il batterista sente se i suoni tengono o si spengono
+
+
+def _refresh_drums_for_sound():
+    try:
+        daw.refresh_drums_for_sound()
+    except Exception as e:
+        print(f"[DAW] batterista: aggiornamento dopo il cambio di suono fallito: {e}")
 # Ogni mutazione del contenuto DAW rende il progetto modificato (5.6).
 daw.on_content_change = project_state.mark_dirty
 
@@ -2776,6 +2791,8 @@ def _on_input_state(changed, sound):
                 e = None
             if e:
                 router.set_sound_name(t, s, str(e.get('name') or '')[:64] or None)
+    if sound:
+        _refresh_drums_for_sound()
     for t in changed:
         save_part_debounced(t)
     notify_parts_changed(changed)
@@ -2838,6 +2855,8 @@ def api_part_patch(t):
     except OSError as e:
         return _respond(err('DISK_FULL' if getattr(e, 'errno', None) == 28 else 'DISK_ERROR',
                             f'Parte applicata ma non salvata: {e}'))
+    if new['sound'] != current['sound'] or new['destination'] != current['destination']:
+        _refresh_drums_for_sound()
     parts = router.get_parts()
     runtime = router.part_runtime(t, parts[t])
     notify_parts_changed([t])
@@ -2999,6 +3018,7 @@ def _do_soundfont_load(filename, mark_dirty):
         sf_state.finish('loaded', filename, loaded_id)
         if mark_dirty:
             _sound_changed()
+        _refresh_drums_for_sound()
     else:
         fonts = ps.parse_fonts_output(check)
         if fonts:
