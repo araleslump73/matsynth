@@ -511,3 +511,36 @@ test('menu batterista: nome, carattere e stili; prima chi ha lo stile scelto', (
     const names = drums.CHARACTERS.map(c => c[0]);
     drums.STYLES.forEach(st => assert.ok(names.includes(st[2]), st[0]));
 });
+
+test('pad del batterista: x = complessita, y = forza (alto = forte), dentro 0..1', () => {
+    const drums = require('../../home/matteo/matsynth_web/static/js/studio_drums.js');
+    assert.deepEqual(drums.padValue(0, 0, 200, 100), { complexity: 0, loudness: 1 });
+    assert.deepEqual(drums.padValue(200, 100, 200, 100), { complexity: 1, loudness: 0 });
+    assert.deepEqual(drums.padValue(100, 40, 200, 100), { complexity: 0.5, loudness: 0.6 });
+    assert.deepEqual(drums.padValue(-30, 250, 200, 100), { complexity: 0, loudness: 0 });     // dito fuori dal pad
+    assert.deepEqual(drums.padValue(1, 1, 0, 0), { complexity: 0.5, loudness: 0.5 });
+    assert.equal(drums.swingAvailable('rock'), true);
+    assert.equal(drums.swingAvailable('jazz'), false);
+    // Ogni slider ha la sua impostazione e non c'e' due volte.
+    const keys = drums.SLIDERS.concat(drums.TRACK_SLIDERS).map(s => s[0]);
+    assert.deepEqual(keys, ['fill', 'ghosts', 'swing', 'humanizer', 'cymbals']);
+});
+
+test('loopEdgeAt: prende il margine vicino, niente lontano o senza loop', () => {
+    assert.equal(m.loopEdgeAt(130, 4, 8, 32, 8), 'start');
+    assert.equal(m.loopEdgeAt(250, 4, 8, 32, 8), 'end');
+    assert.equal(m.loopEdgeAt(190, 4, 8, 32, 8), null);
+    assert.equal(m.loopEdgeAt(0, 0, 0, 32, 18), null);
+    assert.equal(m.loopEdgeAt(44, 4, 5, 10, 18), 'start');      // loop stretto: vince il piu' vicino
+    assert.equal(m.loopEdgeAt(47, 4, 5, 10, 18), 'end');
+});
+
+test('dragLoopEdge: muove un solo margine, sullo snap, senza scavalcare l\'altro', () => {
+    assert.deepEqual(m.dragLoopEdge('end', 2.1, 4, 8, 1), { start: 4, end: 10 });
+    assert.deepEqual(m.dragLoopEdge('start', -1.2, 4, 8, 1), { start: 3, end: 8 });
+    assert.deepEqual(m.dragLoopEdge('start', 20, 4, 8, 1), { start: 7, end: 8 });
+    assert.deepEqual(m.dragLoopEdge('end', -20, 4, 8, 1), { start: 4, end: 5 });
+    assert.deepEqual(m.dragLoopEdge('start', -20, 4, 8, 1), { start: 0, end: 8 });
+    assert.deepEqual(m.dragLoopEdge('end', 0.4, 1.3, 7.7, 4), { start: 1.3, end: 8 });   // l'altro resta fuori griglia
+    assert.deepEqual(m.dragLoopEdge('end', -20, 4, 8, 0), { start: 4, end: 4.25 });
+});

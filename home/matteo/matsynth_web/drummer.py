@@ -48,6 +48,11 @@ KIT_PARTS = ('kick_snare', 'toms', 'hats_ride', 'percussion')
 _KICK_SNARE = {35, 36, 37, 38, 39, 40}
 _TOMS = {41, 43, 45, 47, 48, 50}
 _CYMBALS = {42, 44, 46, 49, 51, 52, 53, 55, 57, 59}
+# I piatti degli accenti, con il volume a parte (impostazione 'cymbals').
+_ACCENT_CYMBALS = {CRASH, CRASH_2, SPLASH, CHINA}
+CYMBALS_DEFAULT = 0.8
+HUMANIZER_DEFAULT = 0.5
+GHOSTS_DEFAULT = 0.5
 
 
 def part_of(note):
@@ -60,6 +65,7 @@ def part_of(note):
     return 'percussion'
 
 
+_KNEE = 100                 # velocity oltre cui i colpi si comprimono invece di schiacciarsi su 127
 NOTE_LEN = 0.125            # beat; i suoni GM di batteria ignorano il note-off
 _MIN_LEN = 0.001
 _SAME_HIT = 0.02            # due colpi sullo stesso pezzo piu' vicini di cosi' sono uno
@@ -125,6 +131,9 @@ def normalize_settings(settings=None):
         'loudness': _unit(settings.get('loudness'), 0.6),
         'fill': _unit(settings.get('fill'), 0.5),
         'swing': _unit(settings.get('swing'), P.STYLES[style]['swing']),
+        'cymbals': _unit(settings.get('cymbals'), CYMBALS_DEFAULT),
+        'humanizer': _unit(settings.get('humanizer'), HUMANIZER_DEFAULT),
+        'ghosts': _unit(settings.get('ghosts'), GHOSTS_DEFAULT),
         'intro': intro if intro in INTROS else 'auto',
         'ending': ending if ending in ENDINGS else 'auto',
         'follow': follow,
@@ -194,22 +203,25 @@ class _Player:
         hits = []
         for pos, lane, vel, orn in groove['hits'][(bar - self.origin) % groove['bars']]:
             if orn:
-                chance = cx * (0.5 + who['ghost']) if lane == 's' else cx * 0.9
+                # Anche a zero qualche ghost resta: quelle scritte nel groove e un po' di ornamenti.
+                chance = (0.15 + 0.85 * s['ghosts']) * (1.0 + who['ghost']) if lane == 's' else cx * 0.9
                 if rng.random() >= chance:
                     continue
             hits.append((pos, lane, vel, 0))
-        # Ghost notes in piu' quando la complessita' e' alta: sulle suddivisioni libere.
-        if cx > 0.6 and level < 2:
-            grid = self.db['grid']
-            taken = {round(h[0], 3) for h in hits if h[1] in ('s', 'x', 'cl')}
-            for step in range(self.bar_len * grid):
-                pos = step / grid
-                if step % grid in (0,) or round(pos, 3) in taken:
-                    continue
-                if any(abs(pos - h[0]) < 0.3 and h[1] in ('s', 'cl') and h[2] > 70 for h in hits):
-                    continue
-                if rng.random() < (cx - 0.6) * 0.5 * who['ghost']:
-                    hits.append((pos, 's', P.DIGIT_VELOCITY[str(rng.choice((1, 2, 2, 3)))], 0))
+        # Ghost notes in piu' sulle suddivisioni libere, quante ne chiede lo slider (0 = nessuna), meno nelle
+        # parti forti. Estrazioni proprie e tutte fatte: alzare lo slider aggiunge ghost senza
+        # spostare ne' le altre ne' le scelte del resto della battuta.
+        grid = self.db['grid']
+        draws = random.Random(f"{s['seed']}:ghost:{bar}")
+        draws = [(draws.random(), draws.random()) for _ in range(self.bar_len * grid)]
+        p = s['ghosts'] * 0.78 * who['ghost'] * (0.5 if level == 2 else 1.0)
+        taken = {round(h[0], 3) for h in hits if h[1] in ('s', 'x', 'cl')}
+        loud = [h[0] for h in hits if h[1] in ('s', 'cl') and h[2] > 70]
+        for step, (x, y) in enumerate(draws):
+            pos = step / grid
+            if step % grid == 0 or x >= p or round(pos, 3) in taken or any(abs(pos - t) < 0.3 for t in loud):
+                continue
+            hits.append((pos, 's', P.DIGIT_VELOCITY['1' if y < 0.25 else ('2' if y < 0.8 else '3')], 0))
         # Nelle parti forti chi ama il ride lascia l'hi-hat; nelle sezioni piu' piene del
         # brano (i ritornelli) anche chi lo ama meno.
         lifted = self.ctx is not None and bar in self.ctx.lifted and level >= 1
@@ -254,7 +266,7 @@ class _Player:
             out.remove(pick(extra, r[2]))
         # Ghost sul rullante.
         pos = pick(offbeats, r[4])
-        if cx > span(r[5], 0.08, 1.0) and not taken(pos, ('s', 'x', 'cl')) and not loud_hit(pos):
+        if s['ghosts'] > span(r[5], 0.08, 1.0) and not taken(pos, ('s', 'x', 'cl')) and not loud_hit(pos):
             out.append((pos, 's', 38, 0))
         # Rullante del backbeat con l'abbellimento (flam o drag).
         backbeat = sorted((h for h in out if h[1] in ('s', 'cl') and h[2] > 70 and not h[3]), key=lambda h: h[0])
@@ -699,7 +711,11 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
 def _render(hits, s, pl, start, end, bpm, channel, db):
     """Swing, umanizzazione, dinamica e kit: dai colpi alle coppie di eventi."""
     who, bar_len = pl.who, pl.bar_len
-    max_jitter = who['humanize'] / 1000.0 * float(bpm) / 60.0
+    # Umanizzatore: 0 = velocity esatte e tempo quasi preciso, 0.5 = il carattere del batterista
+    # un po' piu' vivo, 1 = molto libero. Sposta solo l'ampiezza: le estrazioni restano le stesse.
+    feel = s['humanizer']
+    max_jitter = who['humanize'] * min(1.5, 2 * feel if feel < 0.5 else 0.5 + feel) / 1000.0 * float(bpm) / 60.0
+    spread = who['dynamics'] / 100.0 * 3.0 * feel
     lay = who['lay'] / 1000.0 * float(bpm) / 60.0
     unit = db['swing_unit']
     swing = s['swing'] if unit else 0.0
@@ -709,7 +725,7 @@ def _render(hits, s, pl, start, end, bpm, channel, db):
     backbeat = {'s', 'x', 'cl'}
     pulse = {'h', 'r', 'k'}
     rngs, gains = {}, {}
-    seed, power, dyn = s['seed'], who['power'], who['dynamics']
+    seed, power = s['seed'], who['power']
     last_ok = end - 2 * _MIN_LEN
     grace_scale = float(bpm) / 120.0
     hits.sort(key=lambda h: (h[0], h[1]))
@@ -739,11 +755,15 @@ def _render(hits, s, pl, start, end, bpm, channel, db):
         beat += (rnd() * 2 - 1) * max_jitter
         beat = last_ok if beat > last_ok else (start if beat < start else beat)
         # Le ghost restano ghost anche nelle parti forti.
-        v = velocity * gains[bar][0 if velocity >= 50 else 1] + (rnd() * 2 - 1) * dyn
+        v = velocity * gains[bar][0 if velocity >= 50 else 1] * (1 + (rnd() * 2 - 1) * spread)
         if frac < 1e-6 and lane in pulse:
             v += 3
+        if v > _KNEE:                              # sopra il ginocchio si comprime: gli accenti restano accenti
+            v = _KNEE + (v - _KNEE) * 0.5
         v = 127 if v > 127 else (1 if v < 1 else int(v))
         note = voices[lane]
+        if note in _ACCENT_CYMBALS:                # dopo il tetto a 127: abbassare si sente sempre
+            v = max(1, int(v * s['cymbals'] + 0.5))
         notes.append([round(beat, 6), note, v])
         if grace:
             for off in ((0.045,) if grace == 'flam' else (0.1, 0.055)):

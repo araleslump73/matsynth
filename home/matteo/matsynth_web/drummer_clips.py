@@ -197,7 +197,8 @@ class DrummerClipsMixin:
             if self._refuse_transport(allow_playing=live) or not self.check_revision(expected_revision):
                 return None
             if clip_id is None:
-                settings = drummer.normalize_settings({'v': drummer.SETTINGS_VERSION, **changes})
+                settings = drummer.normalize_settings(
+                    {'v': drummer.SETTINGS_VERSION, **self._drum_track_mix(channel), **changes})
                 new_id = self._alloc_clip_id()              # PRIMA dell'undo
                 self._push_undo(label='Nuova clip batterista')
                 self.track_active[channel] = True
@@ -218,9 +219,15 @@ class DrummerClipsMixin:
                 if reroll:
                     merged['seed'] = old['seed'] + 1
                 settings = drummer.normalize_settings(merged)
-                if settings != old:
+                updates = [(clip, settings)] if settings != old else []
+                if 'cymbals' in changes:
+                    # E' un volume, non una scelta della sezione: vale per tutte le clip della traccia.
+                    updates += [(c, {**c['drums'], 'cymbals': settings['cymbals']}) for c in self.clips[channel]
+                                if c is not clip and 'drums' in c and c['drums'].get('cymbals') != settings['cymbals']]
+                if updates:
                     self._push_undo(label='Modifica batterista')
-                    clip['drums'] = settings
+                    for target, new in updates:
+                        target['drums'] = new
                     changed = True
             self._emit_state_change()
         if changed and self.is_playing:
@@ -228,6 +235,13 @@ class DrummerClipsMixin:
             # sul canale, che non avrebbero piu' il loro note-off.
             self.router.release_tracks([channel])
         return {'clip': dict(clip)}
+
+    def _drum_track_mix(self, channel):
+        """Le impostazioni comuni alle clip batterista della traccia, per una clip nuova."""
+        for c in self.clips[channel]:
+            if 'drums' in c and 'cymbals' in c['drums']:
+                return {'cymbals': c['drums']['cymbals']}
+        return {}
 
     def add_drum_track(self, channel, name=None, bars=8, expected_revision=None):
         """Traccia "Batterista" sullo slot `channel`: se era libero lo attiva; aggiunge una clip batterista di
@@ -256,7 +270,8 @@ class DrummerClipsMixin:
                 self.muted[channel] = self.solo[channel] = False
                 self._update_audible()
             clip = {'id': new_id, 'start_beat': start, 'end_beat': end, 'name': f'Batteria {new_id}',
-                    'created_at': time.time(), 'drums': drummer.normalize_settings()}
+                    'created_at': time.time(),
+                    'drums': drummer.normalize_settings(self._drum_track_mix(channel))}
             self.clips[channel].append(clip)
             self._emit_state_change()
         return {'channel': channel, 'clip': dict(clip), 'new_track': new_track}

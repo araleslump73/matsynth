@@ -802,16 +802,18 @@
         g.setTransform(dpr, 0, 0, dpr, 0, 0);
         g.clearRect(0, 0, w, 32);
         // Loop (S6): fascia su tutta l'altezza del righello con bordi marcati; spenta = grigia.
-        var ls = ui.loopDrag ? ui.loopDrag.start : d.loop_start, le = ui.loopDrag ? ui.loopDrag.end : d.loop_end;
+        var lr = shownLoop(), ls = lr.start, le = lr.end;
         if (le > ls) {
             var lx = model.beatToX(ls, ui.ppb) - sl, lw = model.beatToX(le - ls, ui.ppb);
-            var on = ui.loopDrag || d.loop_enabled;
+            var on = ui.loopDrag || ui.loopPending || d.loop_enabled;
             g.fillStyle = on ? 'rgba(0,212,255,0.22)' : 'rgba(154,156,176,0.14)';
             g.fillRect(lx, 0, lw, 32);
             g.fillStyle = on ? '#00d4ff' : '#6a6c80';
             g.fillRect(lx, 0, lw, 4);
             g.fillRect(lx, 0, 2, 32);
             g.fillRect(lx + lw - 2, 0, 2, 32);
+            g.fillRect(lx, 18, 6, 14);              // maniglie: i due margini si trascinano
+            g.fillRect(lx + lw - 6, 18, 6, 14);
         }
         g.font = '11px system-ui, sans-serif';
         model.rulerTicks(from, to + 1, ui.ppb, d.beats_per_measure || 4).forEach(function (tk) {
@@ -1485,23 +1487,40 @@
         el.cutline.style.height = lane.offsetHeight + 'px';
     }
 
-    // Trascinare sul righello disegna la regione di loop (con lo snap); al rilascio la imposta e accende il Loop.
-    function rulerBeat(clientX) {
-        var rect = el.ruler.getBoundingClientRect();
-        return model.snapBeat(model.xToBeat(clientX - rect.left + el.scroll.scrollLeft, ui.ppb), ui.snap);
+    // Righello: trascinando un margine del loop si sposta solo quello; trascinando altrove si disegna un loop
+    // nuovo. Sempre con lo snap; al rilascio si imposta la regione e si accende il Loop.
+    var LOOP_GRAB = { mouse: 8, touch: 18 };       // mezza larghezza della zona di presa di un margine (px)
+    function shownLoop() {
+        var d = daw();
+        return ui.loopDrag || ui.loopPending || { start: d.loop_start, end: d.loop_end };
+    }
+    function rulerX(clientX) { return clientX - el.ruler.getBoundingClientRect().left + el.scroll.scrollLeft; }
+    function rulerBeat(clientX) { return model.snapBeat(model.xToBeat(rulerX(clientX), ui.ppb), ui.snap); }
+    function loopEdge(e) {
+        var lp = shownLoop();
+        return model.loopEdgeAt(rulerX(e.clientX), lp.start, lp.end, ui.ppb, e.pointerType === 'mouse' ? LOOP_GRAB.mouse : LOOP_GRAB.touch);
     }
     function onRulerDown(e) {
         if (e.button !== undefined && e.button !== 0) return;
-        ui.rulerDown = { x: e.clientX, id: e.pointerId, beat: rulerBeat(e.clientX) };
+        var lp = shownLoop();
+        ui.rulerDown = { x: e.clientX, id: e.pointerId, beat: rulerBeat(e.clientX), edge: loopEdge(e), start: lp.start, end: lp.end };
         try { el.ruler.setPointerCapture(e.pointerId); } catch (x) { /* ignore */ }
     }
     function onRulerMove(e) {
         var r = ui.rulerDown;
-        if (!r || e.pointerId !== r.id) return;
+        if (!r) {
+            if (e.pointerType === 'mouse') el.ruler.style.cursor = loopEdge(e) ? 'ew-resize' : '';
+            return;
+        }
+        if (e.pointerId !== r.id) return;
         if (!ui.loopDrag && Math.abs(e.clientX - r.x) < DRAG_PX) return;
-        var rg = model.normalizeRange(r.beat, rulerBeat(e.clientX));
-        ui.loopDrag = { start: rg.start_beat, end: rg.end_beat };
-        showReason('Loop ' + fmtBeat(rg.start_beat) + ' – ' + fmtBeat(rg.end_beat));
+        if (r.edge) {
+            ui.loopDrag = model.dragLoopEdge(r.edge, (e.clientX - r.x) / ui.ppb, r.start, r.end, ui.snap);
+        } else {
+            var rg = model.normalizeRange(r.beat, rulerBeat(e.clientX));
+            ui.loopDrag = { start: rg.start_beat, end: rg.end_beat };
+        }
+        showReason('Loop ' + fmtBeat(ui.loopDrag.start) + ' – ' + fmtBeat(ui.loopDrag.end));
         scheduleCanvas();
         e.preventDefault();
     }
@@ -1511,20 +1530,24 @@
         ui.rulerDown = null;
         var lp = ui.loopDrag;
         ui.loopDrag = null;
-        if (!lp) return;                                   // era un tocco: lo gestisce onRulerTap (click)
-        ui.rulerDragged = true;
-        if (lp.end - lp.start < (ui.snap || 0.25)) { scheduleCanvas(); return; }
+        // Un tocco si gestisce qui, non su `click`: col dito, dopo un trascinamento il click puo' non arrivare.
+        if (!lp) { onRulerTap(e); return; }
+        if (!(lp.end > lp.start) || (!r.edge && lp.end - lp.start < (ui.snap || 0.25))) { scheduleCanvas(); return; }
+        if (r.edge && lp.start === r.start && lp.end === r.end) { scheduleCanvas(); return; }   // margine rimasto dov'era
         var wasOn = !!daw().loop_enabled;
+        ui.loopPending = lp;                               // resta disegnato il nuovo loop finche' il server risponde
         simple(null, api.request('POST', '/api/daw/loop_points', { start_beat: lp.start, end_beat: lp.end }), function () {
             if (!wasOn) transportCmd('toggle_loop', null, el.loop);
             toast('Loop ' + fmtBeat(lp.start) + ' – ' + fmtBeat(lp.end), 'ok');
             refreshIfNoUpdate();
+        }).then(function () {
+            if (ui.loopPending === lp) ui.loopPending = null;
+            scheduleCanvas();
         });
         scheduleCanvas();
     }
 
     function onRulerTap(e) {
-        if (ui.rulerDragged) { ui.rulerDragged = false; return; }   // il click dopo un trascinamento non sposta la posizione
         var rect = el.ruler.getBoundingClientRect();
         var beat = model.snapBeat(model.xToBeat(e.clientX - rect.left + el.scroll.scrollLeft, ui.ppb), ui.snap);
         if (transport().is_recording) { showReason(tx('studio.spostare_la_posizione_durante_il')); return; }
@@ -2054,7 +2077,6 @@
                 state.setSelection(model.toggleClipSelection(sel(), Number(c.getAttribute('data-t')), Number(c.getAttribute('data-clip')), ui.multi || e.shiftKey));
             }
         });
-        el.ruler.addEventListener('click', onRulerTap);
         el.ruler.addEventListener('pointerdown', onRulerDown);
         el.ruler.addEventListener('pointermove', onRulerMove);
         el.ruler.addEventListener('pointerup', onRulerUp);

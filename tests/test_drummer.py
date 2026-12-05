@@ -31,6 +31,52 @@ def band(*parts):
     return drum_follow.build(notes, 4)
 
 
+class FeelTest(unittest.TestCase):
+    SETTINGS = {'style': 'rock', 'loudness': 0.6, 'complexity': 0.5, 'fill': 1.0, 'seed': 3}
+
+    def test_humanizer_changes_only_velocities_and_times(self):
+        robot = drummer.generate(dict(self.SETTINGS, humanizer=0.0), 0, 64)
+        loose = drummer.generate(dict(self.SETTINGS, humanizer=1.0), 0, 64)
+        self.assertEqual(len(robot), len(loose))
+        self.assertEqual(sorted(d[:2] for _b, d in robot), sorted(d[:2] for _b, d in loose))
+        on = lambda ev: [d[2] for _b, d in ev if d[0] & 0xF0 == 0x90]  # noqa: E731
+        self.assertNotEqual(on(robot), on(loose))
+
+    def test_fill_rolls_have_accents_on_the_beat(self):
+        import drum_db
+        roll = next(f for f in drum_db.all_fills() if f['name'] == 'snare16x2')
+        v = [h[2] for h in roll['hits']]
+        self.assertGreater(v[4], v[3])                 # il battere sopra il sedicesimo prima
+        self.assertGreater(v[0], v[1])
+
+    def test_ghost_slider(self):
+        ghosts = lambda g: sum(1 for _b, d in drummer.generate(dict(self.SETTINGS, ghosts=g, drummer='luca',  # noqa: E731
+                                                                     fill=0.0), 0, 64)
+                                if d[0] & 0xF0 == 0x90 and d[1] == drummer.SNARE and d[2] < 50)
+        self.assertGreater(ghosts(0.0), 0)                  # a zero ne restano poche
+        self.assertGreater(ghosts(0.5), 2 * ghosts(0.0))
+        self.assertGreater(ghosts(0.9), ghosts(0.5))
+
+    def test_loud_accents_do_not_flatten_on_127(self):
+        events = drummer.generate({'style': 'rock', 'drummer': 'sara', 'loudness': 1.0, 'seed': 2}, 0, 64)
+        snares = [d[2] for _b, d in events if d[0] & 0xF0 == 0x90 and d[1] == drummer.SNARE]
+        self.assertLess(sum(1 for v in snares if v == 127), len(snares) / 2)
+        self.assertGreater(len(set(v for v in snares if v >= 90)), 12)   # i colpi forti non sono tutti uguali
+
+
+class CymbalVolumeTest(unittest.TestCase):
+    def test_only_the_accent_cymbals_get_quieter(self):
+        settings = {'style': 'rock', 'loudness': 0.95, 'complexity': 0.7, 'fill': 1.0, 'seed': 5}
+        full = drummer.generate(dict(settings, cymbals=1.0), 0, 64)
+        half = drummer.generate(dict(settings, cymbals=0.5), 0, 64)
+        self.assertEqual([(b, d[:2]) for b, d in full], [(b, d[:2]) for b, d in half])
+        pairs = [(a, b) for (_x, a), (_y, b) in zip(full, half) if a[2] != b[2]]
+        self.assertTrue(pairs)
+        self.assertLessEqual({a[1] for a, _b in pairs}, {drummer.CRASH, drummer.CRASH_2, drummer.SPLASH, drummer.CHINA})
+        for a, b in pairs:
+            self.assertEqual(b[2], int(a[2] * 0.5 + 0.5))
+
+
 class DatabaseTest(unittest.TestCase):
     """Quel che ha chiesto l'utente: tanti stili, tanti fill, intro e finali diversi."""
 

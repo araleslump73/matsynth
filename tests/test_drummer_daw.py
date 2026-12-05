@@ -53,6 +53,16 @@ class DrummerClipTest(unittest.TestCase):
         self.assertTrue(self.daw.redo())
         self.assertEqual(clip_of(self.daw, cid)['drums']['loudness'], 0.9)
 
+    def test_cymbal_volume_applies_to_the_whole_track(self):
+        first, second = self.make(0, 16), self.make(16, 32, loudness=0.9)
+        self.daw.set_drum_clip(CH, first, drums={'cymbals': 0.4})
+        self.assertEqual([c['drums']['cymbals'] for c in self.daw.get_clips(CH)], [0.4, 0.4])
+        self.assertEqual(clip_of(self.daw, second)['drums']['loudness'], 0.9)
+        self.assertEqual(clip_of(self.daw, self.make(32, 48))['drums']['cymbals'], 0.4)
+        self.assertTrue(self.daw.undo())
+        self.assertTrue(self.daw.undo())
+        self.assertEqual([c['drums']['cymbals'] for c in self.daw.get_clips(CH)], [0.8, 0.8])
+
     def test_reroll_changes_the_notes(self):
         cid = self.make()
         before = list(self.daw.tracks[CH])

@@ -444,8 +444,93 @@
 /* Batterista: clip riconoscibile e comandi nella scheda Clip */
 .st-clip-drums .st-clip-name::before { content: '\1F941'; margin-right: 4px; }
 .st-clip-drums { border-style: dashed; }
-.st-drums { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
-.st-drums-kit { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; }
+/* Pannello del batterista: stile e batterista, pad semplice/complesso x piano/forte (come GarageBand Drummer), slider con
+ * il valore accanto al nome, pezzi del kit come pulsanti, cio' che vale per tutta la traccia a parte, il resto in una
+ * sezione apribile. Valori a larghezza fissa: niente si sposta mentre cambiano. Nessuna transizione (reflow sul Pi). */
+.st-drums { display: flex; flex-direction: column; gap: 14px; margin-top: 8px; }
+.st-drums .ms-card-title { margin: 0; }
+.st-drums .ms-field { margin: 0; }
+.st-dr-who { display: flex; flex-direction: column; gap: 8px; }
+.st-dr-who .ms-field > span, .st-dr-more-body .ms-field > span { font-size: 0.78rem; color: var(--ms-text-dim); font-weight: 600; }
+
+.st-dr-padwrap { display: flex; flex-direction: column; gap: 6px; }
+.st-dr-pad {
+    position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 180px; box-sizing: border-box; overflow: hidden;
+    border: 1px solid var(--ms-border); border-radius: 12px; cursor: crosshair; touch-action: none;
+    -webkit-user-select: none; user-select: none;
+    background:
+        linear-gradient(to right, transparent calc(50% - 0.5px), rgba(255, 255, 255, 0.07) calc(50% - 0.5px), rgba(255, 255, 255, 0.07) calc(50% + 0.5px), transparent calc(50% + 0.5px)),
+        linear-gradient(to top, transparent calc(50% - 0.5px), rgba(255, 255, 255, 0.07) calc(50% - 0.5px), rgba(255, 255, 255, 0.07) calc(50% + 0.5px), transparent calc(50% + 0.5px)),
+        linear-gradient(to top right, rgba(0, 212, 255, 0.04), rgba(0, 212, 255, 0.22)),
+        #10101a;
+}
+.st-dr-pad:focus-visible { outline: none; box-shadow: var(--ms-focus); }
+.st-dr-pad[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
+.st-dr-axis { position: absolute; font-size: 0.66rem; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase; color: var(--ms-text-dim); pointer-events: none; }
+.st-dr-axis-top { top: 6px; left: 50%; transform: translateX(-50%); }
+.st-dr-axis-bottom { bottom: 6px; left: 50%; transform: translateX(-50%); }
+.st-dr-axis-left { left: 8px; top: 50%; transform: translateY(-50%); }
+.st-dr-axis-right { right: 8px; top: 50%; transform: translateY(-50%); }
+.st-dr-puck {
+    position: absolute; left: 50%; top: 50%; width: 26px; height: 26px; margin: -13px 0 0 -13px; box-sizing: border-box;
+    border-radius: 50%; background: var(--ms-accent); border: 3px solid #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6); pointer-events: none;
+}
+.st-dr-padread {
+    align-self: center; min-height: 28px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent;
+    color: var(--ms-text); font-size: 0.8rem; font-weight: 600; font-variant-numeric: tabular-nums; cursor: default; touch-action: manipulation;
+}
+
+.st-dr-sec { display: flex; flex-direction: column; gap: 2px; }
+.st-dr-sec-title { margin: 0 0 4px; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase; color: var(--ms-text-dim); }
+.st-dr-row { display: grid; grid-template-columns: 1fr auto; grid-template-areas: "label val" "range range"; align-items: center; column-gap: 8px; }
+.st-dr-label { grid-area: label; margin: 0; font-size: 0.88rem; font-weight: 600; color: var(--ms-text); }
+.st-dr-val {
+    grid-area: val; min-width: 3.6em; min-height: 28px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent;
+    color: var(--ms-accent); font-size: 0.88rem; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums;
+    cursor: default; touch-action: manipulation;
+}
+.st-dr-row.is-off .st-dr-label, .st-dr-row.is-off .st-dr-val { color: var(--ms-text-dim); }
+.st-dr-range { grid-area: range; --p: 50%; width: 100%; height: 36px; margin: 0; background: transparent; cursor: pointer; touch-action: pan-y; -webkit-appearance: none; appearance: none; }
+.st-dr-range::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, var(--ms-accent) var(--p), #2e2e46 var(--p)); }
+.st-dr-range::-moz-range-track { height: 6px; border-radius: 3px; background: #2e2e46; }
+.st-dr-range::-moz-range-progress { height: 6px; border-radius: 3px; background: var(--ms-accent); }
+.st-dr-range::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 22px; height: 22px; margin-top: -8px; border-radius: 50%; background: #fff; border: 0; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6); }
+.st-dr-range::-moz-range-thumb { width: 22px; height: 22px; border-radius: 50%; background: #fff; border: 0; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6); }
+.st-dr-range:disabled { cursor: not-allowed; opacity: 0.45; }
+.st-dr-range:focus-visible { outline: none; }
+.st-dr-range:focus-visible::-webkit-slider-thumb { box-shadow: var(--ms-focus); }
+
+.st-dr-kit { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.st-dr-chip {
+    display: flex; align-items: center; gap: 8px; min-height: var(--ms-touch); padding: 0 10px; box-sizing: border-box;
+    border: 1px solid var(--ms-border); border-radius: 10px; background: var(--ms-surface-2); color: var(--ms-text-dim);
+    font-size: 0.82rem; font-weight: 600; text-align: left; cursor: pointer; touch-action: manipulation;
+}
+.st-dr-chip i { width: 1em; font-size: 0.85rem; }
+.st-dr-chip[aria-pressed="true"] { border-color: var(--ms-accent); background: rgba(0, 212, 255, 0.12); color: #fff; }
+.st-dr-chip[aria-pressed="true"] i { color: var(--ms-accent); }
+.st-dr-chip:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.st-dr-more { border-top: 1px solid var(--ms-border); border-bottom: 1px solid var(--ms-border); }
+.st-dr-more > summary { min-height: var(--ms-touch); display: flex; align-items: center; gap: 10px; list-style: none; font-size: 0.86rem; font-weight: 700; color: var(--ms-text); cursor: pointer; touch-action: manipulation; }
+.st-dr-more > summary::-webkit-details-marker { display: none; }
+.st-dr-more > summary::before { content: ''; width: 7px; height: 7px; margin: 0 2px 0 4px; border-right: 2px solid var(--ms-accent); border-bottom: 2px solid var(--ms-accent); transform: rotate(-45deg); }
+.st-dr-more[open] > summary::before { transform: rotate(45deg); }
+.st-dr-more-body { display: flex; flex-direction: column; gap: 10px; padding: 0 0 12px; }
+.st-dr-more-body .ms-note { margin: 0; }
+.st-dr-actions { margin-top: 0; }
+/* Foglio in basso (telefono, tablet verticale): e' alto al massimo il 60% dello schermo. Il pad si abbassa, cosi' resta
+ * spazio per scorrere il foglio col dito fuori dal pad; dai 600 px pad e slider stanno affiancati. */
+@media (max-width: 700px), (max-width: 1023px) and (orientation: portrait) {
+    .st-dr-pad { aspect-ratio: auto; height: 120px; }
+}
+@media (min-width: 600px) and (max-width: 1023px) and (orientation: portrait) {
+    .st-drums { display: grid; grid-template-columns: 1fr 1fr; column-gap: 20px; row-gap: 14px; align-items: start; }
+    .st-drums > .ms-card-title, .st-drums > .st-dr-more, .st-drums > .st-dr-actions { grid-column: 1 / -1; }
+    .st-dr-who { grid-column: 1 / -1; flex-direction: row; }
+    .st-dr-who > .ms-field { flex: 1 1 0; min-width: 0; }
+    .st-dr-pad { height: 150px; }
+}
 
 /* ── Lane delle automazioni (auto_lane.js): sotto la riga della traccia, alta sempre LANE_H (136 px) ──
  * Il pulsante sta a destra della riga del suono (della riga del nome se la traccia e' compatta): non sposta R/M/S ne' il volume (area di tocco

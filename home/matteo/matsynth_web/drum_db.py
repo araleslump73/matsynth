@@ -18,7 +18,7 @@ _STRAIGHT_TAG = {'tcore': 'core', 'tsoft': 'soft', 'ttoms': 'toms', 'tpower': 'p
 _GENERIC = {'core', 'soft', 'toms', 'power', 'tcore', 'tsoft', 'ttoms', 'tpower'}
 TIMEKEEPERS = ('h', 'o', 'p', 'r', 'b', 'c', 'ch')
 PERCUSSION = ('tb', 'sh', 'cb', 'cv', 'cgh', 'cgm', 'cgl', 'bgh', 'bgl', 'tlh', 'tll', 'agh', 'agl')
-CONTOURS = {'cres': (0.78, 1.04), 'flat': (0.95, 0.95), 'dim': (1.0, 0.72), 'swell': (0.42, 1.05)}
+CONTOURS = {'cres': (0.7, 1.04), 'flat': (0.95, 0.95), 'dim': (1.0, 0.72), 'swell': (0.42, 1.05)}
 
 
 def _clean(text):
@@ -56,6 +56,21 @@ def parse_groove(lanes, grid, beats):
 
 # ── fill ───────────────────────────────────────────────────────────────────
 
+# Colpi normali (minuscole) dentro il movimento: pieno sul battere, meno sul levare, meno ancora
+# sulle suddivisioni piccole. Accenti (maiuscole) e ghost restano come scritti.
+_PLAIN = frozenset('shmfkxqjnaeb<')
+
+
+def _metric(i, div):
+    if i % div == 0:
+        return 1.0
+    if div % 2 == 0 and (2 * i) % div == 0:
+        return 0.9
+    if div == 6 and i % 2 == 0:
+        return 0.9
+    return 0.8
+
+
 def parse_fill(name, score, div, energy, tags, contour):
     tokens = _clean(score)
     if len(tokens) % div:
@@ -69,7 +84,7 @@ def parse_fill(name, score, div, energy, tags, contour):
         if token not in P.FILL_TOKENS:
             raise ValueError(f'fill {name}: carattere {token!r}')
         progress = i / max(1, len(tokens) - 1)
-        scale = lo + (hi - lo) * progress
+        scale = (lo + (hi - lo) * progress) * (_metric(i, div) if token in _PLAIN else 1.0)
         for lane, digit in P.FILL_TOKENS[token]:
             velocity = int(min(127, P.DIGIT_VELOCITY[str(digit)] * scale))
             hits.append((i / div, lane, max(1, velocity), GRACE.get(token, 0)))

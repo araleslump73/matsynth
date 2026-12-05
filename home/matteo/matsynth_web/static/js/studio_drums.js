@@ -31,8 +31,14 @@
         ['luca', 'drummer.carattere_funky', 'Luca'], ['anna', 'drummer.carattere_delicato', 'Anna']];
     var INTROS = [['auto', 'drummer.automatica'], ['none', 'drummer.nessuna'], ['always', 'drummer.sempre_intro']];
     var ENDINGS = [['auto', 'drummer.automatico'], ['none', 'drummer.nessuno'], ['always', 'drummer.sempre_finale']];
-    var SLIDERS = [['complexity', 'drummer.complessita'], ['loudness', 'drummer.forza'], ['fill', 'drummer.fill'], ['swing', 'drummer.swing']];
+    // Il pad: orizzontale semplice -> complesso, verticale piano (in basso) -> forte (in alto).
+    var PAD = { x: 'complexity', y: 'loudness' };
+    // Slider sotto il pad, e quello che vale per tutta la traccia.
+    var SLIDERS = [['fill', 'drummer.fill'], ['ghosts', 'drummer.ghost'], ['swing', 'drummer.swing'], ['humanizer', 'drummer.umanizza']];
+    var TRACK_SLIDERS = [['cymbals', 'drummer.crash_splash']];
     var KIT = [['kick_snare', 'drummer.cassa_rullante'], ['toms', 'drummer.tom'], ['hats_ride', 'drummer.piatti'], ['percussion', 'drummer.percussioni']];
+    // Stili gia' in terzine: lo swing non cambia nulla (drum_db: swing_unit None).
+    var NO_SWING = ['blues', 'jazz', 'gospel'];
     var PICKUPS = [0, 0.5, 1, 1.5, 2, 3];
     var EPS = 1e-6;
 
@@ -72,12 +78,25 @@
 
     function percent(v) { return Math.round((Number(v) || 0) * 100); }
 
+    function clamp01(v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
+
+    // Punto del pad (coordinate dentro un riquadro w x h) -> {complexity, loudness}, a passi di 0.01.
+    function padValue(x, y, w, h) {
+        var out = {};
+        out[PAD.x] = Math.round(clamp01(w > 0 ? x / w : 0.5) * 100) / 100;
+        out[PAD.y] = Math.round(clamp01(h > 0 ? 1 - y / h : 0.5) * 100) / 100;
+        return out;
+    }
+
+    function swingAvailable(style) { return NO_SWING.indexOf(style) < 0; }
+
         // Valore del menu "Segui" <-> impostazione: 'auto', 'none' o il numero della traccia.
     function followValue(v) { return v === undefined || v === null ? 'auto' : String(v); }
     function followSetting(value) { return value === 'auto' || value === 'none' ? value : Number(value); }
 
-    var api = { STYLES: STYLES, CHARACTERS: CHARACTERS, PICKUPS: PICKUPS, characterOptions: characterOptions, pickupOf: pickupOf, pickupStart: pickupStart,
-        followValue: followValue, followSetting: followSetting };
+    var api = { STYLES: STYLES, CHARACTERS: CHARACTERS, PICKUPS: PICKUPS, SLIDERS: SLIDERS, TRACK_SLIDERS: TRACK_SLIDERS,
+        characterOptions: characterOptions, pickupOf: pickupOf, pickupStart: pickupStart,
+        followValue: followValue, followSetting: followSetting, padValue: padValue, swingAvailable: swingAvailable };
 
     /* ══════════════════ Parte DOM ══════════════════ */
 
@@ -118,44 +137,168 @@
 
     function change(drums) { send('/api/daw/drummer/clip', { drums: drums }); }
 
+    // Riga di uno slider: nome a sinistra, valore a destra (doppio tocco = valore di base), barra sotto.
+    // Il valore si vede mentre si trascina; al Pi va una sola modifica, al rilascio.
+    function sliderRow(parent, key, label) {
+        var id = 'st-dr-' + key;
+        var row = el('div', { class: 'st-dr-row' });
+        row.appendChild(el('label', { class: 'st-dr-label', for: id }, label));
+        var val = el('button', { type: 'button', class: 'st-dr-val', title: tx('drummer.reset') }, '');
+        row.appendChild(val);
+        var input = el('input', { type: 'range', class: 'st-dr-range', id: id, min: '0', max: '100', step: '1' });
+        row.appendChild(input);
+        parent.appendChild(row);
+        input.addEventListener('input', function () { showSlider(key, Number(input.value) / 100); });
+        input.addEventListener('change', function () {
+            var d = {};
+            d[key] = Number(input.value) / 100;
+            change(d);
+        });
+        val.addEventListener('dblclick', function () {
+            var d = {};
+            d[key] = null;                       // il Pi rimette il valore di base (anche lo swing dello stile)
+            change(d);
+        });
+        ui.sliders[key] = { input: input, val: val, row: row };
+    }
+
+    function showSlider(key, v) {
+        var s = ui.sliders[key];
+        s.input.style.setProperty('--p', percent(v) + '%');
+        if (!s.off) s.val.textContent = percent(v) + '%';
+    }
+
+    function section(parent, title) {
+        var box = el('div', { class: 'st-dr-sec' });
+        if (title) box.appendChild(el('h4', { class: 'st-dr-sec-title' }, title));
+        parent.appendChild(box);
+        return box;
+    }
+
+    // ── pad semplice/complesso x piano/forte ──
+    function buildPad(parent) {
+        var wrap = el('div', { class: 'st-dr-padwrap' });
+        var pad = el('div', { class: 'st-dr-pad', role: 'slider', tabindex: '0', 'aria-label': tx('drummer.pad') });
+        [['top', 'drummer.forte'], ['bottom', 'drummer.piano'], ['left', 'drummer.semplice'], ['right', 'drummer.complesso']].forEach(function (a) {
+            pad.appendChild(el('span', { class: 'st-dr-axis st-dr-axis-' + a[0], 'aria-hidden': 'true' }, tx(a[1])));
+        });
+        var puck = el('span', { class: 'st-dr-puck', 'aria-hidden': 'true' });
+        pad.appendChild(puck);
+        wrap.appendChild(pad);
+        var read = el('button', { type: 'button', class: 'st-dr-padread', title: tx('drummer.reset') }, '');
+        wrap.appendChild(read);
+        parent.appendChild(wrap);
+        ui.pad = { el: pad, puck: puck, read: read, drag: null, value: null };
+
+        function at(e) {
+            var r = pad.getBoundingClientRect();
+            return padValue(e.clientX - r.left, e.clientY - r.top, r.width, r.height);
+        }
+        function commit(v) {
+            var cur = ui.clip && ui.clip.drums;
+            if (!cur || (cur[PAD.x] === v[PAD.x] && cur[PAD.y] === v[PAD.y])) return;
+            change(v);
+        }
+        pad.addEventListener('pointerdown', function (e) {
+            if (ui.pad.disabled || e.button > 0) return;
+            e.preventDefault();
+            pad.focus({ preventScroll: true });
+            pad.setPointerCapture(e.pointerId);
+            ui.pad.drag = e.pointerId;
+            showPad(at(e));
+        });
+        pad.addEventListener('pointermove', function (e) { if (ui.pad.drag === e.pointerId) showPad(at(e)); });
+        pad.addEventListener('pointerup', function (e) {
+            if (ui.pad.drag !== e.pointerId) return;
+            ui.pad.drag = null;
+            commit(at(e));
+        });
+        pad.addEventListener('pointercancel', function (e) {
+            if (ui.pad.drag !== e.pointerId) return;
+            ui.pad.drag = null;
+            if (ui.clip) showPad(ui.clip.drums);                // gesto annullato: si torna dov'era, nessuna modifica
+        });
+        // Tastiera: frecce a passi del 5%, una modifica per tasto. Le frecce non vanno alla timeline.
+        pad.addEventListener('keydown', function (e) {
+            var dx = { ArrowLeft: -0.05, ArrowRight: 0.05 }[e.key] || 0, dy = { ArrowDown: -0.05, ArrowUp: 0.05 }[e.key] || 0;
+            if (!dx && !dy) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (ui.pad.disabled || !ui.pad.value) return;
+            var v = {};
+            v[PAD.x] = Math.round(clamp01(ui.pad.value[PAD.x] + dx) * 100) / 100;
+            v[PAD.y] = Math.round(clamp01(ui.pad.value[PAD.y] + dy) * 100) / 100;
+            showPad(v);
+            commit(v);
+        });
+        read.addEventListener('dblclick', function () {
+            var v = {};
+            v[PAD.x] = null;
+            v[PAD.y] = null;
+            change(v);
+        });
+    }
+
+    function showPad(v) {
+        var p = ui.pad, x = percent(v[PAD.x]), y = percent(v[PAD.y]);
+        p.value = {};
+        p.value[PAD.x] = v[PAD.x];
+        p.value[PAD.y] = v[PAD.y];
+        p.puck.style.left = x + '%';
+        p.puck.style.top = (100 - y) + '%';
+        var text = tx('drummer.pad_valori', { complessita: x, forza: y });
+        p.read.textContent = text;
+        p.el.setAttribute('aria-valuetext', text);
+    }
+
     function mount(host, opts) {
         var box = el('div', { class: 'st-drums' });
         ui = { host: host, opts: opts, box: box, sliders: {}, kit: {}, controls: [], clip: null, channel: null };
         box.appendChild(el('h3', { class: 'ms-card-title' }, tx('drummer.titolo')));
-        ui.style = select(box, tx('drummer.stile'), translated(STYLES));
-        ui.character = select(box, tx('drummer.carattere'), []);
+
+        var who = el('div', { class: 'st-dr-who' });
+        ui.style = select(who, tx('drummer.stile'), translated(STYLES));
+        ui.character = select(who, tx('drummer.carattere'), []);
         ui.characterKey = '';
-        SLIDERS.forEach(function (s) {
-            var input = el('input', { type: 'range', class: 'pp-range', min: '0', max: '100', step: '5' });
-            field(box, tx(s[1]), input);
-            input.addEventListener('change', function () {
-                var d = {};
-                d[s[0]] = Number(input.value) / 100;
-                change(d);
-            });
-            ui.sliders[s[0]] = input;
-        });
-        ui.pickup = select(box, tx('drummer.entrata'), PICKUPS.map(function (p) { return [p, pickupLabel(p)]; }));
-        ui.intro = select(box, tx('drummer.intro'), translated(INTROS));
-        ui.ending = select(box, tx('drummer.finale'), translated(ENDINGS));
-        ui.follow = select(box, tx('drummer.segui'), [['auto', tx('drummer.segui_tutte')], ['none', tx('drummer.segui_nessuna')]]);
-        ui.followKey = '';
-        var kit = el('div', { class: 'st-drums-kit', role: 'group', 'aria-label': tx('drummer.pezzi') });
+        box.appendChild(who);
+
+        buildPad(box);
+        var feel = section(box, '');
+        SLIDERS.forEach(function (s) { sliderRow(feel, s[0], tx(s[1])); });
+
+        var kitSec = section(box, tx('drummer.pezzi'));
+        var kit = el('div', { class: 'st-dr-kit', role: 'group', 'aria-label': tx('drummer.pezzi') });
         KIT.forEach(function (k) {
-            var wrap = el('label', { class: 'st-check' });
-            var check = el('input', { type: 'checkbox' });
-            wrap.appendChild(check);
-            wrap.appendChild(doc.createTextNode(' ' + tx(k[1])));
-            kit.appendChild(wrap);
-            check.addEventListener('change', function () {
+            var chip = el('button', { type: 'button', class: 'st-dr-chip', 'aria-pressed': 'true' });
+            chip.appendChild(el('i', { class: 'fas fa-check', 'aria-hidden': 'true' }));
+            chip.appendChild(el('span', {}, tx(k[1])));
+            chip.addEventListener('click', function () {
                 var d = {};
-                d[k[0]] = check.checked;
+                d[k[0]] = chip.getAttribute('aria-pressed') !== 'true';
                 change({ kit: d });
             });
-            ui.kit[k[0]] = check;
+            kit.appendChild(chip);
+            ui.kit[k[0]] = chip;
         });
-        box.appendChild(kit);
-        var actions = el('div', { class: 'ms-actions' });
+        kitSec.appendChild(kit);
+
+        var trackSec = section(box, tx('drummer.tutta_traccia'));
+        TRACK_SLIDERS.forEach(function (s) { sliderRow(trackSec, s[0], tx(s[1])); });
+
+        // Le scelte che si toccano di rado: chiuse, si aprono a richiesta.
+        var more = el('details', { class: 'st-dr-more' });
+        more.appendChild(el('summary', {}, tx('drummer.altro')));
+        var moreBody = el('div', { class: 'st-dr-more-body' });
+        ui.pickup = select(moreBody, tx('drummer.entrata'), PICKUPS.map(function (p) { return [p, pickupLabel(p)]; }));
+        ui.intro = select(moreBody, tx('drummer.intro'), translated(INTROS));
+        ui.ending = select(moreBody, tx('drummer.finale'), translated(ENDINGS));
+        ui.follow = select(moreBody, tx('drummer.segui'), [['auto', tx('drummer.segui_tutte')], ['none', tx('drummer.segui_nessuna')]]);
+        ui.followKey = '';
+        moreBody.appendChild(el('p', { class: 'ms-note' }, tx('drummer.spiega_segui')));
+        more.appendChild(moreBody);
+        box.appendChild(more);
+
+        var actions = el('div', { class: 'ms-actions st-dr-actions' });
         var again = el('button', { type: 'button', class: 'ms-btn ms-btn-secondary' });
         again.appendChild(el('i', { class: 'fas fa-dice', 'aria-hidden': 'true' }));
         again.appendChild(doc.createTextNode(' ' + tx('drummer.variante')));
@@ -166,7 +309,6 @@
         actions.appendChild(again);
         actions.appendChild(convert);
         box.appendChild(actions);
-        box.appendChild(el('p', { class: 'ms-note' }, tx('drummer.spiega_segui')));
 
         ui.follow.addEventListener('change', function () { change({ follow: followSetting(ui.follow.value) }); });
         ui.style.addEventListener('change', function () { change({ style: ui.style.value }); });
@@ -199,6 +341,7 @@
         ui.clip = clip;
         ui.channel = channel;
         ui.bpb = beatsPerMeasure;
+        ui.opts = opts || ui.opts;
         setValue(ui.style, d.style);
         // Le tracce da seguire: quelle MIDI attive tranne questa. Il menu si rifa' solo se cambiano.
         var tracks = (opts && opts.tracks) || [];
@@ -226,12 +369,33 @@
         setValue(ui.character, d.drummer);
         setValue(ui.intro, d.intro);
         setValue(ui.ending, d.ending);
-        SLIDERS.forEach(function (s) { setValue(ui.sliders[s[0]], percent(d[s[0]])); });
-        KIT.forEach(function (k) { ui.kit[k[0]].checked = !!d.kit[k[0]]; });
+        if (ui.pad.drag === null) showPad(d);                 // durante il trascinamento comanda il dito
+        ui.pad.disabled = !!busy;
+        ui.pad.el.setAttribute('aria-disabled', String(!!busy));
+        ui.pad.el.tabIndex = busy ? -1 : 0;
+        var noSwing = !swingAvailable(d.style);
+        SLIDERS.concat(TRACK_SLIDERS).forEach(function (s) {
+            var sl = ui.sliders[s[0]];
+            sl.off = s[0] === 'swing' && noSwing;
+            if (doc.activeElement !== sl.input) {
+                setValue(sl.input, percent(d[s[0]]));
+                showSlider(s[0], d[s[0]]);
+            }
+            if (sl.off) sl.val.textContent = '—';
+            sl.row.classList.toggle('is-off', sl.off);
+            sl.row.title = sl.off ? tx('drummer.swing_terzine') : '';
+        });
+        KIT.forEach(function (k) {
+            var on = !!d.kit[k[0]];
+            ui.kit[k[0]].setAttribute('aria-pressed', String(on));
+            ui.kit[k[0]].firstChild.className = on ? 'fas fa-check' : 'fas fa-xmark';
+        });
         var pickup = pickupOf(clip, beatsPerMeasure);
         if (!ui.pickup.querySelector('option[value="' + pickup + '"]')) ui.pickup.appendChild(el('option', { value: String(pickup) }, pickupLabel(pickup)));
         setValue(ui.pickup, pickup);
         ui.controls.forEach(function (c) { c.disabled = !!busy; });
+        ui.sliders.swing.input.disabled = !!busy || noSwing;
+        ui.sliders.swing.val.disabled = !!busy || noSwing;
         // In Play si sentono subito le impostazioni; entrata e conversione cambiano la clip, quindi no.
         var playing = !!(opts && opts.playing), hint = playing ? tx('drummer.ferma_il_play') : '';
         ui.pickup.disabled = !!busy || playing;

@@ -14,6 +14,7 @@
 
     var tx = (typeof module === 'object' && module.exports ? require('./i18n.js') : window.MatSynth.i18n).t;    // testi: cartella static/lang
     var MIN_CLIP_BEATS = 0.125;     // come daw_recorder (lunghezza minima di un clip)
+    var MIN_LOOP_BEATS = 0.25;   // loop piu' corto con lo snap spento
     var SPLIT_MARGIN = 0.01;        // margine dai bordi per Dividi (6.4)
     var TRANSPOSE_MAX = 24;         // limite della route clip/transpose
     var ZOOM_LEVELS = [1, 2, 3, 4, 6, 10, 16, 24, 32, 48, 64, 96, 128];   // px per beat
@@ -196,6 +197,27 @@
         var s = num(snap, 0);
         var maxStart = s > 0 ? Math.floor((end - MIN_CLIP_BEATS) / s + 1e-9) * s : end - MIN_CLIP_BEATS;
         return round6(Math.max(0, Math.min(maxStart, start)));
+    }
+
+    // Margine del loop sotto il puntatore (`x` in pixel della timeline): 'start', 'end' oppure null.
+    // Con un loop stretto, dove le due zone di presa si toccano vince il margine piu' vicino.
+    function loopEdgeAt(x, start, end, pxPerBeat, radius) {
+        if (!(end > start)) return null;
+        var ds = Math.abs(x - beatToX(start, pxPerBeat)), de = Math.abs(x - beatToX(end, pxPerBeat));
+        if (Math.min(ds, de) > radius) return null;
+        return ds < de ? 'start' : 'end';
+    }
+
+    // Trascinando un margine si muove solo quello: segue il dito (con snap) e si ferma a un passo di griglia
+    // dall'altro, senza scavalcarlo. L'altro resta dov'e', anche se fuori griglia.
+    function dragLoopEdge(edge, deltaBeats, start, end, snap) {
+        var s = num(snap, 0), min = s > 0 ? s : MIN_LOOP_BEATS;
+        if (edge === 'start') {
+            var maxStart = s > 0 ? Math.floor((end - min) / s + 1e-9) * s : end - min;
+            return { start: round6(Math.max(0, Math.min(maxStart, snapBeat(start + deltaBeats, s)))), end: end };
+        }
+        var minEnd = s > 0 ? Math.ceil((start + min) / s - 1e-9) * s : start + min;
+        return { start: start, end: round6(Math.max(minEnd, snapBeat(end + deltaBeats, s))) };
     }
 
     function selectedClips(daw, sel) {
@@ -452,6 +474,8 @@
         dragMove: dragMove,
         dragResize: dragResize,
         dragResizeStart: dragResizeStart,
+        loopEdgeAt: loopEdgeAt,
+        dragLoopEdge: dragLoopEdge,
         selectedClips: selectedClips,
         splitPointOk: splitPointOk,
         mergeTargets: mergeTargets,
