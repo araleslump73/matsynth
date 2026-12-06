@@ -3515,7 +3515,7 @@ def _capture_scene(scene_id, name, created=None, previous=None):
                          'details': {'soundfont_state': sf_state.public()['state']}})
     session = daw.snapshot_session()
     extras = {'mix': ps.mix_from_session(session),
-              'transport': {'bpm': session['bpm'], 'beats_per_measure': session['beats_per_measure']}}
+              'transport': {'bpm': session['bpm'], **ps.meter_keys(session)}}
     block, warning = _mug73_capture((previous or {}).get('mug73'))
     if block:
         extras['mug73'] = block

@@ -1,12 +1,14 @@
 """Metro N/D nella DAW e nelle route (meter.py, contracts.md 1.2): stato, annulla, clip, click,
 preconteggio, progetto, MIDI."""
 
+import json
 import threading
 import unittest
 import unittest.mock
 
 import helpers
 import midi_router
+import project_store as ps
 from daw_recorder import MultiTrackDAW
 from helpers import FLUID_NAME, make_router, wait_until
 from test_persistence_app import _AppCase
@@ -121,6 +123,61 @@ class MeterDawTests(unittest.TestCase):
             daw.add_note(0, 60, 100, 4.0, 0.5)
             daw._clip_free_notes(0)
         self.assertEqual([(c['start_beat'], c['end_beat']) for c in daw.get_clips(0)], [(3.5, 7.0)])
+
+
+class MeterProjectTests(unittest.TestCase):
+    """Progetto e scena: `beat_unit`/`beat_groups` facoltativi, scritti solo se diversi dal default."""
+
+    @staticmethod
+    def _doc(daw):
+        sound = {'soundfont': None, 'globals': dict(ps.DEFAULT_GLOBALS),
+                 'parts': [ps.default_part(n) for n in range(16)]}
+        doc = json.loads(json.dumps(ps.build_project_doc(daw.snapshot_session(), sound,
+                                                         {'id': 'p-000000000001', 'name': 'T'})))
+        ps.validate_project(doc)
+        return doc
+
+    def test_four_four_and_three_four_documents_are_unchanged(self):
+        for num in (4, 3):
+            daw = helpers.make_daw()[0]
+            daw.set_time_signature(num)
+            t = self._doc(daw)['transport']
+            self.assertEqual(list(t), ['bpm', 'beats_per_measure', 'loop'])
+            self.assertEqual(t['beats_per_measure'], num)
+            self.assertEqual(ps.meter_keys(daw.snapshot_session()), {'beats_per_measure': num})
+
+    def test_seven_eight_round_trip(self):
+        daw = helpers.make_daw()[0]
+        daw.add_note(0, 60, 100, 1.0, 0.5)
+        daw.set_time_signature(7, 8, [3, 2, 2])
+        doc = self._doc(daw)
+        self.assertEqual({k: doc['transport'][k] for k in ('beats_per_measure', 'beat_unit', 'beat_groups')},
+                         {'beats_per_measure': 7, 'beat_unit': 8, 'beat_groups': [3, 2, 2]})
+        daw2 = helpers.make_daw()[0]
+        daw2.load_session(ps.project_to_session(doc))
+        self.assertEqual((daw2.beats_per_measure, daw2.beat_unit, daw2.beat_groups), (7, 8, (3, 2, 2)))
+        daw.set_time_signature(6, 8)                          # gruppi automatici: niente beat_groups
+        t = self._doc(daw)['transport']
+        self.assertEqual((t['beat_unit'], 'beat_groups' in t), (8, False))
+        daw2.load_session(ps.project_to_session(self._doc(helpers.make_daw()[0])))
+        self.assertEqual(daw2.meter.text(), '4/4')            # progetto senza i campi: /4
+
+    def test_scene_transport_validation_and_apply(self):
+        base = {'bpm': 100, 'beats_per_measure': 7, 'beat_unit': 8}
+        ps._validate_scene_extras({'transport': dict(base)})
+        ps._validate_scene_extras({'transport': dict(base, beat_groups=[3, 2, 2])})
+        for bad, path in ((dict(base, beat_unit=6), 'transport.beat_unit'),
+                          (dict(base, beat_groups=[1]), 'transport.beat_groups'),
+                          (dict(base, beats_per_measure=0), 'transport.beats_per_measure'),
+                          (dict(base, meter='7/8'), 'transport.meter')):
+            with self.assertRaises(ps.ContractError) as cm:
+                ps._validate_scene_extras({'transport': bad})
+            self.assertEqual(cm.exception.path, path)
+        daw = helpers.make_daw()[0]
+        daw.apply_mix(None, dict(base))
+        self.assertEqual(daw.meter.text(), '7/8')
+        daw.apply_mix(None, {'bpm': 100, 'beats_per_measure': 3})   # scena vecchia: /4
+        self.assertEqual(daw.meter.text(), '3/4')
 
 
 class MeterRouteTests(_AppCase):

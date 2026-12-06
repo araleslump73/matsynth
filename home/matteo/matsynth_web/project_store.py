@@ -28,6 +28,7 @@ import time
 from array import array
 import audio_tracks
 import drummer
+import meter
 import tempo_map
 
 # ── Costanti di contratto ────────────────────────────────────────────────
@@ -311,6 +312,33 @@ def mix_from_session(session):
              'color': int(session['track_colors'].get(t, t))} for t in range(16)]
 
 
+def _validate_meter(t, path):
+    """Metro del trasporto (meter.py): `beats_per_measure` N 1-16, `beat_unit` D 2/4/8/16 e `beat_groups`
+    facoltativi (assenti = 4 e automatici: i progetti in 4/4 e 3/4 restano quelli di sempre)."""
+    num = t['beats_per_measure']
+    if isinstance(num, bool) or not isinstance(num, int) or not meter.NUM_MIN <= num <= meter.NUM_MAX:
+        _fail(_join(path, 'beats_per_measure'), f'intero {meter.NUM_MIN}-{meter.NUM_MAX} atteso')
+    den = t.get('beat_unit', 4)
+    if isinstance(den, bool) or den not in meter.VALID_DEN:
+        _fail(_join(path, 'beat_unit'), '2, 4, 8 o 16 atteso')
+    if 'beat_groups' in t:
+        try:
+            meter.normalize(num, den, t['beat_groups'])
+        except ValueError as e:
+            _fail(_join(path, 'beat_groups'), str(e))
+
+
+def meter_keys(session):
+    """Chiavi del metro per il trasporto di progetto e scena: `beat_unit` e `beat_groups` scritti solo se diversi
+    dal default (4, automatici), cosi' i documenti in /4 restano byte-identici e leggibili dalle versioni vecchie."""
+    out = {'beats_per_measure': session['beats_per_measure']}
+    if session.get('beat_unit', 4) != 4:
+        out['beat_unit'] = session['beat_unit']
+    if session.get('beat_groups'):
+        out['beat_groups'] = list(session['beat_groups'])
+    return out
+
+
 def _validate_scene_extras(doc):
     if 'mix' in doc:
         _list(doc['mix'], 'mix', 16)
@@ -324,10 +352,9 @@ def _validate_scene_extras(doc):
             _int_range(m['color'], 0, 15, _join(mp, 'color'))
     if 'transport' in doc:
         t = doc['transport']
-        _keys(t, 'transport', ('bpm', 'beats_per_measure'))
+        _keys(t, 'transport', ('bpm', 'beats_per_measure'), ('beat_unit', 'beat_groups'))
         _num_range(t['bpm'], 30, 300, 'transport.bpm')
-        if t['beats_per_measure'] not in (3, 4) or isinstance(t['beats_per_measure'], bool):
-            _fail('transport.beats_per_measure', '3 o 4 atteso')
+        _validate_meter(t, 'transport')
 
 
 def validate_scene(doc):
@@ -514,7 +541,7 @@ def validate_project(doc):
     _str(doc['modified'], 'modified', 0, 32)
 
     t = doc['transport']
-    _keys(t, 'transport', ('bpm', 'beats_per_measure', 'loop'), ('tempo',))
+    _keys(t, 'transport', ('bpm', 'beats_per_measure', 'loop'), ('tempo', 'beat_unit', 'beat_groups'))
     _num_range(t['bpm'], 30, 300, 'transport.bpm')
     if 'tempo' in t:
         # traccia Tempo: gradini {beat, bpm}, il primo a beat 0 e uguale a `bpm` (assente = nessuna traccia)
@@ -524,8 +551,7 @@ def validate_project(doc):
             _fail(e.path, e.reason)
         if pts[0][1] != round(t['bpm'], 2):
             _fail('transport.tempo', 'il primo gradino deve avere il bpm del brano')
-    if t['beats_per_measure'] not in (3, 4) or isinstance(t['beats_per_measure'], bool):
-        _fail('transport.beats_per_measure', '3 o 4 atteso')
+    _validate_meter(t, 'transport')
     lp = t['loop']
     _keys(lp, 'transport.loop', ('enabled', 'start_beat', 'end_beat'))
     if not isinstance(lp['enabled'], bool):
@@ -691,6 +717,7 @@ def project_to_session(doc):
         'tracks': tracks, 'event_clips': event_clips, 'clips': clips,
         'track_names': names, 'track_colors': colors, 'muted': muted, 'solo': solo,
         'bpm': tp['bpm'], 'beats_per_measure': tp['beats_per_measure'],
+        'beat_unit': tp.get('beat_unit', 4), 'beat_groups': tp.get('beat_groups'),
         **({'tempo': [dict(p) for p in tp['tempo']]} if tp.get('tempo') else {}),
         'loop_enabled': tp['loop']['enabled'],
         'loop_start': float(tp['loop']['start_beat']), 'loop_end': float(tp['loop']['end_beat']),
@@ -741,7 +768,7 @@ def build_project_doc(session, sound, meta):
         'name': meta['name'],
         'created': meta.get('created') or now_str(),
         'modified': meta.get('modified') or now_str(),
-        'transport': {'bpm': session['bpm'], 'beats_per_measure': session['beats_per_measure'],
+        'transport': {'bpm': session['bpm'], **meter_keys(session),
                       'loop': {'enabled': bool(session['loop_enabled']),
                                'start_beat': float(session['loop_start']),
                                'end_beat': float(session['loop_end'])},
