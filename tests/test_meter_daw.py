@@ -180,6 +180,31 @@ class MeterProjectTests(unittest.TestCase):
         self.assertEqual(daw.meter.text(), '3/4')
 
 
+class MeterMidiTests(unittest.TestCase):
+    def test_export_writes_the_real_meter_and_import_keeps_it(self):
+        import io
+        import mido
+        daw = helpers.make_daw()[0]
+        daw.add_note(0, 60, 100, 0.0, 1.0)
+        daw.set_time_signature(6, 8)
+        data = daw.export_midi()
+        sigs = [m for t in mido.MidiFile(file=io.BytesIO(data)).tracks for m in t if m.type == 'time_signature']
+        self.assertEqual([(m.numerator, m.denominator, m.clocks_per_click) for m in sigs], [(6, 8, 12)])
+        daw2 = helpers.make_daw()[0]
+        info = daw2.import_midi(data)
+        self.assertEqual((daw2.meter.text(), info['beats_per_measure'], info['beat_unit']), ('6/8', 6, 8))
+
+    def test_four_four_export_is_unchanged(self):
+        import io
+        import mido
+        daw = helpers.make_daw()[0]
+        daw.add_note(0, 60, 100, 0.0, 1.0)
+        sig = [m for t in mido.MidiFile(file=io.BytesIO(daw.export_midi())).tracks for m in t
+               if m.type == 'time_signature'][0]
+        self.assertEqual((sig.numerator, sig.denominator, sig.clocks_per_click, sig.notated_32nd_notes_per_beat),
+                         (4, 4, 24, 8))
+
+
 class MeterRouteTests(_AppCase):
     def post(self, path, **body):
         return self.client.post(path, json=body)

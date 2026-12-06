@@ -4329,7 +4329,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         with self._edit_lock:
             snapshot = {ch: list(self.tracks.get(ch) or []) for ch in range(16)}
             names = dict(self.track_names)
-            tm, bpmeas = self.tempo, self.beats_per_measure
+            tm, m = self.tempo, self.meter
         mid = mido.MidiFile(type=1, ticks_per_beat=480)
         tempo = mido.bpm2tempo(tm.bpm)
         if channel_programs is None:
@@ -4347,9 +4347,9 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                 changes = [(int(round(b * 480)), mido.MetaMessage('set_tempo', tempo=mido.bpm2tempo(t)))
                            for b, t in tm.key[1:]]
                 track.append(mido.MetaMessage('set_tempo', tempo=tempo, time=0))
-                track.append(mido.MetaMessage('time_signature',
-                                              numerator=bpmeas,
-                                              denominator=4, time=0))
+                track.append(mido.MetaMessage('time_signature',          # metro vero; click MIDI = pulsazione
+                                              numerator=m.num, denominator=m.den,
+                                              clocks_per_click=96 // m.den, time=0))
             track.append(mido.MetaMessage('track_name',
                                           name=str(names.get(ch) or f'Channel {ch + 1}'), time=0))
 
@@ -4490,11 +4490,14 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             steps = steps[:1]
         sig_values = {(s[2], s[3]) for s in sigs}
         if len(sig_values) > 1:
+            # il metro e' unico per il brano: si tiene il primo (se valido), come la conversione di sempre
             issues.append({'type': 'meter', 'count': len(sigs),
                            'values': sorted(f'{n}/{d}' for n, d in sig_values)})
         elif sig_values:
             n, d = next(iter(sig_values))
-            if n not in (3, 4) or d != 4:
+            try:
+                meter.normalize(n, d)
+            except ValueError:
                 issues.append({'type': 'meter', 'value': f'{n}/{d}'})
         imported_bpm = int(round(steps[0][1])) if steps else self.bpm
         if not 30 <= imported_bpm <= 300:
@@ -4517,12 +4520,14 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                                {'issues': issues})
             warnings.append({'code': 'IMPORT_CONVERTED',
                              'message': 'Importato con i tempi riportati in 30..300 BPM (solo il primo se i cambi sono'
-                                        ' troppi) e 4/4 dove il metro non e\' supportato',
+                                        ' troppi), il primo metro se ce ne sono piu\' d\'uno e 4/4 se non e\' supportato',
                              'details': {'issues': issues}})
-        imported_ts = self.beats_per_measure
+        imported_meter = self.meter            # file senza metro: resta quello del brano
         if sigs:
-            n, d = sigs[0][2], sigs[0][3]
-            imported_ts = n if (n in (3, 4) and d == 4) else 4
+            try:
+                imported_meter = meter.normalize(sigs[0][2], sigs[0][3])
+            except ValueError:
+                imported_meter = meter.DEFAULT
         if dropped:
             warnings.append({'code': 'IMPORT_DROPPED_EVENTS',
                              'message': 'Messaggi senza canale (SysEx, realtime, meta) scartati',
@@ -4594,7 +4599,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                 self.tempo_track = True
             elif not merge:
                 self.tempo_track = False        # brano nuovo a tempo unico: niente traccia Tempo
-            self.beats_per_measure = imported_ts
+            self.beats_per_measure, self.beat_unit, self.beat_groups = imported_meter
             if not merge:       # il file sostituisce il brano: restano le sue tracce (o la prima, se e' vuoto)
                 self.track_active = {ch: ch in new_by_ch or (not new_by_ch and ch == 0) for ch in range(16)}
             for ch in new_by_ch:
@@ -4616,7 +4621,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             self._emit_state_change()
             info = {
                 'bpm': self.bpm,
-                'beats_per_measure': self.beats_per_measure,
+                **self.meter_fields(),
                 'channels': sorted(new_by_ch),
                 'channel_programs': channel_programs,
                 'total_events': sum(len(self.tracks[ch]) for ch in new_by_ch),

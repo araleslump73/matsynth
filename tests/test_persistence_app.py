@@ -917,13 +917,13 @@ class MidiRouteTests(_AppCase):
     def test_legacy_client_without_convert_gets_automatic_conversion_m3(self):
         self._smf_file('m68.mid')
         mid = mido.MidiFile(os.path.join(self.app.MIDI_DIR, 'm68.mid'))
-        mid.tracks[0].insert(0, mido.MetaMessage('time_signature', numerator=6, denominator=8, time=0))
+        mid.tracks[0].insert(0, mido.MetaMessage('time_signature', numerator=7, denominator=32, time=0))
         mid.save(os.path.join(self.app.MIDI_DIR, 'm68.mid'))
         # Stessa chiamata di legacy_daw.js (dawLoadMidiFile): nessun `convert`.
         r = self.client.get('/api/daw/midi/load/m68.mid')
         self.assertEqual(r.status_code, 200, r.get_json())
         w = [w for w in r.get_json()['warnings'] if w['code'] == 'IMPORT_CONVERTED']
-        self.assertEqual(w[0]['details']['issues'], [{'type': 'meter', 'value': '6/8'}])
+        self.assertEqual(w[0]['details']['issues'], [{'type': 'meter', 'value': '7/32'}])
         self.assertEqual(self.app.daw.beats_per_measure, 4)
         data = {'file': (io.BytesIO(open(os.path.join(self.app.MIDI_DIR, 'm68.mid'), 'rb').read()), 'm68.mid'),
                 'convert': 'false'}
