@@ -1452,14 +1452,24 @@ def _daw_refusal(code, message, http=None):
                http=e.get('http') or http)
 
 
+def _count_in_ok(n, m):
+    """Preconteggio valido per il metro `m` (meter.Meter): numero, 0..max(16, 2 battute), multiplo della pulsazione."""
+    if isinstance(n, bool) or not isinstance(n, (int, float)) or not 0 <= n <= max(16, 2 * m.bar_beats):
+        return False
+    k = n / m.pulse_beats
+    return abs(k - round(k)) < 1e-9
+
+
 def _transport_start_record(channel, return_to_start=None, count_in_beats=None):
     """Logica comune HTTP/socket per Record. Ritorna (body, http).
-    `return_to_start` (D6): bool, assente = true. `count_in_beats` (D38): intero
-    0-16, battiti di preconteggio prima che il Record parta (assente = 0)."""
+    `return_to_start` (D6): bool, assente = true. `count_in_beats` (D38): quarti di preconteggio prima che
+    il Record parta (assente = 0), multiplo della pulsazione del metro (in /4 un intero, in 7/8 anche 3.5),
+    fino a 16 o a 2 battute se piu' lunghe."""
     if count_in_beats is None:
         count_in_beats = 0
-    elif isinstance(count_in_beats, bool) or not isinstance(count_in_beats, int) or not 0 <= count_in_beats <= 16:
-        return err('BAD_REQUEST', 'count_in_beats: intero 0-16 atteso', {'field': 'count_in_beats'})
+    elif not _count_in_ok(count_in_beats, daw.meter):
+        return err('BAD_REQUEST', 'count_in_beats: multiplo della pulsazione, 0-16 (o 2 battute) atteso',
+                   {'field': 'count_in_beats'})
     if return_to_start is None:
         return_to_start = True
     elif not isinstance(return_to_start, bool):

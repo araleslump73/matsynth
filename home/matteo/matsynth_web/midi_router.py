@@ -84,6 +84,7 @@ CLICK_CHANNEL = 9
 CLICK_ACCENT_NOTE = 76
 CLICK_NOTE = 77
 CLICK_VELOCITY = 100
+CLICK_WEAK_VELOCITY = 60                          # pulsazioni dentro un gruppo (6/8: 2, 3, 5, 6)
 
 STATUS_LABELS = {'available': 'disponibile', 'missing': 'assente',
                  'ambiguous': 'ambigua', 'unbound': 'non associato',

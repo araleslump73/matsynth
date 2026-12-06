@@ -1,10 +1,74 @@
 """Metro N/D nella DAW e nelle route (meter.py, contracts.md 1.2): stato, annulla, clip, click,
 preconteggio, progetto, MIDI."""
 
+import threading
 import unittest
+import unittest.mock
 
 import helpers
+import midi_router
+from daw_recorder import MultiTrackDAW
+from helpers import FLUID_NAME, make_router, wait_until
 from test_persistence_app import _AppCase
+
+A = (midi_router.CLICK_ACCENT_NOTE, midi_router.CLICK_VELOCITY)          # inizio battuta
+G = (midi_router.CLICK_NOTE, midi_router.CLICK_VELOCITY)                 # inizio gruppo
+W = (midi_router.CLICK_NOTE, midi_router.CLICK_WEAK_VELOCITY)            # altra pulsazione
+
+
+class ClickTests(unittest.TestCase):
+    """Un click per pulsazione (ottavi in /8), accenti su inizio battuta e inizio gruppo."""
+
+    def _count_in(self, num, den, beats, groups=None):
+        router, be = make_router()
+        daw = MultiTrackDAW(bpm=600, router=router)            # 1 quarto = 0.1 s
+        self.assertTrue(daw.set_time_signature(num, den, groups))
+        daw.arm_track(0, True)
+        out = be.outputs[FLUID_NAME]
+        self.assertTrue(daw.start_recording(0, count_in_beats=beats))
+        try:
+            self.assertTrue(wait_until(lambda: daw.is_recording, timeout=3))
+        finally:
+            daw.stop_all()
+        return [(m.note, m.velocity) for m in out.sent
+                if m.type == 'note_on' and m.channel == midi_router.CLICK_CHANNEL and m.velocity]
+
+    def test_count_in_four_four_is_unchanged(self):
+        self.assertEqual(self._count_in(4, 4, 4), [A, G, G, G])
+        self.assertEqual(self._count_in(3, 4, 2), [G, G])     # 2 battiti prima di una battuta da 3
+
+    def test_count_in_six_eight(self):
+        self.assertEqual(self._count_in(6, 8, 3), [A, W, W, G, W, W])
+
+    def test_count_in_seven_eight_one_bar(self):
+        self.assertEqual(self._count_in(7, 8, 3.5), [A, W, G, W, G, W, W])
+        self.assertEqual(self._count_in(7, 8, 3.5, [3, 2, 2]), [A, W, W, G, W, G, W])
+
+    def _metronome_at(self, daw, seconds):
+        sent = []
+        daw.timeline_position = seconds
+        with unittest.mock.patch.object(daw.router, 'internal_available', return_value=True), \
+                unittest.mock.patch.object(daw.router, 'send_internal', side_effect=sent.append):
+            daw.metronome_stop_event.clear()
+            daw.last_beat = -1
+            th = threading.Thread(target=daw._metronome_loop)
+            th.start()
+            wait_until(lambda: sent, timeout=2)
+            daw.metronome_stop_event.set()
+            th.join(2)
+        return (sent[0].note, sent[0].velocity), daw.last_beat
+
+    def test_metronome_clicks_every_eighth_in_seven_eight(self):
+        daw = helpers.make_daw(bpm=60)[0]                     # 1 quarto = 1 s, 1 ottavo = 0.5 s
+        daw.set_time_signature(7, 8)
+        expected = [A, W, G, W, G, W, W, A]                    # 2+2+3, poi la battuta dopo
+        for i, exp in enumerate(expected):
+            self.assertEqual(self._metronome_at(daw, i * 0.5 + 0.01), (exp, i), i)
+
+    def test_metronome_four_four_is_unchanged(self):
+        daw = helpers.make_daw(bpm=60)[0]
+        self.assertEqual(self._metronome_at(daw, 4.01), (A, 4))
+        self.assertEqual(self._metronome_at(daw, 5.01), (G, 5))
 
 
 class MeterDawTests(unittest.TestCase):
@@ -73,6 +137,19 @@ class MeterRouteTests(_AppCase):
         self.assertEqual((body['beats_per_measure'], body['beat_unit'], body['beat_groups'], body['bar_beats']),
                          (7, 8, [3, 2, 2], 3.5))
         self.assertEqual(self.app.daw.meter.text(), '7/8')
+
+    def test_count_in_accepts_pulse_multiples(self):
+        self.app.daw.set_time_signature(7, 8)
+        for bad in (3.25, 'x', True, -0.5, 16.5):
+            r = self.post('/api/daw/record/start', count_in_beats=bad)
+            self.assertEqual((r.status_code, self._code(r)), (400, 'BAD_REQUEST'), bad)
+            self.assertEqual(r.get_json()['error']['details']['field'], 'count_in_beats', bad)
+        self.app.daw.set_time_signature(16, 4)                # 2 battute da 16 quarti: piu' di 16
+        r = self.post('/api/daw/record/start', count_in_beats=32)
+        self.assertNotEqual(r.get_json()['error']['details'].get('field'), 'count_in_beats')
+        self.app.daw.set_time_signature(4, 4)
+        r = self.post('/api/daw/record/start', count_in_beats=2.5)
+        self.assertEqual((r.status_code, self._code(r)), (400, 'BAD_REQUEST'))
 
     def test_rejects(self):
         for body, field in (({'beats_per_measure': 17}, 'beats_per_measure'),

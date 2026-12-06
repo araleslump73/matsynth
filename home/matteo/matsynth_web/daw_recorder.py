@@ -636,7 +636,8 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                               ', '.join(f"traccia {p['track'] + 1}" for p in problems),
                               {'tracks': problems})
 
-        n = int(count_in_beats or 0)
+        n = float(count_in_beats or 0)
+        n = int(n) if n == int(n) else n        # 4 resta 4 (stato, messaggi); 3.5 = una battuta di 7/8
         if n > 0:
             with self._edit_lock:
                 if self.is_recording or self.is_playing or self.is_counting_in:
@@ -731,27 +732,38 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         self._emit_state_change()  # Notifica via WebSocket
         return True
     
+    @staticmethod
+    def _click_of(accent):
+        """(nota, velocity) del click per un livello d'accento (meter.pulse_accent): inizio battuta = nota
+        accentata, inizio gruppo = nota normale piena, altre pulsazioni = nota normale piu' piano."""
+        if accent == meter.ACCENT_BAR:
+            return midi_router.CLICK_ACCENT_NOTE, midi_router.CLICK_VELOCITY
+        if accent == meter.ACCENT_GROUP:
+            return midi_router.CLICK_NOTE, midi_router.CLICK_VELOCITY
+        return midi_router.CLICK_NOTE, midi_router.CLICK_WEAK_VELOCITY
+
     def _count_in_run(self, channel, return_to_start, n):
-        """D38: N click a tempo (accento sul primo di ogni battuta, contando a
-        ritroso dalla partenza), poi il Record. Tempi assoluti da un t0 unico:
-        nessuna deriva accumulata. Click solo sulla destinazione interna."""
-        bd = self.tempo.spb_at(self.tempo.s2b(self.timeline_position))    # il tempo da cui parte il Record
+        """D38: un click per pulsazione del metro per `n` quarti (accento sul primo di ogni battuta e
+        sugli inizi dei gruppi, contando a ritroso dalla partenza), poi il Record. Tempi assoluti da un
+        t0 unico: nessuna deriva accumulata. Click solo sulla destinazione interna."""
+        m = self.meter
+        pd = self.tempo.spb_at(self.tempo.s2b(self.timeline_position)) * m.pulse_beats   # il tempo da cui parte il Record
+        pulses = int(round(n / m.pulse_beats))
         t0 = time.time() + 0.05
         can_click = self.router.internal_available()
         try:
-            for i in range(n):
-                if self._count_in_cancel.wait(max(0.0, t0 + i * bd - time.time())):
+            for i in range(pulses):
+                if self._count_in_cancel.wait(max(0.0, t0 + i * pd - time.time())):
                     return
                 if can_click:
-                    accent = (n - i) % self.beats_per_measure == 0
-                    note = midi_router.CLICK_ACCENT_NOTE if accent else midi_router.CLICK_NOTE
+                    note, vel = self._click_of(m.accent(i - pulses))
                     self.router.send_internal(mido.Message('note_on', channel=midi_router.CLICK_CHANNEL,
-                                                           note=note, velocity=midi_router.CLICK_VELOCITY))
+                                                           note=note, velocity=vel))
                     if self._count_in_cancel.wait(0.05):
                         self.router.send_internal(mido.Message('note_off', channel=midi_router.CLICK_CHANNEL, note=note, velocity=0))
                         return
                     self.router.send_internal(mido.Message('note_off', channel=midi_router.CLICK_CHANNEL, note=note, velocity=0))
-            if self._count_in_cancel.wait(max(0.0, t0 + n * bd - time.time())):
+            if self._count_in_cancel.wait(max(0.0, t0 + pulses * pd - time.time())):
                 return
         finally:
             cancelled = self._count_in_cancel.is_set()
@@ -3836,31 +3848,27 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             return
         
         CLICK_CHANNEL = midi_router.CLICK_CHANNEL      # Canale 10 (drum channel, 0-indexed)
-        ACCENT_NOTE = midi_router.CLICK_ACCENT_NOTE    # High Wood Block (primo beat della misura)
-        NORMAL_NOTE = midi_router.CLICK_NOTE           # Low Wood Block (altri beat)
-        VELOCITY = midi_router.CLICK_VELOCITY
         NOTE_DURATION = 0.05  # 50ms
         
         try:
             while not self.metronome_stop_event.is_set():
-                # Calcola il beat corrente dalla timeline position (con la tempo map)
-                tm, pos = self.tempo, self.timeline_position
+                # Pulsazione corrente dalla timeline position (con la tempo map): in /4 e' il quarto,
+                # in /8 l'ottavo. La battuta dura N pulsazioni, quindi indice % N = posizione nella battuta.
+                tm, pos, m = self.tempo, self.timeline_position, self.meter
+                pulse = m.pulse_beats
                 beat_now = tm.s2b(pos)
-                current_beat = int(math.floor(beat_now))
+                current_pulse = int(math.floor(beat_now / pulse + 1e-9))
                 
-                # Se è un nuovo beat, suona il click
-                if current_beat != self.last_beat:
-                    self.last_beat = current_beat
-                    
-                    # Primo beat della misura = accento
-                    beat_in_measure = current_beat % self.beats_per_measure
-                    note = ACCENT_NOTE if beat_in_measure == 0 else NORMAL_NOTE
+                # Se e' una nuova pulsazione, suona il click
+                if current_pulse != self.last_beat:
+                    self.last_beat = current_pulse
+                    note, velocity = self._click_of(m.accent(current_pulse))
                     
                     # Note ON
                     msg_on = mido.Message('note_on', 
                                          channel=CLICK_CHANNEL, 
                                          note=note, 
-                                         velocity=VELOCITY)
+                                         velocity=velocity)
                     self.router.send_internal(msg_on)
                     
                     # Breve durata
@@ -3873,8 +3881,8 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                                           velocity=0)
                     self.router.send_internal(msg_off)
                 
-                # Sleep fino al prossimo possibile beat (con margine)
-                time_to_next_beat = max(0.0, tm.b2s(math.floor(beat_now) + 1) - pos)
+                # Sleep fino alla prossima possibile pulsazione (con margine)
+                time_to_next_beat = max(0.0, tm.b2s((current_pulse + 1) * pulse) - pos)
                 time.sleep(min(0.01, time_to_next_beat * 0.5))
                 
         except Exception as e:
