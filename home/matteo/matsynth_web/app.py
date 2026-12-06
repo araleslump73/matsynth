@@ -30,6 +30,7 @@ import ui_lang
 import project_store as ps
 from api_common import ok, err, ack_ok, ack_err, from_router_error
 from daw_recorder import MultiTrackDAW, DawError
+import meter
 from tempo_map import TempoMap, TempoError
 
 app = Flask(__name__)
@@ -1805,13 +1806,21 @@ def daw_tempo_track():
 
 @app.route('/api/daw/time_signature', methods=['POST'])
 def daw_set_time_signature():
-    """Imposta il numeratore della misura (3/4 o 4/4)."""
+    """Imposta il metro N/D (meter.py): `beats_per_measure` (N 1-16), `beat_unit` facoltativo (D 2/4/8/16,
+    assente = 4: i client vecchi continuano a funzionare), `groups` facoltativo (somma N, assente = automatico)."""
     try:
         data = request.json or {}
-        beats_per_measure = int(data.get('beats_per_measure', 4))
-        success = daw.set_time_signature(beats_per_measure)
-        if success:
-            return jsonify(ok(beats_per_measure=beats_per_measure))
+        num = int(data.get('beats_per_measure', 4))
+        den = int(data.get('beat_unit', 4))
+        groups = data.get('groups')
+        try:
+            m = meter.normalize(num, den, groups)
+        except ValueError as e:
+            field = 'groups' if groups is not None and 'gruppi' in str(e) else (
+                'beat_unit' if 'denominatore' in str(e) else 'beats_per_measure')
+            return _respond(err('BAD_REQUEST', f"Time signature non supportato: {e}", {'field': field}))
+        if daw.set_time_signature(*m):
+            return jsonify(ok(**daw.meter_fields()))
         return _respond(err('BAD_REQUEST', "Time signature non supportato", {'field': 'beats_per_measure'}))
     except Exception as e:
         return _respond(err('BAD_REQUEST', str(e), {'field': 'beats_per_measure'}))
