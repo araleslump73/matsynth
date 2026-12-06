@@ -47,7 +47,7 @@
     var PICKUPS = [0, 0.5, 1, 1.5, 2, 3];
     var EPS = 1e-6;
 
-    // Battuta in quarti (la passa studio.js dal metro del brano: 4/4 e 2/2 -> 4, 3/4 e 6/8 -> 3).
+    // Battuta in quarti (la passa studio.js dal metro del brano: 4/4 -> 4, 6/8 -> 3, 7/8 -> 3.5).
     function barLength(barBeats) { return barBeats > 0 ? barBeats : 4; }
 
     // Primo battere pieno della clip.

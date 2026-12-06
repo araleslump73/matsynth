@@ -94,7 +94,10 @@ Conseguenza: **cambiare tempo non sposta nessuna nota né nessun campione audio.
 - Supportati: 4/4, 3/4 (invariati), 2/2 (materiale 4/4), **6/8** (usa le famiglie `sixeight`/`afro68` già esistenti, che sono già battute da 3 quarti).
 - Altri tempi: pulsante "Aggiungi batterista" disattivato con messaggio; le clip batteria esistenti **non vengono rigenerate** (restano com'erano) e tornano a seguire il brano appena si torna a un tempo supportato.
 
-### Fase 2: batterista per tutti i tempi
+### Fase 2: batterista per tutti i tempi (fatta)
+
+Stato: `drummer.drum_meter` restituisce una `DrumShape` per ogni metro con almeno due pulsazioni (contracts.md, sezione batterista). Rispetto al piano: nei /8 dritti piatti e ghost restano sulle crome (al doppio l'hi-hat a sedicesimi sarebbe troppo fitto) e cassa/rullante vanno sui sedicesimi solo con groove complessi; nei /8 composti gli stili dritti suonano la loro famiglia in 6/8 riletta in terzine; il wrapper e' `drummer.generate_in`, `drummer_clips.py` riscala la musica ascoltata.
+
 - **Tempi in /4 con N qualsiasi** (2, 5, 6, 7…): battuta costruita "a mattoncini" da gruppi di 2, 3 o 4 quarti, riusando il materiale esistente (4 = groove 4/4 dello stile, 3 = famiglia valzer dello stile, 2 = mezza battuta 4/4). Da generalizzare i rami `bar_len == 4` (`drummer.py:318, 340`; `drum_db.py:253, 267`).
 - **Tempi in /8 per riscalatura**: il batterista genera in un tempo "equivalente" e poi riscala le posizioni, così il suo motore vede sempre battute di quarti interi:
   - /8 "dritti" (5/8, 7/8, 11/8) → generati come N/4 a BPM doppio, posizioni × 0,5;

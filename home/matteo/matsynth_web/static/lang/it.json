@@ -1489,7 +1489,7 @@
  "drummer.converti": "Converti in MIDI",
  "drummer.solo_dopo_conversione": "Usa prima \"Converti in MIDI\"",
  "drummer.ferma_il_play": "Ferma il Play per questo comando",
- "drummer.metro_non_supportato": "Il batterista non suona in {meter}: per ora solo 4/4, 3/4, 2/2 e 6/8. Le sue note restano come sono.",
+ "drummer.metro_non_supportato": "Il batterista non suona in {meter}: la battuta deve avere almeno due pulsazioni. Le sue note restano come sono.",
  "drummer.stile_funk": "Funk",
  "drummer.stile_soul": "Soul / Motown",
  "drummer.stile_blues": "Blues shuffle",
