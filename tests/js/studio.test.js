@@ -206,6 +206,19 @@ test('selectionAfter e toggleClipSelection', () => {
     assert.deepEqual(m.toggleClipSelection(clipSel([1, 2]), 0, 2, false), clipSel([2]));
 });
 
+test('rulerTicks e timelineBeats col metro: pulsazioni e battute di 7/8 e 6/8', () => {
+    const t78 = m.rulerTicks(0, 7.5, 64, 7, 8);
+    assert.deepEqual(t78.filter(t => t.major).map(t => [t.beat, t.label]), [[0, '1'], [3.5, '2'], [7, '3']]);
+    assert.equal(t78.filter(t => !t.major).length, 13);                       // 6 ottavi per battuta oltre al battere, +7.5
+    assert.ok(t78.every(t => Number.isInteger(t.beat * 2)));                 // sempre sulla griglia degli ottavi
+    assert.deepEqual(m.rulerTicks(3.6, 7.1, 64, 7, 8).filter(t => t.major).map(t => t.label), ['2', '3']);
+    assert.deepEqual(m.rulerTicks(0, 6, 64, 6, 8).filter(t => t.major).map(t => t.beat), [0, 3, 6]);
+    // in /4 come prima (denominatore assente = 4)
+    assert.deepEqual(m.rulerTicks(0, 16, 32, 4, 4), m.rulerTicks(0, 16, 32, 4));
+    assert.equal(m.timelineBeats({ beats_per_measure: 7, beat_unit: 8 }), 16 * 3.5);
+    assert.equal(m.timelineBeats({ beats_per_measure: 4 }), 64);
+});
+
 test('describeSelection e trackLabel', () => {
     const d = daw();
     assert.equal(m.trackLabel(d, 0), 'Piano');

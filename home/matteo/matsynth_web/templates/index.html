@@ -51,7 +51,7 @@
                     <span id="st-time" class="st-time">00:00.0</span>
                 </div>
                 <button type="button" class="st-chip" data-st-cmd="tempo" id="st-tempo-btn" aria-expanded="false" aria-controls="st-tempo" title="{{ t('shell.tempo_e_metro') }}">
-                    <strong id="st-tempo-bpm">120</strong><span class="st-chip-unit"> {{ t('shell.bpm') }}</span> · <span id="st-tempo-meter">4/4</span> <i class="fas fa-caret-down" aria-hidden="true"></i>
+                    <span id="st-tempo-unit" class="st-chip-unit" title="{{ t('shell.bpm_in_quarti') }}" hidden>♩=</span><strong id="st-tempo-bpm">120</strong><span class="st-chip-unit"> {{ t('shell.bpm') }}</span> · <span id="st-tempo-meter">4/4</span> <i class="fas fa-caret-down" aria-hidden="true"></i>
                 </button>
                 <div class="st-group">
                     <button type="button" class="st-btn st-toggle" data-st-cmd="metronome" id="st-click" aria-pressed="false" title="{{ t('shell.metronomo') }}"><i class="fas fa-drum" aria-hidden="true"></i><span class="st-btn-label">{{ t('shell.click') }}</span></button>
@@ -97,7 +97,14 @@
             <h3 class="st-pop-title">{{ t('shell.tempo') }}</h3>
             <div class="st-pop-row">
                 <label class="ms-field"><span>{{ t('shell.bpm') }}</span><input type="number" id="st-bpm" class="ms-select" min="20" max="300" step="1" inputmode="numeric" value="120"></label>
-                <label class="ms-field"><span>{{ t('shell.metro') }}</span><select id="st-meter" class="ms-select"><option value="4">4/4</option><option value="3">3/4</option></select></label>
+                <label class="ms-field"><span>{{ t('shell.metro') }}</span><select id="st-meter" class="ms-select">
+                    {%- for m in ['2/4', '3/4', '4/4', '5/4', '6/8', '7/8', '9/8', '12/8'] %}<option value="{{ m }}"{% if m == '4/4' %} selected{% endif %}>{{ m }}</option>{% endfor -%}
+                    <option value="other">{{ t('shell.metro_altro') }}</option></select></label>
+            </div>
+            {# "Altro...": metro libero N/D (meter.py: N 1-16, D 2/4/8/16) #}
+            <div class="st-pop-row" id="st-meter-other" hidden>
+                <label class="ms-field"><span>{{ t('shell.metro_numeratore') }}</span><input type="number" id="st-meter-num" class="ms-select" min="1" max="16" step="1" inputmode="numeric" value="4"></label>
+                <label class="ms-field"><span>{{ t('shell.metro_denominatore') }}</span><select id="st-meter-den" class="ms-select"><option value="2">2</option><option value="4" selected>4</option><option value="8">8</option><option value="16">16</option></select></label>
             </div>
             <p class="st-pop-note" id="st-bpm-tempo-note" hidden>{{ t('studio.tempo_chip_aiuto') }}</p>
         </div>

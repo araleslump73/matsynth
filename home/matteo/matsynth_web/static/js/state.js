@@ -37,7 +37,7 @@
 
     var data = {
         connection: { connected: false, ever_connected: false, since: null, last_error: null },
-        transport: { is_playing: false, is_recording: false, bpm: 120, beats_per_measure: 4, position: 0 },
+        transport: { is_playing: false, is_recording: false, bpm: 120, beats_per_measure: 4, beat_unit: 4, position: 0 },
         daw: null,
         parts: null,                 // {source:'api'|'legacy', items:[{part_id, sound, cc, ...}], conflicts, runtime}
         scene: { scene_id: null, name: null, dirty: false },
@@ -193,6 +193,7 @@
             is_recording: !!daw.is_recording,
             bpm: daw.bpm || data.transport.bpm,
             beats_per_measure: daw.beats_per_measure || data.transport.beats_per_measure,
+            beat_unit: daw.beat_unit || data.transport.beat_unit,
             position: typeof daw.timeline_position === 'number' ? daw.timeline_position : data.transport.position
         });
         applyRevisionToSelection(daw);
@@ -212,7 +213,8 @@
             is_playing: !!tick.is_playing,
             is_recording: !!tick.is_recording,
             bpm: tick.bpm || data.transport.bpm,
-            beats_per_measure: tick.beats_per_measure || data.transport.beats_per_measure
+            beats_per_measure: tick.beats_per_measure || data.transport.beats_per_measure,
+            beat_unit: tick.beat_unit || data.transport.beat_unit
         }, { tick: true });
     }
 

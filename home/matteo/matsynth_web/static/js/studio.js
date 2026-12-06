@@ -150,7 +150,14 @@
     function posSec() { return state.clockNow ? state.clockNow() : transport().position; }
     function posBeat() { return model.positionBeats(daw(), posSec()); }
     function cursorOrPlayhead() { return ui.cursorBeat !== null ? ui.cursorBeat : posBeat(); }
-    function fmtBeat(b) { return units.beatsToBBT(b, daw().beats_per_measure || 4).text; }
+    // Metro del brano (units.js): {num, den, groups, barBeats, pulseBeats, text}.
+    function meterNow() { return units.meterOf(daw()); }
+    function fmtBeat(b) { var m = meterNow(); return units.beatsToBBT(b, m.num, m.den).text; }
+    // Battuta.pulsazione.sedicesimo della testina: il tick aggiorna il metro in `transport` prima dello stato completo.
+    function fmtPos(b) {
+        var t = transport(), d = daw();
+        return units.beatsToBBT(b, t.beats_per_measure || d.beats_per_measure || 4, t.beat_unit || d.beat_unit || 4).text;
+    }
     function trackLayout() { return model.trackGeometry(ui.rowSizes, hiddenNow(), laneExtra()); }
     function laneExtra() { var ex = []; if (lanes) for (var t = 0; t < 16; t++) ex[t] = lanes.extra(t); return ex; }
 
@@ -424,10 +431,11 @@
         var width = Math.ceil(ui.totalBeats * ui.ppb);
         var geometry = trackLayout();
         el.content.style.width = (HEAD_W + width) + 'px';
-        el.content.style.setProperty('--st-beat', ui.ppb + 'px');
-        el.content.style.setProperty('--st-measure', (ui.ppb * (d.beats_per_measure || 4)) + 'px');
-        var subGrid = ui.snap > 0 && ui.snap < 1 && ui.snap * ui.ppb >= 8;        // stessa soglia dell'editor note
-        el.content.style.setProperty('--st-sub', (subGrid ? ui.snap * ui.ppb : ui.ppb) + 'px');
+        var mt = units.meterOf(d);                                                // pulsazione: in /8 l'ottavo
+        el.content.style.setProperty('--st-beat', (ui.ppb * mt.pulseBeats) + 'px');
+        el.content.style.setProperty('--st-measure', (ui.ppb * mt.barBeats) + 'px');
+        var subGrid = ui.snap > 0 && ui.snap < mt.pulseBeats && ui.snap * ui.ppb >= 8;        // stessa soglia dell'editor note
+        el.content.style.setProperty('--st-sub', (subGrid ? ui.snap * ui.ppb : ui.ppb * mt.pulseBeats) + 'px');
         el.content.style.setProperty('--st-sub-color', subGrid ? 'rgba(255, 255, 255, 0.06)' : 'transparent');
         for (var t = 0; t < model.ROWS; t++) {
             var row = el.rowEls[t];
@@ -557,7 +565,7 @@
     function renderTransport() {
         var t = transport(), d = daw();
         var b = posBeat();
-        setText(el.bbt, units.beatsToBBT(b, t.beats_per_measure || d.beats_per_measure || 4).text);
+        setText(el.bbt, fmtPos(b));
         setText(el.time, units.formatTime(posSec()));
         var playing = !!t.is_playing, rec = !!t.is_recording;
         el.play.classList.toggle('is-on', playing && !rec);
@@ -570,7 +578,7 @@
         el.record.disabled = playing && !rec;
         var counting = !!d.is_counting_in;
         el.record.classList.toggle('is-counting', counting);
-        el.record.setAttribute('aria-label', counting ? tx('studio.annulla_il_preconteggio') : rec ? tx('studio.ferma_la_registrazione') : 'Record' + (countIn() ? tx('studio.con_preconteggio_di') + countIn() + ' battiti' : ''));
+        el.record.setAttribute('aria-label', counting ? tx('studio.annulla_il_preconteggio') : rec ? tx('studio.ferma_la_registrazione') : 'Record' + (countIn() ? tx('studio.con_preconteggio_di') + countInText() : ''));
         var tgt = rec || counting ? null : recTarget();
         setText(el.record.querySelector('.st-btn-label'), counting ? tx('studio.preconteggio') : tgt === null ? tx('studio.rec')
             : model.isAudio(tgt) ? tx('audio.rec_a') + (audioId(tgt) + 1) : tx('studio.rec_p') + (tgt + 1));
@@ -584,11 +592,15 @@
         el.click.setAttribute('aria-pressed', String(!!d.metronome_enabled));
         el.loop.setAttribute('aria-pressed', String(!!d.loop_enabled));
         if (doc.activeElement !== el.bpm && d.bpm && String(Math.round(d.bpm)) !== el.bpm.value) el.bpm.value = String(Math.round(d.bpm));
-        if (d.beats_per_measure && el.meter.value !== String(d.beats_per_measure)) el.meter.value = String(d.beats_per_measure);
+        var mt = units.meterOf(d);
+        if (d.beats_per_measure) syncMeterSelect(mt);
         setText(el.tempoBpm, String(chipBpm()));
+        var unitNote = $('st-tempo-unit');                // in /8 e /2 il BPM resta in quarti: "♩ = 120"
+        if (unitNote) unitNote.hidden = mt.den === 4;
+        if (mt.den !== ui.countInDen) fillCountIn(mt);
         var tnote = $('st-bpm-tempo-note');
         if (tnote) tnote.hidden = !Array.isArray(d.tempo);
-        setText(el.tempoMeter, (d.beats_per_measure || 4) + '/4');
+        setText(el.tempoMeter, mt.text);
         el.tempoBtn.disabled = playing || rec;
         renderPlayhead();
     }
@@ -651,7 +663,7 @@
                 groups[g].hidden = !groups[g].querySelector('[data-for]:not([hidden])');
             }
         }
-        setText(el.selText, model.describeSelection(daw(), s, daw().beats_per_measure || 4, units.beatsToBBT));
+        setText(el.selText, model.describeSelection(daw(), s, daw().beats_per_measure || 4, units.beatsToBBT, daw().beat_unit || 4));
         setText(el.cursorText, tx('studio.cursore') + fmtBeat(cursorOrPlayhead()) + (ui.cursorBeat === null ? tx('studio.posizione_2') : ''));
         renderHistory(isActive());
     }
@@ -871,9 +883,10 @@
             daw: daw, transport: transport, ppb: function () { return ui.ppb; }, scrollLeft: function () { return el.scroll.scrollLeft; },
             snap: function () { return ui.snap; }, fmtBeat: fmtBeat, posBeat: posBeat, cursorBeat: function () { return ui.cursorBeat; },
             beatsPerMeasure: function () { return daw().beats_per_measure || 4; }, busy: function () { return ui.busy; },
+            beatUnit: function () { return meterNow().den; }, barBeats: function () { return meterNow().barBeats; },
             tempoFxBusy: function () { return ui.tempoFx; }, showReason: showReason,
             edit: function (req) { return edit(req, null, null); }, relayout: function () { ui.laneW = null; scheduleCanvas(); },
-            rulerTicks: function (from, to) { return model.rulerTicks(from, to, ui.ppb, daw().beats_per_measure || 4); },
+            rulerTicks: function (from, to) { var m = meterNow(); return model.rulerTicks(from, to, ui.ppb, m.num, m.den); },
             seekPlay: function (beat) {
                 return transportCmd('seek_beat', { beat: beat }).then(function (r) {
                     if (!r || !r.ok) return false;
@@ -922,6 +935,7 @@
             contentWidth: function () { return HEAD_W + Math.ceil(ui.totalBeats * ui.ppb); }, viewWidth: function () { return el.scroll.clientWidth - HEAD_W; },
             relayout: renderAll, busy: function () { return ui.busy; }, showReason: showReason,
             edit: function (req) { return edit(req, null, null); }, beatsPerMeasure: function () { return daw().beats_per_measure || 4; },
+            barBeats: function () { return meterNow().barBeats; },
             seekPlay: function (beat) {
                 return transportCmd('seek_beat', { beat: beat }).then(function (r) {
                     if (!r || !r.ok) return false;
@@ -975,7 +989,7 @@
             g.fillRect(lx + lw - 6, 18, 6, 14);
         }
         g.font = '11px system-ui, sans-serif';
-        model.rulerTicks(from, to + 1, ui.ppb, d.beats_per_measure || 4).forEach(function (tk) {
+        model.rulerTicks(from, to + 1, ui.ppb, d.beats_per_measure || 4, d.beat_unit || 4).forEach(function (tk) {
             var x = Math.round(model.beatToX(tk.beat, ui.ppb) - sl) + 0.5;
             g.fillStyle = tk.major ? '#9a9cb0' : '#3a3a52';
             g.fillRect(x, tk.major ? 10 : 22, 1, tk.major ? 22 : 10);
@@ -2030,7 +2044,51 @@
     }
 
     // Opzioni del Record: ritorno al punto di partenza (D6) e preconteggio (D38, preferenza condivisa con Suona).
-    function countIn() { var n = Number(state.getPref('rec.countIn', 0)); return [0, 2, 4, 8].indexOf(n) >= 0 ? n : 0; }
+    // In /2 e /4 in battiti (`rec.countIn`: 0, 2, 4, 8); in /8 e /16 in battute (`rec.countInBars`: 0, 1, 2),
+    // perche' una battuta di 7/8 dura 3,5 quarti e il click conta gli ottavi.
+    function countInByBars(m) { return (m || meterNow()).den >= 8; }
+    function countIn() {
+        if (countInByBars()) { var b = Number(state.getPref('rec.countInBars', 0)); return [0, 1, 2].indexOf(b) >= 0 ? b : 0; }
+        var n = Number(state.getPref('rec.countIn', 0)); return [0, 2, 4, 8].indexOf(n) >= 0 ? n : 0;
+    }
+    function countInBeats() { var m = meterNow(); return countInByBars(m) ? countIn() * m.barBeats : countIn(); }
+    function countInText() { return tx(countInByBars() ? 'studio.n_battute' : 'studio.n_battiti', { n: countIn() }); }
+    // Le scelte del preconteggio seguono il metro (battiti o battute).
+    function fillCountIn(m) {
+        var sel = $('st-countin');
+        ui.countInDen = m.den;
+        if (!sel) return;
+        var bars = countInByBars(m);
+        var opts = bars ? [[0, 'studio.nessuno'], [1, 'studio.1_battuta'], [2, 'studio.2_battute']]
+            : [[0, 'studio.nessuno'], [2, 'studio.2_battiti'], [4, 'studio.4_battiti'], [8, 'studio.8_battiti']];
+        sel.textContent = '';
+        opts.forEach(function (o) {
+            var opt = doc.createElement('option');
+            opt.value = String(o[0]); opt.textContent = tx(o[1]);
+            sel.appendChild(opt);
+        });
+        sel.value = String(countIn());
+    }
+    // Selettore del metro: tempi comuni + "Altro..." (numeratore e denominatore liberi). Un metro fuori elenco
+    // (es. 11/8, aperto da un progetto) compare come voce in piu'.
+    function syncMeterSelect(m) {
+        if (doc.activeElement === el.meter) return;
+        var custom = el.meter.querySelector('option[data-custom]');
+        var listed = Array.prototype.some.call(el.meter.options, function (o) { return o.value === m.text && !o.hasAttribute('data-custom'); });
+        if (!listed) {
+            if (!custom) {
+                custom = doc.createElement('option');
+                custom.setAttribute('data-custom', '');
+                el.meter.insertBefore(custom, el.meter.querySelector('option[value="other"]'));
+            }
+            custom.value = m.text; custom.textContent = m.text;
+        } else if (custom) custom.remove();
+        var other = $('st-meter-other');
+        if (!other || other.hidden) el.meter.value = m.text;
+    }
+    function sendMeter(num, den) {
+        return simple(null, api.request('POST', '/api/daw/time_signature', { beats_per_measure: num, beat_unit: den }), refreshIfNoUpdate);
+    }
     // Traccia da armare per il Rec se nessuna e' armata (null = ce n'e' gia' almeno una): in Studio la traccia
     // selezionata, altrimenti la parte selezionata in Suona.
     function recTarget() {
@@ -2048,7 +2106,7 @@
 
     function recordOpts() {
         var o = { return_to_start: ui.returnToStart };
-        if (countIn()) o.count_in_beats = countIn();
+        if (countIn()) o.count_in_beats = countInBeats();
         return o;
     }
 
@@ -2271,9 +2329,29 @@
                 });
             }, function () { renderTransport(); el.bpm.value = String(Math.round(daw().bpm)); });
         });
+        var meterOther = $('st-meter-other'), meterNum = $('st-meter-num'), meterDen = $('st-meter-den');
         el.meter.addEventListener('change', function () {
-            simple(null, api.request('POST', '/api/daw/time_signature', { beats_per_measure: Number(el.meter.value) }), refreshIfNoUpdate);
+            if (el.meter.value === 'other') {                     // "Altro...": numeratore e denominatore liberi
+                var m = meterNow();
+                meterNum.value = String(m.num); meterDen.value = String(m.den);
+                meterOther.hidden = false;
+                meterNum.focus();
+                return;
+            }
+            meterOther.hidden = true;
+            var p = el.meter.value.split('/');
+            sendMeter(Number(p[0]), Number(p[1]));
         });
+        function sendOther() {
+            var n = Number(meterNum.value), d = Number(meterDen.value), m = meterNow();
+            if (!(Number.isInteger(n) && n >= 1 && n <= 16) || units.METER_DENS.indexOf(d) < 0) {
+                meterNum.value = String(m.num); meterDen.value = String(m.den);
+                return;
+            }
+            if (n !== m.num || d !== m.den) sendMeter(n, d);         // la riga resta aperta: si cambia anche l'altro numero
+        }
+        meterNum.addEventListener('change', sendOther);
+        meterDen.addEventListener('change', sendOther);
         el.snap.addEventListener('change', function () {
             ui.snap = Number(el.snap.value);
             state.setPref('studio.snap', ui.snap);
@@ -2282,7 +2360,10 @@
         });
         var ciSel = $('st-countin');
         ciSel.value = String(countIn());
-        ciSel.addEventListener('change', function () { state.setPref('rec.countIn', Number(ciSel.value)); renderTransport(); });
+        ciSel.addEventListener('change', function () {
+            state.setPref(countInByBars() ? 'rec.countInBars' : 'rec.countIn', Number(ciSel.value));
+            renderTransport();
+        });
         el.returnStart.addEventListener('change', function () {
             ui.returnToStart = !!el.returnStart.checked;
             state.setPref('studio.returnToStart', ui.returnToStart);
@@ -2394,7 +2475,7 @@
             var now = Date.now();
             if (now - lastText >= 100) {                                        // battuta e tempo: barra in alto
                 lastText = now;
-                setText(el.bbt, units.beatsToBBT(posBeat(), transport().beats_per_measure || daw().beats_per_measure || 4).text);
+                setText(el.bbt, fmtPos(posBeat()));
                 setText(el.time, units.formatTime(posSec()));
                 if (Array.isArray(daw().tempo)) setText(el.tempoBpm, String(chipBpm()));
             }

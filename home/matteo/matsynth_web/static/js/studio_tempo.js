@@ -20,6 +20,7 @@
     var node = typeof module === 'object' && module.exports;
     var tx = (node ? require('./i18n.js') : root.MatSynth.i18n).t;
     var tempoMap = node ? require('./tempo_map.js') : root.MatSynth.tempoMap;
+    var units = node ? require('./units.js') : root.MatSynth.units;
     var api = {};
     var END_BEAT = 100000;          // la pseudo-clip della lane: tutto il brano (come MAX_BEAT)
     var AUDIO_BASE = 16;
@@ -48,19 +49,20 @@
     function r2(v) { return Math.round(v * 100) / 100; }
     function r6(v) { return Math.round(v * 1e6) / 1e6; }
 
-    // "17", "17.3", "17.3.2" (battuta.battito.sedicesimo, da 1, anche con la virgola) -> battito dall'inizio, o null.
-    function parsePos(text, bpmeas) {
+    // "17", "17.3", "17.3.2" (battuta.pulsazione.sedicesimo, da 1, anche con la virgola) -> battito dall'inizio, o null.
+    // Metro N/D (units.js): in /4 la pulsazione e' il quarto (4 sedicesimi), in /8 l'ottavo (2 sedicesimi).
+    function parsePos(text, bpmeas, beatUnit) {
         var m = String(text === undefined || text === null ? '' : text).trim().match(/^(\d+)(?:[.,:](\d+))?(?:[.,:](\d+))?$/);
-        var bm = bpmeas > 0 ? bpmeas : 4;
+        var bm = bpmeas > 0 ? bpmeas : 4, pulse = units.pulseBeats(beatUnit), sixMax = Math.max(1, Math.round(pulse * 4));
         if (!m) return null;
         var bar = Number(m[1]), beat = m[2] ? Number(m[2]) : 1, six = m[3] ? Number(m[3]) : 1;
-        if (bar < 1 || beat < 1 || beat > bm || six < 1 || six > 4) return null;
-        return (bar - 1) * bm + (beat - 1) + (six - 1) * 0.25;
+        if (bar < 1 || beat < 1 || beat > bm || six < 1 || six > sixMax) return null;
+        return (bar - 1) * bm * pulse + (beat - 1) * pulse + (six - 1) * 0.25;
     }
     api.parsePos = parsePos;
 
     // Il modulo dei valori precisi -> gradini nuovi della lane ({beat, value}) o {error: chiave del testo}.
-    // f = {at, to, from, bars, step, bpmeas, origin}: `bars` = 0 cambio netto da `at` a `to` BPM (resta fino al gradino
+    // f = {at, to, from, bars, step, bpmeas, origin} (`bpmeas` = durata della battuta in quarti): `bars` = 0 cambio netto da `at` a `to` BPM (resta fino al gradino
     // dopo); `bars` > 0 rampa a gradini ogni `step` battiti da `from` a `to`, che arriva a `to` dopo `bars` battute.
     // `origin` = battito del gradino che si sta modificando: se `at` e' diverso, il gradino si sposta.
     function formPoints(points, f) {
@@ -109,7 +111,7 @@
 
     /* ══════════════════ DOM ══════════════════ */
 
-    // host: daw, transport, ppb, scrollLeft, snap, fmtBeat, posBeat, cursorBeat, beatsPerMeasure, busy, showReason,
+    // host: daw, transport, ppb, scrollLeft, snap, fmtBeat, posBeat, cursorBeat, beatsPerMeasure, beatUnit?, barBeats?, busy, showReason,
     // edit(req) -> Promise(risposta), seekPlay(beat), stop(), relayout(), rulerTicks(from, to) -> [{beat, major}].
     api.mount = function (h) {
         var MS = root.MatSynth, doc = root.document;
@@ -119,6 +121,7 @@
         var curve = $('st-tempo-curve'), now = $('st-tempo-now'), openBtn = $('st-tempo-open');
         var isOpen = false, synced, lastNow = '';
         var M = MS.editorModel;
+        function barBeats() { return h.barBeats ? h.barBeats() : (h.beatsPerMeasure() || 4); }     // battuta in quarti (7/8 = 3.5)
 
         function fxBusy() { return !!(h.tempoFxBusy && h.tempoFxBusy()); }
         var ctl = MS.autoLane.create({
@@ -126,7 +129,7 @@
             ppb: h.ppb, scrollLeft: h.scrollLeft, snap: h.snap,
             clipsOf: function () { return [{ id: 0, start_beat: 0, end_beat: END_BEAT }]; },
             revision: function () { return h.daw().revision; }, busy: function () { return h.busy() || fxBusy(); },
-            fmtBeat: h.fmtBeat, posBeat: h.posBeat, cursorBeat: h.cursorBeat, beatsPerMeasure: h.beatsPerMeasure,
+            fmtBeat: h.fmtBeat, posBeat: h.posBeat, cursorBeat: h.cursorBeat, beatsPerMeasure: h.beatsPerMeasure, barBeats: barBeats,
             color: function () { return '#ffab40'; }, showReason: h.showReason,
             ctrlName: function () { return tx('studio.tempo_nome'); },
             replace: function (points, req) { return tempoMap.replaceRange(points, req); },
@@ -205,15 +208,16 @@
         // non si scrive una battuta o si tocca un gradino; toDirty: "A BPM" scritto a mano non si sovrascrive.
         var origin = null, follow = true, toDirty = false, mode = 'step', lastFollow = null;
         function bpmeas() { return h.beatsPerMeasure() || 4; }
+        function beatUnit() { return h.beatUnit ? h.beatUnit() : 4; }
         function numVal(inp) { var v = String(inp.value).replace(',', '.').trim(); return v === '' ? NaN : Number(v); }
         function fmtBpm(v) { return isFinite(v) ? String(Math.round(v * 100) / 100) : '–'; }
         function isShown() { return !dlg.hidden; }
         function formAt() {             // la posizione scritta; quella del gradino scelto se non e' cambiata (anche fuori griglia)
-            return origin !== null && fAt.value.trim() === h.fmtBeat(origin) ? origin : parsePos(fAt.value, bpmeas());
+            return origin !== null && fAt.value.trim() === h.fmtBeat(origin) ? origin : parsePos(fAt.value, bpmeas(), beatUnit());
         }
         function formSpec() {
             return { at: formAt(), to: numVal(fTo), from: numVal(fFrom), bars: mode === 'ramp' ? numVal(fBars) || 0 : 0, ramp: mode === 'ramp',
-                step: Number(fStep.value), bpmeas: bpmeas(), origin: origin };
+                step: Number(fStep.value), bpmeas: barBeats(), origin: origin };
         }
         function setMode(m) {
             mode = m === 'ramp' ? 'ramp' : 'step';

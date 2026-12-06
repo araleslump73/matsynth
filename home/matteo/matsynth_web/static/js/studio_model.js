@@ -14,6 +14,7 @@
 
     var tx = (typeof module === 'object' && module.exports ? require('./i18n.js') : window.MatSynth.i18n).t;    // testi: cartella static/lang
     var tempoMap = typeof module === 'object' && module.exports ? require('./tempo_map.js') : window.MatSynth.tempoMap;
+    var units = typeof module === 'object' && module.exports ? require('./units.js') : window.MatSynth.units;
     var MIN_CLIP_BEATS = 0.125;     // come daw_recorder (lunghezza minima di un clip)
     var MIN_LOOP_BEATS = 0.25;   // loop piu' corto con lo snap spento
     var SPLIT_MARGIN = 0.01;        // margine dai bordi per Dividi (6.4)
@@ -107,7 +108,7 @@
     // Lunghezza disegnata: tutti i clip, gli eventi liberi (durata traccia) e 8 battute di margine per
     // poter incollare/spostare oltre la fine. Minimo 16 battute.
     function timelineBeats(daw, extraBeats) {
-        var bpmeas = daw && daw.beats_per_measure > 0 ? daw.beats_per_measure : 4;
+        var bpmeas = units.meterOf(daw).barBeats;                   // durata della battuta in quarti (7/8 = 3.5)
         var end = 0;
         if (daw) {
             if (daw.clips) Object.keys(daw.clips).forEach(function (t) {
@@ -152,18 +153,20 @@
         return out;
     }
 
-    // Righello: tacca per battuta (etichetta) e per beat quando c'e' spazio. Solo l'intervallo visibile.
-    function rulerTicks(fromBeat, toBeat, pxPerBeat, beatsPerMeasure) {
-        var bpm = beatsPerMeasure > 0 ? beatsPerMeasure : 4;
-        var showBeats = pxPerBeat >= 12;
+    // Righello: tacca per battuta (etichetta) e per pulsazione del metro quando c'e' spazio (in /4 il quarto,
+    // in /8 l'ottavo). Solo l'intervallo visibile. La battuta si riconosce dall'indice intero della pulsazione
+    // (niente modulo su float: 7/8 dura 3.5 quarti).
+    function rulerTicks(fromBeat, toBeat, pxPerBeat, beatsPerMeasure, beatUnit) {
+        var n = beatsPerMeasure > 0 ? beatsPerMeasure : 4;
+        var pulse = units.pulseBeats(beatUnit), bar = n * pulse;
+        var showBeats = pulse * pxPerBeat >= 12;
         var barEvery = 1;
-        while (barEvery * bpm * pxPerBeat < 36) barEvery *= 2;
+        while (barEvery * bar * pxPerBeat < 36) barEvery *= 2;
         var ticks = [];
-        var start = Math.max(0, Math.floor(fromBeat / bpm) * bpm);
-        for (var b = start; b <= toBeat; b += 1) {
-            var isBar = b % bpm === 0;
-            var bar = b / bpm;
-            if (isBar && bar % barEvery === 0) ticks.push({ beat: b, major: true, label: String(bar + 1) });
+        var k = Math.max(0, Math.floor(fromBeat / bar + 1e-9) * n);
+        for (var b = k * pulse; b <= toBeat; k += 1, b = k * pulse) {
+            var barNo = k / n;
+            if (k % n === 0 && barNo % barEvery === 0) ticks.push({ beat: b, major: true, label: String(barNo + 1) });
             else if (showBeats) ticks.push({ beat: b, major: false, label: '' });
         }
         return ticks;
@@ -419,10 +422,10 @@
         return null;
     }
 
-    function describeSelection(daw, sel, beatsPerMeasure, bbt) {
+    function describeSelection(daw, sel, beatsPerMeasure, bbt, beatUnit) {
         if (!sel || sel.kind === 'none') return tx('studio_model.nessuna_selezione');
         var tl = trackLabel(daw, sel.track);
-        var fmt = function (b) { return bbt ? bbt(b, beatsPerMeasure).text : String(b); };
+        var fmt = function (b) { return bbt ? bbt(b, beatsPerMeasure, beatUnit).text : String(b); };
         if (sel.kind === 'track') return tx('studio_model.sel_traccia', { n: sel.track + 1, name: tl });
         if (sel.kind === 'range') return tx('studio_model.sel_intervallo', { from: fmt(sel.start_beat), to: fmt(sel.end_beat), n: sel.track + 1 });
         if (sel.kind === 'clip') {

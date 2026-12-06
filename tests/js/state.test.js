@@ -45,7 +45,9 @@ test('ingestDawState aggiorna daw e transport; ingestTick non tocca daw', () => 
     const daw = { is_playing: true, is_recording: false, bpm: 90, beats_per_measure: 3, timeline_position: 2.5, revision: 7, clips: {} };
     s.ingestDawState(daw);
     assert.equal(s.get('daw'), daw);
-    assert.deepEqual(s.get('transport'), { is_playing: true, is_recording: false, bpm: 90, beats_per_measure: 3, position: 2.5 });
+    assert.deepEqual(s.get('transport'), { is_playing: true, is_recording: false, bpm: 90, beats_per_measure: 3, beat_unit: 4, position: 2.5 });
+    s.ingestTick({ t: 3, is_playing: true, is_recording: false, bpm: 90, beats_per_measure: 7, beat_unit: 8 });
+    assert.deepEqual([s.get('transport').beats_per_measure, s.get('transport').beat_unit], [7, 8]);    // il metro arriva col tick
     let dawNotified = 0; s.subscribe('daw', () => dawNotified++);
     s.ingestTick({ t: 3.1, is_playing: true, is_recording: false, bpm: 90, beats_per_measure: 3 });
     assert.equal(s.get('transport').position, 3.1);

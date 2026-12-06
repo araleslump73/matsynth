@@ -43,7 +43,7 @@
         snap: state.getPref('editor.snap', 0.25),
         len: state.getPref('editor.len', 1),
         vel: 100,
-        notes: [], maxLen: 0, clips: [], rev: null, maxBeat: 0, bpmeas: 4,
+        notes: [], maxLen: 0, clips: [], rev: null, maxBeat: 0, bpmeas: 4, beatUnit: 4,
         loaded: false, loading: false, reloadAgain: false, loadTimer: null,
         sel: [], pendingKeys: null, pendingRev: null,
         busy: false, lastDawSeq: 0,
@@ -69,7 +69,15 @@
     function recording() { return !!transport().is_recording; }
     function visible() { var v = $('view-editor'); return !!(v && !v.hidden); }
     function toast(msg, kind) { if (shell && shell.toast) shell.toast(msg, kind); }
-    function fmtBeat(b) { return units.beatsToBBT(b, ui.bpmeas || daw().beats_per_measure || 4).text; }
+    function fmtBeat(b) { return units.beatsToBBT(b, ui.bpmeas || daw().beats_per_measure || 4, ui.beatUnit).text; }
+    // Metro (units.js): durata della battuta e della pulsazione in quarti (7/8: 3.5 e 0.5).
+    function barLen() { return units.barBeats(ui.bpmeas || 4, ui.beatUnit); }
+    function pulseLen() { return units.pulseBeats(ui.beatUnit); }
+    function takeMeter(src) {
+        if (!src || !src.beats_per_measure) return;
+        ui.bpmeas = src.beats_per_measure;
+        ui.beatUnit = src.beat_unit || 4;
+    }
     function posBeat() {
         var sec = state.clockNow ? state.clockNow() : transport().position;    // orologio: avanza tra i tick
         return SM.positionBeats(daw(), Number(sec || 0));                       // con la tempo map
@@ -170,7 +178,7 @@
                 ui.clips = b.clips || [];
                 ui.rev = b.revision;
                 ui.maxBeat = Number(b.max_beat) || 0;
-                ui.bpmeas = b.beats_per_measure || ui.bpmeas;
+                takeMeter(b);
                 if (ui.pendingKeys && ui.pendingRev === ui.rev) ui.sel = M.reselect(ui.notes, ui.pendingKeys);
                 else if (prevRev !== ui.rev || !ui.loaded) ui.sel = [];
                 ui.pendingKeys = null; ui.pendingRev = null;
@@ -347,7 +355,7 @@
 
     /* ── Geometria e disegno ────────────────────────────────────────── */
     function totalBeats() {
-        var bm = ui.bpmeas || 4, end = Math.max(ui.maxBeat, 0);
+        var bm = barLen(), end = Math.max(ui.maxBeat, 0);
         ui.clips.forEach(function (c) { end = Math.max(end, Number(c.end_beat) || 0); });
         if (ui.notes.length) end = Math.max(end, ui.notes[ui.notes.length - 1].start + ui.maxLen);
         if (ui.cursorBeat !== null) end = Math.max(end, ui.cursorBeat);
@@ -424,14 +432,14 @@
             ctx.fillStyle = hexAlpha(color, open ? 0.9 : 0.35);
             ctx.fillRect(x0, 0, 1, h); ctx.fillRect(x1 - 1, 0, 1, h);
         });
-        // Griglia verticale: battute, beat, suddivisioni dello snap se abbastanza larghe.
-        var bm = ui.bpmeas || 4;
-        var step = ui.snap > 0 && ui.snap * v.ppb >= 8 ? ui.snap : (v.ppb >= 8 ? 1 : bm);
-        var g = Math.floor(b0 / step) * step;
-        for (; g <= b1; g += step) {
+        // Griglia verticale: battute, pulsazioni del metro (in /8 l'ottavo), suddivisioni dello snap se abbastanza larghe.
+        // Posizioni come indice intero * passo: niente somme ripetute di float.
+        var bm = barLen(), pl = pulseLen();
+        var step = ui.snap > 0 && ui.snap * v.ppb >= 8 ? ui.snap : (pl * v.ppb >= 8 ? pl : bm);
+        for (var gi = Math.floor(b0 / step), g = gi * step; g <= b1; gi++, g = gi * step) {
             var gx = Math.round(M.beatToX(v, g));
             var isBar = Math.abs(g / bm - Math.round(g / bm)) < 1e-6;
-            var isBeat = Math.abs(g - Math.round(g)) < 1e-6;
+            var isBeat = Math.abs(g / pl - Math.round(g / pl)) < 1e-6;
             ctx.fillStyle = isBar ? '#3a3a55' : (isBeat ? '#25253a' : '#1b1b2b');
             ctx.fillRect(gx, 0, 1, h);
         }
@@ -502,16 +510,17 @@
         var h = el.ruler.clientHeight;
         var ctx = sizeCanvas(el.rulerCanvas, w, h);
         ctx.fillStyle = '#0f0f18'; ctx.fillRect(0, 0, w, h);
-        var bm = ui.bpmeas || 4;
+        // Tacche per pulsazione del metro; la battuta si riconosce dall'indice intero (k % N), mai col modulo su float.
+        var n = ui.bpmeas || 4, pl = pulseLen(), bm = n * pl;
         var every = v.ppb * bm >= 40 ? 1 : (v.ppb * bm >= 16 ? 4 : 8);
         ctx.font = '10px sans-serif'; ctx.textBaseline = 'top';
-        for (var b = Math.floor(b0); b <= b1; b++) {
+        for (var k = Math.max(0, Math.floor(b0 / pl)), b = k * pl; b <= b1; k++, b = k * pl) {
             var x = Math.round(M.beatToX(v, b));
-            var bar = b % bm === 0;
-            if (!bar && v.ppb < 12) continue;
+            var bar = k % n === 0;
+            if (!bar && pl * v.ppb < 12) continue;
             ctx.fillStyle = bar ? '#6a6a88' : '#3a3a50';
             ctx.fillRect(x, bar ? 0 : h - 8, 1, bar ? h : 8);
-            if (bar && (b / bm) % every === 0) { ctx.fillStyle = '#b0b0c8'; ctx.fillText(String(b / bm + 1), x + 3, 3); }
+            if (bar && (k / n) % every === 0) { ctx.fillStyle = '#b0b0c8'; ctx.fillText(String(k / n + 1), x + 3, 3); }
         }
         ui.clips.forEach(function (c) {
             var x0 = M.beatToX(v, c.start_beat), x1 = M.beatToX(v, c.end_beat);
@@ -637,7 +646,7 @@
         if (ui.clipId !== null && ui.loaded && !c) ui.clipId = null;
         setText(el.title, c ? 'Clip ' + (c.name || ('#' + c.id)) + ' · ' + fmtBeat(c.start_beat) + ' – ' + fmtBeat(c.end_beat)
             : tx('midi_editor.tutta_la_traccia'));
-        if (d.bpm) ui.bpmeas = d.beats_per_measure || ui.bpmeas;
+        if (d.bpm) takeMeter(d);
     }
 
     function renderAll() {
@@ -675,7 +684,7 @@
         var s, e, list = ui.notes;
         if (c) { s = c.start_beat; e = c.end_beat; list = ui.notes.filter(function (n) { return n.clip === c.id; }); }
         else if (ui.notes.length) { var bb = M.selectionBounds(ui.notes, ui.notes.map(function (_n, i) { return i; })); s = bb.start; e = bb.end; }
-        else { s = 0; e = 4 * (ui.bpmeas || 4); }
+        else { s = 0; e = 4 * barLen(); }
         var span = Math.max(1, e - s), ppb = M.ZOOM_X[0];
         M.ZOOM_X.forEach(function (z) { if (span * z <= w - 16) ppb = z; });
         ui.ppb = ppb; state.setPref('editor.zoomX', ppb);
@@ -917,7 +926,7 @@
             ppb: function () { return ui.ppb; }, scrollLeft: function () { return el.scroll.scrollLeft; }, snap: function () { return ui.snap; },
             clipsOf: function () { var c = ui.clipId !== null ? findClip(ui.clipId) : null; return c ? [c] : []; },   // la clip aperta: la sola modificabile
             revision: function () { return ui.rev; }, busy: function () { return ui.busy; }, fmtBeat: fmtBeat, posBeat: posBeat,
-            cursorBeat: function () { return ui.cursorBeat; }, beatsPerMeasure: function () { return ui.bpmeas || 4; },
+            cursorBeat: function () { return ui.cursorBeat; }, beatsPerMeasure: function () { return ui.bpmeas || 4; }, barBeats: barLen,
             color: trackColor, showReason: showReason, requestDraw: scheduleDraw,
             edit: function (req) { return edit(req, null, null); },
             seekPlay: function (beat) {

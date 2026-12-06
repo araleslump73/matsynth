@@ -105,6 +105,12 @@ test('studio_tempo: posizione scritta battuta.battito.sedicesimo', () => {
     assert.strictEqual(st.parsePos('17.3.2', 4), 66.25);
     assert.strictEqual(st.parsePos(' 5,2 ', 3), 13);
     for (const bad of ['', '0', '17.5', '17.1.5', 'x', '1.0']) assert.strictEqual(st.parsePos(bad, 4), null, bad);
+    // metro N/D: battuta.pulsazione.sedicesimo (in 7/8 la pulsazione e' l'ottavo: 2 sedicesimi)
+    assert.strictEqual(st.parsePos('2', 7, 8), 3.5);
+    assert.strictEqual(st.parsePos('2.3.2', 7, 8), 4.75);
+    assert.strictEqual(st.parsePos('2.8', 7, 8), null);
+    assert.strictEqual(st.parsePos('1.1.3', 7, 8), null);
+    assert.strictEqual(st.parsePos('17.3', 4, 4), 66);
 });
 
 test('studio_tempo: modulo dei valori precisi', () => {

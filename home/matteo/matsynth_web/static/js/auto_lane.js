@@ -674,7 +674,7 @@
         function aeListen(L) {
             var ae = L.ae, d = ae.done;
             if (!d || block(L)) return;
-            var from = Math.max(0, d.from - host.beatsPerMeasure());
+            var from = Math.max(0, d.from - (host.barBeats ? host.barBeats() : host.beatsPerMeasure()));   // una battuta (7/8: 3.5 quarti)
             host.seekPlay(from).then(function (ok) { if (ok) { ae.listenTo = d.to; ae.listenSeen = false; } });
         }
         function checkListen(L) {
