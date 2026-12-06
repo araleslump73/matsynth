@@ -156,6 +156,9 @@ def _fill_pool(vocab, grid, bar_len):
     vocab = set(vocab.split())
     if grid == 4:
         vocab |= {_STRAIGHT_TAG[t] for t in vocab if t in _STRAIGHT_TAG}
+    elif grid == 3:
+        # Uno stile dritto suonato in terzine (12/8, 9/8): i fill generici nella loro versione in terzine.
+        vocab |= {t for t, straight in _STRAIGHT_TAG.items() if straight in vocab}
     pool = []
     for fill in all_fills():
         if fill['beats'] > bar_len or not fill['tags'] & vocab:
@@ -250,7 +253,11 @@ def _lead_bar(db, lead, bar_len, bar, bars):
     if lead == 'kickhat':
         return _groove_bar(db, 1, bar, set(TIMEKEEPERS) | {'k'} | set(PERCUSSION))
     if lead == 'halftime':
-        middle = 2 if bar_len == 4 else 1.5
+        bricks = db.get('bricks')
+        if bricks:
+            middle = bricks[0] if len(bricks) > 1 else bar_len / 2.0     # il rullante sul secondo mattoncino
+        else:
+            middle = 2 if bar_len == 4 else 1.5
         hits = [h for h in _groove_bar(db, 1, bar, set(TIMEKEEPERS)) if h[0] == int(h[0])]
         return hits + [(0, 'k', v['8'], 0), (middle, 's', v['8'], 0)]
     if lead == 'toms':
@@ -264,7 +271,10 @@ def _lead_bar(db, lead, bar_len, bar, bars):
     if lead == 'heartbeat':
         half = bar_len / 2
         out = [(0, 'k', v['8'], 0), (0.5, 'k', v['5'], 0)]
-        if bar_len == 4:
+        if db.get('bricks'):
+            for at in brick_starts(db['bricks'])[1:]:             # un battito a ogni mattoncino
+                out += [(at, 'k', v['7'], 0), (at + 0.5, 'k', v['5'], 0)]
+        elif bar_len == 4:
             out += [(half, 'k', v['7'], 0), (half + 0.5, 'k', v['5'], 0)]
         return out + [(b, 'p', v['5'], 0) for b in range(1, bar_len, 2)]
     if lead in ('roll', 'tomroll', 'cymswell', 'build'):
@@ -408,21 +418,125 @@ def family3(style, feel=None):
     return own
 
 
-def style_db(style, bar_len, feel=None):
-    """Tutto quel che serve per suonare `style` in battute da `bar_len` (3 o 4); `feel` '68' = in 6/8."""
-    feel = feel if bar_len == 3 else None
-    key = (style, bar_len, feel)
+def brick_starts(bricks):
+    """Dove comincia ogni mattoncino della battuta (in movimenti)."""
+    out, at = [], 0
+    for b in bricks:
+        out.append(at)
+        at += b
+    return out
+
+
+def _halves(groove):
+    """Un groove in 4 diviso in battute da 2: prima e seconda meta' di ogni battuta."""
+    bars = []
+    for hits in groove['hits']:
+        bars.append([h for h in hits if h[0] < 2 - 1e-9])
+        bars.append([(h[0] - 2,) + h[1:] for h in hits if h[0] >= 2 - 1e-9])
+    return {'bars': len(bars), 'hits': bars}
+
+
+def _as_triplets(groove):
+    """Un groove in 6/8 (battute da 3 quarti a crome) contato a tre crome per movimento: ogni battuta diventa
+    2 movimenti in terzine. I colpi fra una croma e l'altra (poche ghost) si lasciano."""
+    return {'bars': groove['bars'],
+            'hits': [[(round(h[0] / 1.5, 9),) + h[1:] for h in hits if abs(h[0] * 2 - round(h[0] * 2)) < 1e-6]
+                     for hits in groove['hits']]}
+
+
+def _span(groove, size, beats):
+    """Battute da `beats` movimenti ritagliate dal groove (battute da `size`) suonato di seguito."""
+    n, per = groove['bars'], math.ceil(beats / size - 1e-9)
+    bars = []
+    for j in range(n):
+        hits = []
+        for k in range(per):
+            hits += [(h[0] + k * size,) + h[1:] for h in groove['hits'][(j * per + k) % n]
+                     if h[0] + k * size < beats - 1e-9]
+        bars.append(hits)
+    return {'bars': n, 'hits': bars}
+
+
+def _brick_levels(style, size, triplet):
+    """I groove (per livello) di un mattoncino da `size` movimenti (2, 3 o 4).
+
+    Dritto: 4 = il groove in 4 dello stile, 3 = il valzer (jazz waltz per gli stili in terzine),
+    2 = mezzo groove in 4 (le due meta' a turno). In terzine (`triplet`, 12/8 e 9/8 contati a tre crome)
+    gli stili in terzine fanno lo stesso, gli altri suonano di seguito la loro famiglia in 6/8."""
+    st = P.STYLES[style]
+    if triplet and st['grid'] != 3:
+        family = P.WALTZ_FAMILIES[family3(style, '68')]
+        return [[_span(_as_triplets(parse_groove(g, family['grid'], 3)), 2, size) for g in level]
+                for level in family['levels']]
+    if size == 3:
+        family = P.WALTZ_FAMILIES['jazzwaltz' if st['grid'] == 3 else 'waltz']
+        return [[parse_groove(g, family['grid'], 3) for g in level] for level in family['levels']]
+    own = [[parse_groove(g, st['grid'], 4) for g in level] for level in st['levels']]
+    if size == 4:
+        return own
+    if size == 2:
+        return [[_halves(g) for g in level] for level in own]
+    raise ValueError(f'mattoncino da {size}: attesi 2, 3 o 4')
+
+
+def _brick_grooves(style, bricks, triplet):
+    """I livelli di groove di una battuta fatta di mattoncini: il groove i-esimo mette in fila
+    l'i-esimo groove di ogni mattoncino (o il piu' ricco che c'e'). Due mattoncini uguali nella
+    stessa battuta suonano battute diverse del loro groove."""
+    sources = {size: _brick_levels(style, size, triplet) for size in set(bricks)}
+    starts = brick_starts(bricks)
+    levels = []
+    for lv in range(3):
+        n = max(len(sources[b][lv]) for b in bricks)
+        grooves = []
+        for i in range(n):
+            parts = [sources[b][lv][min(i, len(sources[b][lv]) - 1)] for b in bricks]
+            total = 1
+            for p in parts:
+                total = total * p['bars'] // math.gcd(total, p['bars'])
+            bars = []
+            for m in range(total):
+                hits, seen = [], {}
+                for b, at, p in zip(bricks, starts, parts):
+                    occ = seen[b] = seen.get(b, -1) + 1
+                    src = p['hits'][(m * bricks.count(b) + occ) % p['bars']]
+                    hits += [(h[0] + at,) + h[1:] for h in src]
+                bars.append(hits)
+            grooves.append({'bars': total, 'hits': bars})
+        levels.append(grooves)
+    return levels
+
+
+def style_db(style, bar_len, feel=None, bricks=None, mode='plain'):
+    """Tutto quel che serve per suonare `style` in battute da `bar_len` movimenti.
+
+    Senza `bricks`: battute da 3 o 4 col materiale scritto (`feel` '68' = in 6/8). Con `bricks` la
+    battuta e' fatta di mattoncini da 2, 3 e 4 (_brick_levels); `mode` come drummer.DrumShape:
+    'plain' (movimenti = quarti), 'straight' (movimenti = ottavi o sedicesimi: niente swing),
+    'compound' (movimenti da tre crome: in terzine)."""
+    bricks = tuple(bricks) if bricks else None
+    feel = feel if bar_len == 3 and not bricks else None
+    mode = mode if bricks else 'plain'
+    key = (style, bar_len, feel, bricks, mode)
     db = _CACHE.get(key)
     if db is not None:
         return db
     st = P.STYLES[style]
-    family = P.WALTZ_FAMILIES[family3(style, feel)] if bar_len == 3 else st
-    grid = family['grid']
-    levels = [[parse_groove(g, grid, bar_len) for g in level] for level in family['levels']]
+    if bricks:
+        if sum(bricks) != bar_len:
+            raise ValueError('i mattoncini devono riempire la battuta')
+        grid = 3 if mode == 'compound' else st['grid']
+        levels = _brick_grooves(style, bricks, mode == 'compound')
+        swing_unit = st['swing_unit'] if grid == 4 and mode == 'plain' else None
+    else:
+        family = P.WALTZ_FAMILIES[family3(style, feel)] if bar_len == 3 else st
+        grid = family['grid']
+        levels = [[parse_groove(g, grid, bar_len) for g in level] for level in family['levels']]
+        swing_unit = st['swing_unit'] if grid == 4 else None
     db = {
-        'style': style, 'grid': grid, 'bar_len': bar_len, 'levels': levels,
-        'swing': st['swing'] if grid == 4 and bar_len == 4 else 0.0,
-        'swing_unit': st['swing_unit'] if grid == 4 else None,
+        'style': style, 'grid': grid, 'bar_len': bar_len, 'levels': levels, 'bricks': bricks,
+        'swing': st['swing'] if swing_unit and bar_len == 4 else 0.0,
+        'swing_unit': swing_unit,
         'drummer': st['drummer'],
         'fills': _fill_pool(st['vocab'], grid, bar_len),
         'intros': INTROS, 'endings': ENDINGS,
