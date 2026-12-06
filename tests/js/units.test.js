@@ -39,6 +39,41 @@ test('beatsToBBT 4/4', () => {
     assert.deepEqual([r.bar, r.beat, r.sixteenth], [2, 4, 4]);
 });
 
+test('beatsToBBT con il denominatore (pulsazione)', () => {
+    assert.equal(units.beatsToBBT(5, 4, 4).text, '2.2.1');               // /4 esplicito = come prima
+    assert.equal(units.beatsToBBT(0.5, 6, 8).text, '1.2.1');             // 6/8: pulsazione = ottavo
+    assert.equal(units.beatsToBBT(0.75, 6, 8).text, '1.2.2');
+    assert.equal(units.beatsToBBT(3, 6, 8).text, '2.1.1');
+    assert.equal(units.beatsToBBT(3.5, 7, 8).text, '2.1.1');             // 7/8 dura 3,5 quarti
+    assert.equal(units.beatsToBBT(3.25, 7, 8).text, '1.7.2');
+    assert.equal(units.beatsToBBT(2, 2, 2).text, '1.2.1');               // 2/2: pulsazione = meta'
+    assert.equal(units.beatsToBBT(1.25, 2, 2).text, '1.1.6');
+    assert.equal(units.beatsToBBT(5, 4, 3).text, '2.2.1');               // denominatore non valido -> 4
+});
+
+test('metro: durate, gruppi automatici, accenti (gemello di meter.py)', () => {
+    assert.equal(units.barBeats(7, 8), 3.5);
+    assert.equal(units.barBeats(12, 8), 6);
+    assert.equal(units.barBeats(4), 4);
+    assert.equal(units.pulseBeats(8), 0.5);
+    assert.deepEqual(units.defaultGroups(4, 4), [1, 1, 1, 1]);
+    assert.deepEqual(units.defaultGroups(6, 8), [3, 3]);
+    assert.deepEqual(units.defaultGroups(7, 8), [2, 2, 3]);
+    assert.deepEqual(units.defaultGroups(8, 8), [2, 2, 2, 2]);
+    assert.deepEqual(units.defaultGroups(5, 16), [2, 3]);
+    const acc = (n, d, g) => Array.from({ length: n }, (_, i) => units.pulseAccent(i, n, d, g));
+    assert.deepEqual(acc(4, 4), [0, 1, 1, 1]);
+    assert.deepEqual(acc(6, 8), [0, 2, 2, 1, 2, 2]);
+    assert.deepEqual(acc(7, 8), [0, 2, 1, 2, 1, 2, 2]);
+    assert.deepEqual(acc(7, 8, [3, 2, 2]), [0, 2, 2, 1, 2, 1, 2]);
+    assert.equal(units.barIndex(3.4999999999, 7, 8), 1);
+    assert.equal(units.barIndex(3.49, 7, 8), 0);
+    const m = units.meterOf({ beats_per_measure: 7, beat_unit: 8, beat_groups: [3, 2, 2] });
+    assert.deepEqual([m.num, m.den, m.barBeats, m.pulseBeats, m.text, m.groups], [7, 8, 3.5, 0.5, '7/8', [3, 2, 2]]);
+    const d = units.meterOf({ beats_per_measure: 3 });
+    assert.deepEqual([d.num, d.den, d.barBeats, d.groups], [3, 4, 3, null]);
+});
+
 test('beatsToBBT 3/4 e robustezza', () => {
     assert.equal(units.beatsToBBT(3, 3).text, '2.1.1');
     assert.equal(units.beatsToBBT(5.5, 3).text, '2.3.3');

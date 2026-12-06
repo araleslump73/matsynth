@@ -54,19 +54,76 @@
         return Number(seconds) * b / 60;
     }
 
-    // battuta.beat.sedicesimo (tutti da 1), contracts.md 1.2.
+    // Metro N/D (contracts.md 1.2), gemello di meter.py. Il motore conta in quarti: il metro decide
+    // solo stanghette, pulsazioni e accenti. Durata battuta in quarti = N * 4 / D.
+    var METER_DENS = Object.freeze([2, 4, 8, 16]);
+    var ACCENT_BAR = 0, ACCENT_GROUP = 1, ACCENT_WEAK = 2;
+
+    function validNum(num) {
+        var n = Number(num);
+        return n >= 1 && n <= 16 && Math.floor(n) === n ? n : 4;
+    }
+    function validDen(den) {
+        var d = Number(den);
+        return METER_DENS.indexOf(d) >= 0 ? d : 4;
+    }
+    function barBeats(num, den) { return validNum(num) * 4 / validDen(den); }
+    function pulseBeats(den) { return 4 / validDen(den); }
+
+    // In /2 e /4 ogni pulsazione e' un gruppo; in /8 e /16 multipli di 3 -> gruppi da 3,
+    // fino a 3 -> un gruppo, altrimenti gruppi da 2 con un 3 in fondo se N e' dispari (7/8 = 2+2+3).
+    function defaultGroups(num, den) {
+        var n = validNum(num), d = validDen(den), out = [], i;
+        if (d <= 4) { for (i = 0; i < n; i++) out.push(1); return out; }
+        if (n <= 3) return [n];
+        if (n % 3 === 0) { for (i = 0; i < n / 3; i++) out.push(3); return out; }
+        for (i = 0; i < Math.floor((n - (n % 2 ? 3 : 0)) / 2); i++) out.push(2);
+        if (n % 2) out.push(3);
+        return out;
+    }
+
+    // Accento della pulsazione i (da 0): 0 = inizio battuta, 1 = inizio gruppo, 2 = altra.
+    function pulseAccent(i, num, den, groups) {
+        var n = validNum(num);
+        var k = ((Math.floor(Number(i)) || 0) % n + n) % n;
+        if (k === 0) return ACCENT_BAR;
+        var g = groups && groups.length ? groups : defaultGroups(n, den), pos = 0;
+        for (var j = 0; j < g.length && pos <= k; j++) {
+            if (pos === k) return ACCENT_GROUP;
+            pos += g[j];
+        }
+        return ACCENT_WEAK;
+    }
+
+    // Metro da uno stato DAW ({beats_per_measure, beat_unit, beat_groups}); valori mancanti -> 4/4.
+    function meterOf(state) {
+        var s = state || {};
+        var num = validNum(s.beats_per_measure), den = validDen(s.beat_unit);
+        var groups = s.beat_groups && s.beat_groups.length ? s.beat_groups.slice() : null;
+        return { num: num, den: den, groups: groups, barBeats: num * 4 / den, pulseBeats: 4 / den,
+                 text: num + '/' + den };
+    }
+
+    // Indice (da 0) della battuta che contiene `beats`; epsilon contro 3.4999999.
+    function barIndex(beats, num, den) {
+        return Math.floor((Number(beats) + 1e-9) / barBeats(num, den));
+    }
+
+    // battuta.pulsazione.sedicesimo (tutti da 1), contracts.md 1.2. In /4 la pulsazione e' il quarto
+    // (identico a prima); in /8 l'ottavo (sedicesimo 1-2), in /2 la meta' (sedicesimo 1-8).
     // L'epsilon evita che 0.75 espresso come 0.7499999999 mostri il sedicesimo sbagliato.
-    function beatsToBBT(beats, beatsPerMeasure) {
-        var bpm = Number(beatsPerMeasure);
-        if (!(bpm >= 1)) bpm = 4;
+    function beatsToBBT(beats, beatsPerMeasure, beatUnit) {
+        var num = Number(beatsPerMeasure);
+        if (!(num >= 1)) num = 4;
+        var pulse = pulseBeats(beatUnit), bar = num * pulse;
         var b = Number(beats);
         if (!isFinite(b) || b < 0) b = 0;
         b += 1e-9;
-        var bar = Math.floor(b / bpm) + 1;
-        var inBar = b - (bar - 1) * bpm;
-        var beat = Math.floor(inBar) + 1;
-        var sixteenth = Math.floor((inBar - Math.floor(inBar)) * 4) + 1;
-        return { bar: bar, beat: beat, sixteenth: sixteenth, text: bar + '.' + beat + '.' + sixteenth };
+        var barNo = Math.floor(b / bar) + 1;
+        var inBar = b - (barNo - 1) * bar;
+        var p = Math.floor(inBar / pulse);
+        var sixteenth = Math.floor((inBar - p * pulse) * 4) + 1;
+        return { bar: barNo, beat: p + 1, sixteenth: sixteenth, text: barNo + '.' + (p + 1) + '.' + sixteenth };
     }
 
     // "MM:SS.d" come il display legacy (#daw-timeline).
@@ -102,6 +159,13 @@
         beatsToSeconds: beatsToSeconds,
         secondsToBeats: secondsToBeats,
         beatsToBBT: beatsToBBT,
+        METER_DENS: METER_DENS,
+        barBeats: barBeats,
+        pulseBeats: pulseBeats,
+        defaultGroups: defaultGroups,
+        pulseAccent: pulseAccent,
+        meterOf: meterOf,
+        barIndex: barIndex,
         formatTime: formatTime,
         fillSnapSelect: fillSnapSelect
     };
