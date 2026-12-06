@@ -37,7 +37,10 @@
         function step() { return M.autoStep(host.snap()); }
         function view() { return { ppb: host.ppb(), scrollX: host.scrollLeft() }; }
         function moveStep() { return M.moveStep(host.snap()); }
-        function ctrlName(L) { return L.ctrl ? M.ctrlLabel(L.ctrl) : ''; }
+        function ctrlName(L) { return L.ctrl ? (host.ctrlName ? host.ctrlName(L.ctrl) : M.ctrlLabel(L.ctrl)) : ''; }
+        // Anteprima di una modifica: come il server delle automazioni (ripristina il valore a `to`), salvo un host che
+        // ne ha una sua (traccia Tempo: il tempo nuovo resta).
+        function replaced(points, req) { return host.replace ? host.replace(points, req) : M.applyReplace(points, req, req.clipId, req.clipEnd); }
 
         /* ── DOM ─────────────────────────────────────────────────────── */
         function buildNode(t) {
@@ -102,6 +105,12 @@
                     renderUi(L); schedDraw(L);
                 },
                 curveCtrl: function () { return L.curveCtrl; },
+                // Punti gia' pronti (traccia Tempo: dallo stato DAW, senza GET): {beat, value}, scala e interi.
+                setPoints: function (points, range, integer) {
+                    L.points = M.sortPoints(points); L.range = range || L.range; L.integer = integer !== false; L.curveCtrl = L.ctrl;
+                    renderUi(L); schedDraw(L);
+                },
+                isOpen: function () { return L.open; },
                 reset: function () { aeReset(L); },
                 render: function () { renderUi(L); },
                 draw: function () { if (L.open) draw(L); },
@@ -486,7 +495,7 @@
         }
         function previewPoints(L) {
             var req = currentReq(L);
-            return req ? M.applyReplace(L.points, req, req.clipId, req.clipEnd) : null;
+            return req ? replaced(L.points, req) : null;
         }
         function highlight(L) {
             var ae = L.ae, g = ae.g;
@@ -647,11 +656,12 @@
         function aeSend(L) {
             var ae = L.ae, req = ae.pending, ctrl = L.ctrl;
             if (!req || block(L)) return;
-            var r = M.automationRequest(L.t, ctrl, req.clipId, rev(), req);
-            host.edit(r).then(function (res) {
-                if (!res) return;
+            // `host.send(req)`: l'host manda la modifica a modo suo (traccia Tempo); altrimenti la PUT dell'automazione.
+            var sent = host.send ? host.send(req) : host.edit(M.automationRequest(L.t, ctrl, req.clipId, rev(), req));
+            sent.then(function (res) {
+                if (!res) { renderUi(L); return; }
                 if (res.ok) {
-                    if (L.ctrl === ctrl) L.points = M.applyReplace(L.points, req, req.clipId, req.clipEnd);
+                    if (L.ctrl === ctrl) L.points = replaced(L.points, req);
                     ae.pending = null; ae.done = { from: req.from, to: req.to };
                 } else if (res.error && res.error.code === 'REVISION_CONFLICT') ae.pending = null;
                 renderUi(L); schedDraw(L);

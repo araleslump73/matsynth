@@ -52,7 +52,7 @@ Il dispositivo verificato e' **Raspberry Pi Zero 2 W**, con circa **416 MiB di R
 
 - Registrazione audio USB, waveform audio, mixdown audio, plugin/VST, streaming audio al browser.
 - Editor proprietario dei suoni Roland, trasferimento automatico di scene Roland, gestione SysEx specifica del produttore.
-- Layer, split, arpeggiatore, tracce illimitate, tempo map, MIDI Clock/master-slave.
+- Layer, split, arpeggiatore, tracce illimitate, MIDI Clock/master-slave. (La tempo map non lo e' piu': traccia Tempo, `docs/proposte/traccia-tempo.md`.)
 - Nuovo framework SPA, database server, account utente o piattaforma cloud.
 - Riscrittura della gestione WiFi/hotspot: integrare lo stato disponibile, senza supporre automatismi non verificati.
 
@@ -336,7 +336,7 @@ Caricare e validare l'intero documento prima di sostituire la sessione corrente.
 - Correggere i punti accoppiati al nuovo routing: Bank MSB/LSB corretti, Program Change nel tempo conservati, nessuna applicazione incondizionata a FluidSynth di programmi destinati all'esterno.
 - Preservare note, CC, sustain, pitch bend e pressure supportati.
 - Export standard iniziale su 16 canali logici, con nomi traccia e impostazioni iniziali corrette per ogni tipo di destinazione. Avviso: gli alias delle porte e i confini dei clip non sono portabili in un normale SMF.
-- Per tempo map, metri non supportati o dati fuori ambito: rifiuto chiaro oppure conversione esplicita e confermata. Non perdere silenziosamente informazioni chiamando il risultato "import completo".
+- Per metri non supportati, troppi cambi di tempo o dati fuori ambito: rifiuto chiaro oppure conversione esplicita e confermata. Non perdere silenziosamente informazioni chiamando il risultato "import completo".
 - Salvare il progetto non deve generare soltanto un MIDI piu' un riferimento fragile alla scena.
 
 ## 9. Struttura frontend/backend e contratti

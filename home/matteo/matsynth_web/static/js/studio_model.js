@@ -13,6 +13,7 @@
 
 
     var tx = (typeof module === 'object' && module.exports ? require('./i18n.js') : window.MatSynth.i18n).t;    // testi: cartella static/lang
+    var tempoMap = typeof module === 'object' && module.exports ? require('./tempo_map.js') : window.MatSynth.tempoMap;
     var MIN_CLIP_BEATS = 0.125;     // come daw_recorder (lunghezza minima di un clip)
     var MIN_LOOP_BEATS = 0.25;   // loop piu' corto con lo snap spento
     var SPLIT_MARGIN = 0.01;        // margine dai bordi per Dividi (6.4)
@@ -98,9 +99,9 @@
         return null;
     }
 
+    // Secondi del trasporto -> battiti, con la tempo map del brano (un solo gradino senza traccia Tempo).
     function positionBeats(daw, positionSeconds) {
-        var bpm = daw && daw.bpm > 0 ? daw.bpm : 120;
-        return Math.max(0, num(positionSeconds, 0) * bpm / 60);
+        return Math.max(0, tempoMap.of(daw).s2b(num(positionSeconds, 0)));
     }
 
     // Lunghezza disegnata: tutti i clip, gli eventi liberi (durata traccia) e 8 battute di margine per

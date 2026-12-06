@@ -30,6 +30,7 @@ import ui_lang
 import project_store as ps
 from api_common import ok, err, ack_ok, ack_err, from_router_error
 from daw_recorder import MultiTrackDAW, DawError
+from tempo_map import TempoMap, TempoError
 
 app = Flask(__name__)
 socketio = SocketIO(app, cors_allowed_origins="*", async_mode='threading')
@@ -288,9 +289,11 @@ if get_last_state().get('mug73') is True:
         # posizione del trasporto in battiti (anche nel preconteggio): arpeggiatore e sequencer di Mug-73
         # mettono i passi sulla stessa griglia del metronomo
         if daw.is_playing or daw.is_recording or daw.is_counting_in:
-            return daw.timeline_position / daw.beat_duration
+            return daw.tempo.s2b(daw.timeline_position)
         return None
-    mug73 = mug73_link.Mug73Link(lambda: daw.bpm, on_connect=_mug73_resend, get_out=_mug73_out, interval=0.3,
+    # il tempo in vigore dove suona il trasporto (con la traccia Tempo cambia lungo il brano: controllato ogni 0,3 s)
+    mug73 = mug73_link.Mug73Link(lambda: daw.tempo.bpm_at_seconds(daw.timeline_position), on_connect=_mug73_resend,
+                                 get_out=_mug73_out, interval=0.3,
                                  get_beat=_mug73_beat)
     mug73.start()
 
@@ -1679,45 +1682,123 @@ def daw_clear_range(channel):
         return _respond(err('INTERNAL', str(e)))
 
 
-@app.route('/api/daw/bpm', methods=['POST'])
-def daw_set_bpm():
-    """Imposta il tempo (BPM). Con `audio: "stretch"` e clip audio presenti adatta anche l'audio: il calcolo va in
-    un thread (stato con l'evento `audio_fx`, effect "tempo") e BPM e clip cambiano insieme alla fine (202)."""
-    try:
-        data = request.get_json(silent=True) or {}
-        bpm = data.get('bpm', 120)
-        if not isinstance(bpm, (int, float)) or isinstance(bpm, bool) or bpm != bpm or abs(bpm) == float('inf'):
-            return _respond(err('BAD_REQUEST', 'bpm: numero atteso', {'field': 'bpm'}))
-        mode = data.get('audio', 'keep')
-        if mode not in ('keep', 'stretch'):
-            return _respond(err('BAD_REQUEST', 'audio: "keep" o "stretch"', {'field': 'audio'}))
-        if effects.busy() and effects.status()['effect'] == 'tempo':
-            return _respond(err('OPERATION_IN_PROGRESS', "Sto gia' adattando l'audio a un nuovo tempo."))
+TEMPO_AUDIO_MODES = ('keep', 'anchor', 'stretch')
 
-        new_bpm = max(30, min(300, bpm))
-        if mode == 'stretch' and daw.audio_has_clips() and new_bpm != daw.bpm:
-            if daw.is_playing or daw.is_recording or daw.is_counting_in:
-                return _respond(err('TRANSPORT_ACTIVE', 'Ferma Play/Record prima di cambiare il BPM.',
-                                    {'is_playing': daw.is_playing, 'is_recording': daw.is_recording}))
-            if exporter.busy() or importer.busy():
-                return _respond(err('OPERATION_IN_PROGRESS', "C'e' gia' un'operazione audio in corso."))
-            before = daw.audio_clips_by_track()
-            spans = audio_tracks.file_spans([{'clips': c} for c in before.values()])
+
+def _tempo_change(new_map, track_on, mode, expected_revision=None, label=None):
+    """Cambio di tempo comune a /api/daw/bpm, /api/daw/tempo e /api/daw/tempo/track. `mode`: 'keep' (clip audio
+    ferme nei secondi), 'anchor' (agganciate alla battuta), 'stretch' (sox le rende a tratti in un thread: stato
+    con l'evento `audio_fx`, effect "tempo"; map e clip cambiano insieme alla fine -> 202)."""
+    if effects.busy() and effects.status()['effect'] == 'tempo':
+        return _respond(err('OPERATION_IN_PROGRESS', "Sto gia' adattando l'audio a un nuovo tempo."))
+    if mode == 'stretch' and daw.tempo_audio_affected(new_map):
+        if daw.is_playing or daw.is_recording or daw.is_counting_in:
+            return _respond(err('TRANSPORT_ACTIVE', 'Ferma Play/Record prima di cambiare il tempo.',
+                                {'is_playing': daw.is_playing, 'is_recording': daw.is_recording}))
+        if exporter.busy() or importer.busy():
+            return _respond(err('OPERATION_IN_PROGRESS', "C'e' gia' un'operazione audio in corso."))
+        if expected_revision is not None and expected_revision != daw.revision:
+            return _respond(err('REVISION_CONFLICT', 'Revisione obsoleta: aggiorna e riprova',
+                                {'expected_revision': expected_revision, 'current_revision': daw.revision}))
+        old_map = daw.tempo
+        before = daw.audio_clips_by_track()
+        renders = audio_tracks.tempo_renders([{'clips': c} for c in before.values()], old_map, new_map)
+        if renders:
             try:
-                status = effects.start_tempo(daw.bpm, new_bpm, before, spans)
+                status = effects.start_tempo(old_map, new_map, track_on, before, renders)
             except audio_import.ImportRefused as e:
                 return _respond(err(e.code, e.message, e.details))
             except OSError as e:
                 return _respond(err('DISK_ERROR', f'Audio non adattato: {e}'))
             return jsonify(ok('Adatto l\'audio al nuovo tempo', fx=status)), 202
+        # nessun tratto da rendere (le clip cadono dove il tempo non cambia): basta spostarle
+        return _studio_result(daw.audio_apply_tempo_map(old_map, new_map, track_on, before, {}), 'Tempo non cambiato')
+    return _studio_result(daw.set_tempo_map(new_map, track_on, 'anchor' if mode == 'anchor' else 'keep',
+                                            expected_revision, label), 'Tempo non cambiato')
+
+
+def _tempo_mode(data):
+    mode = data.get('audio', 'keep')
+    if mode not in TEMPO_AUDIO_MODES:
+        return None, err('BAD_REQUEST', 'audio: "keep", "anchor" o "stretch"', {'field': 'audio'})
+    return mode, None
+
+
+@app.route('/api/daw/bpm', methods=['POST'])
+def daw_set_bpm():
+    """Imposta il tempo (BPM) del brano; con la traccia Tempo scala tutti i gradini. Con clip audio `audio` dice
+    cosa farne: "keep" (predefinito: restano nei secondi), "anchor" (agganciate alla battuta), "stretch" (adattate:
+    calcolo in un thread, 202, BPM e clip cambiano insieme alla fine)."""
+    try:
+        data = request.get_json(silent=True) or {}
+        bpm = data.get('bpm', 120)
+        if not isinstance(bpm, (int, float)) or isinstance(bpm, bool) or bpm != bpm or abs(bpm) == float('inf'):
+            return _respond(err('BAD_REQUEST', 'bpm: numero atteso', {'field': 'bpm'}))
+        mode, bad = _tempo_mode(data)
+        if bad:
+            return _respond(bad)
+
+        new_bpm = max(30, min(300, bpm))
+        if mode != 'keep' and daw.audio_has_clips():
+            try:
+                new_map = daw.tempo.with_base(new_bpm) if daw.tempo_track else TempoMap.constant(new_bpm)
+            except TempoError:
+                return _respond(err('VALIDATION_FAILED', 'Con questo BPM un cambio di tempo uscirebbe da 30..300',
+                                    {'path': 'bpm', 'reason': 'tempo_range'}))
+            if new_map != daw.tempo:
+                return _tempo_change(new_map, daw.tempo_track, mode)
 
         success = daw.set_bpm(new_bpm)
 
         if success:
-            return jsonify(ok(f"BPM impostato a {daw.bpm}", bpm=daw.bpm))
+            return jsonify(ok(f"BPM impostato a {daw.bpm}", bpm=daw.bpm, tempo=daw.tempo_points()))
+        if daw.tempo_track and not (daw.is_playing or daw.is_recording):
+            return _respond(err('VALIDATION_FAILED', 'Con questo BPM un cambio di tempo uscirebbe da 30..300',
+                                {'path': 'bpm', 'reason': 'tempo_range'}))
         return _respond(err('TRANSPORT_ACTIVE', "Impossibile cambiare BPM durante registrazione/riproduzione",
                             {'is_playing': daw.is_playing, 'is_recording': daw.is_recording}, http=400))
 
+    except Exception as e:
+        return _respond(err('INTERNAL', str(e)))
+
+
+@app.route('/api/daw/tempo', methods=['PUT'])
+def daw_put_tempo():
+    """I gradini della traccia Tempo, tutti insieme: {points: [{beat, bpm}], audio?, expected_revision?}.
+    Annullabile ("Cambia tempo"); `audio` come in /api/daw/bpm."""
+    try:
+        data = _studio_json()
+        mode, bad = _tempo_mode(data)
+        rev, bad2 = _expected_revision(data)
+        if bad or bad2:
+            return _respond(bad or bad2)
+        if not daw.tempo_track:
+            return _respond(err('NOT_FOUND', "La traccia Tempo non c'e': aggiungila prima", {'kind': 'tempo_track'}))
+        try:
+            new_map = TempoMap(data.get('points'))
+        except TempoError as e:
+            return _respond(err('VALIDATION_FAILED', f'Tempo non valido: {e}', {'path': e.path, 'reason': e.reason}))
+        return _tempo_change(new_map, True, mode, rev)
+    except Exception as e:
+        return _respond(err('INTERNAL', str(e)))
+
+
+@app.route('/api/daw/tempo/track', methods=['POST'])
+def daw_tempo_track():
+    """Aggiunge ({on: true}) o toglie ({on: false, audio?}) la traccia Tempo. Togliendola il brano torna al tempo
+    a beat 0; con clip audio `audio` come in /api/daw/bpm. Annullabile."""
+    try:
+        data = _studio_json()
+        on = data.get('on')
+        if not isinstance(on, bool):
+            return _respond(err('BAD_REQUEST', 'on: bool atteso', {'field': 'on'}))
+        mode, bad = _tempo_mode(data)
+        rev, bad2 = _expected_revision(data)
+        if bad or bad2:
+            return _respond(bad or bad2)
+        new_map = daw.tempo if on else TempoMap.constant(daw.tempo.bpm)
+        return _tempo_change(new_map, on, mode, rev,
+                             label='Aggiungi traccia Tempo' if on else 'Togli traccia Tempo')
     except Exception as e:
         return _respond(err('INTERNAL', str(e)))
 
@@ -4649,8 +4730,8 @@ def _fx_apply(track_id, results, label):
     return e.get('code', 'INTERNAL'), e.get('message', 'Effetto non applicato')
 
 
-def _fx_apply_tempo(old_bpm, new_bpm, before, rendered):
-    if daw.audio_apply_tempo(old_bpm, new_bpm, before, rendered) is not None:
+def _fx_apply_tempo(old_map, new_map, track_on, before, rendered):
+    if daw.audio_apply_tempo_map(old_map, new_map, track_on, before, rendered) is not None:
         return None
     e = daw.last_error or {}
     return e.get('code', 'INTERNAL'), e.get('message', 'Tempo non cambiato')

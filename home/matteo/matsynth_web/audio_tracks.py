@@ -6,8 +6,10 @@ messo sulla timeline.
 
     {'id', 'file', 'name', 'channels', 'file_s', 'start_s', 'offset_s', 'dur_s'}
 
-Le posizioni sono in SECONDI: l'audio non segue il BPM, e cosi' due meta' di un taglio restano attaccate anche se
-il tempo cambia. L'interfaccia le converte in battiti al tempo corrente. Su una traccia le clip non si
+Le posizioni sono in SECONDI: l'audio non segue il BPM da solo, e cosi' due meta' di un taglio restano attaccate
+anche se il tempo cambia. L'interfaccia le converte in battiti con la tempo map (tempo_map.py). Un cambio di tempo
+puo' lasciarle dove sono, agganciarle alla battuta (anchor_clips) o adattarle (warp_plan / stretch_clips: sox le
+rende a tratti, un file per catena). Su una traccia le clip non si
 sovrappongono: quella che arriva (spostata, incollata, registrata) toglie il pezzo che copre.
 
 Niente tocca i file: tagliare e dividere cambia solo questi numeri, quindi si annulla. I file stanno in una
@@ -213,41 +215,89 @@ def desired(tracks, any_solo, directory):
     return out
 
 
-def file_spans(tracks):
-    """Tratti dei file usati dalle clip, uniti dove si toccano o si sovrappongono: [(file, da, a)] in secondi nel
-    file. Al cambio di tempo si rende un file nuovo per tratto: i pezzi di un taglio restano contigui."""
-    by_file = {}
-    for t in tracks:
-        for c in t['clips']:
-            by_file.setdefault(c['file'], []).append((c['offset_s'], c['offset_s'] + c['dur_s']))
+def chains(clips):
+    """Le clip di una traccia in CATENE: clip che si continuano nel file e sulla timeline (i pezzi di un taglio).
+    Al cambio di tempo una catena si rende in un file solo, cosi' i pezzi restano contigui (Unisci funziona)."""
     out = []
-    for file in sorted(by_file):
-        spans = sorted(by_file[file])
-        lo, hi = spans[0]
-        for a, b in spans[1:]:
-            if a <= hi + JOIN_S:
-                hi = max(hi, b)
-            else:
-                out.append((file, round(lo, 6), round(hi, 6)))
-                lo, hi = a, b
-        out.append((file, round(lo, 6), round(hi, 6)))
+    for c in ordered(clips):
+        if out and can_join(out[-1][-1], c):
+            out[-1].append(c)
+        else:
+            out.append([c])
     return out
 
 
-def span_of(spans, clip):
-    """Il tratto di `file_spans` che contiene la clip."""
-    return next(s for s in spans if s[0] == clip['file'] and s[1] - JOIN_S <= clip['offset_s']
-                and clip['offset_s'] + clip['dur_s'] <= s[2] + JOIN_S)
+def warp_plan(chain, m0, m1):
+    """Come portare una catena dalla tempo map m0 alla m1 restando sulle sue battute (inizio E fine).
+    -> (inizio nuovo, durata nuova, tratti) con tratti = ((da, a, r), ...) in secondi nel file e r = BPM nuovo /
+    BPM vecchio del tratto (r > 1: piu' veloce, piu' corto). Il tratto finisce dove cambia il tempo, vecchio o nuovo;
+    tratti vicini con lo stesso r sono uniti."""
+    s0, s1 = chain[0]['start_s'], end_of(chain[-1])
+    f0 = chain[0]['offset_s']
+    b0, b1 = m0.s2b(s0), m0.s2b(s1)
+    bounds = [b0] + sorted(set(m0.breaks(b0, b1)) | set(m1.breaks(b0, b1))) + [b1]
+    pieces = []
+    for ba, bb in zip(bounds, bounds[1:]):
+        fa, fb = f0 + m0.b2s(ba) - s0, f0 + m0.b2s(bb) - s0
+        if fb - fa < 1e-6:
+            continue
+        mid = (ba + bb) / 2
+        r = round(m1.bpm_at(mid) / m0.bpm_at(mid), 9)
+        if pieces and pieces[-1][2] == r:
+            pieces[-1] = (pieces[-1][0], fb, r)
+        else:
+            pieces.append((fa, fb, r))
+    start = m1.b2s(b0)
+    return round(start, 6), round(m1.b2s(b1) - start, 6), tuple((round(a, 6), round(b, 6), r) for a, b, r in pieces)
 
 
-def stretch_clip(clip, factor, span, rendered):
-    """La clip al nuovo tempo (`factor` = BPM nuovo / vecchio): resta sulla stessa battuta e punta al tratto reso.
-    `rendered`: (file, canali, secondi) del tratto `span` gia' allungato o accorciato di 1/factor."""
-    file, channels, seconds = rendered
-    offset = min(max(0.0, (clip['offset_s'] - span[1]) / factor), seconds)
-    dur = min(clip['dur_s'] / factor, seconds - offset)
-    return _round(dict(clip, file=file, channels=channels, file_s=seconds, start_s=clip['start_s'] / factor,
-                       offset_s=offset, dur_s=dur))
+def render_key(chain, pieces):
+    """Chiave di un file da rendere: catene uguali (stesso file, stessi tratti) si rendono una volta sola."""
+    return (chain[0]['file'],) + pieces
+
+
+def tempo_renders(tracks, m0, m1):
+    """{chiave: (file, tratti)} dei file da rendere per passare da m0 a m1 (vuoto se basta spostare le clip)."""
+    out = {}
+    for t in tracks:
+        for chain in chains(t['clips']):
+            _start, _dur, pieces = warp_plan(chain, m0, m1)
+            if any(r != 1 for _a, _b, r in pieces):
+                out.setdefault(render_key(chain, pieces), (chain[0]['file'], pieces))
+    return out
+
+
+def stretch_clips(clips, m0, m1, rendered):
+    """Le clip di una traccia sulla tempo map m1: ogni clip resta con inizio e fine sulle sue battute. Le catene
+    tutte a r = 1 si spostano soltanto; le altre puntano al file reso (`rendered[chiave]` = (file, canali, secondi)),
+    che comincia dove comincia la catena."""
+    out = []
+    for chain in chains(clips):
+        start, _dur, pieces = warp_plan(chain, m0, m1)
+        if all(r == 1 for _a, _b, r in pieces):
+            out += [_round(dict(c, start_s=max(0.0, m1.b2s(m0.s2b(c['start_s']))))) for c in chain]
+            continue
+        file, channels, seconds = rendered[render_key(chain, pieces)]
+        for c in chain:
+            a = m1.b2s(m0.s2b(c['start_s']))
+            b = m1.b2s(m0.s2b(end_of(c)))
+            offset = min(max(0.0, a - start), seconds)
+            out.append(_round(dict(c, file=file, channels=channels, file_s=seconds, start_s=max(0.0, a),
+                                   offset_s=offset, dur_s=min(b - a, seconds - offset))))
+    return ordered(out)
+
+
+def anchor_clips(clips, m0, m1):
+    """Le clip agganciate alla battuta: ogni clip parte sulla battuta di prima con la tempo map m1, durata e file
+    uguali (l'audio non si stira). Chi finisce oltre l'inizio della successiva si accorcia; sotto MIN_CLIP_S sparisce."""
+    moved = ordered([_round(dict(c, start_s=max(0.0, m1.b2s(m0.s2b(c['start_s']))))) for c in clips])
+    out = []
+    for i, c in enumerate(moved):
+        if i + 1 < len(moved) and end_of(c) > moved[i + 1]['start_s'] + 1e-6:
+            c = piece(c, c['start_s'], moved[i + 1]['start_s'])
+        if c:
+            out.append(c)
+    return out
 
 
 def take_position(start_s, frames, latency, rate, correction_ms=0):
@@ -667,9 +717,9 @@ class AudioTracksMixin:
         return clip or self._nope('NOT_FOUND', 'Clip inesistente', {'kind': 'clip', 'id': clip_id})
 
     def _beats_to_s(self, beat, field='beat'):
-        if not _is_num(beat) or beat < 0 or beat * self.beat_duration > MAX_SECONDS:
+        if not _is_num(beat) or beat < 0 or self.tempo.b2s(beat) > MAX_SECONDS:
             return self._nope('BAD_REQUEST', f'{field}: battito non valido', {'field': field})
-        return round(beat * self.beat_duration, 6)
+        return round(self.tempo.b2s(beat), 6)
 
     def _audio_range(self, start_beat, end_beat):
         a = self._beats_to_s(start_beat, 'start_beat')
@@ -759,38 +809,38 @@ class AudioTracksMixin:
         with self._edit_lock:
             return {t['id']: t['clips'] for t in self.audio_tracks}
 
-    def audio_apply_tempo(self, old_bpm, new_bpm, before, rendered):
-        """Nuovo BPM e clip adattate, in un solo livello di annulla (che riporta anche il BPM). `before`: le clip
-        all'inizio del calcolo (audio_clips_by_track); `rendered`: {(file, da, a): (file reso, canali, secondi)}
-        per ogni tratto di file_spans. -> {'bpm', 'changed'} o None."""
+    def audio_tempo_anchored(self, old_map, new_map):
+        """Le tracce audio con le clip agganciate alla battuta (anchor_clips), per un cambio di tempo immediato."""
+        return [dict(t, clips=anchor_clips(t['clips'], old_map, new_map)) for t in self.audio_tracks]
+
+    def audio_apply_tempo_map(self, old_map, new_map, track_on, before, rendered):
+        """A calcolo finito: tempo map nuova e clip adattate insieme, in un solo livello di annulla (che riporta
+        anche la map). `before`: le clip all'inizio del calcolo (audio_clips_by_track); `rendered`: {chiave:
+        (file reso, canali, secondi)} per ogni chiave di tempo_renders. -> {'bpm', 'tempo', 'changed'} o None."""
         self.last_error = None
         with self._edit():
             if self.is_playing or self.is_recording or self.is_counting_in:
                 return self._nope('TRANSPORT_ACTIVE', 'Play o Record partito durante il calcolo: tempo non cambiato,'
                                   ' riprova a trasporto fermo')
-            if self.bpm != old_bpm or {t['id']: t['clips'] for t in self.audio_tracks} != before:
+            if self.tempo != old_map or {t['id']: t['clips'] for t in self.audio_tracks} != before:
                 return self._nope('REVISION_CONFLICT', 'Il brano e\' cambiato durante il calcolo: tempo non cambiato')
-            factor = new_bpm / old_bpm
-            spans = list(rendered)
             new_tracks, changed = [], 0
             for t in self.audio_tracks:
-                clips = []
-                for c in t['clips']:
-                    span = span_of(spans, c)
-                    clips.append(stretch_clip(c, factor, span, rendered[span]))
-                    bad = invalid_clip(clips[-1])
+                clips = stretch_clips(t['clips'], old_map, new_map, rendered)
+                for c in clips:
+                    bad = invalid_clip(c)
                     if bad:
                         return self._nope('BAD_REQUEST', f'Valore non valido: {bad}', {'field': bad})
                 changed += len(clips)
-                new_tracks.append(dict(t, clips=ordered(clips)))
+                new_tracks.append(dict(t, clips=clips))
             self._push_undo(transport=True, label='Cambia tempo')
-            self.bpm = new_bpm
-            self.beat_duration = 60.0 / self.bpm
+            self.tempo = new_map
+            self.tempo_track = bool(track_on)
             self.audio_tracks = new_tracks
             self.audio_forget_files()
             self._emit_state_change()
-        print(f'[DAW] BPM impostato a {self.bpm}, audio adattato ({changed} clip)')
-        return {'bpm': self.bpm, 'changed': changed}
+        print(f'[DAW] Tempo cambiato ({len(new_map)} gradini, BPM {self.bpm}), audio adattato ({changed} clip)')
+        return {'bpm': self.bpm, 'tempo': self.tempo_points(), 'changed': changed}
 
     def audio_move_clip(self, track_id, clip_id, target_beat, target_track=None, expected_revision=None):
         self.last_error = None
@@ -944,7 +994,7 @@ class AudioTracksMixin:
             picked, name = [p for p in (piece(c, a, b) for c in track['clips']) if p], ''
             if not picked:
                 return self._nope('BAD_REQUEST', 'Nell\'intervallo non c\'e\' audio', {'field': 'start_beat'})
-        meta = {'kind': 'clip' if clip_id is not None else 'range', 'length_beats': (b - a) / self.beat_duration,
+        meta = {'kind': 'clip' if clip_id is not None else 'range', 'length_beats': self.tempo.s2b(b) - self.tempo.s2b(a),
                 'source_track': AUDIO_BASE + track['id'], 'source_clip_id': clip_id, 'name': name,
                 'sustain_release': False, 'audio': True}
         return tuple(_round(dict(c, start_s=c['start_s'] - a)) for c in picked), b - a, meta, (a, b)
@@ -1021,7 +1071,7 @@ class AudioTracksMixin:
         """Il loop in vigore in secondi, o None. Registrando audio il loop non c'e'."""
         if not self._loop_active() or self._audio_take is not None:
             return None
-        return self.loop_start * self.beat_duration, self.loop_end * self.beat_duration
+        return self.tempo.b2s(self.loop_start), self.tempo.b2s(self.loop_end)
 
     def audio_start_position(self, position):
         loop = self.audio_loop()
@@ -1145,10 +1195,10 @@ class AudioTracksMixin:
 
     def audio_clips_beats(self):
         """Le clip come le disegna Studio: {AUDIO_BASE + traccia: [{id, start_beat, end_beat, name, ...}]}."""
-        bd = self.beat_duration
+        s2b = self.tempo.s2b
         return {AUDIO_BASE + t['id']: [{'id': c['id'], 'name': c['name'], 'audio': True,
-                                        'start_beat': round(c['start_s'] / bd, 6),
-                                        'end_beat': round(end_of(c) / bd, 6)} for c in t['clips']]
+                                        'start_beat': round(s2b(c['start_s']), 6),
+                                        'end_beat': round(s2b(end_of(c)), 6)} for c in t['clips']]
                 for t in self.audio_tracks}
 
     def audio_state(self):

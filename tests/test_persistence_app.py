@@ -893,11 +893,11 @@ class MidiRouteTests(_AppCase):
         mid.save(file=buf)
         with open(os.path.join(self.app.MIDI_DIR, 'tm.mid'), 'wb') as f:
             f.write(buf.getvalue())
+        # i cambi di tempo diventano la traccia Tempo: nessuna conversione
         r = self.client.get('/api/daw/midi/load/tm.mid?convert=false')
-        self.assertEqual((r.status_code, self._code(r)), (422, 'IMPORT_NEEDS_CONVERSION'))
-        r = self.client.get('/api/daw/midi/load/tm.mid?convert=1')
-        self.assertEqual(r.status_code, 200)
-        self.assertIn('IMPORT_CONVERTED', [w['code'] for w in r.get_json()['warnings']])
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertNotIn('IMPORT_CONVERTED', [w['code'] for w in r.get_json().get('warnings') or []])
+        self.assertEqual(self.app.daw.get_state()['tempo'], [{'beat': 0, 'bpm': 120}, {'beat': 1.0, 'bpm': 150}])
 
     def _smf_file(self, name, tempo_bpm=None, program=None, channel=0):
         mid = mido.MidiFile(type=1, ticks_per_beat=480)

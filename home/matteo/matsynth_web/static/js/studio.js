@@ -585,7 +585,9 @@
         el.loop.setAttribute('aria-pressed', String(!!d.loop_enabled));
         if (doc.activeElement !== el.bpm && d.bpm && String(Math.round(d.bpm)) !== el.bpm.value) el.bpm.value = String(Math.round(d.bpm));
         if (d.beats_per_measure && el.meter.value !== String(d.beats_per_measure)) el.meter.value = String(d.beats_per_measure);
-        setText(el.tempoBpm, String(Math.round(d.bpm || 120)));
+        setText(el.tempoBpm, String(chipBpm()));
+        var tnote = $('st-bpm-tempo-note');
+        if (tnote) tnote.hidden = !Array.isArray(d.tempo);
         setText(el.tempoMeter, (d.beats_per_measure || 4) + '/4');
         el.tempoBtn.disabled = playing || rec;
         renderPlayhead();
@@ -858,6 +860,34 @@
         renderEmpty();
         scheduleCanvas();
         if (lanes) lanes.refresh();
+        if (tempo) tempo.sync();
+    }
+
+    /* ── Traccia Tempo (studio_tempo.js) ─────────────────────────────── */
+    var tempo = null;
+    function initTempo() {
+        if (tempo || !MS.studioTempo || !MS.autoLane || !MS.editorModel || !el.root) return;
+        tempo = MS.studioTempo.mount({
+            daw: daw, transport: transport, ppb: function () { return ui.ppb; }, scrollLeft: function () { return el.scroll.scrollLeft; },
+            snap: function () { return ui.snap; }, fmtBeat: fmtBeat, posBeat: posBeat, cursorBeat: function () { return ui.cursorBeat; },
+            beatsPerMeasure: function () { return daw().beats_per_measure || 4; }, busy: function () { return ui.busy; },
+            tempoFxBusy: function () { return ui.tempoFx; }, showReason: showReason,
+            edit: function (req) { return edit(req, null, null); }, relayout: function () { ui.laneW = null; scheduleCanvas(); },
+            rulerTicks: function (from, to) { return model.rulerTicks(from, to, ui.ppb, daw().beats_per_measure || 4); },
+            seekPlay: function (beat) {
+                return transportCmd('seek_beat', { beat: beat }).then(function (r) {
+                    if (!r || !r.ok) return false;
+                    return transportCmd('play_start').then(function () { return true; });
+                });
+            },
+            stop: function () { transportCmd('play_stop'); }
+        });
+        if (tempo) tempo.sync();
+    }
+    // Il BPM nel chip: con la traccia Tempo quello in vigore alla testina.
+    function chipBpm() {
+        var d = daw();
+        return Array.isArray(d.tempo) ? Math.round(MS.tempoMap.of(d).bpmAt(posBeat()) * 10) / 10 : Math.round(d.bpm || 120);
     }
 
     /* ── Lane delle automazioni (auto_lane.js) ────────────────────────── */
@@ -918,6 +948,7 @@
 
     function drawCanvas() {
         var d = daw();
+        if (tempo) tempo.draw();                    // la traccia Tempo scorre con il righello
         var sl = el.scroll.scrollLeft;
         var w = Math.max(1, el.scroll.clientWidth - HEAD_W);
         var dpr = Math.min(2, root.devicePixelRatio || 1);
@@ -1768,8 +1799,10 @@
         MS.studioAudio.chooseKind(function (kind) {
             if (kind === 'audio') addAudioTrack();
             else if (kind === 'drums') addDrummer();
+            else if (kind === 'tempo') { if (tempo) tempo.add(); }
             else addTrack();
-        }, { midi: activeCount() < 16, audio: audioCount() < ((d.audio && d.audio.max) || 8), drums: true });
+        }, { midi: activeCount() < 16, audio: audioCount() < ((d.audio && d.audio.max) || 8), drums: true,
+             tempo: tempo ? !Array.isArray(d.tempo) : undefined });
     }
 
     // La traccia batterista con la sua prima clip di 8 battute, gia' selezionata con i comandi aperti.
@@ -2333,6 +2366,8 @@
         });
         api.on('audio_import', function (s) { var m = MS.studioAudio.importMessage(s); if (m) toast(m.text, m.kind); });
         api.on('audio_fx', function (s) {                          // effetto su una clip audio
+            ui.tempoFx = !!(s && s.effect === 'tempo' && s.state === 'working');   // la traccia Tempo aspetta il calcolo
+            if (tempo) tempo.sync();
             MS.studioFx.update(s);
             var m = MS.studioFx.statusMessage(s);
             if (m) toast(m.text, m.kind);
@@ -2355,12 +2390,13 @@
         // battuta e tempo 10 volte al secondo; la registrazione che cresce.
         var lastText = 0;
         if (state.onFrame) state.onFrame(function () {
-            if (visible()) { renderPlayhead(); renderRecGrow(); if (lanes) lanes.frame(); }
+            if (visible()) { renderPlayhead(); renderRecGrow(); if (lanes) lanes.frame(); if (tempo) tempo.frame(); }
             var now = Date.now();
             if (now - lastText >= 100) {                                        // battuta e tempo: barra in alto
                 lastText = now;
                 setText(el.bbt, units.beatsToBBT(posBeat(), transport().beats_per_measure || daw().beats_per_measure || 4).text);
                 setText(el.time, units.formatTime(posSec()));
+                if (Array.isArray(daw().tempo)) setText(el.tempoBpm, String(chipBpm()));
             }
         });
         state.subscribe('selection', function () { if (visible()) { renderTracks(); renderCommands(); renderInspector(); } });
@@ -2452,4 +2488,5 @@
     init();
     // editor_model.js e auto_lane.js vengono caricati dopo questo file: le lane si montano a pagina caricata.
     if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', initLanes); else initLanes();
+    if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', initTempo); else initTempo();
 })(window);

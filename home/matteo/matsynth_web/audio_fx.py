@@ -24,6 +24,7 @@ NOISE_STEP = 0.25
 NOISE_TRIES = 8
 NOISE_MAX_DB = -30.0        # sopra questo RMS il tratto piu' quieto non e' "solo rumore"
 PEAKS_PER_S = 100
+CONTEXT_S = 0.2             # cambio di tempo: file in piu' attorno a ogni tratto (poi si ritaglia)
 TWO_PASS = ('normalize', 'reverse', 'pitch', 'speed', 'reverb')
 
 REVERB_ROOMS = {'small': (25, 1.0), 'medium': (60, 2.0), 'large': (100, 4.0)}      # grandezza, coda in secondi
@@ -101,10 +102,27 @@ def output_seconds(effect, params, dur):
     return dur
 
 
-def tempo_args(factor, span_dur):
-    """Effetti sox per adattare un tratto lungo `span_dur` secondi a un tempo `factor` volte piu' veloce. L'uscita
-    e' riportata esattamente a span_dur/factor: le clip del tratto restano contigue e sulla loro battuta."""
-    return ['tempo', f'{factor:.6f}', 'pad', '0', '0.1', 'trim', '0', f'{span_dur / factor:.6f}']
+def piece_args(a, b, r, frames, file_s):
+    """Effetti sox per il tratto [a, b) del file (secondi) reso a un tempo `r` volte piu' veloce, lungo ESATTAMENTE
+    `frames` campioni (i tratti di una catena, concatenati, fanno la durata giusta senza errori che si sommano).
+    r = 1: il tratto si copia com'e'. Altrimenti si prende CONTEXT_S di file in piu' prima e dopo e si ritaglia
+    dopo `tempo`: alle giunture fra tratti non ci sono i bordi dell'algoritmo."""
+    if r == 1:
+        return ['trim', f'{a:.6f}', f'{frames}s']
+    pre, post = min(CONTEXT_S, a), min(CONTEXT_S, max(0.0, file_s - b))
+    return ['trim', f'{a - pre:.6f}', f'{b - a + pre + post:.6f}', 'tempo', f'{r:.6f}', 'pad', '0', '0.1',
+            'trim', f'{pre / r:.6f}', f'{frames}s']
+
+
+def piece_frames(pieces, rate):
+    """Campioni di ogni tratto reso: arrotondati sulla fine cumulata, cosi' il totale e' quello giusto."""
+    out, done, cum = [], 0.0, 0
+    for a, b, r in pieces:
+        done += (b - a) / r
+        n = int(round(done * rate)) - cum
+        cum += n
+        out.append(n)
+    return out
 
 
 def effect_args(effect, params, dur, profile=None):
@@ -304,24 +322,25 @@ class AudioFx:
 
     # ── cambio di tempo: tutte le clip di tutte le tracce ──
 
-    def start_tempo(self, old_bpm, new_bpm, before, spans):
-        """Adatta l'audio al nuovo BPM. `before`: {traccia: clip} ora; `spans`: i tratti di file da rendere
-        (audio_tracks.file_spans). A calcolo finito `apply_tempo(old, new, before, {tratto: (file, canali,
-        secondi)})` cambia BPM e clip insieme, oppure risponde (codice, messaggio)."""
-        if not spans:
+    def start_tempo(self, old_map, new_map, track_on, before, renders):
+        """Adatta l'audio alla tempo map nuova. `before`: {traccia: clip} ora; `renders`: {chiave: (file, tratti)}
+        da audio_tracks.tempo_renders. A calcolo finito `apply_tempo(old_map, new_map, track_on, before,
+        {chiave: (file, canali, secondi)})` cambia map e clip insieme, oppure risponde (codice, messaggio)."""
+        if not renders:
             raise ImportRefused('BAD_REQUEST', 'Nessuna clip audio da adattare.')
+        total = sum(len(pieces) for _file, pieces in renders.values())
         with self._lock:
             if self._status['state'] == 'working':
                 raise ImportRefused('OPERATION_IN_PROGRESS', "C'e' gia' un calcolo audio in corso.")
             previous = dict(self._status)
             self._status = {'state': 'working', 'track': None, 'effect': 'tempo', 'done_n': 0,
-                            'total_n': len(spans), 'error': None, 'bpm': new_bpm}
+                            'total_n': total, 'error': None, 'bpm': new_map.bpm, 'map': not new_map.is_constant()}
             self._cancel.clear()
         try:
             self._sox()
             rate = self._rate()
             names = {c['file']: c['name'] for clips in before.values() for c in clips}
-            for file, _lo, _hi in spans:
+            for file, _pieces in renders.values():
                 self._source({'file': file, 'name': names.get(file, file)})
         except BaseException:
             with self._lock:
@@ -329,27 +348,39 @@ class AudioFx:
             raise
         self._set()
         started = self.status()
-        self.thread = threading.Thread(target=self._run_tempo, args=(old_bpm, new_bpm, before, spans, rate),
-                                       daemon=True)
+        self.thread = threading.Thread(target=self._run_tempo,
+                                       args=(old_map, new_map, track_on, before, renders, rate), daemon=True)
         self.thread.start()
         return started
 
-    def _render_tempo(self, span, factor, rate, made):
-        file, lo, hi = span
+    def _render_tempo(self, file, pieces, rate, made):
+        """Un file nuovo per una catena: ogni tratto a parte (piece_args), poi concatenati. -> (nome, canali, s)."""
         directory = self._directory()
         source = self._source({'file': file, 'name': file})
+        info = audio_import.wav_info(source)
+        file_s = info['frames'] / info['rate'] if info and info.get('rate') else float('inf')
         token = secrets.token_hex(16)
         output = os.path.join(directory, f'.fx_{token}.wav')
         final = os.path.join(directory, f'{token}.wav')
-        dur = hi - lo
-        out_s = dur / factor
-        need = int(out_s * rate * 4) + int(max(dur, out_s) * rate * 8)     # piu' il file di appoggio di sox
+        frames = piece_frames(pieces, rate)
+        dur, out_s = pieces[-1][1] - pieces[0][0], sum(frames) / rate
+        need = int(out_s * rate * 4) * (2 if len(pieces) > 1 else 1) + int(max(dur, out_s) * rate * 8)
         if shutil.disk_usage(directory).free < need + audio_import.DISK_MARGIN:
             raise ImportRefused('DISK_FULL', f'Spazio insufficiente: servono circa {need // (1024 * 1024)} MB liberi.')
+        parts = [output] if len(pieces) == 1 else [os.path.join(directory, f'.fx_{token}_{i}.wav')
+                                                    for i in range(len(pieces))]
         try:
-            self._run_sox(['-G', source, '-b', '16', '-e', 'signed-integer', '-r', str(rate), output,
-                           'trim', f'{lo:.6f}', f'{dur:.6f}'] + tempo_args(factor, dur),
-                          BASE_TIMEOUT + 4 * max(dur, out_s), self._cancel)
+            for part, (a, b, r), n in zip(parts, pieces, frames):
+                if self._cancel.is_set():
+                    raise ImportRefused('CANCELLED', 'Calcolo annullato.')
+                self._run_sox(['-G', source, '-b', '16', '-e', 'signed-integer', '-r', str(rate), part]
+                              + piece_args(a, b, r, n, file_s),
+                              BASE_TIMEOUT + 4 * max(b - a, n / rate), self._cancel)
+                with self._lock:
+                    self._status['done_n'] += 1
+                self._set()
+            if len(parts) > 1:
+                self._run_sox(parts + [output], BASE_TIMEOUT + 4 * out_s, self._cancel)
             info = audio_import.wav_info(output)
             if not audio_import.playable(info, rate) or not info['frames']:
                 raise ImportRefused('AUDIO_FAILED', 'Il file adattato non e\' leggibile.')
@@ -359,19 +390,19 @@ class AudioFx:
                 self._peaks(final)
             return os.path.basename(final), info['channels'], info['frames'] / rate
         finally:
-            audio_import._remove(output)
+            for path in set(parts) | {output}:
+                audio_import._remove(path)
 
-    def _run_tempo(self, old_bpm, new_bpm, before, spans, rate):
+    def _run_tempo(self, old_map, new_map, track_on, before, renders, rate):
         made, rendered = [], {}
         try:
-            for n, span in enumerate(spans):
+            for key, (file, pieces) in renders.items():
                 if self._cancel.is_set():
                     raise ImportRefused('CANCELLED', 'Calcolo annullato.')
-                rendered[span] = self._render_tempo(span, new_bpm / old_bpm, rate, made)
-                self._set(done_n=n + 1)
+                rendered[key] = self._render_tempo(file, pieces, rate, made)
             if self._cancel.is_set():
                 raise ImportRefused('CANCELLED', 'Calcolo annullato.')
-            refused = self._apply_tempo(old_bpm, new_bpm, before, rendered)
+            refused = self._apply_tempo(old_map, new_map, track_on, before, rendered)
             if refused:
                 raise ImportRefused(*refused)
             self._set(state='done')

@@ -17,6 +17,7 @@ import mido
 from helpers import make_daw, wait_until
 
 import project_store as ps
+from tempo_map import TempoMap
 
 NOTE_ON, NOTE_OFF, CC = 0x90, 0x80, 0xB0
 
@@ -631,21 +632,21 @@ class ReturnToStartTests(unittest.TestCase):
     """A24 / D6: dopo Stop di Record la posizione torna al punto di partenza."""
 
     def _record(self, daw, fi, start_beat, **kw):
-        daw.timeline_position = start_beat * daw.beat_duration
+        daw.timeline_position = daw.tempo.b2s(start_beat)
         self.assertTrue(daw.start_recording(0, **kw))
         self.assertEqual(daw.get_state()['record_start_beat'], start_beat)
         time.sleep(0.05)
         fi.feed(mido.Message('note_on', channel=0, note=60, velocity=90))
         self.assertTrue(wait_until(lambda: len(daw.tracks[0]) >= 1))
         time.sleep(0.05)
-        self.assertGreater(daw.timeline_position, start_beat * daw.beat_duration)
+        self.assertGreater(daw.timeline_position, daw.tempo.b2s(start_beat))
 
     def test_returns_after_record_stop_by_default(self):
         daw, fi, _ = make_daw()
         daw.arm_track(0, True)
         self._record(daw, fi, 4.0)
         daw.stop_recording()
-        self.assertAlmostEqual(daw.timeline_position, 4.0 * daw.beat_duration)
+        self.assertAlmostEqual(daw.timeline_position, daw.tempo.b2s(4.0))
         self.assertIsNone(daw.get_state()['record_start_beat'])
         self.assertEqual(len(daw.get_clips(0)), 1)              # dati e clip invariati
 
@@ -678,7 +679,7 @@ class ReturnToStartTests(unittest.TestCase):
         pos = daw.timeline_position
         daw.stop_recording()
         self.assertGreaterEqual(daw.timeline_position, pos)
-        self.assertGreater(daw.timeline_position, 2.0 * daw.beat_duration)
+        self.assertGreater(daw.timeline_position, daw.tempo.b2s(2.0))
 
     def test_stop_all_in_record_with_other_tracks_playing(self):
         daw, fi, _ = make_daw()
@@ -688,9 +689,9 @@ class ReturnToStartTests(unittest.TestCase):
         self.assertTrue(daw.is_playing)
         daw.stop_all()
         self.assertFalse(daw.is_playing or daw.is_recording)
-        self.assertAlmostEqual(daw.timeline_position, 1.0 * daw.beat_duration)
+        self.assertAlmostEqual(daw.timeline_position, daw.tempo.b2s(1.0))
         time.sleep(0.05)                                        # nessun thread la riscrive
-        self.assertAlmostEqual(daw.timeline_position, 1.0 * daw.beat_duration)
+        self.assertAlmostEqual(daw.timeline_position, daw.tempo.b2s(1.0))
 
     def test_record_stop_alone_also_stops_companion_playback(self):
         daw, fi, _ = make_daw()
@@ -699,13 +700,13 @@ class ReturnToStartTests(unittest.TestCase):
         self._record(daw, fi, 1.0)
         daw.stop_recording()
         self.assertFalse(daw.is_playing)
-        self.assertAlmostEqual(daw.timeline_position, 1.0 * daw.beat_duration)
+        self.assertAlmostEqual(daw.timeline_position, daw.tempo.b2s(1.0))
 
     def test_bpm_changed_uses_beats(self):
         daw, fi, _ = make_daw(bpm=120)
         daw.arm_track(0, True)
         self._record(daw, fi, 8.0)
-        daw.bpm, daw.beat_duration = 60, 1.0                    # simula un cambio BPM
+        daw.tempo = TempoMap.constant(60)                       # simula un cambio BPM
         daw.stop_recording()
         self.assertAlmostEqual(daw.timeline_position, 8.0)      # 8 beat a 60 BPM = 8 s
 

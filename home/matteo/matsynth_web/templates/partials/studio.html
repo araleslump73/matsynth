@@ -63,6 +63,82 @@
                     <div class="st-ruler-playhead" id="st-ruler-playhead"></div>
                 </div>
             </div>
+            {# Traccia Tempo (studio_tempo.js): fissa sotto il righello, c'e' solo se aggiunta da "+ Traccia". Chiusa mostra la
+               curva; aperta (tocco sul nome o sulla curva) strumenti e barra di conferma come la lane delle automazioni. #}
+            <div class="st-tempo-row" id="st-tempo-row" hidden>
+                <div class="st-tempo-head">
+                    <div class="st-tempo-top">
+                        <button type="button" class="st-tempo-name" id="st-tempo-open" aria-expanded="false" title="{{ t('studio.tempo_apri') }}">
+                            <i class="fas fa-tachometer-alt" aria-hidden="true"></i><span class="st-tempo-label">{{ t('studio.tempo_nome') }}</span><strong id="st-tempo-now">120</strong>
+                        </button>
+                        <button type="button" class="st-mini st-tempo-values" data-st-tempo="values" aria-haspopup="dialog" aria-expanded="false" title="{{ t('studio.tf_apri') }}" aria-label="{{ t('studio.tf_apri') }}"><i class="fas fa-sliders-h" aria-hidden="true"></i></button>
+                        <button type="button" class="st-mini st-tempo-remove" data-st-tempo="remove" title="{{ t('studio.tempo_togli') }}" aria-label="{{ t('studio.tempo_togli') }}"><i class="fas fa-times" aria-hidden="true"></i></button>
+                    </div>
+                    <div class="ed-atools st-tempo-tools" id="st-tempo-tools" role="group" aria-label="{{ t('editor.ae_strumenti') }}">
+                        <button type="button" class="ed-atool" data-st-atool="select" aria-pressed="true" title="{{ t('editor.ae_seleziona') }}" aria-label="{{ t('editor.ae_seleziona') }}"><i class="fas fa-mouse-pointer" aria-hidden="true"></i></button>
+                        <button type="button" class="ed-atool" data-st-atool="pencil" aria-pressed="false" title="{{ t('editor.ae_matita') }}" aria-label="{{ t('editor.ae_matita') }}"><i class="fas fa-pencil-alt" aria-hidden="true"></i></button>
+                        <button type="button" class="ed-atool" data-st-atool="line" aria-pressed="false" title="{{ t('editor.ae_linea') }}" aria-label="{{ t('editor.ae_linea') }}"><i class="fas fa-chart-line" aria-hidden="true"></i></button>
+                        <button type="button" class="ed-atool" data-st-atool="erase" aria-pressed="false" title="{{ t('editor.ae_cancella') }}" aria-label="{{ t('editor.ae_cancella') }}"><i class="fas fa-eraser" aria-hidden="true"></i></button>
+                    </div>
+                </div>
+                <div class="st-tempo-view">
+                    <div class="st-tempo-curve" id="st-tempo-curve" title="{{ t('studio.tempo_apri') }}"><canvas id="st-tempo-canvas" aria-hidden="true"></canvas><div class="st-tempo-playhead" id="st-tempo-playhead"></div></div>
+                    <div class="ed-abar st-tempo-bar" id="st-tempo-bar" role="status" aria-live="polite">
+                        <span class="ed-abar-text" id="st-tempo-bar-text"></span>
+                        <button type="button" class="st-btn ed-abar-btn" data-st-tbar="fixed" aria-pressed="false" hidden><i class="fas fa-grip-lines" aria-hidden="true"></i><span class="st-btn-label st-always">{{ t('editor.ae_valore_fisso') }}</span></button>
+                        <button type="button" class="st-btn ed-abar-btn" data-st-tbar="cancel"><span class="st-btn-label st-always">{{ t('editor.ae_annulla') }}</span></button>
+                        <button type="button" class="st-btn ed-abar-btn" data-st-tbar="ok"><i class="fas fa-check" aria-hidden="true"></i><span class="st-btn-label st-always">{{ t('editor.ae_fatto') }}</span></button>
+                        <button type="button" class="st-btn ed-abar-btn" data-st-tbar="listen"><i class="fas fa-headphones" aria-hidden="true"></i><span class="st-btn-label st-always">{{ t('editor.ae_ascolta') }}</span></button>
+                    </div>
+                </div>
+            </div>
+            {# Valori precisi della traccia Tempo (studio_tempo.js): pannello che non blocca la pagina; in "nuovo cambio" segue la testina. #}
+            <div class="st-tdlg" id="st-tempo-dlg" role="dialog" aria-labelledby="st-tdlg-title" hidden>
+                <form id="st-tempo-form" novalidate>
+                    <header class="st-tdlg-head">
+                        <span class="st-tdlg-icon"><i class="fas fa-tachometer-alt" aria-hidden="true"></i></span>
+                        <span class="st-tdlg-titles"><h3 id="st-tdlg-title">{{ t('studio.tf_titolo') }}</h3><span class="st-tdlg-sub" id="st-tf-what"></span></span>
+                        <button type="button" class="st-tdlg-x" data-st-tf="close" title="{{ t('studio.tf_chiudi') }}" aria-label="{{ t('studio.tf_chiudi') }}"><i class="fas fa-times" aria-hidden="true"></i></button>
+                    </header>
+                    <div class="st-tdlg-seg" role="radiogroup" aria-label="{{ t('studio.tf_tipo') }}">
+                        <button type="button" role="radio" data-st-tf-mode="step" aria-checked="true"><i class="fas fa-level-up-alt" aria-hidden="true"></i>{{ t('studio.tf_netto') }}</button>
+                        <button type="button" role="radio" data-st-tf-mode="ramp" aria-checked="false"><i class="fas fa-chart-line" aria-hidden="true"></i>{{ t('studio.tf_rampa') }}</button>
+                    </div>
+                    <div class="st-tdlg-grid">
+                        <div class="st-tdlg-field st-tdlg-wide">
+                            <label for="st-tf-at">{{ t('studio.tf_inizio') }}</label>
+                            <div class="st-tdlg-input"><input type="text" id="st-tf-at" inputmode="decimal" autocomplete="off" placeholder="17.1.1" title="{{ t('studio.tf_inizio_aiuto') }}"><button type="button" class="st-tdlg-here" data-st-tf="here" title="{{ t('studio.tf_testina') }}" aria-label="{{ t('studio.tf_testina') }}"><i class="fas fa-crosshairs" aria-hidden="true"></i></button></div>
+                        </div>
+                        <div class="st-tdlg-field" data-st-tf-ramp>
+                            <label for="st-tf-from">{{ t('studio.tf_da') }}</label>
+                            <div class="st-tdlg-input"><input type="number" id="st-tf-from" min="30" max="300" step="0.01" inputmode="decimal"><em>{{ t('shell.bpm') }}</em></div>
+                        </div>
+                        <div class="st-tdlg-field">
+                            <label for="st-tf-to" id="st-tf-to-label">{{ t('studio.tf_a') }}</label>
+                            <div class="st-tdlg-input st-tdlg-spin">
+                                <button type="button" data-st-tf="minus" title="{{ t('studio.tf_meno') }}" aria-label="{{ t('studio.tf_meno') }}"><i class="fas fa-minus" aria-hidden="true"></i></button>
+                                <input type="number" id="st-tf-to" min="30" max="300" step="0.01" inputmode="decimal"><em>{{ t('shell.bpm') }}</em>
+                                <button type="button" data-st-tf="plus" title="{{ t('studio.tf_piu') }}" aria-label="{{ t('studio.tf_piu') }}"><i class="fas fa-plus" aria-hidden="true"></i></button>
+                            </div>
+                        </div>
+                        <div class="st-tdlg-field" data-st-tf-ramp>
+                            <label for="st-tf-bars">{{ t('studio.tf_durata') }}</label>
+                            <div class="st-tdlg-input"><input type="number" id="st-tf-bars" min="0.25" max="64" step="0.25" value="1" inputmode="decimal"><em>{{ t('studio.tf_battute') }}</em></div>
+                        </div>
+                        <div class="st-tdlg-field" data-st-tf-ramp>
+                            <label for="st-tf-step">{{ t('studio.tf_passo') }}</label>
+                            <div class="st-tdlg-input"><select id="st-tf-step"><option value="1">1/4</option><option value="0.5">1/8</option><option value="0.25" selected>1/16</option></select></div>
+                        </div>
+                    </div>
+                    <p class="st-tdlg-sum" id="st-tf-sum" aria-live="polite"></p>
+                    <footer class="st-tdlg-foot">
+                        <button type="button" class="ms-btn ms-btn-secondary st-tdlg-del" data-st-tf="delete" hidden><i class="fas fa-trash" aria-hidden="true"></i> {{ t('studio.tf_elimina') }}</button>
+                        <span class="st-tdlg-gap"></span>
+                        <button type="button" class="ms-btn ms-btn-secondary" data-st-tf="close">{{ t('studio.tf_chiudi') }}</button>
+                        <button type="submit" class="ms-btn" data-st-tf="apply"><i class="fas fa-check" aria-hidden="true"></i> {{ t('studio.tf_applica') }}</button>
+                    </footer>
+                </form>
+            </div>
             <div class="st-hidden-bar" id="st-hidden-bar" role="group" aria-label="{{ t('studio.tracce_nascoste') }}" hidden>
                 <span>{{ t('studio.tracce_nascoste') }}</span>
                 <div class="st-hidden-tracks" id="st-hidden-tracks"></div>

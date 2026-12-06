@@ -74,6 +74,75 @@
 .st-ruler canvas { display: block; height: 32px; }
 .st-ruler-playhead, .st-playhead, .st-cursor { position: absolute; top: 0; left: 0; width: 2px; pointer-events: none; will-change: transform; }
 .st-ruler-playhead { height: 32px; background: var(--ms-danger); }
+/* Traccia Tempo (studio_tempo.js): fissa sotto il righello. Chiusa solo la curva; aperta strumenti e barra di conferma. */
+.st-tempo-row { display: flex; flex: 0 0 auto; height: 44px; border-bottom: 1px solid var(--ms-border); background: #0d0d14; }
+.st-tempo-row[hidden] { display: none; }
+.st-tempo-row.is-open { height: auto; }
+.st-tempo-head { flex: 0 0 var(--st-head); display: flex; flex-direction: column; gap: 6px; box-sizing: border-box; padding: 4px 6px 4px 10px; border-right: 1px solid var(--ms-border); overflow: hidden; }
+.st-tempo-top { display: flex; align-items: center; gap: 6px; min-height: 34px; }
+.st-tempo-name { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; min-height: 34px; padding: 0; border: 0; background: none; color: var(--ms-text); font: inherit; font-size: 0.8rem; text-align: left; cursor: pointer; }
+.st-tempo-name i { color: #ffab40; }
+.st-tempo-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-transform: uppercase; letter-spacing: 0.8px; font-size: 0.72rem; color: var(--ms-text-dim); }
+.st-tempo-name strong { margin-left: auto; font-variant-numeric: tabular-nums; color: #ffcf8a; }
+.st-tempo-remove { flex: 0 0 auto; }
+.st-tempo-row:not(.is-open) .st-tempo-remove, .st-tempo-row:not(.is-open) .st-tempo-tools { display: none; }
+.st-tempo-tools { flex-wrap: wrap; }
+.st-root.is-head-narrow .st-tempo-tools .ed-atool { width: 36px; height: 36px; }
+.st-tempo-view { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+.st-tempo-curve { position: relative; flex: 1 1 auto; min-height: 0; overflow: hidden; cursor: pointer; touch-action: pan-x pan-y; }
+.st-tempo-row.is-open .st-tempo-curve { cursor: default; }
+.st-tempo-row.is-open .st-tempo-curve.is-edit { touch-action: none; cursor: crosshair; }
+.st-tempo-curve canvas { display: block; }
+.st-tempo-row .st-tempo-bar { height: 44px; }
+.st-tempo-row:not(.is-open) .st-tempo-bar { display: none; }
+.st-tempo-row.is-open .st-tempo-curve { flex: 0 0 180px; height: 180px; }
+.st-tempo-playhead { position: absolute; top: 0; bottom: 0; left: 0; width: 2px; background: var(--ms-danger); pointer-events: none; will-change: transform; }
+.st-tempo-values[aria-expanded="true"] { border-color: #ffab40; color: #ffab40; }
+/* Pannello dei valori precisi: flottante, non blocca la pagina (la testina e il trasporto restano usabili). */
+.st-tdlg {
+    position: fixed; z-index: 3100; width: min(380px, calc(100vw - 24px)); box-sizing: border-box;
+    background: #15151f; border: 1px solid #2e2e44; border-top: 3px solid #ffab40; border-radius: 14px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 171, 64, 0.06); color: var(--ms-text);
+}
+.st-tdlg[hidden] { display: none; }
+.st-tdlg form { margin: 0; padding: 14px 16px 14px; }
+.st-tdlg-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.st-tdlg-icon { flex: 0 0 36px; height: 36px; display: inline-flex; align-items: center; justify-content: center; border-radius: 10px; background: rgba(255, 171, 64, 0.14); color: #ffab40; }
+.st-tdlg-titles { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.st-tdlg-titles h3 { margin: 0; font-size: 0.98rem; font-weight: 800; color: #fff; }
+.st-tdlg-sub { font-size: 0.74rem; color: var(--ms-text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.st-tdlg-sub.is-step { color: #ffcf8a; }
+.st-tdlg-x { flex: 0 0 36px; height: 36px; border: 0; border-radius: 10px; background: transparent; color: var(--ms-text-dim); cursor: pointer; }
+.st-tdlg-x:hover { background: var(--ms-surface-2); color: var(--ms-text); }
+.st-tdlg-seg { display: flex; padding: 3px; margin-bottom: 14px; border-radius: 10px; background: #0d0d14; border: 1px solid var(--ms-border); }
+.st-tdlg-seg button { flex: 1 1 0; display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 36px; border: 0; border-radius: 8px; background: transparent; color: var(--ms-text-dim); font: inherit; font-size: 0.85rem; font-weight: 600; cursor: pointer; }
+.st-tdlg-seg button[aria-checked="true"] { background: #2a2235; color: #ffcf8a; box-shadow: inset 0 0 0 1px rgba(255, 171, 64, 0.45); }
+.st-tdlg-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.st-tdlg-wide { grid-column: 1 / -1; }
+.st-tdlg-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.st-tdlg-field[hidden] { display: none; }
+.st-tdlg-field > label { font-size: 0.7rem; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase; color: var(--ms-text-dim); }
+.st-tdlg-input { display: flex; align-items: center; min-height: 40px; border: 1px solid var(--ms-border); border-radius: 10px; background: #0d0d14; overflow: hidden; }
+.st-tdlg-input:focus-within { border-color: #ffab40; box-shadow: 0 0 0 3px rgba(255, 171, 64, 0.15); }
+.st-tdlg-input input, .st-tdlg-input select { flex: 1 1 auto; min-width: 0; height: 40px; padding: 0 10px; border: 0; outline: 0; background: transparent; color: #fff; font-size: 1rem; font-variant-numeric: tabular-nums; }
+.st-tdlg-input select { appearance: auto; }
+.st-tdlg-input select option { background: #15151f; }
+.st-tdlg-input input::-webkit-outer-spin-button, .st-tdlg-input input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.st-tdlg-input input[type="number"] { -moz-appearance: textfield; }
+.st-tdlg-input em { flex: 0 0 auto; padding-right: 10px; font-style: normal; font-size: 0.72rem; color: var(--ms-text-dim); }
+.st-tdlg-input > button { flex: 0 0 40px; height: 40px; border: 0; background: transparent; color: var(--ms-text-dim); cursor: pointer; }
+.st-tdlg-input > button:hover { background: var(--ms-surface-2); color: var(--ms-text); }
+.st-tdlg-spin > button:first-child { border-right: 1px solid var(--ms-border); }
+.st-tdlg-spin > button:last-child { border-left: 1px solid var(--ms-border); }
+.st-tdlg-spin input { text-align: center; padding: 0 4px; }
+.st-tdlg-here.is-on { color: var(--ms-danger); }
+.st-tdlg-sum { min-height: 2.6em; margin: 14px 0 0; padding: 8px 10px; border-radius: 10px; background: #0d0d14; font-size: 0.8rem; line-height: 1.3; color: var(--ms-text); }
+.st-tdlg-sum.is-error { color: #ff8a8a; }
+.st-tdlg-foot { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+.st-tdlg-gap { flex: 1 1 auto; }
+.st-tdlg-del[hidden] { display: none; }
+.st-tdlg-del { color: #ff8a8a; }
+.st-pop-note { margin: 10px 0 0; font-size: 0.75rem; color: var(--ms-text-dim); }
 
 /* Sopra il fondo della timeline (sopra la panoramica), fuori dal flusso: comparendo non sposta le tracce. */
 .st-hidden-bar {

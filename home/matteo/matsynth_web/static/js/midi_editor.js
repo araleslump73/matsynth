@@ -71,9 +71,8 @@
     function toast(msg, kind) { if (shell && shell.toast) shell.toast(msg, kind); }
     function fmtBeat(b) { return units.beatsToBBT(b, ui.bpmeas || daw().beats_per_measure || 4).text; }
     function posBeat() {
-        var d = daw(), bpm = d.bpm > 0 ? d.bpm : 120;
         var sec = state.clockNow ? state.clockNow() : transport().position;    // orologio: avanza tra i tick
-        return Math.max(0, Number(sec || 0) * bpm / 60);
+        return SM.positionBeats(daw(), Number(sec || 0));                       // con la tempo map
     }
     function view() { return { ppb: ui.ppb, rowH: ui.rowH, scrollX: el.scroll.scrollLeft, scrollY: el.scroll.scrollTop }; }
     function trackColor(t) {

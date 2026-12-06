@@ -371,5 +371,7 @@ Cambiando il BPM in Studio con clip audio presenti si sceglie: **Adatta l'audio*
 - BPM e clip cambiano **insieme a calcolo finito**: fino ad allora il brano resta com'era. Un solo Annulla riporta BPM e clip; gli originali non si toccano.
 - Avanzamento ed esito nei messaggi di Studio. Rifiutato se nel frattempo cambiano le clip o il BPM, o parte Play/Record.
 
+Con la traccia Tempo (2026-12-06, [traccia-tempo.md](traccia-tempo.md)) lo stesso adattamento lavora a tratti, uno per zona di tempo, e c'e' una terza scelta, "Aggancia alla battuta".
+
 Limiti: ogni cambio rende dal file attuale, quindi piu' cambi di fila sommano gli artefatti (meglio annullare e rifare dal tempo originale); con rapporti forti (oltre circa 0,7-1,4) l'algoritmo si sente. **Non ancora provato sul Pi**: tempi di calcolo e ascolto.
 

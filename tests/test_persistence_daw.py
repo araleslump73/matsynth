@@ -17,6 +17,7 @@ import helpers
 from helpers import FIXTURES_DIR, make_daw, wait_until
 
 import project_store as ps
+from tempo_map import TempoMap
 from daw_recorder import DawError
 
 
@@ -290,7 +291,7 @@ class ClipOwnershipTests(unittest.TestCase):
         daw.add_note(0, 40, 100, 0.0, 0.5)        # evento libero preesistente
         daw.arm_track(0, True)
         for take in range(2):
-            daw.timeline_position = take * 8.0 * daw.beat_duration   # take 2 fuori dal clip del primo
+            daw.timeline_position = daw.tempo.b2s(take * 8.0)   # take 2 fuori dal clip del primo
             self.assertTrue(daw.start_recording(0))
             time.sleep(0.03)
             n = len(daw.tracks[0])
@@ -341,22 +342,60 @@ class ImportExportTests(unittest.TestCase):
         daw.undo()
         self.assertEqual(len(daw.get_clips(0)), 1)
 
-    def test_tempo_map_and_meter_need_conversion(self):
+    def test_tempo_map_becomes_the_tempo_track_meter_needs_conversion(self):
         daw, _, _ = make_daw()
         daw.add_note(0, 60, 100, 0.0, 1.0)
         before = list(daw.tracks[0])
-        for data, issue in ((_smf(tempos=(500000, 400000)), 'tempo_map'), (_smf(sig=(6, 8)), 'meter')):
-            with self.assertRaises(DawError) as ctx:
-                daw.import_midi(data)
-            self.assertEqual(ctx.exception.code, 'IMPORT_NEEDS_CONVERSION')
-            self.assertEqual(ctx.exception.details['issues'][0]['type'], issue)
-            self.assertEqual(daw.tracks[0], before)       # nessuna mutazione
-        info = daw.import_midi(_smf(tempos=(500000, 400000)), convert=True)
-        self.assertEqual(info['bpm'], 120)                # primo tempo
-        self.assertIn('IMPORT_CONVERTED', [w['code'] for w in info['warnings']])
+        with self.assertRaises(DawError) as ctx:
+            daw.import_midi(_smf(sig=(6, 8)))
+        self.assertEqual(ctx.exception.code, 'IMPORT_NEEDS_CONVERSION')
+        self.assertEqual(ctx.exception.details['issues'][0]['type'], 'meter')
+        self.assertEqual(daw.tracks[0], before)       # nessuna mutazione
+        info = daw.import_midi(_smf(tempos=(500000, 400000)))
+        self.assertEqual(info['bpm'], 120)                # primo tempo = BPM del brano
+        self.assertNotIn('IMPORT_CONVERTED', [w['code'] for w in info['warnings']])
+        self.assertTrue(daw.tempo_track)
+        self.assertEqual(daw.tempo_points(), [{'beat': 0, 'bpm': 120}, {'beat': 1.0, 'bpm': 150}])
+        daw.undo()                                        # l'import si annulla con la sua tempo map
+        self.assertEqual((daw.tempo_track, daw.tempo.key), (False, ((0, 120),)))
+        info = daw.import_midi(_smf(tempos=(500000,)))    # un solo tempo: nessuna traccia Tempo
+        self.assertFalse(daw.tempo_track)
         info = daw.import_midi(_smf(sig=(6, 8)), convert=True)
         self.assertEqual(daw.beats_per_measure, 4)
         self.assertNotIsInstance(DawError('X', 'y'), RuntimeError)
+
+    def test_tempo_out_of_range_inside_the_map_is_a_conversion(self):
+        daw, _, _ = make_daw()
+        data = _smf(tempos=(500000, mido.bpm2tempo(400)))
+        with self.assertRaises(DawError) as ctx:
+            daw.import_midi(data)
+        self.assertEqual(ctx.exception.details['issues'], [{'type': 'tempo_range', 'value': 400}])
+        daw.import_midi(data, convert=True)
+        self.assertEqual(daw.tempo_points(), [{'beat': 0, 'bpm': 120}, {'beat': 1.0, 'bpm': 300}])
+
+    def test_export_writes_every_tempo_step(self):
+        daw, _, _ = make_daw()
+        daw.add_note(0, 60, 100, 0.0, 1.0)
+        daw.add_note(0, 62, 100, 6.0, 1.0)
+        daw.tempo_track = True
+        daw.tempo = TempoMap([(0, 120), (4, 90), (5.5, 60)])
+        mid = mido.MidiFile(file=io.BytesIO(daw.export_midi()))
+        tempos, tick = [], 0
+        for msg in mid.tracks[0]:
+            tick += msg.time
+            if msg.type == 'set_tempo':
+                tempos.append((tick, round(mido.tempo2bpm(msg.tempo), 2)))
+        self.assertEqual(tempos, [(0, 120), (1920, 90), (2640, 60)])
+        notes = []
+        tick = 0
+        for msg in mid.tracks[0]:
+            tick += msg.time
+            if msg.type == 'note_on' and msg.velocity:
+                notes.append(tick)
+        self.assertEqual(notes, [0, 2880])                # le note restano sui loro battiti
+        back, _, _ = make_daw()
+        back.import_midi(daw.export_midi())               # andata e ritorno
+        self.assertEqual(back.tempo.key, daw.tempo.key)
 
     def test_sysex_is_dropped_and_counted(self):
         daw, _, _ = make_daw()

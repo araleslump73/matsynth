@@ -639,7 +639,10 @@
         // posto di quello del suono. Il browser dei suoni si nasconde: non cambierebbe niente della traccia audio.
         var audio = root.MatSynth.liveAudio.mount({
             list: stripList, host: $('lv-audio-panel'), say: mixSay,
-            beat: function () { var d = state.get('daw') || {}; return Math.round((state.clockNow ? state.clockNow() : d.timeline_position || 0) * (d.bpm || 120) / 60 * 1000) / 1000; },
+            beat: function () {
+                var d = state.get('daw') || {}, sec = state.clockNow ? state.clockNow() : d.timeline_position || 0;
+                return Math.round(root.MatSynth.tempoMap.of(d).s2b(sec) * 1000) / 1000;          // con la tempo map
+            },
             onSelect: function (slot) {
                 root.MatSynth.liveAudioSelected = slot;                 // il Rec della barra arma questa traccia
                 $('lv-detail-title').textContent = slot !== null ? tx('audio.traccia_audio') : tx('live.parte_selezionata');

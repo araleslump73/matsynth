@@ -13,7 +13,7 @@ Stato (2026-12-04): **fasi 1-3 scritte** (lettura, modifica nell'editor MIDI, la
 
 | Cosa | Perché |
 | --- | --- |
-| Cambio di tempo come curva | Oggi il BPM è uno solo per tutto il brano ([contracts.md](../contracts.md) 1.2: "Nessuna tempo map"). Una curva del tempo tocca playback, metronomo, Record, export MIDI/audio e posizioni in secondi: è un progetto a sé |
+| Cambio di tempo come curva | Oggi il BPM è uno solo per tutto il brano ([contracts.md](../contracts.md) 1.2: "Nessuna tempo map"). Una curva del tempo tocca playback, metronomo, Record, export MIDI/audio e posizioni in secondi: è un progetto a sé (fatto: [traccia-tempo.md](traccia-tempo.md)) |
 | Più lane aperte sulla stessa traccia | Si guarda un controllo alla volta, come in GarageBand. Si può aggiungere dopo |
 | Rampe vere | I CC sono a gradini. Una "linea" diventa una scala di gradini fitti (sezione 5.3) |
 

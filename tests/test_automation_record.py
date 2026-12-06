@@ -125,7 +125,7 @@ class OverdubTests(unittest.TestCase):
         self.addCleanup(daw.stop_all)
         self._base(daw)
         daw.arm_track(0, True)
-        daw.timeline_position = 8.0 * daw.beat_duration   # oltre il clip [0, 4)
+        daw.timeline_position = daw.tempo.b2s(8.0)   # oltre il clip [0, 4)
         self.assertTrue(daw.start_recording(0))
         time.sleep(0.03)
         daw.record_cc(0, CUTOFF, 50)
@@ -171,7 +171,7 @@ class ChaseAndRestoreTests(unittest.TestCase):
         daw, _, fo = make_daw()
         self.addCleanup(daw.stop_all)
         load(daw, 0, [cc_ev(0, CUTOFF, 10), cc_ev(2, CUTOFF, 80), cc_ev(6, CUTOFF, 120)] + note_pair(5, 60, 1))
-        daw.timeline_position = 3.0 * daw.beat_duration
+        daw.timeline_position = daw.tempo.b2s(3.0)
         self.assertTrue(daw.start_playback())
         self.assertTrue(wait_until(lambda: sent_ccs(fo)))
         self.assertEqual(sent_ccs(fo)[0], 80)             # non il 10 iniziale, non il 120 futuro
@@ -195,7 +195,7 @@ class ChaseAndRestoreTests(unittest.TestCase):
         load(daw, 0, [cc_ev(0, CUTOFF, 33), cc_ev(6, CUTOFF, 99)] + note_pair(5, 60, 1))
         daw.set_loop_points(4.0, 8.0)
         daw.toggle_loop()
-        daw.timeline_position = 4.0 * daw.beat_duration
+        daw.timeline_position = daw.tempo.b2s(4.0)
         self.assertTrue(daw.start_playback())
         self.assertTrue(wait_until(lambda: sent_ccs(fo)))
         self.assertEqual(sent_ccs(fo)[0], 33)             # l'evento a beat 0 e' fuori dal loop ma vale ancora
@@ -333,7 +333,7 @@ class Mug73Tests(unittest.TestCase):
         daw.mug73_sink = got.append
         load(daw, 0, mug_group(0, 'cutoff', 0.1) + mug_group(2, 'cutoff', 0.6) + mug_group(8, 'cutoff', 1.0)
              + note_pair(40, 60, 1))
-        daw.timeline_position = 3.0 * daw.beat_duration
+        daw.timeline_position = daw.tempo.b2s(3.0)
         self.assertTrue(daw.start_playback())
         self.assertTrue(wait_until(lambda: got))
         daw.stop_playback()

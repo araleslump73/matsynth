@@ -99,6 +99,7 @@
                 <label class="ms-field"><span>{{ t('shell.bpm') }}</span><input type="number" id="st-bpm" class="ms-select" min="20" max="300" step="1" inputmode="numeric" value="120"></label>
                 <label class="ms-field"><span>{{ t('shell.metro') }}</span><select id="st-meter" class="ms-select"><option value="4">4/4</option><option value="3">3/4</option></select></label>
             </div>
+            <p class="st-pop-note" id="st-bpm-tempo-note" hidden>{{ t('studio.tempo_chip_aiuto') }}</p>
         </div>
 
     </header>
@@ -147,6 +148,7 @@
     <!-- Ordine obbligatorio: moduli puri -> shell (boot sincrono) -> codice legacy. Tutti classici, in fondo al body. -->
     <script src="/static/js/i18n.js"></script>
     <script src="/static/js/units.js"></script>
+    <script src="/static/js/tempo_map.js"></script>
     <script src="/static/js/state.js"></script>
     <script src="/static/js/api.js"></script>
     <script src="/static/js/touch_gesture.js"></script>
@@ -158,6 +160,7 @@
     <script src="/static/js/studio_audio.js"></script>
     <script src="/static/js/studio_fx.js"></script>
     <script src="/static/js/studio_drums.js"></script>
+    <script src="/static/js/studio_tempo.js"></script>
     <script src="/static/js/live_audio.js"></script>
     <script src="/static/js/studio.js"></script>
 <script src="/static/js/editor_model.js"></script>

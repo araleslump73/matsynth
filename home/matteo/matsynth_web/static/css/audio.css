@@ -171,3 +171,4 @@
 .au-eq-compact .au-eq-band .kb-val { font-size: 0.74rem; }
 .au-eq-compact .au-eq-band .kb-lbl { margin-top: 2px; font-size: 0.6rem; letter-spacing: 0.3px; }
 @media (max-width: 767px) { .au-eq-compact { width: auto; } }
+.st-au-note { flex: 1 0 100%; margin: 0; font-size: 0.78rem; color: var(--ms-text-dim); text-align: center; }

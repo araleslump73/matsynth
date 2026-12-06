@@ -10,6 +10,7 @@ import wave
 import helpers  # noqa: F401  (aggiunge matsynth_web a sys.path)
 import audio_fx
 import audio_import
+from tempo_map import TempoMap
 
 SOURCE = 'a' * 32 + '.wav'
 
@@ -113,7 +114,7 @@ class JobTest(unittest.TestCase):
         if self.hang is not None:
             self.hang.set()
             return _Proc(None)
-        output = next(a for a in cmd if os.path.basename(a).startswith('.fx_') and a.endswith('.wav'))
+        output = [a for a in cmd if os.path.basename(a).startswith('.fx_') and a.endswith('.wav')][-1]   # l'uscita e' l'ultima
         write_wav(output, self.out[0], 48000, self.out[1])
         renders = sum(1 for c in self.commands if '-r' in c)
         kwargs['stderr'].write('sox FAIL prova: motivo vero\n')
@@ -213,37 +214,63 @@ class JobTest(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 'AUDIO_UNAVAILABLE')
         self.assertEqual(job.status()['state'], 'idle')
 
-    def test_tempo_renders_each_span_then_applies_once(self):
+    def test_tempo_renders_a_chain_then_applies_once(self):
         self.out = (4.8, 1)
         tempo = []
         job = audio_fx.AudioFx(lambda: self.tmp, lambda: 48000, None, None, emit=self.states.append,
                                spawn=self.spawn, which={'sox': 'sox'}.get, poll=0.001,
                                apply_tempo=lambda *a: tempo.append(a))
         before = {0: self.clips}
-        status = job.start_tempo(120, 100, before, [(SOURCE, 0.0, 4.0)])
+        m0, m1 = TempoMap.constant(120), TempoMap.constant(100)
+        renders = {('k',): (SOURCE, ((0.0, 4.0, 100 / 120),))}
+        status = job.start_tempo(m0, m1, False, before, renders)
         self.assertEqual((status['effect'], status['bpm'], status['total_n']), ('tempo', 100, 1))
         with self.assertRaises(audio_import.ImportRefused) as ctx:
-            job.start_tempo(120, 90, before, [(SOURCE, 0.0, 4.0)])
+            job.start_tempo(m0, TempoMap.constant(90), False, before, renders)
         self.assertEqual(ctx.exception.code, 'OPERATION_IN_PROGRESS')
         job.thread.join(5)
         self.assertEqual(job.status()['state'], 'done', job.status())
-        (old, new, got, rendered), = tempo
-        self.assertEqual((old, new, got), (120, 100, before))
-        (span, (name, channels, seconds)), = rendered.items()
-        self.assertEqual((span, channels, seconds), ((SOURCE, 0.0, 4.0), 1, 4.8))
-        cmd = self.commands[0]
-        self.assertEqual(cmd[cmd.index('trim'):], ['trim', '0.000000', '4.000000', 'tempo', '0.833333',
-                                                   'pad', '0', '0.1', 'trim', '0', '4.800000'])
+        (old, new, on, got, rendered), = tempo
+        self.assertEqual((old, new, on, got), (m0, m1, False, before))
+        (key, (name, channels, seconds)), = rendered.items()
+        self.assertEqual((key, channels, seconds), (('k',), 1, 4.8))
+        cmd, = self.commands                                    # un tratto solo: niente concatenazione
+        self.assertEqual(cmd[cmd.index('trim'):], ['trim', '0.000000', '4.200000', 'tempo', '0.833333',
+                                                   'pad', '0', '0.1', 'trim', '0.000000', '230400s'])
         self.assertIn(name, self.pool())
+
+    def test_tempo_pieces_are_rendered_apart_and_joined(self):
+        tempo = []
+        job = audio_fx.AudioFx(lambda: self.tmp, lambda: 48000, None, None, emit=self.states.append,
+                               spawn=self.spawn, which={'sox': 'sox'}.get, poll=0.001,
+                               apply_tempo=lambda *a: tempo.append(a) and None)
+        renders = {('k',): (SOURCE, ((0.0, 2.0, 1), (2.0, 4.0, 0.5)))}
+        job.start_tempo(TempoMap.constant(120), TempoMap([(0, 120), (4, 60)]), True, {0: self.clips}, renders)
+        job.thread.join(5)
+        self.assertEqual((job.status()['state'], job.status()['done_n'], job.status()['total_n']), ('done', 2, 2))
+        first, second, join = self.commands
+        self.assertEqual(first[first.index('trim'):], ['trim', '0.000000', '96000s'])          # r = 1: copiato
+        self.assertEqual(second[second.index('trim'):], ['trim', '1.800000', '2.400000', 'tempo', '0.500000',
+                                                         'pad', '0', '0.1', 'trim', '0.400000', '192000s'])
+        parts = [first[first.index('trim') - 1], second[second.index('trim') - 1]]
+        self.assertEqual(join[-3:], parts + [join[-1]])                                         # sox p0 p1 uscita
+        self.assertEqual(self.pool(), sorted([SOURCE, SOURCE + '.peaks', tempo[0][4][('k',)][0]]))   # niente avanzi
+
+    def test_piece_frames_add_up_exactly(self):
+        pieces = [(0.0, 0.1, 1.01), (0.1, 0.2, 1.02), (0.2, 0.3, 1.03)]
+        frames = audio_fx.piece_frames(pieces, 44100)
+        self.assertEqual(sum(frames), round(sum((b - a) / r for a, b, r in pieces) * 44100))
 
     def test_tempo_refused_or_failed_leaves_no_file(self):
         job = audio_fx.AudioFx(lambda: self.tmp, lambda: 48000, None, None, spawn=self.spawn,
                                which={'sox': 'sox'}.get, poll=0.001, apply_tempo=lambda *a: ('REVISION_CONFLICT', 'x'))
+        m0, m1 = TempoMap.constant(120), TempoMap.constant(100)
+        other = 'c' * 32 + '.wav'
         with self.assertRaises(audio_import.ImportRefused) as ctx:
-            job.start_tempo(120, 100, {0: [clip(file='c' * 32 + '.wav')]}, [('c' * 32 + '.wav', 1.0, 5.0)])
+            job.start_tempo(m0, m1, False, {0: [clip(file=other)]}, {('k',): (other, ((1.0, 5.0, 0.8),))})
         self.assertEqual((ctx.exception.code, job.status()['state']), ('NOT_FOUND', 'idle'))
         self.assertIn('voce', ctx.exception.message)
-        job.start_tempo(120, 100, {0: self.clips}, [(SOURCE, 0.0, 5.0)])
+        job.start_tempo(m0, m1, False, {0: self.clips}, {('k',): (SOURCE, ((0.0, 2.0, 1), (2.0, 5.0, 0.8)))})
         job.thread.join(5)
         self.assertEqual(job.status()['error']['code'], 'REVISION_CONFLICT')
         self.assertEqual(self.pool(), [SOURCE, SOURCE + '.peaks'])

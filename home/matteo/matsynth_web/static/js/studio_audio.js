@@ -156,13 +156,25 @@
         }, function () { cache[file] = 'missing'; });
     }
 
-    function draw(canvas, peaks, clip, color) {
+    // Secondi nel file a una frazione `f` (0..1) della larghezza della clip. La clip e' larga in BATTITI: con un cambio di
+    // tempo dentro la clip (traccia Tempo, audio non adattato) i secondi non sono lineari sulla larghezza.
+    function fileTimeAt(clip, tm, f) {
+        if (!tm || tm.isConstant) return clip.offset_s + f * clip.dur_s;
+        var b0 = tm.s2b(clip.start_s), b1 = tm.s2b(clip.start_s + clip.dur_s);
+        return clip.offset_s + tm.b2s(b0 + f * (b1 - b0)) - clip.start_s;
+    }
+    api.fileTimeAt = fileTimeAt;
+
+    function draw(canvas, peaks, clip, color, tm) {
         var g = canvas.getContext('2d');
         var w = canvas.width, h = canvas.height, mid = h / 2;
         g.clearRect(0, 0, w, h);
         g.fillStyle = color;
+        var t0 = fileTimeAt(clip, tm, 0);
         for (var x = 0; x < w; x++) {
-            var v = peakBetween(peaks, clip.offset_s + x / w * clip.dur_s, clip.offset_s + (x + 1) / w * clip.dur_s) / 255;
+            var t1 = fileTimeAt(clip, tm, (x + 1) / w);
+            var v = peakBetween(peaks, t0, t1) / 255;
+            t0 = t1;
             var len = Math.max(1, v * (h - 2));
             g.fillRect(x, mid - len / 2, 1, len);
         }
@@ -183,7 +195,7 @@
         var canvas = el('canvas', { class: 'st-au-wave', 'aria-hidden': 'true' });
         canvas.width = Math.max(1, Math.min(MAX_CANVAS, Math.round(width)));
         canvas.height = Math.max(8, Math.round(height - 4));
-        draw(canvas, peaks, clip, color);
+        draw(canvas, peaks, clip, color, root.MatSynth && root.MatSynth.tempoMap ? root.MatSynth.tempoMap.of(daw) : null);
         div.insertBefore(canvas, div.firstChild);
     };
 
@@ -247,8 +259,9 @@
         function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }
         [['midi', 'fa-music', tx('audio.traccia_midi'), tx('audio.strumenti_e_note')],
          ['audio', 'fa-wave-square', tx('audio.traccia_audio'), tx('audio.file_e_registrazioni')],
-         ['drums', 'fa-drum', tx('drummer.titolo'), tx('drummer.descrizione')]].forEach(function (k) {
-            if (k[0] === 'drums' && (!allow || allow.drums === undefined)) return;     // solo dove si puo' (Studio)
+         ['drums', 'fa-drum', tx('drummer.titolo'), tx('drummer.descrizione')],
+         ['tempo', 'fa-tachometer-alt', tx('audio.traccia_tempo'), tx('audio.cambi_di_tempo')]].forEach(function (k) {
+            if ((k[0] === 'drums' || k[0] === 'tempo') && (!allow || allow[k[0]] === undefined)) return;     // solo dove si puo' (Studio)
             var b = el('button', { type: 'button', class: 'st-au-kind', 'data-kind': k[0] });
             b.appendChild(el('i', { class: 'fas ' + k[1], 'aria-hidden': 'true' }));
             b.appendChild(el('strong', {}, k[2]));
@@ -265,11 +278,12 @@
         if (first) first.focus();
     };
 
-    // Cambio di BPM con clip audio: `pick('stretch' | 'keep')` adatta l'audio o lo lascia com'e'; `cancel()` con
-    // Annulla, tocco fuori o Esc (il BPM resta quello di prima).
-    api.chooseTempo = function (from, to, pick, cancel) {
+    // Cambio di tempo con clip audio: `pick('stretch' | 'anchor' | 'keep')` adatta l'audio, lo aggancia alla battuta o lo
+    // lascia nei secondi; `cancel()` con Annulla, tocco fuori o Esc (il tempo resta quello di prima). `title`: il titolo
+    // (predefinito "Tempo da X a Y BPM: e l'audio?").
+    api.chooseTempo = function (from, to, pick, cancel, title) {
         var overlay = el('div', { class: 'st-au-chooser' });
-        var title = tx('audio.tempo_titolo', { from: from, to: to });
+        title = title || tx('audio.tempo_titolo', { from: from, to: to });
         var box = el('div', { class: 'st-au-chooser-box', role: 'dialog', 'aria-modal': 'true', 'aria-label': title });
         box.appendChild(el('h3', {}, title));
         var done = false;
@@ -283,6 +297,7 @@
         }
         function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(null); } }
         [['stretch', 'fa-wave-square', tx('audio.tempo_adatta'), tx('audio.tempo_adatta_desc')],
+         ['anchor', 'fa-thumbtack', tx('audio.tempo_aggancia'), tx('audio.tempo_aggancia_desc')],
          ['keep', 'fa-lock', tx('audio.tempo_lascia'), tx('audio.tempo_lascia_desc')]].forEach(function (k) {
             var b = el('button', { type: 'button', class: 'st-au-kind', 'data-tempo': k[0] });
             b.appendChild(el('i', { class: 'fas ' + k[1], 'aria-hidden': 'true' }));
@@ -291,6 +306,7 @@
             b.addEventListener('click', function () { close(k[0]); });
             box.appendChild(b);
         });
+        box.appendChild(el('p', { class: 'st-au-note' }, tx('audio.tempo_nota')));
         var no = el('button', { type: 'button', class: 'ms-btn ms-btn-secondary', 'data-tempo': 'cancel' }, tx('audio.tempo_annulla'));
         no.addEventListener('click', function () { close(null); });
         box.appendChild(no);

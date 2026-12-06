@@ -108,6 +108,7 @@ class DrummerClipsMixin:
             source, guide = ({follow: music[follow]} if follow in music else {}), follow
         bar = 3 if self.beats_per_measure == 3 else 4
         rings = {ch: r for ch, r in getattr(self, '_drum_rings', {}).items() if ch in source}
+        # quanto tiene un suono, in battiti: al tempo del brano (beat 0), anche con la traccia Tempo
         key = (follow, bar, tuple((ch, id(n)) for ch, n in sorted(source.items())),
                float(self.bpm), tuple(sorted((ch, r[0]) for ch, r in rings.items())))
         cache = self.__dict__.setdefault('_drum_ctx_cache', {})
@@ -172,7 +173,7 @@ class DrummerClipsMixin:
             new_ids = array('H', [ids[i] for i in keep])
             for cid, (_ch, start, end, bpb, settings, prev, nxt, end_fill, _sig) in mine.items():
                 generated = drummer.generate(
-                    settings, start, end, bpb, self.bpm, channel=ch, prev_settings=prev,
+                    settings, start, end, bpb, self.tempo.bpm_at(start), channel=ch, prev_settings=prev,
                     next_settings=nxt, end_fill=end_fill, context=self._drum_ctx.get(cid))
                 new_events += generated
                 new_ids += array('H', [cid]) * len(generated)

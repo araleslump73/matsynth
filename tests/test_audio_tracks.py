@@ -12,6 +12,7 @@ import wave
 import helpers
 import audio_tracks
 import project_store
+from tempo_map import TempoMap
 from test_persistence_app import _AppCase
 
 NAME = 'a' * 32 + '.wav'
@@ -234,14 +235,50 @@ class ModelTest(unittest.TestCase):
         counter = iter(range(100, 200))
         return lambda: next(counter)
 
-    def test_file_spans_join_what_touches(self):
-        tracks = [{'clips': [clip(1, 0, 2, offset=0), clip(2, 2, 3, offset=2), clip(3, 9, 1, offset=8)]},
-                  {'clips': [clip(4, 0, 1, offset=1, file=OTHER), clip(5, 5, 1, offset=4.5)]}]
-        self.assertEqual(audio_tracks.file_spans(tracks), [(NAME, 0.0, 5.5), (NAME, 8.0, 9.0), (OTHER, 1.0, 2.0)])
-        spans_ = audio_tracks.file_spans(tracks)
-        self.assertEqual(audio_tracks.span_of(spans_, clip(3, 9, 1, offset=8)), (NAME, 8.0, 9.0))
-        faster = audio_tracks.stretch_clip(clip(3, 9, 1, offset=8), 2.0, (NAME, 8.0, 9.0), (OTHER, 1, 0.5))
-        self.assertEqual(spans([faster]) + [(faster['file'], faster['file_s'])], [(4.5, 0.0, 0.5), (OTHER, 0.5)])
+    def test_chains_group_the_pieces_of_a_cut(self):
+        clips = [clip(1, 0, 2, offset=0), clip(2, 2, 3, offset=2), clip(3, 9, 1, offset=8), clip(4, 5, 1, offset=9)]
+        # 4 tocca la 2 sulla timeline (5 s) ma non nel file: catena a parte
+        self.assertEqual([[c['id'] for c in ch] for ch in audio_tracks.chains(clips)], [[1, 2], [4], [3]])
+
+    def test_warp_plan_cuts_where_either_tempo_changes(self):
+        m0 = TempoMap.constant(120)                         # 2 battiti al secondo
+        m1 = TempoMap([(0, 120), (4, 60), (6, 120)])        # battiti 4..6 a meta' velocita'
+        start, dur, pieces = audio_tracks.warp_plan([clip(1, 1.0, 4.0, offset=0.5)], m0, m1)    # battiti 2..10
+        self.assertEqual((start, dur), (1.0, 5.0))          # 1 s (2..4) + 2 s (4..6) + 2 s (6..10)
+        self.assertEqual(pieces, ((0.5, 1.5, 1), (1.5, 2.5, 0.5), (2.5, 4.5, 1)))
+
+    def test_stretch_keeps_every_clip_on_its_beats(self):
+        m0 = TempoMap.constant(120)
+        m1 = TempoMap([(0, 120), (4, 60), (6, 120)])
+        # 1+2: un taglio (battiti 2..10, attraversa i cambi); 3: battiti 12..14, dopo i cambi
+        clips = [clip(1, 1.0, 1.5, offset=0.5), clip(2, 2.5, 2.5, offset=2.0), clip(3, 6.0, 1.0, offset=7.0)]
+        renders = audio_tracks.tempo_renders([{'clips': clips}], m0, m1)
+        (key, (file, pieces)), = renders.items()            # solo la catena che attraversa i cambi
+        self.assertEqual((file, len(pieces)), (NAME, 3))
+        out = audio_tracks.stretch_clips(clips, m0, m1, {key: (OTHER, 1, 5.0)})
+        self.assertEqual(spans(out), [(1.0, 0.0, 2.0), (3.0, 2.0, 3.0), (7.0, 7.0, 1.0)])
+        self.assertEqual([c['file'] for c in out], [OTHER, OTHER, NAME])       # la 3 si sposta soltanto
+        self.assertTrue(audio_tracks.can_join(out[0], out[1]))                 # il taglio resta contiguo
+        self.assertEqual([round(m1.s2b(c['start_s']), 6) for c in out], [2, 5, 12])
+
+    def test_same_chains_render_once_and_nothing_when_tempo_is_equal(self):
+        m0, m1 = TempoMap.constant(120), TempoMap.constant(100)
+        tracks = [{'clips': [clip(1, 0, 2), clip(2, 4, 2)]}, {'clips': [clip(3, 1, 2)]}]
+        self.assertEqual(len(audio_tracks.tempo_renders(tracks, m0, m1)), 1)
+        self.assertEqual(audio_tracks.tempo_renders(tracks, m0, m0), {})
+        late = TempoMap([(0, 120), (100, 90)])                                 # cambio dopo tutte le clip
+        self.assertEqual(audio_tracks.tempo_renders(tracks, m0, late), {})
+
+    def test_anchor_moves_starts_and_trims_overlaps(self):
+        m0 = TempoMap.constant(120)
+        m1 = TempoMap([(0, 120), (4, 240)])                 # dal battito 4 doppia velocita'
+        clips = [clip(1, 0.0, 3.0), clip(2, 3.0, 1.0, offset=3.0), clip(3, 5.0, 0.5, offset=5.0)]
+        out = audio_tracks.anchor_clips(clips, m0, m1)
+        # 2: battito 6 -> 2,5 s e la 1 (lunga 3 s) si accorcia; 3: battito 10 -> 3,5 s; durate e file uguali
+        self.assertEqual(spans(out), [(0.0, 0.0, 2.5), (2.5, 3.0, 1.0), (3.5, 5.0, 0.5)])
+        squeezed = audio_tracks.anchor_clips([clip(1, 0.0, 3.0), clip(2, 2.01, 1.0)],
+                                             m0, TempoMap([(0, 300)]))        # la prima resterebbe < MIN_CLIP_S
+        self.assertEqual([c['id'] for c in squeezed], [1, 2])
 
     def test_carve_trims_splits_and_removes(self):
         clips = [clip(1, 0, 4), clip(2, 6, 2)]
@@ -649,13 +686,15 @@ class AppTest(_AppCase):
         one = daw.audio_add_clip(tid, NAME, 'a', 1, 4.0, beat=4)['new_clip_id']        # 2 s con 120 BPM
         two = daw.audio_split_clip(tid, one, 6)['new_clip_id']                          # taglio a 3 s
         before = daw.audio_clips_by_track()
-        spans_ = audio_tracks.file_spans([{'clips': c} for c in before.values()])
-        self.assertEqual(spans_, [(NAME, 0.0, 4.0)])                                    # un solo tratto
-        rendered = {spans_[0]: (OTHER, 1, 4.8)}                                         # 120 -> 100 BPM
-        self.assertIsNone(daw.audio_apply_tempo(130, 100, before, rendered))            # BPM cambiato nel frattempo
-        self.assertEqual(daw.last_error['code'], 'REVISION_CONFLICT')
-        self.assertEqual(daw.audio_apply_tempo(120, 100, before, rendered), {'bpm': 100, 'changed': 2})
-        self.assertEqual(daw.bpm, 100)
+        m0, m1 = daw.tempo, TempoMap.constant(100)
+        renders = audio_tracks.tempo_renders([{'clips': c} for c in before.values()], m0, m1)
+        (key, (file, pieces)), = renders.items()                                        # una catena sola
+        self.assertEqual((file, pieces), (NAME, ((0.0, 4.0, round(100 / 120, 9)),)))
+        rendered = {key: (OTHER, 1, 4.8)}                                               # 120 -> 100 BPM
+        self.assertIsNone(daw.audio_apply_tempo_map(TempoMap.constant(130), m1, False, before, rendered))
+        self.assertEqual(daw.last_error['code'], 'REVISION_CONFLICT')                   # tempo cambiato nel frattempo
+        res = daw.audio_apply_tempo_map(m0, m1, False, before, rendered)
+        self.assertEqual((res['bpm'], res['changed'], daw.bpm), (100, 2, 100))
         first, second = daw.audio_clip_copies(tid, [one, two])
         self.assertEqual(spans([first, second]), [(2.4, 0.0, 1.2), (3.6, 1.2, 3.6)])
         self.assertTrue(audio_tracks.can_join(first, second))                           # il taglio resta senza buchi
@@ -663,6 +702,66 @@ class AppTest(_AppCase):
         self.assertEqual([(b['start_beat'], b['end_beat']) for b in beats], [(4.0, 6.0), (6.0, 12.0)])
         daw.undo()
         self.assertEqual((daw.bpm, daw.audio_clips_by_track()), (120, before))
+
+    def test_tempo_track_routes(self):
+        daw = self.app.daw
+        tid = daw.audio_add_track('Voce')['id']
+        daw.audio_add_clip(tid, NAME, 'a', 1, 4.0, beat=8)                              # battiti 8..16 (4 s .. 8 s)
+        pts = [{'beat': 0, 'bpm': 120}, {'beat': 4, 'bpm': 60}]
+        r = self.client.put('/api/daw/tempo', json={'points': pts})
+        self.assertEqual((r.status_code, r.get_json()['error']['code']), (404, 'NOT_FOUND'))     # prima la traccia
+        r = self.client.post('/api/daw/tempo/track', json={'on': True})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertEqual(daw.get_state()['tempo'], [{'beat': 0, 'bpm': 120}])
+        for body, code in (({'points': [{'beat': 1, 'bpm': 120}]}, 'VALIDATION_FAILED'),
+                           ({'points': pts, 'audio': 'boh'}, 'BAD_REQUEST'),
+                           ({'points': pts, 'expected_revision': -1}, 'REVISION_CONFLICT')):
+            r = self.client.put('/api/daw/tempo', json=body)
+            self.assertEqual(r.get_json()['error']['code'], code, body)
+        rev = daw.revision
+        r = self.client.put('/api/daw/tempo', json={'points': pts, 'audio': 'anchor', 'expected_revision': rev})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertEqual(r.get_json()['tempo'], pts)
+        # agganciata: il battito 8 ora e' a 2 s + 4 s = 6 s; la durata resta 4 s
+        (c,) = daw.audio_clips_by_track()[tid]
+        self.assertEqual((c['start_s'], c['dur_s']), (6.0, 4.0))
+        self.assertEqual(daw._undo_stack[-1]['label'], 'Cambia tempo')
+        r = self.client.put('/api/daw/tempo', json={'points': [{'beat': 0, 'bpm': 120}, {'beat': 4, 'bpm': 90}]})
+        (c,) = daw.audio_clips_by_track()[tid]
+        self.assertEqual(c['start_s'], 6.0)                                             # keep: ferma nei secondi
+        daw.undo()
+        daw.undo()
+        self.assertEqual((daw.tempo.key, daw.audio_clips_by_track()[tid][0]['start_s']), (((0, 120),), 4.0))
+        self.client.put('/api/daw/tempo', json={'points': pts})
+        r = self.client.post('/api/daw/tempo/track', json={'on': False, 'audio': 'anchor'})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertIsNone(daw.get_state()['tempo'])
+        self.assertEqual((daw.bpm, daw.tempo.is_constant()), (120, True))
+        self.assertEqual(daw._undo_stack[-1]['label'], 'Togli traccia Tempo')
+        daw.undo()
+        self.assertEqual(daw.get_state()['tempo'], pts)
+
+    def test_tempo_stretch_route_starts_the_job(self):
+        daw = self.app.daw
+        tid = daw.audio_add_track('Voce')['id']
+        daw.audio_add_clip(tid, NAME, 'a', 1, 4.0, beat=8)                              # battiti 8..16
+        self.client.post('/api/daw/tempo/track', json={'on': True})
+        effects = self.app.effects
+        self.addCleanup(setattr, effects, '_which', effects._which)
+        self.addCleanup(setattr, effects, '_rate', effects._rate)
+        effects._which, effects._rate = {'sox': 'sox'}.get, lambda: 48000
+        late = [{'beat': 0, 'bpm': 120}, {'beat': 40, 'bpm': 60}]                      # dopo la clip: niente da rendere
+        r = self.client.put('/api/daw/tempo', json={'points': late, 'audio': 'stretch'})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        # prima della clip e tornato a 120: la clip si sposta soltanto (battito 8 = 1 s + 2 s + 2 s)
+        early = [{'beat': 0, 'bpm': 120}, {'beat': 2, 'bpm': 60}, {'beat': 4, 'bpm': 120}]
+        r = self.client.put('/api/daw/tempo', json={'points': early, 'audio': 'stretch'})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertEqual(daw.audio_clips_by_track()[tid][0]['start_s'], 5.0)
+        inside = early + [{'beat': 10, 'bpm': 90}]                                     # dentro la clip: sox
+        r = self.client.put('/api/daw/tempo', json={'points': inside, 'audio': 'stretch'})
+        self.assertEqual((r.status_code, r.get_json()['error']['code']), (404, 'NOT_FOUND'), r.get_json())   # file assente
+        self.assertEqual(daw.tempo_points(), early)
 
     def test_bpm_route_starts_the_tempo_job_only_when_asked(self):
         daw = self.app.daw
