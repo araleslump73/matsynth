@@ -654,7 +654,9 @@ test('recordPlan: tracce armate, altrimenti arma la parte selezionata', () => {
 
 test('mixer: fader senza scorrimento pagina, bersagli >= 44 px, nessun vecchio selettore parti', () => {
     const css = read('static/css/live.css');
-    assert.match(css, /\.lv-fader \{[^}]*touch-action: none/);
+    // Verticale = fader, mai la pagina; orizzontale = scorrono le strisce. Il tocco lo arbitra touch_gesture.js.
+    assert.match(css, /\.lv-fader \{[^}]*touch-action: pan-x/);
+    assert.match(code('static/js/live.js'), /gate\(el, \{ axis: 'y'/);
     assert.match(css, /\.lv-flag \{[^}]*min-height: var\(--ms-touch\)/);
     assert.match(css, /\.lv-strip-src \{[^}]*min-height: var\(--ms-touch\)/);
     const js = code('static/js/live.js');

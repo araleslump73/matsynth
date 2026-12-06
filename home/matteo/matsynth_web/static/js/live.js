@@ -26,6 +26,12 @@
 
 
     var tx = (typeof module === 'object' && module.exports ? require('./i18n.js') : window.MatSynth.i18n).t;    // testi: cartella static/lang
+
+    // Arbitro del tocco per i fader verticali (touch_gesture.js); null fuori dal browser (test).
+    function touchGate(el, onGrab) {
+        var tg = root && root.MatSynth && root.MatSynth.touchGesture;
+        return tg ? tg.gate(el, { axis: 'y', onGrab: onGrab }) : null;
+    }
     /* ══════════════════ Parte pura ══════════════════ */
 
     var MASTER = [
@@ -511,15 +517,22 @@
         }
         function faderEnabled(r) { return r.fader.getAttribute('aria-disabled') !== 'true'; }
         function stripOf(node) { var li = node.closest ? node.closest('.lv-strip') : null; return li ? parseInt(li.getAttribute('data-part'), 10) : -1; }
+        function grabFader(pt) {
+            var f = pt.target.closest('.lv-fader'), t = stripOf(f);
+            faderDrag = t;
+            if (f.setPointerCapture) { try { f.setPointerCapture(pt.pointerId); } catch (err) { /* puntatore gia' rilasciato */ } }
+            setFader(t, faderValue(pt.clientY, f.getBoundingClientRect()), false);
+        }
+        // Al dito: in verticale il fader parte subito, in orizzontale scorrono le strisce (touch_gesture.js).
+        var faderTouch = touchGate(stripList, grabFader);
         stripList.addEventListener('pointerdown', function (e) {
             var f = e.target.closest ? e.target.closest('.lv-fader') : null;
             if (!f || f.closest('.lv-strip-au')) return;
             var t = stripOf(f);
             if (!faderEnabled(strips[t])) { mixSay(tx('live.questo_strumento_non_dichiara_il'), 'warn'); return; }
-            faderDrag = t;
-            if (f.setPointerCapture) { try { f.setPointerCapture(e.pointerId); } catch (err) { /* puntatore gia' rilasciato */ } }
-            setFader(t, faderValue(e.clientY, f.getBoundingClientRect()), false);
             e.preventDefault();
+            if (faderTouch && e.pointerType === 'touch') { faderTouch.down(e); return; }
+            grabFader(e);
         });
         stripList.addEventListener('pointermove', function (e) {
             if (faderDrag < 0) return;
@@ -757,14 +770,19 @@
             showMaster(key, v, true);
             coal.push(key, v, null, !!final);
         }
+        function grabMaster(pt) {
+            var f = pt.target.closest('.lv-fader'), key = f.getAttribute('data-eff');
+            masterDrag = key;
+            if (f.setPointerCapture) { try { f.setPointerCapture(pt.pointerId); } catch (err) { /* puntatore gia' rilasciato */ } }
+            setMaster(key, masterFromFraction(masterEls[key].def, faderFraction(pt.clientY, f.getBoundingClientRect())), false);
+        }
+        var masterTouch = touchGate(masterHost, grabMaster);
         masterHost.addEventListener('pointerdown', function (e) {
             var f = e.target.closest ? e.target.closest('.lv-fader') : null;
             if (!f) return;
-            var key = f.getAttribute('data-eff');
-            masterDrag = key;
-            if (f.setPointerCapture) { try { f.setPointerCapture(e.pointerId); } catch (err) { /* puntatore gia' rilasciato */ } }
-            setMaster(key, masterFromFraction(masterEls[key].def, faderFraction(e.clientY, f.getBoundingClientRect())), false);
             e.preventDefault();
+            if (masterTouch && e.pointerType === 'touch') { masterTouch.down(e); return; }
+            grabMaster(e);
         });
         masterHost.addEventListener('pointermove', function (e) {
             if (!masterDrag) return;

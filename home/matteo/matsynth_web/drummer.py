@@ -12,6 +12,11 @@ cosa farebbe un batterista vero:
 - Groove. Piano/forte sceglie fra tre famiglie di groove molto diverse
   (cross-stick e hi-hat, rullante pieno, ride/crash); semplice/complesso sceglie
   il groove della famiglia e quante ghost notes e abbellimenti aggiungere.
+- Andatura (`pace`). 'half' stende il disegno di una battuta di groove su due
+  (in 4/4 il rullante cade sul 3), 'double' ne mette due in una. Anche fill,
+  intro e preparazione dei finali la seguono (a meta' velocita' un fill e' uno
+  piu' corto disteso, al doppio uno piu' lungo stretto); battute, crash d'arrivo,
+  finali sull'accordo tenuto e stacchi restano al tempo del brano.
 - Frasi. Le battute si contano dall'inizio della musica: a fine frase da 4 una
   piccola variazione o un fill, a fine 8 e 16 un fill piu' probabile e lungo.
 - Ascolto (`context`, da drum_follow.py). Il fill va dove la melodia respira e
@@ -44,6 +49,7 @@ SETTINGS_VERSION = 2
 STYLES = tuple(P.STYLES)
 INTROS = ('auto', 'none', 'always')
 ENDINGS = ('auto', 'none', 'always')
+PACES = ('half', 'normal', 'double')
 KIT_PARTS = ('kick_snare', 'toms', 'hats_ride', 'percussion')
 _KICK_SNARE = {35, 36, 37, 38, 39, 40}
 _TOMS = {41, 43, 45, 47, 48, 50}
@@ -51,6 +57,7 @@ _CYMBALS = {42, 44, 46, 49, 51, 52, 53, 55, 57, 59}
 # I piatti degli accenti, con il volume a parte (impostazione 'cymbals').
 _ACCENT_CYMBALS = {CRASH, CRASH_2, SPLASH, CHINA}
 CYMBALS_DEFAULT = 0.8
+DYNAMICS_DEFAULT = 0.5
 HUMANIZER_DEFAULT = 0.5
 GHOSTS_DEFAULT = 0.5
 
@@ -65,7 +72,7 @@ def part_of(note):
     return 'percussion'
 
 
-_KNEE = 100                 # velocity oltre cui i colpi si comprimono invece di schiacciarsi su 127
+_KNEE = 90                  # velocity oltre cui i colpi si comprimono invece di schiacciarsi su 127
 NOTE_LEN = 0.125            # beat; i suoni GM di batteria ignorano il note-off
 _MIN_LEN = 0.001
 _SAME_HIT = 0.02            # due colpi sullo stesso pezzo piu' vicini di cosi' sono uno
@@ -123,6 +130,7 @@ def normalize_settings(settings=None):
                                            and 0 <= follow < 16)):
         follow = 'auto'
     intro, ending = settings.get('intro'), settings.get('ending')
+    pace = settings.get('pace')
     return {
         'v': SETTINGS_VERSION,
         'style': style,
@@ -132,11 +140,13 @@ def normalize_settings(settings=None):
         'fill': _unit(settings.get('fill'), 0.5),
         'swing': _unit(settings.get('swing'), P.STYLES[style]['swing']),
         'cymbals': _unit(settings.get('cymbals'), CYMBALS_DEFAULT),
+        'dynamics': _unit(settings.get('dynamics'), DYNAMICS_DEFAULT),
         'humanizer': _unit(settings.get('humanizer'), HUMANIZER_DEFAULT),
         'ghosts': _unit(settings.get('ghosts'), GHOSTS_DEFAULT),
         'intro': intro if intro in INTROS else 'auto',
         'ending': ending if ending in ENDINGS else 'auto',
         'follow': follow,
+        'pace': pace if pace in PACES else 'normal',
         'kit': {part: bool(kit.get(part, True)) for part in KIT_PARTS},
         'seed': seed,
     }
@@ -144,7 +154,7 @@ def normalize_settings(settings=None):
 
 def _differs(a, b):
     """Due sezioni sono diverse abbastanza da meritare un passaggio?"""
-    return (a['style'] != b['style'] or abs(a['loudness'] - b['loudness']) >= 0.12
+    return (a['style'] != b['style'] or a['pace'] != b['pace'] or abs(a['loudness'] - b['loudness']) >= 0.12
             or abs(a['complexity'] - b['complexity']) >= 0.2)
 
 
@@ -167,6 +177,8 @@ class _Player:
         # Lo slider conta piu' del carattere: chi ha poca voglia di fill ne fa meno, ma lo slider si sente sempre.
         self.F = min(1.0, s['fill'] * (0.5 + 0.5 * self.who['fill']))
         self._loud = {}
+        # Quanto piu' lenti suonano fill, intro e finali: l'andatura del groove, vista dal tempo.
+        self.stretch = {'half': 2.0, 'double': 0.5}.get(s['pace'], 1.0)
 
     # ── dinamica ──────────────────────────────────────────────────────
     def loudness(self, bar):
@@ -201,7 +213,7 @@ class _Player:
         groove = grooves[index]
         cx = s['complexity']
         hits = []
-        for pos, lane, vel, orn in groove['hits'][(bar - self.origin) % groove['bars']]:
+        for pos, lane, vel, orn in self.pattern(groove, bar):
             if orn:
                 # Anche a zero qualche ghost resta: quelle scritte nel groove e un po' di ornamenti.
                 chance = (0.15 + 0.85 * s['ghosts']) * (1.0 + who['ghost']) if lane == 's' else cx * 0.9
@@ -229,6 +241,30 @@ class _Player:
             hits = [(p, 'r' if lane == 'h' else lane, v, g) for p, lane, v, g in hits]
         hits = self.details(bar, hits)
         return _exclusive(hits)
+
+    def pattern(self, groove, bar):
+        """Il disegno scritto di `groove` che cade nella battuta `bar` del brano,
+        letto all'andatura chiesta."""
+        pace, rel, bars = self.s['pace'], bar - self.origin, groove['bars']
+        if pace == 'half':
+            half = self.bar_len / 2.0
+            first = rel % 2 * half
+            return [((pos - first) * 2, lane, vel, orn)
+                    for pos, lane, vel, orn in groove['hits'][rel // 2 % bars]
+                    if first <= pos < first + half]
+        if pace != 'double':
+            return groove['hits'][rel % bars]
+        out, grid = [], self.db['grid']
+        for part in range(2):
+            for pos, lane, vel, orn in groove['hits'][(2 * rel + part) % bars]:
+                pos = (part * self.bar_len + pos) / 2.0
+                # Piatti e ghost piu' fitti della griglia dello stile (o degli ottavi)
+                # diventerebbero una mitragliatrice: si lasciano.
+                light = lane in ('h', 'o', 'r') or (lane == 's' and vel < 50)
+                if light and all(abs(pos * n - round(pos * n)) > 1e-6 for n in (grid, 2)):
+                    continue
+                out.append((pos, lane, vel, orn))
+        return out
 
     def details(self, bar, hits):
         """Piccoli tocchi che seguono gli slider passo per passo: una cassa in piu' o
@@ -402,6 +438,19 @@ class _Player:
         return min(bar_len, fill['beats']), fill, arrival
 
     def choose_fill(self, length, target, transition, rng):
+        """Un fill che sta in `length` movimenti, suonato all'andatura della clip: a meta'
+        velocita' e' un fill piu' corto disteso, al doppio uno piu' lungo stretto.
+        Se non ce n'e' uno che ci sta, nessun fill."""
+        stretch = self.stretch
+        if stretch != 1:
+            fit = [f['beats'] for f in self.db['fills'] if f['beats'] * stretch <= length + 1e-9]
+            if not fit:
+                return None
+            length = max(fit)
+        fill = self._choose_fill(length, target, transition, rng)
+        return None if fill is None else drum_db.stretch_fill(fill, stretch)
+
+    def _choose_fill(self, length, target, transition, rng):
         # Non per tutte le lunghezze ci sono fill (in 4/4 non ce ne sono da 3 movimenti):
         # si prende la lunghezza disponibile piu' vicina, meglio piu' corta.
         sizes = {f['beats'] for f in self.db['fills']}
@@ -509,7 +558,7 @@ def _gap(player, a, b, start, end):
     stop_at = math.ceil(a * 2 - 1e-6) / 2.0
     names = {e[0]: i for i, e in enumerate(db['endings'])}
     kind = rng.choice(('soft', 'splash') if level == 0 else ('hit1', 'roll', 'troll'))
-    rel = drum_db.render_ending(db, names[kind], bar_len)
+    rel = drum_db.render_ending(db, names[kind], bar_len, None, player.stretch)
     first = stop_at + min(p for p, *_r in rel)
     cuts.append((max(first, start), stop_at))
     out += [(stop_at + p, lane, v, g) for p, lane, v, g in rel if stop_at + p >= start - 1e-9]
@@ -576,7 +625,7 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
                        and (energy <= 2 if level == 0 else energy >= (2 if level == 2 else 1))]
             index = rng.choice(choices or range(len(db['intros'])))
             at = first_full * bar_len
-            hits += [(at + p, lane, v, g) for p, lane, v, g in drum_db.render_intro(db, index, bars, bar_len)]
+            hits += [(at + p, lane, v, g) for p, lane, v, g in drum_db.render_intro(db, index, bars, bar_len, pl.stretch)]
             if level >= 1 or db['intros'][index][3] == 3:
                 arrivals.add(intro_end_bar)
 
@@ -607,7 +656,7 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
                     choice, hold = names['hit1' if pl.level(int(T // bar_len)) else 'soft'], None
                 else:
                     hold = min(hold, room)
-            rel = drum_db.render_ending(db, choice, bar_len, hold)
+            rel = drum_db.render_ending(db, choice, bar_len, hold, pl.stretch)
             ending_hits = [(T + p, lane, v, g) for p, lane, v, g in rel]
             ending_from = T + min(p for p, *_r in rel) - 1e-6
         silent.append((ending_from, float('inf')))
@@ -753,7 +802,10 @@ def _render(hits, s, pl, start, end, bpm, channel, db):
         if rnd is None:                            # uno per battuta: le battute restano indipendenti
             rnd = rngs[bar] = random.Random(f"{seed}:h:{bar}").random
             loud = pl.loudness(bar)
-            gains[bar] = ((0.62 + 0.55 * loud) * power, 0.85 + 0.3 * loud)
+            # La dinamica (0-1) e' quanto il gain segue la forza: a 0 e' fisso, a 1 sale di 0.6 su tutta la corsa.
+            # La forza di base (0.6) suona uguale a ogni dinamica; le ghost seguono meno.
+            span = 0.6 * s['dynamics']
+            gains[bar] = ((0.95 + span * (loud - 0.6)) * power, 1.03 + 0.55 * span * (loud - 0.6))
         frac = beat % 1.0
         if swing:
             q = frac * 4

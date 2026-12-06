@@ -16,6 +16,7 @@
             fetch: function () { return root.fetch.apply(root, arguments); },
             io: typeof root.io === 'function' ? root.io : null,
             FormData: root.FormData,
+            XMLHttpRequest: root.XMLHttpRequest,
             AbortController: root.AbortController
         });
     }
@@ -216,6 +217,29 @@
         });
     }
 
+    /* Invio di un file grande, cosi' com'e', con avanzamento (fetch non lo da'). Nessun timeout: la durata
+     * dipende da file e rete. -> {promise, abort()}; la promise non rigetta mai, come request(). */
+    function upload(url, file, onProgress) {
+        var xhr = new env.XMLHttpRequest();
+        var promise = new Promise(function (resolve) {
+            function lost() { resolve(clientError('NETWORK_ERROR', tx('api.upload_interrotto'))); }
+            xhr.open('POST', url);
+            xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+            if (xhr.upload && onProgress) {
+                xhr.upload.onprogress = function (e) { if (e.lengthComputable) onProgress(e.loaded, e.total); };
+            }
+            xhr.onload = function () {
+                var body = xhr.responseText;
+                try { body = JSON.parse(body); } catch (e) { /* testo legacy */ }
+                resolve(normalize(xhr.status, body));
+            };
+            xhr.onerror = lost;
+            xhr.onabort = lost;
+            xhr.send(file);
+        });
+        return { promise: promise, abort: function () { xhr.abort(); } };
+    }
+
     /* Comando con fallback (2.5): se il socket e' connesso usa SOLO l'ack, altrimenti SOLO HTTP.
      * Mai entrambi: un comando non va duplicato su due canali. Dopo un timeout d'ack NON si
      * ripete via HTTP (esito sconosciuto: potrebbe essere stato eseguito). */
@@ -242,6 +266,7 @@
     return {
         TIMEOUTS: TIMEOUTS,
         request: request,
+        upload: upload,
         emit: emit,
         command: command,
         on: on,

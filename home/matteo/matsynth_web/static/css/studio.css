@@ -533,7 +533,8 @@
 .st-dr-padwrap { display: flex; flex-direction: column; gap: 8px; }
 .st-dr-pad {
     position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 190px; box-sizing: border-box; overflow: hidden;
-    border: 1px solid #2c3550; border-radius: 14px; cursor: crosshair; touch-action: none;
+    border: 1px solid #2c3550; border-radius: 14px; cursor: crosshair;
+    touch-action: pan-y;     /* il pannello scorre partendo dal pad; il pad prende il dito solo quando e' suo (touch_gesture.js) */
     -webkit-user-select: none; user-select: none;
     background:
         radial-gradient(circle, rgba(255, 255, 255, 0.13) 1px, transparent 1.5px) 0 0 / 14px 14px,
@@ -574,6 +575,11 @@
 .st-dr-padread:disabled { opacity: 0.5; }
 
 /* Riquadri (Tocco, Tutta la traccia): slider su una riga, nome | barra | valore, alta 44 px. */
+.st-dr-pace { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.st-dr-pace-btn { min-height: 44px; border: 1px solid var(--ms-border); border-radius: 8px; background: transparent; color: var(--ms-text-dim); font-weight: 700; }
+.st-dr-pace-btn[aria-pressed="true"] { border-color: #245a6e; background: rgba(0, 212, 255, 0.12); color: #fff; }
+.st-dr-pace-btn:focus-visible { outline: none; box-shadow: var(--ms-focus); }
+.st-dr-pace-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .st-dr-sec { display: flex; flex-direction: column; }
 .st-dr-panel { padding: 10px 12px 6px; border: 1px solid var(--dr-line); border-radius: 14px; background: var(--dr-panel); }
 .st-dr-row { display: grid; grid-template-columns: 5.6em minmax(0, 1fr) 3.3em; align-items: center; column-gap: 10px; height: 44px; }

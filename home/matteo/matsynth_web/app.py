@@ -2,6 +2,7 @@ from flask import Flask, render_template, request, jsonify, send_file
 from flask_socketio import SocketIO, emit
 import socket
 import os
+import errno
 import shlex
 import io
 import json
@@ -35,6 +36,9 @@ socketio = SocketIO(app, cors_allowed_origins="*", async_mode='threading')
 
 # Configurazione
 SF2_DIR = "/usr/share/sounds/sf2/"
+SF2_DEFAULT = 'GeneralUser-GS.sf2'     # ripiego di startfluid.sh: non si cancella
+SF2_MAX_BYTES = 1024 * 1024 * 1024     # upload di un SoundFont
+SF2_FREE_MARGIN = 512 * 1024 * 1024    # spazio che un upload deve lasciare libero sulla SD
 FLUID_HOST = "127.0.0.1"
 FLUID_PORT = 9800
 STATE_FILE = '/home/matteo/matsynth_web/last_state.json'
@@ -3055,7 +3059,7 @@ def _do_soundfont_load(filename, mark_dirty):
 
 @app.route('/api/soundfonts')
 def api_soundfonts():
-    return jsonify(ok(files=_sf_files(), current=sf_state.public()))
+    return jsonify(ok(files=_sf_files(), current=sf_state.public(), default=SF2_DEFAULT))
 
 
 @app.route('/api/soundfont/status')
@@ -3074,12 +3078,133 @@ def api_soundfont_load():
     busy = _transport_busy()
     if busy:
         return _respond(busy)
-    if not sf_state.begin(f):
-        return _respond(err('SOUNDFONT_LOADING', 'Caricamento SoundFont gia\' in corso'))
+    with SF2_FILES_LOCK:                       # non si carica un file mentre lo si cancella
+        if f not in _sf_files():
+            return _respond(err('NOT_FOUND', f'SoundFont non trovato: {f}', {'kind': 'soundfont'}))
+        if not sf_state.begin(f):
+            return _respond(err('SOUNDFONT_LOADING', 'Caricamento SoundFont gia\' in corso'))
     job = sf_state.public()
     # Thread dedicato, sequenziale: nessun lock DAW/stato tenuto durante il caricamento.
     threading.Thread(target=_run_soundfont_load, args=(f,), daemon=True).start()
     return jsonify(ok('Caricamento avviato', job=job)), 202
+
+
+# ── File SoundFont: upload e cancellazione ──────────────────────────────
+
+SF2_FILES_LOCK = threading.Lock()      # cancellazione, avvio caricamento, nome finale di un upload
+SF2_UPLOAD_LOCK = threading.Lock()     # un upload alla volta
+SF2_CHUNK = 256 * 1024
+SF2_SYNC_EVERY = 8 * 1024 * 1024
+
+
+def _sf_upload_name(name):
+    """Nome sicuro per un file nuovo (anche per la console FluidSynth), con
+    estensione minuscola; None se non e' un .sf2/.sf3."""
+    stem, ext = os.path.splitext(os.path.basename(name))
+    ext = ext.lower()
+    stem = ''.join(c if c.isalnum() or c in ' ._()+-' else '_' for c in stem).strip(' .')[:96]
+    return stem + ext if stem and ext in ('.sf2', '.sf3') else None
+
+
+def _sf_receive(stream, path, length):
+    """Scrive il corpo della richiesta in `path` a blocchi. Il file puo' superare
+    la RAM del Pi: si sincronizza e si libera la page cache strada facendo.
+    False se i byte non sono un SoundFont intero."""
+    done = synced = 0
+    with open(path, 'wb') as out:
+        while done < length:
+            chunk = stream.read(min(SF2_CHUNK, length - done))
+            if not chunk:
+                return False
+            if not done:
+                head = chunk
+                while len(head) < 12:
+                    more = stream.read(12 - len(head))
+                    if not more:
+                        return False
+                    head += more
+                chunk = head
+                # RIFF <dimensione> sfbk: la dimensione scopre anche i file troncati.
+                if head[:4] != b'RIFF' or head[8:12] != b'sfbk' or int.from_bytes(head[4:8], 'little') + 8 > length:
+                    return False
+            out.write(chunk)
+            done += len(chunk)
+            if done - synced >= SF2_SYNC_EVERY or done >= length:
+                out.flush()
+                os.fsync(out.fileno())
+                if hasattr(os, 'posix_fadvise'):
+                    os.posix_fadvise(out.fileno(), 0, done, os.POSIX_FADV_DONTNEED)
+                synced = done
+    return True
+
+
+@app.route('/api/soundfonts/<name>', methods=['POST'])
+def api_soundfont_upload(name):
+    """Il corpo e' il file cosi' com'e' (niente multipart: Werkzeug lo
+    appoggerebbe in /tmp, che sul Pi e' in RAM ed e' piu' piccolo dei font)."""
+    if request.mimetype != 'application/octet-stream':
+        return _respond(err('BAD_REQUEST', 'Content-Type application/octet-stream atteso'))
+    final = _sf_upload_name(name)
+    if not final:
+        return _respond(err('BAD_REQUEST', 'Serve un file .sf2 o .sf3', {'field': 'name'}))
+    length = request.content_length
+    if not length:
+        return _respond(err('BAD_REQUEST', 'File vuoto', {'field': 'file'}))
+    if length > SF2_MAX_BYTES:
+        return _respond(err('PAYLOAD_TOO_LARGE', 'SoundFont troppo grande', {'limit_bytes': SF2_MAX_BYTES}))
+    busy = _transport_busy()                   # scrivere sulla SD puo' far saltare l'audio
+    if busy:
+        return _respond(busy)
+    if not SF2_UPLOAD_LOCK.acquire(blocking=False):
+        return _respond(err('OPERATION_IN_PROGRESS', 'Un altro upload di SoundFont e\' in corso'))
+    part = os.path.join(SF2_DIR, '.upload.part')       # non finisce per .sf2: non compare in elenco
+    exists = err('NAME_EXISTS', f'Esiste gia\' il SoundFont {final}', {'file': final})
+    try:
+        if os.path.lexists(os.path.join(SF2_DIR, final)):
+            return _respond(exists)
+        if os.path.lexists(part):
+            os.remove(part)                    # resto di un upload interrotto
+        if length + SF2_FREE_MARGIN > shutil.disk_usage(SF2_DIR).free:
+            return _respond(err('DISK_FULL', 'Spazio insufficiente sul dispositivo'))
+        sock = request.environ.get('werkzeug.socket')
+        if sock is not None:
+            sock.settimeout(60)                # client sparito: non tenere il lock per sempre
+        if not _sf_receive(request.stream, part, length):
+            return _respond(err('VALIDATION_FAILED', 'Il file non e\' un SoundFont completo', {'file': final}))
+        with SF2_FILES_LOCK:
+            if os.path.lexists(os.path.join(SF2_DIR, final)):
+                return _respond(exists)
+            os.replace(part, os.path.join(SF2_DIR, final))
+    except OSError as e:
+        print(f'[SoundFont] upload di {final} fallito: {e}')
+        code = 'DISK_FULL' if e.errno == errno.ENOSPC else 'DISK_ERROR'
+        return _respond(err(code, f'Upload non riuscito: {e}'))
+    finally:
+        try:
+            if os.path.lexists(part):
+                os.remove(part)
+        except OSError:
+            pass
+        SF2_UPLOAD_LOCK.release()
+    return jsonify(ok('SoundFont aggiunto', file=final)), 201
+
+
+@app.route('/api/soundfonts/<name>', methods=['DELETE'])
+def api_soundfont_delete(name):
+    with SF2_FILES_LOCK:
+        if name not in _sf_files():
+            return _respond(err('NOT_FOUND', f'SoundFont non trovato: {name}', {'kind': 'soundfont'}))
+        sf = sf_state.public()
+        # Anche il font salvato: e' quello che si ricarica al prossimo avvio.
+        in_use = (sf['file'] if sf['state'] in ('loading', 'loaded') else None, get_last_state().get('font'))
+        if name == SF2_DEFAULT or name in in_use:
+            return _respond(err('SOUNDFONT_IN_USE', f'SoundFont {name} in uso o predefinito: non si cancella',
+                                {'file': name}))
+        try:
+            os.remove(os.path.join(SF2_DIR, name))
+        except OSError as e:
+            return _respond(err('DISK_ERROR', f'Cancellazione non riuscita: {e}'))
+    return jsonify(ok('SoundFont eliminato', file=name))
 
 
 # ── Scene (4.1-4.5, 4.7) ────────────────────────────────────────────────

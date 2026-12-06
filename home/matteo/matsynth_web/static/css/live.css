@@ -404,7 +404,8 @@
 .lv-strip-src:disabled { opacity: 0.5; border-style: dashed; cursor: not-allowed; }
 
 .lv-fader-wrap { display: flex; flex-direction: column; align-items: center; gap: 2px; }
-.lv-fader { position: relative; width: 52px; height: 104px; touch-action: none; cursor: ns-resize; --v: 0.787; border-radius: 8px; }
+.lv-fader { position: relative; width: 52px; height: 104px; touch-action: pan-x;   /* il verticale e' del fader (touch_gesture.js) */
+    cursor: ns-resize; --v: 0.787; border-radius: 8px; }
 .lv-fader:focus-visible { outline: none; box-shadow: var(--ms-focus); }
 .lv-fader-track {
     position: absolute; left: 50%; top: 8px; bottom: 8px; width: 8px; transform: translateX(-50%);
@@ -572,7 +573,7 @@
     --ka: 0deg; --kb: 0deg; --kc: var(--ms-accent); --kring: #3a3a58; --ksize: 46px;
     position: relative; display: grid; place-items: center; width: var(--ksize); height: var(--ksize); border-radius: 50%;
     background: conic-gradient(from -135deg, var(--kring) 0deg var(--ka), var(--kc) var(--ka) var(--kb), var(--kring) var(--kb) 270deg, transparent 270deg 360deg);
-    touch-action: none; cursor: ns-resize; user-select: none; -webkit-user-select: none;
+    touch-action: pan-x; cursor: ns-resize; user-select: none; -webkit-user-select: none;   /* pan-x: il verticale e' della manopola (touch_gesture.js) */
 }
 .kb-dial::before {
     content: ""; position: absolute; inset: 6px; border-radius: 50%;

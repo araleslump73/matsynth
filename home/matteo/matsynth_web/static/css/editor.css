@@ -91,7 +91,7 @@
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
 }
 .ed-pop .st-field { justify-content: space-between; }
-.ed-pop input[type="range"] { flex: 1 1 auto; min-height: var(--ms-touch); accent-color: var(--ms-accent); }
+.ed-pop input[type="range"] { flex: 1 1 auto; min-height: var(--ms-touch); touch-action: pan-y; accent-color: var(--ms-accent); }
 .ed-pop output { min-width: 3.5em; text-align: right; }
 .ed-pop .ms-note { margin: 0; font-size: 0.75rem; }
 

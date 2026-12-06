@@ -462,12 +462,19 @@
             if (e && e.type === 'pointerup' && now - lastTap < 350) { lastTap = 0; change(def, true); return; }   // doppio tocco: valore iniziale
             lastTap = now;
         }
+        function grab(pt) {
+            drag = { y: pt.clientY, v: cur === null ? def : cur, moved: false };
+            if (dial.setPointerCapture) { try { dial.setPointerCapture(pt.pointerId); } catch (err) { /* puntatore gia' rilasciato */ } }
+            if (opts.onDrag) opts.onDrag(true);
+        }
+        // Al dito: in verticale la manopola gira subito, in orizzontale scorre il contenitore (touch_gesture.js).
+        var tg = root && root.MatSynth && root.MatSynth.touchGesture;
+        var touch = tg ? tg.gate(dial, { axis: 'y', onGrab: grab }) : null;
         dial.addEventListener('pointerdown', function (e) {
             if (!enabled) { if (opts.onBlocked) opts.onBlocked(); return; }
-            drag = { y: e.clientY, v: cur === null ? def : cur, moved: false };
-            if (dial.setPointerCapture) { try { dial.setPointerCapture(e.pointerId); } catch (err) { /* puntatore gia' rilasciato */ } }
-            if (opts.onDrag) opts.onDrag(true);
             e.preventDefault();
+            if (touch && e.pointerType === 'touch') { touch.down(e); return; }
+            grab(e);
         });
         dial.addEventListener('pointermove', function (e) {
             if (!drag) return;

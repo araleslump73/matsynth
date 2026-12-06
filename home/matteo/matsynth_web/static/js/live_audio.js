@@ -144,13 +144,20 @@
             var v = faderValue(e.clientY, r.fader.getBoundingClientRect());
             if (v !== r.v) { showFader(r, v); sendVolume(drag, v); }
         }
+        function grab(pt) {
+            var f = pt.target.closest('.lv-strip-au .lv-fader');
+            drag = slotOf(f);
+            if (f.setPointerCapture) { try { f.setPointerCapture(pt.pointerId); } catch (err) { /* gia' rilasciato */ } }
+            move(pt);
+        }
+        // Al dito: in verticale il fader parte subito, in orizzontale scorrono le strisce (touch_gesture.js).
+        var touch = root.MatSynth && root.MatSynth.touchGesture ? root.MatSynth.touchGesture.gate(opts.list, { axis: 'y', onGrab: grab }) : null;
         opts.list.addEventListener('pointerdown', function (e) {
             var f = e.target.closest ? e.target.closest('.lv-strip-au .lv-fader') : null;
             if (!f) return;
-            drag = slotOf(f);
-            if (f.setPointerCapture) { try { f.setPointerCapture(e.pointerId); } catch (err) { /* gia' rilasciato */ } }
-            move(e);
             e.preventDefault();
+            if (touch && e.pointerType === 'touch') { touch.down(e); return; }
+            grab(e);
         });
         opts.list.addEventListener('pointermove', function (e) { if (drag !== null) move(e); });
         ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (n) { opts.list.addEventListener(n, function () { drag = null; }); });

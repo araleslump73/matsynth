@@ -31,11 +31,14 @@
         ['luca', 'drummer.carattere_funky', 'Luca'], ['anna', 'drummer.carattere_delicato', 'Anna']];
     var INTROS = [['auto', 'drummer.automatica'], ['none', 'drummer.nessuna'], ['always', 'drummer.sempre_intro']];
     var ENDINGS = [['auto', 'drummer.automatico'], ['none', 'drummer.nessuno'], ['always', 'drummer.sempre_finale']];
+    // L'andatura del groove rispetto al tempo del brano: valore, scritta sul tasto, spiegazione.
+    var PACES = [['half', '½', 'drummer.andatura_meta'], ['normal', '1×', 'drummer.andatura_normale'],
+        ['double', '2×', 'drummer.andatura_doppia']];
     // Il pad: orizzontale semplice -> complesso, verticale piano (in basso) -> forte (in alto).
     var PAD = { x: 'complexity', y: 'loudness' };
     // Slider sotto il pad, e quello che vale per tutta la traccia.
     var SLIDERS = [['fill', 'drummer.fill'], ['ghosts', 'drummer.ghost'], ['swing', 'drummer.swing'], ['humanizer', 'drummer.umanizza']];
-    var TRACK_SLIDERS = [['cymbals', 'drummer.crash_splash']];
+    var TRACK_SLIDERS = [['dynamics', 'drummer.dinamica'], ['cymbals', 'drummer.crash_splash']];
     // Pezzi del kit: impostazione, nome, icona.
     var KIT = [['kick_snare', 'drummer.cassa_rullante', 'fa-drum'], ['toms', 'drummer.tom', 'fa-drum-steelpan'],
         ['hats_ride', 'drummer.piatti', 'fa-compact-disc'], ['percussion', 'drummer.percussioni', 'fa-bell']];
@@ -107,7 +110,7 @@
     function followValue(v) { return v === undefined || v === null ? 'auto' : String(v); }
     function followSetting(value) { return value === 'auto' || value === 'none' ? value : Number(value); }
 
-    var api = { STYLES: STYLES, CHARACTERS: CHARACTERS, PICKUPS: PICKUPS, SLIDERS: SLIDERS, TRACK_SLIDERS: TRACK_SLIDERS,
+    var api = { PACES: PACES, STYLES: STYLES, CHARACTERS: CHARACTERS, PICKUPS: PICKUPS, SLIDERS: SLIDERS, TRACK_SLIDERS: TRACK_SLIDERS,
         characterOptions: characterOptions, characterInfo: characterInfo, baseDrummer: baseDrummer, pickupOf: pickupOf, pickupStart: pickupStart,
         followValue: followValue, followSetting: followSetting, padValue: padValue, swingAvailable: swingAvailable };
 
@@ -221,6 +224,22 @@
         parent.appendChild(grid);
     }
 
+    // ── andatura: metà, al tempo, doppio ──
+    function buildPace(parent) {
+        heading(parent, 'fa-gauge-high', tx('drummer.andatura'));
+        var group = el('div', { class: 'st-dr-pace', role: 'group', 'aria-label': tx('drummer.andatura') });
+        PACES.forEach(function (p) {
+            var btn = el('button', { type: 'button', class: 'st-dr-pace-btn', 'aria-pressed': 'false',
+                title: tx(p[2]), 'aria-label': tx(p[2]) }, p[1]);
+            btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-pressed') !== 'true') change({ pace: p[0] });
+            });
+            group.appendChild(btn);
+            ui.paces[p[0]] = btn;
+        });
+        parent.appendChild(group);
+    }
+
     // ── pad semplice/complesso x piano/forte ──
     function buildPad(parent) {
         var wrap = el('div', { class: 'st-dr-padwrap' });
@@ -258,13 +277,20 @@
             if (!cur || (cur[PAD.x] === v[PAD.x] && cur[PAD.y] === v[PAD.y])) return;
             change(v);
         }
+        function grab(pt) {
+            pad.focus({ preventScroll: true });
+            try { pad.setPointerCapture(pt.pointerId); } catch (_e) { /* tocco secco: puntatore gia' rilasciato */ }
+            ui.pad.drag = pt.pointerId;
+            showPad(at(pt));
+        }
+        // Al dito il pad non decide subito (touch_gesture.js): trascinare in orizzontale o tenere fermo un attimo lo
+        // prende, partire in verticale fa scorrere il pannello senza toccare il valore.
+        var touch = root.MatSynth && root.MatSynth.touchGesture ? root.MatSynth.touchGesture.gate(pad, { axis: 'x', onGrab: grab }) : null;
         pad.addEventListener('pointerdown', function (e) {
             if (ui.pad.disabled || e.button > 0) return;
+            if (touch && e.pointerType === 'touch') { touch.down(e); return; }
             e.preventDefault();
-            pad.focus({ preventScroll: true });
-            pad.setPointerCapture(e.pointerId);
-            ui.pad.drag = e.pointerId;
-            showPad(at(e));
+            grab(e);
         });
         pad.addEventListener('pointermove', function (e) { if (ui.pad.drag === e.pointerId) showPad(at(e)); });
         pad.addEventListener('pointerup', function (e) {
@@ -316,7 +342,7 @@
 
     function mount(host, opts) {
         var box = el('div', { class: 'st-drums' });
-        ui = { host: host, opts: opts, box: box, sliders: {}, kit: {}, cards: {}, controls: [], clip: null, channel: null };
+        ui = { host: host, opts: opts, box: box, sliders: {}, kit: {}, cards: {}, paces: {}, controls: [], clip: null, channel: null };
         var head = el('div', { class: 'st-dr-head' });
         head.appendChild(el('span', { class: 'st-dr-head-icon', 'aria-hidden': 'true' })).appendChild(el('i', { class: 'fas fa-drum' }));
         head.appendChild(el('h3', { class: 'ms-card-title' }, tx('drummer.titolo')));
@@ -324,6 +350,7 @@
 
         var who = el('div', { class: 'st-dr-who' });
         ui.style = select(who, tx('drummer.stile'), translated(STYLES));
+        buildPace(who);
         heading(who, 'fa-user', tx('drummer.carattere'));
         buildCards(who);
         box.appendChild(who);
@@ -414,6 +441,7 @@
         ui.bpb = beatsPerMeasure;
         ui.opts = opts || ui.opts;
         setValue(ui.style, d.style);
+        PACES.forEach(function (p) { ui.paces[p[0]].setAttribute('aria-pressed', String((d.pace || 'normal') === p[0])); });
         // Le tracce da seguire: quelle MIDI attive tranne questa. Il menu si rifa' solo se cambiano.
         var tracks = (opts && opts.tracks) || [];
         var key = JSON.stringify(tracks);

@@ -238,6 +238,45 @@
             });
         }
 
+        /* ── File SoundFont: upload e cancellazione ── */
+        function uploadSoundfont(file) {
+            if (!/\.sf[23]$/i.test(file.name)) {
+                return problem(tx('library_scenes.sf_upload_non_riuscito'), [tx('library_scenes.sf_serve_sf2')]).then(function () { return { ok: false }; });
+            }
+            var job = null;
+            var prog = ui.progress({ title: tx('library_scenes.sf_upload'), text: tx('library_scenes.sf_invio', { file: file.name, pct: 0 }),
+                hint: tx('library_scenes.sf_non_chiudere'), onCancel: function () { if (job) job.abort(); } });
+            job = api.upload('/api/soundfonts/' + enc(file.name), file, function (sent, total) {
+                prog.update(tx('library_scenes.sf_invio', { file: file.name, pct: Math.floor(sent * 100 / total) }));
+            });
+            return job.promise.then(function (r) {
+                prog.close();
+                if (r.ok) {
+                    var saved = (r.body && r.body.file) || file.name;
+                    ui.notify(tx('library_scenes.sf_aggiunto', { file: saved }), 'ok');
+                    return { ok: true, file: saved };
+                }
+                var why = r.error && r.error.code === 'NAME_EXISTS' ? tx('library_scenes.sf_esiste') : msg(r);   // msg() parlerebbe di scene
+                return problem(tx('library_scenes.sf_upload_non_riuscito'), [why]).then(function () { return { ok: false, error: r.error }; });
+            });
+        }
+
+        function deleteSoundfont(file) {
+            return ui.choice({
+                title: tx('library_scenes.sf_eliminare', { file: file }),
+                body: [tx('library_scenes.sf_eliminare_testo')],
+                actions: [{ id: 'go', label: tx('library_scenes.elimina'), kind: 'danger' }, { id: 'cancel', label: tx('library_scenes.annulla') }],
+                dismissId: 'cancel'
+            }).then(function (id) {
+                if (id !== 'go') return { ok: false, cancelled: true };
+                return api.request('DELETE', '/api/soundfonts/' + enc(file)).then(function (r) {
+                    if (r.ok) ui.notify(tx('library_scenes.sf_eliminato', { file: file }), 'ok');
+                    else ui.notify(tx('library_scenes.sf_non_eliminato') + msg(r), 'error');
+                    return { ok: r.ok };
+                });
+            });
+        }
+
         /* ── Salva / Salva come ── */
         function reportSaved(r, what) {
             var warns = r.warnings || [];
@@ -468,7 +507,7 @@
             folders: function () { return folders; },
             isLoaded: function () { return loaded; }, loadError: function () { return loadError; }, isBusy: function () { return busy; },
             recall: recall, saveCurrent: saveCurrent, saveAs: saveAs, toggleFavorite: toggleFavorite, rename: rename, remove: remove,
-            loadSoundfont: loadSoundfont, stopTransport: stopTransport, resyncState: resyncState
+            loadSoundfont: loadSoundfont, uploadSoundfont: uploadSoundfont, deleteSoundfont: deleteSoundfont, stopTransport: stopTransport, resyncState: resyncState
         };
     }
 
@@ -591,9 +630,15 @@
         }
 
         function progress(o) {
-            // Non entra in coda: e' un indicatore di attesa tra due dialoghi, senza azioni ne' Esc.
+            // Non entra in coda: e' un indicatore di attesa tra due dialoghi, senza Esc; solo `onCancel` aggiunge Annulla.
             var text = h('p', { role: 'status', 'aria-live': 'polite', text: o.text });
-            var inst = open(o.title, [text, h('p', { class: 'lv-dlg-hint', text: tx('library_scenes.non_chiudere_la_pagina_il') })], [], null);
+            var actions = [];
+            if (o.onCancel) {
+                var cancel = h('button', { type: 'button', class: 'lv-btn', text: tx('library_scenes.annulla') });
+                cancel.addEventListener('click', o.onCancel);
+                actions.push(cancel);
+            }
+            var inst = open(o.title, [text, h('p', { class: 'lv-dlg-hint', text: o.hint || tx('library_scenes.non_chiudere_la_pagina_il') })], actions, null);
             return {
                 update: function (t) { if (text.textContent !== t) text.textContent = t; },
                 close: function () { close(inst); }
@@ -754,7 +799,7 @@
         function readSfFiles() {
             return api.request('GET', '/api/soundfonts').then(function (r) {
                 if (r.ok && r.body && Array.isArray(r.body.files)) {
-                    sfFiles = { loaded: true, files: r.body.files, error: null };
+                    sfFiles = { loaded: true, files: r.body.files, error: null, fallback: r.body.default };
                     if (isObjLike(r.body.current)) state.set('soundfont', r.body.current);
                 } else {
                     sfFiles = { loaded: false, files: [], error: tx('library_scenes.elenco_soundfont_non_letto') + (partPanel ? partPanel.errorText(r) : tx('library_scenes.errore')) };
@@ -818,15 +863,33 @@
                 });
             }
 
+            var picker = h('input', { type: 'file', accept: '.sf2,.sf3', hidden: true });
+            var uploadB = h('button', { type: 'button', class: 'lv-btn', title: tx('library_scenes.sf_carica_dal_pc') },
+                [icon('upload'), h('span', { text: tx('library_scenes.sf_carica_dal_pc') })]);
+            uploadB.addEventListener('click', function () { picker.click(); });
+            picker.addEventListener('change', function () {
+                var file = picker.files && picker.files[0];
+                picker.value = '';
+                if (file) service.uploadSoundfont(file).then(readSfFiles);
+            });
+            box.appendChild(picker);
+
             // Come "Brani" e "Scene": esplora risorse con ricerca. Nessuna cartella, i SoundFont stanno in una sola.
             var ex = explorer.create(box, {
                 rootLabel: 'SoundFont', icon: 'file-audio', data: sfData,
                 emptyText: tx('library_scenes.nessun_file_sf2_sf3_trovato'),
+                toolbar: [uploadB],
                 actions: function (it) {
+                    var sf = state.get('soundfont');
+                    var busy = it.current || it.name === sfFiles.fallback || !!(sf && sf.state === 'loading' && sf.file === it.name);
                     return [{ id: 'load', label: it.current ? tx('library_scenes.in_uso') : tx('library_scenes.carica'),
-                        icon: 'folder-open', kind: 'primary', disabled: it.current || loadBlocked() }];
+                        icon: 'folder-open', kind: 'primary', disabled: it.current || loadBlocked() },
+                    { id: 'delete', label: tx('library_scenes.elimina'), icon: 'trash', kind: 'danger', disabled: busy }];
                 },
-                onAction: function (act, it) { if (act === 'load') askLoad(it.name); },
+                onAction: function (act, it) {
+                    if (act === 'load') askLoad(it.name);
+                    else if (act === 'delete') service.deleteSoundfont(it.name).then(function (res) { if (!res.cancelled) readSfFiles(); });
+                },
                 onActivate: function (it) { if (!it.current) askLoad(it.name); }
             });
 

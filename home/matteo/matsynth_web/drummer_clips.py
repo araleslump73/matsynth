@@ -23,6 +23,7 @@ import project_store
 import sound_ring
 
 MAX_DRUM_BEATS = 2048.0
+TRACK_MIX = ('cymbals', 'dynamics')   # impostazioni di tutta la traccia, non della singola clip
 
 
 def _pedal(events):
@@ -267,10 +268,12 @@ class DrummerClipsMixin:
                     merged['seed'] = old['seed'] + 1
                 settings = drummer.normalize_settings(merged)
                 updates = [(clip, settings)] if settings != old else []
-                if 'cymbals' in changes:
-                    # E' un volume, non una scelta della sezione: vale per tutte le clip della traccia.
-                    updates += [(c, {**c['drums'], 'cymbals': settings['cymbals']}) for c in self.clips[channel]
-                                if c is not clip and 'drums' in c and c['drums'].get('cymbals') != settings['cymbals']]
+                shared = {k: settings[k] for k in TRACK_MIX if k in changes}
+                if shared:
+                    # Sono volumi, non scelte della sezione: valgono per tutte le clip della traccia.
+                    updates += [(c, {**c['drums'], **shared}) for c in self.clips[channel]
+                                if c is not clip and 'drums' in c
+                                and any(c['drums'].get(k) != v for k, v in shared.items())]
                 if updates:
                     self._push_undo(label='Modifica batterista')
                     for target, new in updates:
@@ -286,8 +289,8 @@ class DrummerClipsMixin:
     def _drum_track_mix(self, channel):
         """Le impostazioni comuni alle clip batterista della traccia, per una clip nuova."""
         for c in self.clips[channel]:
-            if 'drums' in c and 'cymbals' in c['drums']:
-                return {'cymbals': c['drums']['cymbals']}
+            if 'drums' in c:
+                return {k: c['drums'][k] for k in TRACK_MIX if k in c['drums']}
         return {}
 
     def add_drum_track(self, channel, name=None, bars=8, expected_revision=None):

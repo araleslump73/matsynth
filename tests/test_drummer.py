@@ -64,6 +64,75 @@ class FeelTest(unittest.TestCase):
         self.assertGreater(len(set(v for v in snares if v >= 90)), 12)   # i colpi forti non sono tutti uguali
 
 
+class PaceTest(unittest.TestCase):
+    SETTINGS = {'style': 'rock', 'loudness': 0.6, 'complexity': 0.5, 'fill': 0.0, 'ghosts': 0.0,
+                'humanizer': 0.0, 'seed': 3}
+
+    def backbeats(self, pace, bar_len=4):
+        events = drummer.generate(dict(self.SETTINGS, pace=pace), 0, 8 * bar_len, bar_len)
+        return [round(b % bar_len * 2) / 2 for b, note, v in hits(events)
+                if note in (drummer.SNARE, drummer.RIM) and v >= 70]
+
+    def test_pace_moves_the_backbeat(self):
+        self.assertEqual(set(self.backbeats('normal')), {1.0, 3.0})
+        self.assertEqual(set(self.backbeats('half')), {2.0})
+        self.assertEqual(set(self.backbeats('double')), {0.5, 1.5, 2.5, 3.5})
+
+    def test_default_pace_is_the_song_tempo(self):
+        self.assertEqual(drummer.normalize_settings({})['pace'], 'normal')
+        self.assertEqual(drummer.normalize_settings({'pace': 'triple'})['pace'], 'normal')
+        self.assertEqual(drummer.generate(self.SETTINGS, 0, 32),
+                         drummer.generate(dict(self.SETTINGS, pace='normal'), 0, 32))
+
+    def test_every_style_plays_at_every_pace(self):
+        for style in drummer.STYLES:
+            for bar_len in (3, 4):
+                for pace in drummer.PACES:
+                    events = drummer.generate({'style': style, 'pace': pace, 'complexity': 1.0, 'ghosts': 1.0},
+                                              0, 8 * bar_len, bar_len)
+                    self.assertTrue(events, (style, bar_len, pace))
+                    self.assertTrue(all(0 <= b <= 8 * bar_len for b, _d in events), (style, bar_len, pace))
+
+
+class PaceFillTest(unittest.TestCase):
+    STRETCH = {'half': 2.0, 'normal': 1.0, 'double': 0.5}
+
+    def player(self, pace, bar_len=4):
+        return drummer._Player(drummer.normalize_settings({'style': 'rock', 'pace': pace}), bar_len, None)
+
+    def test_fills_follow_the_pace(self):
+        import random
+        for pace, stretch in self.STRETCH.items():
+            player = self.player(pace)
+            for length in (1, 2, 4):
+                fill = player.choose_fill(length, 2, 0.0, random.Random(length))
+                if fill is None:
+                    self.assertEqual(pace, 'half', (pace, length))   # a meta' velocita' un fill da 1 non c'e'
+                    continue
+                self.assertLessEqual(fill['beats'], length, (pace, length))
+                self.assertTrue(all(0 <= p < fill['beats'] for p, *_r in fill['hits']), (pace, length))
+                if pace != 'normal':
+                    base = min(f['beats'] for f in player.db['fills'] if f['beats'] * stretch == fill['beats'])
+                    self.assertEqual(fill['beats'], base * stretch)
+
+    def test_a_half_pace_fill_is_slower_than_a_double_pace_one(self):
+        import random
+        half = self.player('half').choose_fill(4, 2, 0.0, random.Random(1))
+        double = self.player('double').choose_fill(4, 2, 0.0, random.Random(1))
+        self.assertGreater(half['beats'], double['beats'])
+
+    def test_intro_and_ending_stay_in_their_room_at_every_pace(self):
+        for bar_len in (3, 4):
+            db = drum_db.style_db('rock', bar_len)
+            for stretch in self.STRETCH.values():
+                for i in range(len(db['intros'])):
+                    hits_ = drum_db.render_intro(db, i, 2, bar_len, stretch)
+                    self.assertTrue(all(0 <= h[0] < 2 * bar_len for h in hits_), (bar_len, stretch, i))
+                for i in range(len(db['endings'])):
+                    hits_ = drum_db.render_ending(db, i, bar_len, 2, stretch)
+                    self.assertTrue(all(h[0] <= 2 for h in hits_), (bar_len, stretch, i))
+
+
 class CymbalVolumeTest(unittest.TestCase):
     def test_only_the_accent_cymbals_get_quieter(self):
         settings = {'style': 'rock', 'loudness': 0.95, 'complexity': 0.7, 'fill': 1.0, 'seed': 5}
@@ -75,6 +144,31 @@ class CymbalVolumeTest(unittest.TestCase):
         self.assertLessEqual({a[1] for a, _b in pairs}, {drummer.CRASH, drummer.CRASH_2, drummer.SPLASH, drummer.CHINA})
         for a, b in pairs:
             self.assertEqual(b[2], int(a[2] * 0.5 + 0.5))
+
+
+class DynamicsTest(unittest.TestCase):
+    SETTINGS = {'style': 'rock', 'complexity': 0.5, 'fill': 0.0, 'seed': 5}
+
+    def make(self, loudness, dynamics):
+        return drummer.generate(dict(self.SETTINGS, loudness=loudness, dynamics=dynamics), 0, 64)
+
+    def test_dynamics_only_scales_velocity(self):
+        flat, wide = self.make(0.95, 0.0), self.make(0.95, 1.0)
+        self.assertEqual([(b, d[:2]) for b, d in flat], [(b, d[:2]) for b, d in wide])
+        self.assertNotEqual(flat, wide)
+
+    def test_base_loudness_sounds_the_same_at_any_dynamics(self):
+        self.assertEqual(self.make(0.6, 0.0), self.make(0.6, 1.0))
+
+    def test_less_dynamics_means_a_narrower_range(self):
+        def mean(events):
+            vel = [d[2] for _b, d in events if d[2]]
+            return sum(vel) / len(vel)
+        for dynamics in (0.0, 0.5, 1.0):
+            self.assertLess(mean(self.make(0.95, dynamics)) - mean(self.make(0.95, 0.0)), 40)
+        gap = lambda dyn: mean(self.make(0.95, dyn)) - mean(self.make(0.6, dyn))  # noqa: E731
+        self.assertLess(gap(0.0), gap(0.5))
+        self.assertLess(gap(0.5), gap(1.0))
 
 
 class DatabaseTest(unittest.TestCase):

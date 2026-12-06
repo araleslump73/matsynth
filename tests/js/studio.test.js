@@ -528,7 +528,7 @@ test('pad del batterista: x = complessita, y = forza (alto = forte), dentro 0..1
     assert.equal(drums.swingAvailable('jazz'), false);
     // Ogni slider ha la sua impostazione e non c'e' due volte.
     const keys = drums.SLIDERS.concat(drums.TRACK_SLIDERS).map(s => s[0]);
-    assert.deepEqual(keys, ['fill', 'ghosts', 'swing', 'humanizer', 'cymbals']);
+    assert.deepEqual(keys, ['fill', 'ghosts', 'swing', 'humanizer', 'dynamics', 'cymbals']);
 });
 
 test('loopEdgeAt: prende il margine vicino, niente lontano o senza loop', () => {

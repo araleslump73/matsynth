@@ -7,6 +7,8 @@ abbellimento e' 0, 'flam' o 'drag'. Le corsie sono quelle di
 drum_patterns.VOICES.
 """
 
+import math
+
 import drum_patterns as P
 
 GRACE = {'L': 'flam', 'D': 'drag'}
@@ -190,14 +192,29 @@ ENDINGS = [
 ]
 
 
-def _pick_fill(db, beats, energy, salt):
-    """Un fill di `beats` movimenti adatto a chiudere (niente pause ne' anticipi)."""
+def stretch_fill(fill, stretch):
+    """Il fill suonato `stretch` volte piu' lento (2 = meta' velocita', 0.5 = doppia)."""
+    if stretch == 1:
+        return fill
+    return dict(fill, beats=fill['beats'] * stretch,
+                hits=[(pos * stretch, lane, vel, grace) for pos, lane, vel, grace in fill['hits']])
+
+
+def _pick_fill(db, beats, energy, salt, stretch=1):
+    """Un fill di `beats` movimenti adatto a chiudere (niente pause ne' anticipi).
+    Con `stretch` != 1 il fill e' un altro, scritto piu' corto o piu' lungo, che una volta
+    disteso occupa al piu' `beats` movimenti; se non ce n'e' nessuno, None."""
+    if stretch != 1:
+        fit = [f['beats'] for f in db['fills'] if f['beats'] * stretch <= beats + 1e-9]
+        if not fit:
+            return None
+        beats = max(fit)
     pool = [f for f in db['fills'] if f['beats'] == beats and not f['tags'] & {'drop', 'push'}
             and (f['energy'] >= 2 if energy >= 2 else f['energy'] <= 2)]
     if not pool:
         pool = [f for f in db['fills'] if f['beats'] <= beats and not f['tags'] & {'drop', 'push'}] or db['fills']
     pool = sorted(pool, key=lambda f: f['name'])
-    return pool[(salt * 7 + 3) % len(pool)]
+    return stretch_fill(pool[(salt * 7 + 3) % len(pool)], stretch)
 
 
 def _fill_hits(fill, at):
@@ -275,32 +292,51 @@ def _lead_bar(db, lead, bar_len, bar, bars):
     raise ValueError(f'intro sconosciuta: {lead}')
 
 
-def render_intro(db, index, bars, bar_len):
-    """Colpi dell'intro numero `index`, lunga `bars` battute, dall'inizio dell'intro."""
+def render_intro(db, index, bars, bar_len, stretch=1):
+    """Colpi dell'intro numero `index`, lunga `bars` battute, dall'inizio dell'intro.
+    `stretch`: 2 la suona a meta' velocita', 0.5 al doppio (l'intro dura sempre `bars`)."""
     name, lead, fill_beats, energy = db['intros'][index]
     out = []
-    for bar in range(bars):
-        out += [(bar * bar_len + p, lane, vel, g) for p, lane, vel, g in _lead_bar(db, lead, bar_len, bar, bars)]
+    total = bars * bar_len
+    # Il disegno e' scritto a una battuta alla volta: a velocita' diversa servono altre battute di
+    # disegno, allineate alla fine dell'intro (a meta' velocita' si perde l'inizio).
+    pattern_bars = bars if stretch == 1 else max(1, math.ceil(bars / stretch - 1e-9))
+    offset = total - pattern_bars * bar_len * stretch
+    for bar in range(pattern_bars):
+        out += [((bar * bar_len + p) * stretch + offset, lane, vel, g)
+                for p, lane, vel, g in _lead_bar(db, lead, bar_len, bar, pattern_bars)]
+    out = [h for h in out if h[0] > -1e-9]
     fill_beats = min(fill_beats, bar_len)
     if fill_beats:
-        start = bars * bar_len - fill_beats
-        out = [h for h in out if h[0] < start - 1e-9]
-        out += _fill_hits(_pick_fill(db, fill_beats, energy, index), start)
+        fill = _pick_fill(db, fill_beats, energy, index, stretch)
+        if fill is not None:
+            start = total - fill['beats'] if stretch != 1 else total - fill_beats
+            out = [h for h in out if h[0] < start - 1e-9]
+            out += _fill_hits(fill, start)
     return out
 
 
-def render_ending(db, index, bar_len, hold=None):
+# Finali che seguono la musica (accordo tenuto, dissolvenza su due battute) o un anticipo di mezzo
+# movimento: non cambiano con l'andatura (il loro fill si).
+_HELD_ENDINGS = ('rumble', 'swell', 'fade', 'push')
+
+
+def render_ending(db, index, bar_len, hold=None, stretch=1):
     """Colpi del finale numero `index`, con le posizioni relative al colpo finale
-    (0 = il colpo, negative prima). `hold`: quanto dura l'ultimo accordo."""
+    (0 = il colpo, negative prima). `hold`: quanto dura l'ultimo accordo.
+    `stretch`: 2 lo prepara a meta' velocita', 0.5 al doppio."""
     name, kind, fill_beats, energy = db['endings'][index]
     v = P.DIGIT_VELOCITY
     big = [(0, 'c', v['9'], 0), (0, 'k', v['9'], 0)]
     out = []
+    fill_hits = set()
     if fill_beats and kind in ('hit', 'dry', 'soft', 'push'):
         beats = min(fill_beats, bar_len)
-        fill = _pick_fill(db, beats, energy, index + 11)
+        fill = _pick_fill(db, beats, energy, index + 11, stretch)
         shift = -0.5 if kind == 'push' else 0.0
-        out += _fill_hits(fill, -beats + shift)
+        if fill is not None:
+            out += _fill_hits(fill, -(fill['beats'] if stretch != 1 else beats) + shift)
+            fill_hits = set(out)
     if kind == 'hit':
         out += big
     elif kind == 'dry':
@@ -352,6 +388,9 @@ def render_ending(db, index, bar_len, hold=None):
     elif kind == 'unison':
         out += [(-2 + i / 2, lane, int(v['8'] * (0.8 + 0.06 * i)), 0) for i in range(4) for lane in ('s', 'k')]
         out += big + [(0, 's', v['9'], 0)]
+    if stretch != 1 and kind not in _HELD_ENDINGS:
+        # I gesti prima del colpo (il fill gia' scelto a parte) si stendono o si stringono.
+        out = [h if h in fill_hits or h[0] >= 0 else (h[0] * stretch,) + h[1:] for h in out]
     return out
 
 

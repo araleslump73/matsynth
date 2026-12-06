@@ -443,6 +443,34 @@ class SoundfontRouteTests(_AppCase):
         self.assertEqual(self.app.sf_id, '2')
         self.assertEqual(self.client.get('/api/soundfonts').get_json()['files'], ['Synthetic.sf2'])
 
+    def _upload(self, name, data, content_type='application/octet-stream'):
+        return self.client.post('/api/soundfonts/' + name, data=data, content_type=content_type)
+
+    def test_upload_soundfont(self):
+        data = b'RIFF' + (4 + 100).to_bytes(4, 'little') + b'sfbk' + bytes(100)
+        self.app.SF2_FREE_MARGIN, margin = 0, self.app.SF2_FREE_MARGIN
+        self.addCleanup(setattr, self.app, 'SF2_FREE_MARGIN', margin)
+        r = self._upload("Mio'font.SF2", data)
+        self.assertEqual((r.status_code, r.get_json()['file']), (201, 'Mio_font.sf2'), r.get_json())
+        with open(os.path.join(self.app.SF2_DIR, 'Mio_font.sf2'), 'rb') as f:
+            self.assertEqual(f.read(), data)
+        self.assertEqual(self._code(self._upload("Mio'font.sf2", data)), 'NAME_EXISTS')
+        self.assertEqual(self._upload('x.txt', data).status_code, 400)
+        self.assertEqual(self._upload('y.sf2', data, 'text/plain').status_code, 400)
+        self.assertEqual(self._code(self._upload('bad.sf2', b'x' * 64)), 'VALIDATION_FAILED')
+        self.assertEqual(self._code(self._upload('short.sf2', data[:-1])), 'VALIDATION_FAILED')
+        self.assertEqual(os.listdir(self.app.SF2_DIR), ['Mio_font.sf2'])    # nessun resto
+
+    def test_delete_soundfont(self):
+        self._load_sf('A.sf2')
+        self._sf('B.sf2')
+        self._sf(self.app.SF2_DEFAULT)
+        for name in ('A.sf2', self.app.SF2_DEFAULT):
+            self.assertEqual(self._code(self.client.delete('/api/soundfonts/' + name)), 'SOUNDFONT_IN_USE')
+        self.assertEqual(self.client.delete('/api/soundfonts/B.sf2').status_code, 200)
+        self.assertEqual(self.client.delete('/api/soundfonts/B.sf2').status_code, 404)
+        self.assertEqual(sorted(os.listdir(self.app.SF2_DIR)), sorted(['A.sf2', self.app.SF2_DEFAULT]))
+
     def test_unverified_load_is_failed_and_font_key_untouched(self):
         self._sf('A.sf2')
         self.fluid.ignore_load = True                  # FluidSynth non lo carica davvero
