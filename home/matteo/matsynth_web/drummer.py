@@ -34,6 +34,7 @@ cosa farebbe un batterista vero:
 
 import math
 import random
+from collections import namedtuple
 
 import drum_db
 import drum_patterns as P
@@ -168,19 +169,45 @@ class _Player:
     Ogni decisione dipende solo dalla battuta del brano (non dalla clip): due
     clip uguali una dopo l'altra suonano come una sola."""
 
-    def __init__(self, s, bar_len, ctx, feel=None):
+    def __init__(self, s, bar_len, ctx, feel=None, shape=None):
         self.s = s
         self.bar_len = bar_len
         self.feel = feel
         self.ctx = ctx
-        self.db = drum_db.style_db(s['style'], bar_len, feel)
+        if shape is not None and shape.bricks:
+            self.db = drum_db.style_db(s['style'], bar_len, None, shape.bricks, shape.mode)
+        else:
+            self.db = drum_db.style_db(s['style'], bar_len, feel)
+        # Passo piu' fitto per i colpi del groove (None = la griglia dello stile): negli ottavi un movimento
+        # e' una croma, e i sedicesimi del materiale diventerebbero trentaduesimi. Piatti, ghost e percussioni
+        # restano sulle pulsazioni (gli ottavi): l'hi-hat a sedicesimi in 7/8 sarebbe una mitragliatrice.
+        # Cassa e rullante fuori dalle pulsazioni (sedicesimi) solo con un groove complesso.
+        self.step = shape.step if shape is not None else None
+        self.light_step = max(1.0, self.step) if self.step is not None else None
+        if self.step is not None and s['complexity'] < 0.6:
+            self.step = self.light_step
+        # La suddivisione degli abbellimenti di fine frase: un sedicesimo del brano, una croma in terzine.
+        compound = shape is not None and shape.mode == 'compound'
+        self.triplets = compound
+        self.sub = 1 / 3.0 if compound else max(0.25, shape.step if shape is not None and shape.step else 0.25)
+        # Al doppio restano i colpi leggeri sulla griglia dello stile o sulle crome (in terzine solo la griglia).
+        self.dense = (self.db['grid'],) if compound else (self.db['grid'], 2)
         self.who = DRUMMERS[s['drummer']]
         self.origin = ctx.music_bar() if ctx else 0
         # Lo slider conta piu' del carattere: chi ha poca voglia di fill ne fa meno, ma lo slider si sente sempre.
         self.F = min(1.0, s['fill'] * (0.5 + 0.5 * self.who['fill']))
         self._loud = {}
         # Quanto piu' lenti suonano fill, intro e finali: l'andatura del groove, vista dal tempo.
-        self.stretch = {'half': 2.0, 'double': 0.5}.get(s['pace'], 1.0)
+        self.stretch = {'half': 2.0, 'double': 0.5}.get(s['pace'], 1.0) * (shape.stretch if shape is not None else 1)
+
+    def on_step(self, pos, light=False):
+        """La posizione cade sul passo del metro (sempre, senza passo); `light` per piatti, ghost e percussioni."""
+        step = self.light_step if light else self.step
+        return step is None or abs(pos / step - round(pos / step)) < 1e-6
+
+    def keeps(self, hit):
+        """Il colpo del groove sta sul passo del metro."""
+        return self.on_step(hit[0], _light(hit))
 
     # ── dinamica ──────────────────────────────────────────────────────
     def loudness(self, bar):
@@ -263,7 +290,7 @@ class _Player:
                 # Piatti e ghost piu' fitti della griglia dello stile (o degli ottavi)
                 # diventerebbero una mitragliatrice: si lasciano.
                 light = lane in ('h', 'o', 'r') or (lane == 's' and vel < 50)
-                if light and all(abs(pos * n - round(pos * n)) > 1e-6 for n in (grid, 2)):
+                if light and all(abs(pos * n - round(pos * n)) > 1e-6 for n in self.dense):
                     continue
                 out.append((pos, lane, vel, orn))
         return out
@@ -282,7 +309,11 @@ class _Player:
         out = list(hits)
         lanes = {h[1] for h in out}
         keep = 'r' if 'r' in lanes and 'h' not in lanes else ('h' if 'h' in lanes else None)
-        offbeats = [st / grid for st in range(bar_len * grid) if st % grid]
+        # I controtempi; senza suddivisioni sul passo del metro (7/16: un movimento = un sedicesimo)
+        # i movimenti deboli.
+        offbeats = ([st / grid for st in range(bar_len * grid) if st % grid and self.on_step(st / grid)]
+                    or [float(b) for b in range(1, bar_len)])
+        light_offbeats = [p for p in offbeats if self.on_step(p, True)] or [float(b) for b in range(1, bar_len)]
         taken = lambda pos, which: any(abs(h[0] - pos) < 0.02 and h[1] in which for h in out)  # noqa: E731
         loud_hit = lambda pos: any(abs(h[0] - pos) < 0.2 and h[1] in ('s', 'cl') and h[2] > 70  # noqa: E731
                                    for h in out)
@@ -303,7 +334,7 @@ class _Player:
         if extra and cx < span(r[3], 0.0, 0.45):
             out.remove(pick(extra, r[2]))
         # Ghost sul rullante.
-        pos = pick(offbeats, r[4])
+        pos = pick(light_offbeats, r[4])
         if s['ghosts'] > span(r[5], 0.08, 1.0) and not taken(pos, ('s', 'x', 'cl')) and not loud_hit(pos):
             out.append((pos, 's', 38, 0))
         # Rullante del backbeat con l'abbellimento (flam o drag).
@@ -312,7 +343,7 @@ class _Player:
             h = backbeat[-1]
             out[out.index(h)] = (h[0], h[1], h[2], 'flam' if r[7] < 0.6 else 'drag')
         # Hi-hat aperto su un controtempo.
-        pos = pick([p for p in offbeats if p >= 1] or offbeats, r[8])
+        pos = pick([p for p in light_offbeats if p >= 1] or light_offbeats, r[8])
         if keep == 'h' and cx > span(r[9], 0.12, 1.0) and not taken(pos, ('o',)):
             out = [h for h in out if not (abs(h[0] - pos) < 0.02 and h[1] == 'h')]
             out.append((pos, 'o', 86, 0))
@@ -334,12 +365,18 @@ class _Player:
                 thin.remove(gone)
                 out.remove(gone)
         # Splash o campana del ride ogni tanto.
-        pos = pick(offbeats, r[17])
+        pos = pick(light_offbeats, r[17])
         if loud > span(r[18], 0.15, 1.05):
             out.append((pos, 'sp' if keep != 'r' else 'b', 80, 0))
         # Cassa a terra in piu' sui movimenti quando si spinge (in 3 il valzer resta valzer).
-        pos = float(1 + min(bar_len - 2, int(r[19] * (bar_len - 1))))
-        if bar_len == 4 and loud > span(r[20], 0.3, 1.0) and not taken(pos, ('k',)):
+        bricks = self.db['bricks']
+        if bricks:
+            # Nei mattoncini da 4, sul secondo o terzo movimento.
+            spots = [at + d for at, b in zip(drum_db.brick_starts(bricks), bricks) if b == 4 for d in (1.0, 2.0)]
+            pos = pick(spots, r[19]) if spots else None
+        else:
+            pos = float(1 + min(bar_len - 2, int(r[19] * (bar_len - 1)))) if bar_len == 4 else None
+        if pos is not None and loud > span(r[20], 0.3, 1.0) and not taken(pos, ('k',)):
             out.append((pos, 'k', 92, 0))
         return out
 
@@ -357,13 +394,15 @@ class _Player:
         backbeat = [h[0] for h in hits if h[1] in ('s', 'cl') and h[2] > 60]
         kicks = [h[0] for h in hits if h[1] == 'k']
         bass = [st / 4 for st in steps]
+        if self.triplets:
+            bass = sorted({round(b * 3) / 3.0 for b in bass})     # in terzine: sulla croma piu' vicina
         out = list(hits)
         if explicit:
             out = [h for h in out if h[1] != 'k' or h[0] == 0 or any(abs(h[0] - b) < 0.13 for b in bass)]
         for b in bass:
             if any(abs(b - x) < 0.13 for x in backbeat) or any(abs(b - k) < 0.13 for k in kicks):
                 continue
-            on_eighth = abs(b * 2 - round(b * 2)) < 1e-6
+            on_eighth = self.triplets or abs(b * 2 - round(b * 2)) < 1e-6
             if explicit or (on_eighth and rng.random() < 0.35 + 0.4 * self.s['complexity']):
                 out.append((b, 'k', 96 if b == int(b) else 80, 0))
         return out
@@ -481,17 +520,26 @@ class _Player:
         """Abbellimento in chiusura di frase senza fill."""
         bar_len = self.bar_len
         choice = rng.choice(('kick', 'open', 'ghosts', 'kick', 'splash' if self.level(bar) else 'ghosts'))
-        last = bar_len - 0.25
+        q = self.sub
+        last = bar_len - q
         if choice == 'kick':
             hits.append((last, 'k', 80, 0))
         elif choice == 'open':
-            hits = [h for h in hits if not (abs(h[0] - (bar_len - 0.5)) < 0.01 and h[1] in ('h', 'o', 'r'))]
-            hits.append((bar_len - 0.5, 'o', 92, 0))
+            hits = [h for h in hits if not (abs(h[0] - (bar_len - 2 * q)) < 0.01 and h[1] in ('h', 'o', 'r'))]
+            hits.append((bar_len - 2 * q, 'o', 92, 0))
         elif choice == 'ghosts':
-            hits += [(bar_len - 0.75, 's', 34, 0), (last, 's', 48, 0)]
+            hits += [(bar_len - 3 * q, 's', 34, 0), (last, 's', 48, 0)]
         else:
-            hits.append((bar_len - 0.5, 'sp', 84, 0))
+            hits.append((bar_len - 2 * q, 'sp', 84, 0))
         return hits
+
+
+_LIGHT = {'h', 'o', 'r', 'b', 'p', 'sp'} | set(drum_db.PERCUSSION)
+
+
+def _light(hit):
+    """Piatti, percussioni e ghost: i colpi che fanno da tappeto."""
+    return hit[1] in _LIGHT or (hit[1] == 's' and hit[2] < 50)
 
 
 def _exclusive(hits):
@@ -581,46 +629,116 @@ def _gap(player, a, b, start, end):
     return out, cuts, silent
 
 
-def drum_meter(num, den=4, groups=None):
-    """Come suona il batterista nel metro N/D (meter.py): (battuta in quarti, feel) o None se non lo sa suonare.
-    Unica funzione per il motore (drummer_clips), la generazione e la pagina (`drums_meter` nello stato).
+class DrumShape(namedtuple('DrumShape', 'bar feel bricks scale mode')):
+    """Come suona il batterista un metro (drum_meter).
 
-    - 4/4 e 2/2 -> (4, None): il materiale in 4;
-    - 3/4 -> (3, None): la famiglia in 3 dello stile (valzer, jazz waltz, 6/8 o afro 6/8);
-    - 6/8 -> (3, '68'): le famiglie in 6/8 (sixeight, afro68), gia' battute da 3 quarti in terzine;
-      6/8 raggruppato 2+2+2 e' un 3/4 in ottavi -> (3, None).
-    Gli altri metri arrivano con la fase 2 (docs/proposte/metro-libero.md)."""
+    - bar: la battuta in movimenti del batterista (interi); feel: '68' per le famiglie in 6/8, o None;
+    - bricks: None (materiale scritto in 3 o 4) o i mattoncini da 2, 3 e 4 movimenti della battuta;
+    - scale: quarti del brano per movimento del batterista;
+    - mode: 'plain' (un movimento = un quarto), 'straight' (ottavi o sedicesimi a gruppi di 2 e 3: un movimento
+      = una pulsazione, il materiale suonato al doppio), 'compound' (a gruppi di 3: un movimento = tre
+      pulsazioni, in terzine).
+    """
+    __slots__ = ()
+
+    @property
+    def bar_beats(self):
+        """La battuta in quarti del brano."""
+        return self.bar * self.scale
+
+    @property
+    def step(self):
+        """Il passo piu' fitto dei colpi del groove in movimenti (None = la griglia dello stile): un sedicesimo."""
+        return 0.25 / self.scale if self.mode == 'straight' else None
+
+    @property
+    def stretch(self):
+        """Quanto piu' lenti suonano fill, intro e finali: nei metri in ottavi alla velocita' del brano."""
+        return 1.0 / self.scale if self.mode == 'straight' else 1.0
+
+
+def _bricks(n):
+    """La battuta di `n` movimenti in mattoncini da 4, con un 2 o un 3 in fondo (5 = 3+2, 7 = 4+3, 9 = 4+3+2).
+    None se e' troppo corta (un movimento solo)."""
+    if n < 2:
+        return None
+    q, r = divmod(n, 4)
+    if r == 1:
+        return (4,) * (q - 1) + (3, 2)
+    return (4,) * q + ((r,) if r else ())
+
+
+def _from_groups(groups, merge):
+    """Mattoncini dai gruppi del metro (in movimenti); `merge`: due gruppi da 2 di fila fanno un 4
+    (7/8 = 2+2+3 suona 4+3). None se un gruppo non e' un mattoncino."""
+    if any(g not in (2, 3, 4) for g in groups):
+        return None
+    out = []
+    for g in groups:
+        if merge and g == 2 and out and out[-1] == 2:
+            out[-1] = 4
+        else:
+            out.append(g)
+    return tuple(out)
+
+
+def drum_meter(num, den=4, groups=None):
+    """Come suona il batterista nel metro N/D (meter.py): una DrumShape, o None se non lo sa suonare (battute
+    da una pulsazione sola). Unica funzione per il motore (drummer_clips), la generazione e la pagina
+    (`drums_meter` nello stato).
+
+    - 4/4 e 2/2 -> il materiale in 4; 3/4 -> la famiglia in 3 dello stile; 6/8 -> le famiglie in 6/8
+      (sixeight, afro68), gia' battute da 3 quarti; 6/8 raggruppato 2+2+2 e' un 3/4 in ottavi.
+    - N/4 e N/2 -> mattoncini da 2, 3 e 4 quarti (i gruppi scelti a mano, se lo sono; 3/2 = 4+2 quarti).
+    - /8 e /16 a gruppi di 3 (9/8, 12/8, 15/8...) -> contati a tre pulsazioni per movimento, in terzine.
+    - Gli altri /8 e /16 (5/8, 7/8 = 2+2+3, 11/8...) -> un movimento per pulsazione, mattoncini dai gruppi.
+    """
     try:
         m = meter.normalize(num, den, groups)
     except ValueError:
         return None
     if (m.num, m.den) in ((4, 4), (2, 2)):
-        return (4, None)
+        return DrumShape(4, None, None, 1.0, 'plain')
     if (m.num, m.den) == (3, 4):
-        return (3, None)
+        return DrumShape(3, None, None, 1.0, 'plain')
     if (m.num, m.den) == (6, 8):
-        return (3, None) if m.groups == (2, 2, 2) else (3, '68')
-    return None
+        return DrumShape(3, None if m.groups == (2, 2, 2) else '68', None, 1.0, 'plain')
+    if m.den in (2, 4):
+        per = 4 // m.den                                        # quarti per pulsazione
+        bricks = _from_groups([g * per for g in m.groups], False) if m.groups else None
+        bricks = bricks or _bricks(m.num * per)
+        return DrumShape(sum(bricks), None, bricks, 1.0, 'plain') if bricks else None
+    pulse = meter.pulse_beats(m.den)
+    groups = m.effective_groups
+    if len(groups) >= 2 and all(g == 3 for g in groups):
+        bricks = _bricks(len(groups))
+        return DrumShape(sum(bricks), None, bricks, 3 * pulse, 'compound')
+    bricks = _from_groups(groups, m.groups is None) or _bricks(m.num)
+    return DrumShape(sum(bricks), None, bricks, pulse, 'straight') if bricks else None
 
 
 def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
-             channel=9, prev_settings=None, next_settings=None, end_fill=True, context=None, feel=None):
+             channel=9, prev_settings=None, next_settings=None, end_fill=True, context=None, feel=None, shape=None):
     """Note di una clip batterista nell'intervallo [start_beat, end_beat).
 
     Le battute sono quelle del brano. `prev_settings` / `next_settings`: le
     impostazioni delle clip batterista attaccate prima e dopo (None se non ce
     ne sono o c'e' un vuoto). `end_fill=False`: la clip dopo entra in levare e
     il passaggio lo fa lei. `context`: drum_follow.SongContext della musica da
-    seguire (None = suona senza ascoltare). `beats_per_measure` e `feel` = drum_meter(): la battuta del
-    batterista in quarti (3 o 4) e '68' per le famiglie in 6/8.
+    seguire (None = suona senza ascoltare). `beats_per_measure` e `feel`: la battuta del batterista in
+    quarti (3 o 4) e '68' per le famiglie in 6/8. `shape` (DrumShape di drum_meter) li sostituisce: qui tutto
+    e' gia' nei movimenti del batterista (generate_in fa la conversione dai quarti del brano).
     """
     s = normalize_settings(settings)
-    bar_len = 3 if beats_per_measure == 3 else 4
+    if shape is not None:
+        bar_len, feel = shape.bar, shape.feel
+    else:
+        bar_len = 3 if beats_per_measure == 3 else 4
     start, end = float(start_beat), float(end_beat)
     if not end > start:
         return []
     ctx = context if s['follow'] != 'none' else None
-    pl = _Player(s, bar_len, ctx, feel)
+    pl = _Player(s, bar_len, ctx, feel, shape)
     who, db = pl.who, pl.db
     prev = normalize_settings(prev_settings) if prev_settings is not None else None
     nxt = normalize_settings(next_settings) if next_settings is not None else None
@@ -701,7 +819,7 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
                 arrivals.add(first_full)
             elif not _differs(prev, s) and first_full > 0:
                 # La clip prima e' la stessa sezione: si sa gia' se ha chiuso con un fill che arriva qui.
-                before = _Player(prev, bar_len, ctx, feel).fill_plan(first_full - 1)
+                before = _Player(prev, bar_len, ctx, feel, shape).fill_plan(first_full - 1)
                 if before and before[2]:
                     arrivals.add(first_full)
         elif start > first_full * bar_len - 1e-9 - bar_len and start < first_full * bar_len - 1e-9:
@@ -729,6 +847,8 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
         rng = random.Random(f"{s['seed']}:{bar}")
         bar_hits = pl.groove(bar, rng)
         bar_hits = pl.kick_follow(bar, bar_hits, rng)
+        if pl.step is not None:
+            bar_hits = [h for h in bar_hits if pl.keeps(h)]          # negli ottavi niente trentaduesimi
         plan = None
         # Cambio di sezione nella musica: prima si avvisa, poi il fill porta dentro.
         change = ctx.changes.get(bar + 1) if ctx is not None else None
@@ -796,6 +916,21 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
     hits += ending_hits
     # Dopo il finale, a parte il finale stesso, niente.
     return _render(hits, s, pl, start, end, bpm, channel, db)
+
+
+def generate_in(shape, settings, start_beat, end_beat, bpm=120.0, channel=9, prev_settings=None,
+                next_settings=None, end_fill=True, context=None):
+    """generate() nel metro `shape` (drum_meter) con inizio, fine e note in quarti del brano e `bpm` in quarti
+    al minuto. Il batterista suona nei suoi movimenti (shape.scale quarti l'uno, al tempo bpm / scale: cosi'
+    l'umanizzazione in millisecondi resta giusta) e le note tornano in quarti. `context` (drum_follow) e'
+    gia' nei movimenti del batterista: la musica divisa per shape.scale, battute da shape.bar."""
+    k = shape.scale
+    events = generate(settings, start_beat / k, end_beat / k, shape.bar, float(bpm) / k, channel,
+                      prev_settings, next_settings, end_fill, context, shape.feel, shape=shape)
+    if k == 1:
+        return events
+    end = float(end_beat)
+    return [(min(round(beat * k, 6), end), data) for beat, data in events]
 
 
 def _render(hits, s, pl, start, end, bpm, channel, db):

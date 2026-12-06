@@ -1,5 +1,6 @@
-"""Batterista e metro libero (fase 1, docs/proposte/metro-libero.md): 4/4, 3/4, 2/2 e 6/8 suonano; negli altri
-metri le clip restano com'erano e tornano a seguire il brano appena si torna a un metro supportato."""
+"""Batterista e metro libero (docs/proposte/metro-libero.md): 4/4, 3/4, 2/2 e 6/8 col materiale scritto, gli altri
+metri a mattoncini (fase 2); nei metri che non sa suonare (battute da una pulsazione) le clip restano com'erano e
+tornano a seguire il brano appena si torna a un metro supportato."""
 
 import unittest
 
@@ -14,13 +15,14 @@ CH = 9
 
 class DrumMeterTest(unittest.TestCase):
     def test_drum_meter(self):
-        self.assertEqual(drummer.drum_meter(4, 4), (4, None))
-        self.assertEqual(drummer.drum_meter(4, 4, [2, 2]), (4, None))
-        self.assertEqual(drummer.drum_meter(2, 2), (4, None))
-        self.assertEqual(drummer.drum_meter(3, 4), (3, None))
-        self.assertEqual(drummer.drum_meter(6, 8), (3, '68'))
-        self.assertEqual(drummer.drum_meter(6, 8, [2, 2, 2]), (3, None))
-        for args in ((7, 8), (5, 4), (12, 8), (2, 4), (9, 8), (6, 4), (0, 4), (4, 3)):
+        plain = lambda bar, feel=None: drummer.DrumShape(bar, feel, None, 1.0, 'plain')  # noqa: E731
+        self.assertEqual(drummer.drum_meter(4, 4), plain(4))
+        self.assertEqual(drummer.drum_meter(4, 4, [2, 2]), plain(4))
+        self.assertEqual(drummer.drum_meter(2, 2), plain(4))
+        self.assertEqual(drummer.drum_meter(3, 4), plain(3))
+        self.assertEqual(drummer.drum_meter(6, 8), plain(3, '68'))
+        self.assertEqual(drummer.drum_meter(6, 8, [2, 2, 2]), plain(3))
+        for args in ((1, 4), (1, 8), (1, 16), (0, 4), (4, 3), (17, 4)):
             self.assertIsNone(drummer.drum_meter(*args), args)
 
     def test_six_eight_uses_the_six_eight_families(self):
@@ -50,23 +52,23 @@ class DrumClipMeterTest(unittest.TestCase):
 
     def test_unsupported_meter_keeps_the_notes_and_comes_back(self):
         four = list(self.daw.tracks[CH])
-        self.assertTrue(self.daw.set_time_signature(7, 8))
+        self.assertTrue(self.daw.set_time_signature(1, 4))
         self.assertEqual(self.daw.tracks[CH], four)                  # non rigenerate
         self.assertFalse(self.daw.get_state()['drums_meter'])
         self.daw.rename_track(CH, 'Batteria')                        # altre modifiche: restano
         self.assertEqual(self.daw.tracks[CH], four)
         self.assertTrue(self.daw.set_time_signature(3))
         self.assertEqual(self.daw.tracks[CH], drummer.generate(self.settings(), 0, 12, 3, self.daw.bpm))
-        self.daw.set_time_signature(5, 4)
+        self.daw.set_time_signature(1, 8)
         self.daw.set_time_signature(4)
         self.assertEqual(self.daw.tracks[CH], four)                  # di nuovo in 4/4: come all'inizio
 
     def test_unsupported_meter_refuses_new_and_changed_drum_clips(self):
-        self.daw.set_time_signature(7, 8)
+        self.daw.set_time_signature(1, 4)
         rev = self.daw.revision
         self.assertIsNone(self.daw.add_drum_track(CH))
         self.assertEqual(self.daw.last_error['code'], 'DRUM_METER')
-        self.assertEqual(self.daw.last_error['details'], {'meter': '7/8'})
+        self.assertEqual(self.daw.last_error['details'], {'meter': '1/4'})
         self.assertIsNone(self.daw.set_drum_clip(CH, clip_id=self.cid, drums={'style': 'pop'}))
         self.assertIsNone(self.daw.set_drum_clip(CH, start_beat=20, end_beat=24))
         self.assertEqual(self.daw.revision, rev)
@@ -82,7 +84,7 @@ class DrumClipMeterTest(unittest.TestCase):
 
 class DrumMeterRouteTest(_AppCase):
     def test_add_drum_track_route_refused_with_409(self):
-        self.app.daw.set_time_signature(7, 8)
+        self.app.daw.set_time_signature(1, 4)
         r = self.client.post('/api/daw/drummer/track', json={'channel': CH})
         self.assertEqual((r.status_code, self._code(r)), (409, 'DRUM_METER'), r.get_json())
 

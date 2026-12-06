@@ -9,6 +9,16 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'home', 'matteo
 
 import drum_db  # noqa: E402
 import drum_patterns as P  # noqa: E402
+import drummer  # noqa: E402
+from helpers import make_daw  # noqa: E402
+
+CH = 9
+SIMPLE = {'style': 'rock', 'seed': 4, 'intro': 'none', 'ending': 'none', 'fill': 0.0, 'complexity': 0.3,
+          'humanizer': 0.0}
+
+
+def onsets(events, note=None):
+    return [b for b, d in events if d[0] & 0xF0 == 0x90 and (note is None or d[1] == note)]
 
 
 def lanes_at(bar, lane):
@@ -61,6 +71,120 @@ class BrickMaterialTest(unittest.TestCase):
         for style in P.STYLES:
             self.assertIsNone(drum_db.style_db(style, 4)['bricks'])
             self.assertIsNone(drum_db.style_db(style, 3, '68')['bricks'])
+
+
+class DrumShapeTest(unittest.TestCase):
+    def shape(self, *args):
+        sh = drummer.drum_meter(*args)
+        return sh.bricks, sh.scale, sh.mode, sh.bar_beats
+
+    def test_quarter_meters_are_bricks_of_quarters(self):
+        self.assertEqual(self.shape(2, 4), ((2,), 1.0, 'plain', 2.0))
+        self.assertEqual(self.shape(5, 4), ((3, 2), 1.0, 'plain', 5.0))
+        self.assertEqual(self.shape(7, 4), ((4, 3), 1.0, 'plain', 7.0))
+        self.assertEqual(self.shape(9, 4), ((4, 3, 2), 1.0, 'plain', 9.0))
+        self.assertEqual(self.shape(5, 4, [2, 3]), ((2, 3), 1.0, 'plain', 5.0))     # i gruppi scelti a mano
+        self.assertEqual(self.shape(3, 2), ((4, 2), 1.0, 'plain', 6.0))
+
+    def test_eighth_meters_count_eighths_or_dotted_quarters(self):
+        self.assertEqual(self.shape(5, 8), ((2, 3), 0.5, 'straight', 2.5))
+        self.assertEqual(self.shape(7, 8), ((4, 3), 0.5, 'straight', 3.5))          # 2+2+3
+        self.assertEqual(self.shape(7, 8, [3, 2, 2]), ((3, 2, 2), 0.5, 'straight', 3.5))
+        self.assertEqual(self.shape(11, 8), ((4, 4, 3), 0.5, 'straight', 5.5))
+        self.assertEqual(self.shape(9, 8), ((3,), 1.5, 'compound', 4.5))
+        self.assertEqual(self.shape(12, 8), ((4,), 1.5, 'compound', 6.0))
+        self.assertEqual(self.shape(7, 16), ((4, 3), 0.25, 'straight', 1.75))
+
+    def test_bar_beats_match_the_meter(self):
+        import meter
+        for num in range(2, 17):
+            for den in (2, 4, 8, 16):
+                sh = drummer.drum_meter(num, den)
+                self.assertIsNotNone(sh, (num, den))
+                self.assertAlmostEqual(sh.bar_beats, meter.bar_beats(num, den), msg=(num, den))
+                self.assertEqual(sum(sh.bricks or (sh.bar,)), sh.bar)
+
+
+class GenerateInTest(unittest.TestCase):
+    def test_plain_meters_are_generate(self):
+        sh = drummer.drum_meter(3, 4)
+        self.assertEqual(drummer.generate_in(sh, SIMPLE, 0, 12, 100), drummer.generate(SIMPLE, 0, 12, 3, 100))
+
+    def test_every_meter_stays_inside_the_clip(self):
+        for args in ((2, 4), (5, 4), (7, 4), (3, 2), (5, 8), (7, 8), (9, 8), (12, 8), (15, 8), (7, 16), (12, 16)):
+            sh = drummer.drum_meter(*args)
+            for style in ('rock', 'jazz', 'afrobeat', 'gospel'):
+                for pace in ('half', 'normal', 'double'):
+                    s = {'style': style, 'pace': pace, 'intro': 'always', 'ending': 'always', 'fill': 0.9,
+                         'complexity': 0.9, 'seed': 3}
+                    end = sh.bar_beats * 6
+                    ev = drummer.generate_in(sh, s, 0.5, end, 120)
+                    self.assertTrue(ev, (args, style, pace))
+                    self.assertTrue(all(0.5 - 1e-6 <= b <= end for b, _d in ev), (args, style, pace))
+
+    def test_every_bar_starts_with_the_kick(self):
+        for args in ((5, 4), (7, 8), (12, 8), (9, 8), (11, 8)):
+            sh = drummer.drum_meter(*args)
+            kicks = onsets(drummer.generate_in(sh, SIMPLE, 0, sh.bar_beats * 4, 120), drummer.KICK)
+            for bar in range(4):
+                self.assertTrue(any(abs(k - bar * sh.bar_beats) < 0.02 for k in kicks), (args, bar, kicks))
+
+    def test_seven_eight_keeps_cymbals_on_the_eighths(self):
+        sh = drummer.drum_meter(7, 8)
+        ev = drummer.generate_in(sh, SIMPLE, 0, 14, 120)
+        hats = onsets(ev, drummer.HAT_CLOSED) + onsets(ev, drummer.RIDE)
+        self.assertTrue(hats)
+        self.assertTrue(all(abs(b * 2 - round(b * 2)) < 0.02 for b in hats), hats)
+        # kick e rullante: 2+2+3 -> cassa sull'1, sul 3 e sul 5 della battuta
+        kicks = sorted({round(b * 2) for b in onsets(ev, drummer.KICK) if 3.5 <= b < 7})
+        self.assertEqual(kicks[:3], [7, 9, 11])
+
+    def test_twelve_eight_shuffle_is_on_eighths(self):
+        sh = drummer.drum_meter(12, 8)
+        ev = drummer.generate_in(sh, dict(SIMPLE, style='blues'), 0, 24, 90)
+        self.assertTrue(all(abs(b * 2 - round(b * 2)) < 0.03 for b in onsets(ev)))
+
+    def test_humanizer_is_in_milliseconds_of_the_song(self):
+        loose = dict(SIMPLE, humanizer=1.0, style='funk')
+        for args in ((7, 8), (12, 8)):
+            sh = drummer.drum_meter(*args)
+            tight = onsets(drummer.generate_in(sh, dict(loose, humanizer=0.0), 0, sh.bar_beats * 4, 120))
+            free = onsets(drummer.generate_in(sh, loose, 0, sh.bar_beats * 4, 120))
+            worst = max(min(abs(f - t) for t in tight) for f in free)
+            self.assertLess(worst * 60 / 120, 0.02, args)           # meno di 20 ms anche negli ottavi
+
+
+class DrumClipBricksTest(unittest.TestCase):
+    def setUp(self):
+        self.daw = make_daw()[0]
+
+    def test_seven_eight_clip_plays_the_brick_drummer(self):
+        res = self.daw.set_drum_clip(CH, start_beat=0, end_beat=14, drums={'style': 'rock'})
+        self.assertIsNotNone(res, self.daw.last_error)
+        self.assertTrue(self.daw.set_time_signature(7, 8))
+        self.assertTrue(self.daw.get_state()['drums_meter'])
+        drums = next(c for c in self.daw.get_clips(CH) if c['id'] == res['clip']['id'])['drums']
+        self.assertEqual(self.daw.tracks[CH], drummer.generate_in(drummer.drum_meter(7, 8), drums, 0, 14,
+                                                                  self.daw.bpm, channel=CH))
+
+    def test_add_drum_track_uses_the_bar_of_the_meter(self):
+        self.daw.set_time_signature(7, 8)
+        self.daw.add_note(0, 60, 100, 1.0, 0.5)
+        res = self.daw.add_drum_track(5, bars=2)
+        self.assertIsNotNone(res, self.daw.last_error)
+        self.assertEqual((res['clip']['start_beat'], res['clip']['end_beat']), (0.0, 7.0))
+
+    def test_following_the_music_in_seven_eight(self):
+        # La band suona crome fino a 10.5 (la prima croma della quarta battuta): il finale cade li'.
+        self.daw.set_time_signature(7, 8)
+        for i in range(22):
+            self.daw.add_note(0, 48 if i % 2 else 60, 100, i * 0.5, 0.4)
+        self.assertIsNotNone(self.daw.set_drum_clip(CH, start_beat=0, end_beat=14,
+                                                    drums={'style': 'rock', 'humanizer': 0}), self.daw.last_error)
+        crashes = onsets(self.daw.tracks[CH], drummer.CRASH) + onsets(self.daw.tracks[CH], drummer.CRASH_2)
+        self.assertTrue(any(abs(b - 10.5) < 0.02 for b in crashes), crashes)
+        self.assertFalse([b for b in onsets(self.daw.tracks[CH]) if b > 10.5 + 0.02 and b < 14 - 1e-6
+                          and b not in crashes], 'dopo il finale niente groove')
 
 
 if __name__ == '__main__':

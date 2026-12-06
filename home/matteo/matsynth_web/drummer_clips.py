@@ -53,7 +53,7 @@ class DrummerClipsMixin:
     # ── rigenerazione ─────────────────────────────────────────────────
 
     def _drum_meter(self):
-        """drummer.drum_meter del metro del brano: (battuta in quarti, feel) o None se il batterista non lo suona."""
+        """drummer.drum_meter del metro del brano: come lo suona il batterista (DrumShape), o None se non lo suona."""
         return drummer.drum_meter(self.beats_per_measure, getattr(self, 'beat_unit', 4), getattr(self, 'beat_groups', None))
 
     def _refuse_drum_meter(self):
@@ -61,7 +61,8 @@ class DrummerClipsMixin:
         if self._drum_meter() is not None:
             return False
         text = f"{self.beats_per_measure}/{getattr(self, 'beat_unit', 4)}"
-        self._nope('DRUM_METER', f'Il batterista non suona in {text}: per ora solo 4/4, 3/4, 2/2 e 6/8', {'meter': text})
+        self._nope('DRUM_METER', f'Il batterista non suona in {text}: la battuta deve avere almeno due pulsazioni',
+                   {'meter': text})
         return True
 
     def _drum_music(self):
@@ -107,9 +108,10 @@ class DrummerClipsMixin:
                     rings[ch] = got
         return rings
 
-    def _drum_context(self, follow, music, made, bar):
+    def _drum_context(self, follow, music, made, shape):
         """Il SongContext per una scelta di "Segui": 'auto' = tutte le tracce
-        tranne il canale 10 (di solito batteria), un numero = quella traccia. `bar` = battuta del batterista."""
+        tranne il canale 10 (di solito batteria), un numero = quella traccia. `shape` = drummer.drum_meter: il
+        contesto e' nei movimenti del batterista (la musica divisa per shape.scale, battute da shape.bar)."""
         if follow == 'none':
             return None
         if follow in made:
@@ -120,15 +122,19 @@ class DrummerClipsMixin:
             source, guide = ({follow: music[follow]} if follow in music else {}), follow
         rings = {ch: r for ch, r in getattr(self, '_drum_rings', {}).items() if ch in source}
         # quanto tiene un suono, in battiti: al tempo del brano (beat 0), anche con la traccia Tempo
-        key = (follow, bar, tuple((ch, id(n)) for ch, n in sorted(source.items())),
+        key = (follow, shape.bar, shape.scale, tuple((ch, id(n)) for ch, n in sorted(source.items())),
                float(self.bpm), tuple(sorted((ch, r[0]) for ch, r in rings.items())))
         cache = self.__dict__.setdefault('_drum_ctx_cache', {})
         if key not in cache:
             if len(cache) > 32:
                 cache.clear()
             pedal = {ch: p for ch, p in getattr(self, '_drum_pedal', {}).items() if ch in source}
-            ring = {ch: sound_ring.in_beats(r[1], self.bpm) for ch, r in rings.items()}
-            cache[key] = drum_follow.build(source, bar, guide, pedal, ring) if source else None
+            k = shape.scale
+            ring = {ch: sound_ring.in_beats(r[1], float(self.bpm) / k) for ch, r in rings.items()}
+            if k != 1:
+                source = {ch: [(n, v, s / k, e / k) for n, v, s, e in notes] for ch, notes in source.items()}
+                pedal = {ch: [(a / k, b / k) for a, b in p] for ch, p in pedal.items()}
+            cache[key] = drum_follow.build(source, shape.bar, guide, pedal, ring) if source else None
         made[follow] = cache[key]
         return made[follow]
 
@@ -147,7 +153,7 @@ class DrummerClipsMixin:
             # il brano appena si torna a un metro supportato (la firma cambia, quindi si rigenerano).
             self._drum_ctx = {}
             return {int(c['id']): None for clips in per_channel.values() for c in clips}
-        bpb, feel = dm
+        bar = dm.bar_beats                                     # la battuta in quarti del brano
         music, made = self._drum_music(), {}
         plan, contexts = {}, {}
         for ch, clips in per_channel.items():
@@ -162,16 +168,16 @@ class DrummerClipsMixin:
                 if nxt is not None and float(nxt['start_beat']) <= end + 1e-6:
                     # La clip dopo entra qui: se anticipa, il lancio lo fa lei.
                     end = float(nxt['start_beat'])
-                    off_grid = end % bpb
-                    end_fill = min(off_grid, bpb - off_grid) < 1e-6
+                    off_grid = end % bar
+                    end_fill = min(off_grid, bar - off_grid) < 1e-6
                 else:
                     nxt = None
                 follow = c['drums'].get('follow', 'auto')
-                ctx = self._drum_context(follow if follow != ch else 'none', music, made, bpb)
+                ctx = self._drum_context(follow if follow != ch else 'none', music, made, dm)
                 contexts[int(c['id'])] = ctx
-                plan[int(c['id'])] = (ch, start, end, bpb, feel, c['drums'],
+                plan[int(c['id'])] = (ch, start, end, dm, c['drums'],
                                       prev['drums'] if prev else None, nxt['drums'] if nxt else None,
-                                      end_fill, ctx.signature(start, end) if ctx else None)
+                                      end_fill, ctx.signature(start / dm.scale, end / dm.scale) if ctx else None)
         self._drum_ctx = contexts
         return plan
 
@@ -191,10 +197,10 @@ class DrummerClipsMixin:
             keep = [i for i, cid in enumerate(ids) if cid not in mine]
             new_events = [events[i] for i in keep]
             new_ids = array('H', [ids[i] for i in keep])
-            for cid, (_ch, start, end, bpb, feel, settings, prev, nxt, end_fill, _sig) in mine.items():
-                generated = drummer.generate(
-                    settings, start, end, bpb, self.tempo.bpm_at(start), channel=ch, prev_settings=prev,
-                    next_settings=nxt, end_fill=end_fill, context=self._drum_ctx.get(cid), feel=feel)
+            for cid, (_ch, start, end, shape, settings, prev, nxt, end_fill, _sig) in mine.items():
+                generated = drummer.generate_in(
+                    shape, settings, start, end, self.tempo.bpm_at(start), channel=ch, prev_settings=prev,
+                    next_settings=nxt, end_fill=end_fill, context=self._drum_ctx.get(cid))
                 new_events += generated
                 new_ids += array('H', [cid]) * len(generated)
             self._set_sorted(ch, new_events, new_ids)
@@ -326,7 +332,7 @@ class DrummerClipsMixin:
             if self._refuse_transport() or not self.check_revision(expected_revision):
                 return None
             new_track = not self.track_active[channel]
-            bpb = self._drum_meter()[0]
+            bpb = self._drum_meter().bar_beats                    # battuta in quarti (7/8 -> 3.5)
             last = max((float(c['end_beat']) for c in self.clips[channel]), default=0.0)
             if self.tracks[channel]:
                 last = max(last, self.tracks[channel][-1][0])

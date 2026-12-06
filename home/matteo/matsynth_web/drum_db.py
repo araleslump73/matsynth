@@ -315,7 +315,7 @@ def render_intro(db, index, bars, bar_len, stretch=1):
     for bar in range(pattern_bars):
         out += [((bar * bar_len + p) * stretch + offset, lane, vel, g)
                 for p, lane, vel, g in _lead_bar(db, lead, bar_len, bar, pattern_bars)]
-    out = [h for h in out if h[0] > -1e-9]
+    out = _in_triplets(db, [h for h in out if h[0] > -1e-9])
     fill_beats = min(fill_beats, bar_len)
     if fill_beats:
         fill = _pick_fill(db, fill_beats, energy, index, stretch)
@@ -401,7 +401,16 @@ def render_ending(db, index, bar_len, hold=None, stretch=1):
     if stretch != 1 and kind not in _HELD_ENDINGS:
         # I gesti prima del colpo (il fill gia' scelto a parte) si stendono o si stringono.
         out = [h if h in fill_hits or h[0] >= 0 else (h[0] * stretch,) + h[1:] for h in out]
-    return out
+    return [h for h in out if h in fill_hits] + _in_triplets(db, [h for h in out if h not in fill_hits])
+
+
+def _in_triplets(db, hits):
+    """In terzine (12/8, 9/8 contati a tre crome) i gesti scritti dritti di intro e finali vanno sulla croma
+    piu' vicina: la croma dritta (0.5) diventa l'ultima della terzina, come nello shuffle. I fill no: sono
+    gia' in terzine."""
+    if db.get('mode') != 'compound':
+        return hits
+    return [(round(h[0] * 3) / 3.0,) + h[1:] for h in hits]
 
 
 # ── stili ──────────────────────────────────────────────────────────────────
@@ -534,7 +543,7 @@ def style_db(style, bar_len, feel=None, bricks=None, mode='plain'):
         levels = [[parse_groove(g, grid, bar_len) for g in level] for level in family['levels']]
         swing_unit = st['swing_unit'] if grid == 4 else None
     db = {
-        'style': style, 'grid': grid, 'bar_len': bar_len, 'levels': levels, 'bricks': bricks,
+        'style': style, 'grid': grid, 'bar_len': bar_len, 'levels': levels, 'bricks': bricks, 'mode': mode,
         'swing': st['swing'] if swing_unit and bar_len == 4 else 0.0,
         'swing_unit': swing_unit,
         'drummer': st['drummer'],
