@@ -47,7 +47,8 @@
     var PICKUPS = [0, 0.5, 1, 1.5, 2, 3];
     var EPS = 1e-6;
 
-    function barLength(beatsPerMeasure) { return beatsPerMeasure === 3 ? 3 : 4; }
+    // Battuta in quarti (la passa studio.js dal metro del brano: 4/4 e 2/2 -> 4, 3/4 e 6/8 -> 3).
+    function barLength(barBeats) { return barBeats > 0 ? barBeats : 4; }
 
     // Primo battere pieno della clip.
     function downbeat(clip, bar) { return Math.ceil(clip.start_beat / bar - EPS) * bar; }
@@ -347,6 +348,10 @@
         head.appendChild(el('span', { class: 'st-dr-head-icon', 'aria-hidden': 'true' })).appendChild(el('i', { class: 'fas fa-drum' }));
         head.appendChild(el('h3', { class: 'ms-card-title' }, tx('drummer.titolo')));
         box.appendChild(head);
+        // Metro che il batterista non sa suonare (drummer.drum_meter): le note restano, i comandi si fermano.
+        ui.meterNote = el('p', { class: 'st-dr-meter-note', role: 'status' });
+        ui.meterNote.hidden = true;
+        box.appendChild(ui.meterNote);
 
         var who = el('div', { class: 'st-dr-who' });
         ui.style = select(who, tx('drummer.stile'), translated(STYLES));
@@ -430,7 +435,8 @@
         if (doc.activeElement !== control && control.value !== String(value)) control.value = String(value);
     }
 
-    // `clip` null o senza `drums`: il pannello sparisce.
+    // `clip` null o senza `drums`: il pannello sparisce. `beatsPerMeasure` = battuta in quarti; `opts.meterNote`:
+    // il metro del brano che il batterista non suona (testo da mostrare, comandi disattivati).
     function update(host, clip, channel, beatsPerMeasure, busy, opts) {
         var d = clip && clip.drums;
         host.hidden = !d;
@@ -440,6 +446,11 @@
         ui.channel = channel;
         ui.bpb = beatsPerMeasure;
         ui.opts = opts || ui.opts;
+        var meterNote = (opts && opts.meterNote) || '';
+        ui.meterNote.hidden = !meterNote;
+        ui.meterNote.textContent = meterNote;
+        var canConvert = !busy;                               // Converti in MIDI resta possibile in ogni metro
+        busy = busy || !!meterNote;
         setValue(ui.style, d.style);
         PACES.forEach(function (p) { ui.paces[p[0]].setAttribute('aria-pressed', String((d.pace || 'normal') === p[0])); });
         // Le tracce da seguire: quelle MIDI attive tranne questa. Il menu si rifa' solo se cambiano.
@@ -495,7 +506,7 @@
         // In Play si sentono subito le impostazioni; entrata e conversione cambiano la clip, quindi no.
         var playing = !!(opts && opts.playing), hint = playing ? tx('drummer.ferma_il_play') : '';
         ui.pickup.disabled = !!busy || playing;
-        ui.convert.disabled = !!busy || playing;
+        ui.convert.disabled = !canConvert || playing;
         ui.pickup.title = hint;
         ui.convert.title = hint;
     }

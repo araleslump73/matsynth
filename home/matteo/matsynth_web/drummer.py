@@ -37,6 +37,7 @@ import random
 
 import drum_db
 import drum_patterns as P
+import meter
 
 # Note GM (canale 10), usate anche da test e demo.
 KICK, RIM, SNARE, CLAP = 36, 37, 38, 39
@@ -167,11 +168,12 @@ class _Player:
     Ogni decisione dipende solo dalla battuta del brano (non dalla clip): due
     clip uguali una dopo l'altra suonano come una sola."""
 
-    def __init__(self, s, bar_len, ctx):
+    def __init__(self, s, bar_len, ctx, feel=None):
         self.s = s
         self.bar_len = bar_len
+        self.feel = feel
         self.ctx = ctx
-        self.db = drum_db.style_db(s['style'], bar_len)
+        self.db = drum_db.style_db(s['style'], bar_len, feel)
         self.who = DRUMMERS[s['drummer']]
         self.origin = ctx.music_bar() if ctx else 0
         # Lo slider conta piu' del carattere: chi ha poca voglia di fill ne fa meno, ma lo slider si sente sempre.
@@ -579,15 +581,38 @@ def _gap(player, a, b, start, end):
     return out, cuts, silent
 
 
+def drum_meter(num, den=4, groups=None):
+    """Come suona il batterista nel metro N/D (meter.py): (battuta in quarti, feel) o None se non lo sa suonare.
+    Unica funzione per il motore (drummer_clips), la generazione e la pagina (`drums_meter` nello stato).
+
+    - 4/4 e 2/2 -> (4, None): il materiale in 4;
+    - 3/4 -> (3, None): la famiglia in 3 dello stile (valzer, jazz waltz, 6/8 o afro 6/8);
+    - 6/8 -> (3, '68'): le famiglie in 6/8 (sixeight, afro68), gia' battute da 3 quarti in terzine;
+      6/8 raggruppato 2+2+2 e' un 3/4 in ottavi -> (3, None).
+    Gli altri metri arrivano con la fase 2 (docs/proposte/metro-libero.md)."""
+    try:
+        m = meter.normalize(num, den, groups)
+    except ValueError:
+        return None
+    if (m.num, m.den) in ((4, 4), (2, 2)):
+        return (4, None)
+    if (m.num, m.den) == (3, 4):
+        return (3, None)
+    if (m.num, m.den) == (6, 8):
+        return (3, None) if m.groups == (2, 2, 2) else (3, '68')
+    return None
+
+
 def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
-             channel=9, prev_settings=None, next_settings=None, end_fill=True, context=None):
+             channel=9, prev_settings=None, next_settings=None, end_fill=True, context=None, feel=None):
     """Note di una clip batterista nell'intervallo [start_beat, end_beat).
 
     Le battute sono quelle del brano. `prev_settings` / `next_settings`: le
     impostazioni delle clip batterista attaccate prima e dopo (None se non ce
     ne sono o c'e' un vuoto). `end_fill=False`: la clip dopo entra in levare e
     il passaggio lo fa lei. `context`: drum_follow.SongContext della musica da
-    seguire (None = suona senza ascoltare).
+    seguire (None = suona senza ascoltare). `beats_per_measure` e `feel` = drum_meter(): la battuta del
+    batterista in quarti (3 o 4) e '68' per le famiglie in 6/8.
     """
     s = normalize_settings(settings)
     bar_len = 3 if beats_per_measure == 3 else 4
@@ -595,7 +620,7 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
     if not end > start:
         return []
     ctx = context if s['follow'] != 'none' else None
-    pl = _Player(s, bar_len, ctx)
+    pl = _Player(s, bar_len, ctx, feel)
     who, db = pl.who, pl.db
     prev = normalize_settings(prev_settings) if prev_settings is not None else None
     nxt = normalize_settings(next_settings) if next_settings is not None else None
@@ -676,7 +701,7 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
                 arrivals.add(first_full)
             elif not _differs(prev, s) and first_full > 0:
                 # La clip prima e' la stessa sezione: si sa gia' se ha chiuso con un fill che arriva qui.
-                before = _Player(prev, bar_len, ctx).fill_plan(first_full - 1)
+                before = _Player(prev, bar_len, ctx, feel).fill_plan(first_full - 1)
                 if before and before[2]:
                     arrivals.add(first_full)
         elif start > first_full * bar_len - 1e-9 - bar_len and start < first_full * bar_len - 1e-9:

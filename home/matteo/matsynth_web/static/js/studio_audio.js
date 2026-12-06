@@ -265,8 +265,10 @@
             var b = el('button', { type: 'button', class: 'st-au-kind', 'data-kind': k[0] });
             b.appendChild(el('i', { class: 'fas ' + k[1], 'aria-hidden': 'true' }));
             b.appendChild(el('strong', {}, k[2]));
-            b.appendChild(el('small', {}, k[3]));
             b.disabled = !!(allow && allow[k[0]] === false);
+            var why = b.disabled && allow.reasons && allow.reasons[k[0]];          // perche' non si puo' (es. il metro)
+            b.appendChild(el('small', {}, why || k[3]));
+            if (why) b.title = why;
             b.addEventListener('click', function () { close(); pick(k[0]); });
             box.appendChild(b);
         });

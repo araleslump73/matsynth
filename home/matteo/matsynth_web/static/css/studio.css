@@ -546,6 +546,8 @@
 }
 .st-drums .ms-field { margin: 0; }
 .st-dr-head { display: flex; align-items: center; gap: 10px; }
+.st-dr-meter-note { margin: 8px 0 0; padding: 8px 10px; border-radius: 8px; font-size: 0.8rem; line-height: 1.35;
+    color: #ffd8a0; background: rgba(255, 171, 64, 0.12); border: 1px solid rgba(255, 171, 64, 0.35); }
 .st-dr-head .ms-card-title { margin: 0; font-size: 0.86rem; font-weight: 800; letter-spacing: 1.4px; color: #fff; }
 .st-dr-head-icon {
     display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 9px;

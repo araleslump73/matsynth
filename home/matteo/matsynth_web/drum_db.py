@@ -399,14 +399,24 @@ def render_ending(db, index, bar_len, hold=None, stretch=1):
 _CACHE = {}
 
 
-def style_db(style, bar_len):
-    """Tutto quel che serve per suonare `style` in battute da `bar_len` (3 o 4)."""
-    key = (style, bar_len)
+def family3(style, feel=None):
+    """La famiglia in 3 di `style` (WALTZ_FAMILIES): quella dello stile in 3/4, una famiglia in 6/8 con
+    feel '68' (afro68 per gli stili afro, sixeight per gli altri)."""
+    own = P.STYLES[style]['meter3']
+    if feel == '68':
+        return own if own in ('sixeight', 'afro68') else 'sixeight'
+    return own
+
+
+def style_db(style, bar_len, feel=None):
+    """Tutto quel che serve per suonare `style` in battute da `bar_len` (3 o 4); `feel` '68' = in 6/8."""
+    feel = feel if bar_len == 3 else None
+    key = (style, bar_len, feel)
     db = _CACHE.get(key)
     if db is not None:
         return db
     st = P.STYLES[style]
-    family = P.WALTZ_FAMILIES[st['meter3']] if bar_len == 3 else st
+    family = P.WALTZ_FAMILIES[family3(style, feel)] if bar_len == 3 else st
     grid = family['grid']
     levels = [[parse_groove(g, grid, bar_len) for g in level] for level in family['levels']]
     db = {

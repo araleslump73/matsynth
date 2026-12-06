@@ -741,7 +741,7 @@
             el.clipStart.step = String(ui.snap > 0 ? ui.snap : 0.01);
             el.clipEnd.step = el.clipStart.step;
         }
-        if (MS.studioDrums) MS.studioDrums.update(el.drums, one && !model.isAudio(s.track) ? one : null, s.track, daw().beats_per_measure, !!(transport().is_recording || daw().is_counting_in), drumsOptions(s.track));
+        if (MS.studioDrums) MS.studioDrums.update(el.drums, one && !model.isAudio(s.track) ? one : null, s.track, meterNow().barBeats, !!(transport().is_recording || daw().is_counting_in), drumsOptions(s.track));
         var hasTrack = s.kind !== 'none';
         el.trackEmpty.hidden = hasTrack;
         el.trackForm.hidden = !hasTrack;
@@ -1815,8 +1815,9 @@
             else if (kind === 'drums') addDrummer();
             else if (kind === 'tempo') { if (tempo) tempo.add(); }
             else addTrack();
-        }, { midi: activeCount() < 16, audio: audioCount() < ((d.audio && d.audio.max) || 8), drums: true,
-             tempo: tempo ? !Array.isArray(d.tempo) : undefined });
+        }, { midi: activeCount() < 16, audio: audioCount() < ((d.audio && d.audio.max) || 8), drums: d.drums_meter !== false,
+             tempo: tempo ? !Array.isArray(d.tempo) : undefined,
+             reasons: { drums: tx('drummer.metro_non_supportato', { meter: meterNow().text }) } });
     }
 
     // La traccia batterista con la sua prima clip di 8 battute, gia' selezionata con i comandi aperti.
@@ -1841,6 +1842,7 @@
                 edit({ method: 'POST', url: url, body: body }, null, null).then(renderInspector);
             },
             warn: showReason,
+            meterNote: daw().drums_meter === false ? tx('drummer.metro_non_supportato', { meter: meterNow().text }) : '',
             // In Play i comandi del batterista restano attivi (la clip si adatta subito);
             // quelli che spostano o convertono la clip no.
             playing: !!transport().is_playing

@@ -2840,6 +2840,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             'tempo': self.tempo_points(),
             'metronome_enabled': self.metronome_enabled,
             **self.meter_fields(),
+            'drums_meter': self._drum_meter() is not None,     # il batterista sa suonare questo metro
             'armed': self.armed.copy(),
             'muted': self.muted.copy(),
             'solo': self.solo.copy(),

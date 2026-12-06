@@ -1489,6 +1489,7 @@
  "drummer.converti": "Convert to MIDI",
  "drummer.solo_dopo_conversione": "Use \"Convert to MIDI\" first",
  "drummer.ferma_il_play": "Stop playback to use this command",
+ "drummer.metro_non_supportato": "The drummer cannot play {meter} yet (only 4/4, 3/4, 2/2 and 6/8). Its notes stay as they are.",
  "drummer.stile_funk": "Funk",
  "drummer.stile_soul": "Soul / Motown",
  "drummer.stile_blues": "Blues shuffle",
