@@ -17,6 +17,7 @@ Scelte per il Raspberry Pi Zero 2 W (416 MiB):
   brevissimi, e le notifiche (emit) partono DOPO il rilascio.
 """
 
+import organ_params
 import errno
 import json
 import math
@@ -259,7 +260,18 @@ def validate_mug73(m, path='mug73'):
         _num_range(m['level_db'], -12, 12, _join(path, 'level_db'))
 
 
+def validate_organ(o, path='organ'):
+    """Comandi dell'organo dentro una scena o un brano ({nome: intero}). Facoltativo."""
+    if not isinstance(o, dict) or not o:
+        _fail(path, 'oggetto {comando: valore} atteso')
+    for k, v in o.items():
+        if not organ_params.valid(k, v):
+            _fail(_join(path, k), 'comando o valore non valido')
+
+
 def _validate_sound_body(doc, path):
+    if 'organ' in doc:
+        validate_organ(doc['organ'], _join(path, 'organ'))
     if 'mug73' in doc:
         validate_mug73(doc['mug73'], _join(path, 'mug73'))
     sfp = _join(path, 'soundfont')
@@ -299,7 +311,7 @@ def _check_format_version(doc, fmt, supported):
 SCENE_KEYS = ('format', 'schema_version', 'id', 'name', 'created', 'modified',
               'soundfont', 'globals', 'parts')
 # Assenti nelle scene salvate prima: il richiamo allora non tocca Mug-73, mixer e tempo.
-SCENE_OPTIONAL_KEYS = ('mug73', 'mix', 'transport')
+SCENE_OPTIONAL_KEYS = ('mug73', 'organ', 'mix', 'transport')
 MIX_KEYS = ('active', 'mute', 'solo', 'name', 'color')
 
 
@@ -561,7 +573,7 @@ def validate_project(doc):
     if lp['enabled'] and lp['end_beat'] <= lp['start_beat']:
         _fail('transport.loop.end_beat', 'end_beat > start_beat con loop attivo')
 
-    _keys(doc['sound'], 'sound', ('soundfont', 'globals', 'parts'), ('mug73',))
+    _keys(doc['sound'], 'sound', ('soundfont', 'globals', 'parts'), ('mug73', 'organ'))
     _validate_sound_body(doc['sound'], 'sound')
 
     src = doc.get('source_scene')

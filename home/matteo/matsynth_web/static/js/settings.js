@@ -195,7 +195,7 @@
 
     // Synth Mug-73 e JACK (campo `engine` di /api/audio_devices; letti da startfluid.sh, sez. 8).
     var ENGINE_RATES = [44100, 48000], ENGINE_PERIODS = [64, 128, 256, 512, 1024], ENGINE_NPERIODS = [2, 3, 4];
-    var ENGINE_DEFAULTS = { available: false, mug73_available: false, jack: false, mug73: false, audio_rate: 48000, jack_period: 128, jack_periods: 3, mug73_outputs: '1,2', mug73_level_db: 0 };
+    var ENGINE_DEFAULTS = { available: false, mug73_available: false, organ_available: false, jack: false, mug73: false, organ: false, audio_rate: 48000, jack_period: 128, jack_periods: 3, mug73_outputs: '1,2', mug73_level_db: 0 };
 
     function engineView(body) {
         var e = isObj(body) && isObj(body.engine) ? body.engine : {};
@@ -204,7 +204,9 @@
         v.available = e.available === true;
         v.mug73_available = v.available && e.mug73_available === true;
         v.mug73 = e.mug73 === true;
-        v.jack = e.jack === true || v.mug73;
+        v.organ_available = v.available && e.organ_available === true;
+        v.organ = e.organ === true;
+        v.jack = e.jack === true || v.mug73 || v.organ;
         if (ENGINE_RATES.indexOf(e.audio_rate) >= 0) v.audio_rate = e.audio_rate;
         if (ENGINE_PERIODS.indexOf(e.jack_period) >= 0) v.jack_period = e.jack_period;
         if (ENGINE_NPERIODS.indexOf(e.jack_periods) >= 0) v.jack_periods = e.jack_periods;
@@ -229,18 +231,18 @@
         return pairs;
     }
 
-    // Interruttori JACK e Mug-73: Mug-73 richiede JACK. `changed` = quale e' stato appena toccato.
-    function engineSwitches(jack, mug73, changed) {
-        if (changed === 'jack' && !jack) mug73 = false;
-        if (mug73) jack = true;
-        return { jack: !!jack, mug73: !!mug73 };
+    // Interruttori JACK, Mug-73 e organo: i due motori richiedono JACK. `changed` = quale e' stato appena toccato.
+    function engineSwitches(jack, mug73, changed, organ) {
+        if (changed === 'jack' && !jack) mug73 = organ = false;
+        if (mug73 || organ) jack = true;
+        return { jack: !!jack, mug73: !!mug73, organ: !!organ };
     }
 
     // Solo i campi cambiati, nella forma di POST /api/save_hardware.
     function engineChanges(view, form) {
         var body = {};
         if (!view || !form) return body;
-        ['jack', 'mug73', 'audio_rate', 'jack_period', 'jack_periods', 'mug73_outputs'].forEach(function (k) {
+        ['jack', 'mug73', 'organ', 'audio_rate', 'jack_period', 'jack_periods', 'mug73_outputs'].forEach(function (k) {
             if (form[k] !== undefined && form[k] !== view[k]) body[k] = form[k];
         });
         return body;
@@ -249,7 +251,7 @@
     // Matrice dei collegamenti audio (GET/POST /api/audio_routes, jack_routes.py). Una riga per coppia di
     // uscite, una colonna per sorgente; {fluidsynth: ["1,2"], mug73: ["3,4"]}.
     var ROUTE_SOURCES = [{ id: 'fluidsynth', label: 'FluidSynth' }, { id: 'mug73', label: 'Mug-73' },
-        { id: 'matape', label: tx('audio.tracce_audio') }];
+        { id: 'organ', label: tx('live.organo') }, { id: 'matape', label: tx('audio.tracce_audio') }];
     var PAIR_RE = /^(\d{1,2}),(\d{1,2})$/;
 
     function validPair(p) {
@@ -275,7 +277,7 @@
                      live: Array.isArray(l.pairs) ? sortPairs(l.pairs.filter(validPair)) : [], irregular: l.irregular === true };
         });
         return {
-            routes: routes, sources: sources, mug73: b.mug73 === true,
+            routes: routes, sources: sources, mug73: b.mug73 === true, organ: b.organ === true,
             jack: { running: j.running === true, rate: +j.rate || 0, buffer: +j.buffer || 0, outputs: +j.outputs || 0 }
         };
     }
@@ -737,7 +739,7 @@
                 var table = h('table', { class: 'st-matrix' });
                 var hr = h('tr', null, [h('th', { scope: 'col', class: 'st-mx-corner', text: tx('settings.uscite') })]);
                 view.sources.forEach(function (s) {
-                    var off = s.id === 'mug73' && !view.mug73;
+                    var off = (s.id === 'mug73' && !view.mug73) || (s.id === 'organ' && !view.organ);
                     var idle = s.id === 'matape' && !s.present;       // gira solo con le tracce audio: assente e' normale
                     var sub = !j.running || idle ? '' : off ? tx('settings.spento') : !s.present ? tx('settings.non_avviato') : mism.indexOf(s.id) >= 0
                         ? tx('settings.in_uso_3') + (s.live.map(pairLabel).join(', ') || tx('settings.nessuna')) + (s.irregular ? tx('settings.altri') : '') : '';
@@ -882,6 +884,7 @@
             var engState = null, channelsOf = {};
             var jackOn = h('input', { type: 'checkbox', id: 'st-jack', disabled: true });
             var engOn = h('input', { type: 'checkbox', id: 'st-mug73', disabled: true });
+            var organOn = h('input', { type: 'checkbox', id: 'st-organ', disabled: true });
             function numSelect(id, values, fmt) {
                 return h('select', { id: id, class: 'ms-select', disabled: true },
                     values.map(function (v) { return h('option', { value: String(v), text: fmt(v) }); }));
@@ -899,7 +902,9 @@
             // Mug-73 vive sopra JACK: acceso lui si accende JACK, spento JACK si spegne lui.
             function drawSwitches(changed) {
                 if (!engState) return;
-                var sw = engineSwitches(jackOn.checked, engOn.checked, changed);
+                var sw = engineSwitches(jackOn.checked, engOn.checked, changed, organOn.checked);
+                organOn.checked = sw.organ;
+                organOn.disabled = !engState.organ_available;
                 jackOn.checked = sw.jack;
                 engOn.checked = sw.mug73;
                 [rateSel, periodSel, nperSel].forEach(function (c) { c.disabled = !engState.available || !sw.jack; });
@@ -907,6 +912,7 @@
             }
             jackOn.addEventListener('change', function () { drawSwitches('jack'); });
             engOn.addEventListener('change', function () { drawSwitches('mug73'); });
+            organOn.addEventListener('change', function () { drawSwitches('organ'); });
             [rateSel, periodSel, nperSel].forEach(function (s) { s.addEventListener('change', drawLatency); });
             audioSel.addEventListener('change', function () { matrix.setChannels(channelsOf[audioSel.value] || 0); });
             renderInput(host, gen);
@@ -941,6 +947,9 @@
                 field(tx('settings.volume_rispetto_a_fluidsynth'), lvSel, 'st-mug73-level'),
                 note(tx('settings.a_0_db_mug_73')),
                 lvOut]));
+            host.appendChild(card(tx('live.organo'), [
+                note(tx('settings.organo_nota')),
+                h('label', { class: 'st-check', for: 'st-organ' }, [organOn, h('span', { text: tx('settings.attiva_organo') })])]));
             var matrix = routesCard(host, gen);
             host.appendChild(card(tx('settings.riavvio'), [
                 note(tx('settings.salvare_riavvia_il_servizio_matsyn')),
@@ -970,6 +979,7 @@
                     engState = engineView(r0.body);
                     jackOn.checked = engState.jack;
                     engOn.checked = engState.mug73;
+                    organOn.checked = engState.organ;
                     lvSel.value = String(Math.round(engState.mug73_level_db / 2) * 2);
                     lvSel.disabled = !engState.mug73_available;
                     rateSel.value = String(engState.audio_rate);
@@ -995,7 +1005,7 @@
                 var body = {};
                 if (audioState && audioSel.value && audioSel.value !== audioState.current) body.audio = audioSel.value;
                 if (engState && engState.available) {
-                    var eb = engineChanges(engState, { jack: jackOn.checked, mug73: engOn.checked, audio_rate: +rateSel.value, jack_period: +periodSel.value,
+                    var eb = engineChanges(engState, { jack: jackOn.checked, mug73: engOn.checked, organ: organOn.checked, audio_rate: +rateSel.value, jack_period: +periodSel.value,
                                                       jack_periods: +nperSel.value });
                     Object.keys(eb).forEach(function (k) { body[k] = eb[k]; });
                 }

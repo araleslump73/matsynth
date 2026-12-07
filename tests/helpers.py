@@ -230,7 +230,9 @@ def import_app():
     def _no_socket(*a, **k):
         raise OSError('rete disabilitata nei test')
 
-    with mock.patch.object(os, 'makedirs', lambda *a, **k: None),          mock.patch.object(socket, 'socket', _no_socket),          mock.patch.object(time, 'sleep', _sleep),          _neutral_router():
+    import tempfile
+    cfg = os.path.join(tempfile.gettempdir(), 'matsynth_test_setBfree', 'default.cfg')   # mai ~/.config nei test
+    with mock.patch.object(os, 'makedirs', lambda *a, **k: None),          mock.patch.object(socket, 'socket', _no_socket),          mock.patch.object(time, 'sleep', _sleep),          mock.patch.dict(os.environ, {'MATSYNTH_ORGAN_CFG': cfg}),          _neutral_router():
         import app as app_module
     app_module._original_send_fluid = app_module.send_fluid
     _APP = app_module
@@ -278,6 +280,10 @@ def redirect_app_paths(app_module, tmp_dir):
     app_module.MATAPE_BIN = os.path.join(tmp_dir, 'matape')
     app_module.STATE_FILE = os.path.join(tmp_dir, 'last_state.json')
     app_module.DEVICES_FILE = os.path.join(tmp_dir, 'midi_devices.json')
+    app_module.ORGAN_CFG = os.path.join(tmp_dir, 'setBfree', 'default.cfg')
+    app_module.ORGAN_PRESETS_FILE = os.path.join(tmp_dir, 'organ_presets.json')
+    if hasattr(app_module, '_organ_preset'):
+        app_module._organ_preset['current'] = None
     # ui-persistence: progetti, libreria scene, cartella SoundFont.
     projects = os.path.join(tmp_dir, 'projects') + os.sep
     sf2 = os.path.join(tmp_dir, 'sf2') + os.sep

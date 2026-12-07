@@ -107,12 +107,13 @@
     // Sorgente del suono di una parte: 'pi' (FluidSynth), 'keyboard' (la stessa tastiera da cui suona: destinazione =
     // alias d'ingresso), 'mug73' (il synth Mug-73 sul Pi, alias MUG73_ALIAS), 'external' (altro strumento esterno).
     // `label` e' il testo breve della strip.
-    var MUG73_ALIAS = 'mug73';
+    var MUG73_ALIAS = 'mug73', ORGAN_ALIAS = 'organ';
     function sourceOf(part) {
         if (!part || !part.destination) return { kind: 'pi', label: 'Pi' };
         var d = part.destination;
         if (d.kind !== 'external') return { kind: 'pi', label: 'Pi' };
         if (d.device_alias === MUG73_ALIAS) return { kind: 'mug73', label: 'Mug-73' };
+        if (d.device_alias === ORGAN_ALIAS) return { kind: 'organ', label: tx('live.organo') };
         var inAlias = part.input ? part.input.device_alias : null;
         if (inAlias && d.device_alias === inAlias) return { kind: 'keyboard', label: tx('live.tastiera_2') };
         return { kind: 'external', label: d.device_alias || tx('live.esterno_2') };
@@ -130,6 +131,8 @@
         if (!part || !part.destination) return { error: tx('live.parte_non_ancora_letta_dal') };
         var ch = part.destination.channel | 0;
         if (target === 'mug73') return { patch: { destination: { kind: 'external', device_alias: MUG73_ALIAS, channel: ch }, monitor: true } };
+        // l'organo ascolta solo i canali 1-3 (upper, lower, pedali): la parte va sull'upper
+        if (target === 'organ') return { patch: { destination: { kind: 'external', device_alias: ORGAN_ALIAS, channel: 0 }, monitor: true } };
         if (target === 'keyboard') {
             var alias = part.input ? part.input.device_alias : null;
             if (!alias) return { error: tx('live.la_parte') + (part.part_id + 1) + tx('live.non_ha_uno_strumento_d') };
@@ -149,7 +152,7 @@
     // Prossima sorgente al tocco: Pi -> Tastiera -> Mug-73 -> Pi, saltando quelle non disponibili. Se oltre al Pi non
     // c'e' nulla si propone la tastiera, cosi' sourcePatch spiega cosa manca.
     function nextSource(cur, ok) {
-        var order = ['pi', 'keyboard', 'mug73'];
+        var order = ['pi', 'keyboard', 'mug73', 'organ'];
         var i = order.indexOf(cur);
         if (i < 0) i = order.length - 1;       // da un altro strumento esterno si torna al Pi
         for (var k = 1; k <= order.length; k++) {
@@ -596,7 +599,8 @@
             var target;
             function go() {
                 var kbDev = inAlias ? pp.devices.get(inAlias) : null;
-                target = nextSource(cur, { keyboard: deviceReady(kbDev), mug73: deviceReady(pp.devices.get(MUG73_ALIAS)) });
+                target = nextSource(cur, { keyboard: deviceReady(kbDev), mug73: deviceReady(pp.devices.get(MUG73_ALIAS)),
+                    organ: deviceReady(pp.devices.get(ORGAN_ALIAS)) });
                 var plan = sourcePatch(part, target, inAlias && pp.devices.loaded ? kbDev : undefined, mem[t]);
                 if (plan.error) { mixSay(plan.error, 'warn'); return; }
                 if (cur === 'pi' && part.sound) {
@@ -613,6 +617,7 @@
                     if (r.body && r.body.part) state.mergePartsUpdate({ parts: [r.body.part], runtime: r.body.runtime ? [r.body.runtime] : undefined, conflicts: r.body.conflicts });
                     var dch = plan.patch.destination.channel + 1;
                     mixSay(target === 'keyboard' ? tx('live.parte') + (t + 1) + tx('live.suona_con_la_tastiera_canale') + dch + tx('live.il_pi_registra_e_in')
+                        : target === 'organ' ? tx('live.parte') + (t + 1) + tx('live.suona_con_l_organo')
                         : target === 'mug73' ? tx('live.parte') + (t + 1) + tx('live.suona_con_mug_73_canale') + dch + ').'
                         : tx('live.parte') + (t + 1) + tx('live.suona_con_il_pi'), 'ok');
                 });

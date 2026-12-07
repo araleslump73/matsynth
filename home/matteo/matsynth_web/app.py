@@ -12,6 +12,7 @@ import threading
 import copy
 import functools
 import shutil
+import mido
 import audio_cards
 import audio_export
 import audio_fx
@@ -23,6 +24,10 @@ import drummer
 import eq_link
 import jack_routes
 import mug73_link
+import organ_link
+import organ_params
+import organ_presets
+import organ_setup
 import mug73_presets
 import midi_router
 import net_config
@@ -297,6 +302,111 @@ if get_last_state().get('mug73') is True:
                                  get_out=_mug73_out, interval=0.3,
                                  get_beat=_mug73_beat)
     mug73.start()
+
+# Organo (startfluid.sh): strumento "organ" nel registro, destinazione delle parti. setBfree non conserva i
+# comandi: li tiene MatSynth (`organ_settings` in last_state.json) e glieli rimanda all'avvio.
+organ_enabled = get_last_state().get('organ') is True
+organ_state = organ_link.OrganState(get_last_state().get('organ_settings'))
+
+def _organ_send_all():
+    """Comandi e regolazioni dal vivo diverse dall'iniziale, per un organo appena avviato."""
+    values = organ_state.values()
+    msgs = organ_params.all_messages(values) + [(0, cc, val) for cc, val in
+                                                organ_setup.live_messages(organ_setup_state.values(), True)]
+    for ch, cc, val in msgs:
+        if not router.send_device(organ_link.ORGAN_ALIAS,
+                                  mido.Message('control_change', channel=ch, control=cc, value=val)):
+            return False
+    return True
+
+# Regolazioni dello strumento (organ_setup.py): sono dell'impianto (`organ_setup` in last_state.json), non di scene e
+# brani. Quelle "al riavvio" vanno in default.cfg di setBfree (ORGAN_CFG) e valgono dopo un riavvio del solo organo
+# (POST /api/organ/restart); quelle "dal vivo" viaggiano come CC sul canale del manuale superiore.
+ORGAN_CFG = os.environ.get('MATSYNTH_ORGAN_CFG') or organ_link.config_path()
+organ_setup_state = organ_link.OrganSetup(organ_setup.migrate(get_last_state().get('organ_setup'),
+                                                              get_last_state().get('organ_setup_version')),
+                                          organ_link.read_text(ORGAN_CFG) if organ_enabled else None)
+
+def _organ_setup_save():
+    save_state('organ_setup', organ_setup_state.values())
+    save_state('organ_setup_version', organ_setup.VERSION)
+
+def _organ_write_cfg():
+    try:
+        organ_link.write_text(ORGAN_CFG, organ_setup.config_text(organ_setup_state.values()))
+        return True
+    except OSError as e:
+        print(f"[Organo] {ORGAN_CFG} non scritto: {e}")
+        return False
+
+if organ_enabled:
+    _organ_write_cfg()                 # gia' pronto per il prossimo avvio; `pending` dice se differisce dall'attuale
+
+def _organ_changed(changes, origin=''):
+    """Comandi cambiati (pannello, tastiera, scena): si salvano e le pagine aperte si allineano."""
+    router.call_later(1.0, lambda: save_state('organ_settings', organ_state.values()), key='organ_save')
+    socketio.emit('organ_changed', {'values': changes, 'origin': origin})
+    _organ_preset_notify()
+
+# Preset dell'organo (organ_presets.py): i tuoi in ORGAN_PRESETS_FILE, quello in uso in `organ_preset` di
+# last_state.json ({id, name, settings, setup}: i valori applicati, per dire se e' stato modificato dopo).
+ORGAN_PRESETS_FILE = '/home/matteo/matsynth_web/organ_presets.json'
+_organ_preset = {'current': get_last_state().get('organ_preset')}
+_organ_presets_lock = threading.Lock()
+
+def _organ_preset_view():
+    settings, setup = organ_state.values(), organ_setup_state.values()
+    return {'current': organ_presets.current_view(_organ_preset['current'], settings, setup),
+            'drive': organ_presets.drive_match(settings, setup)}
+
+def _organ_preset_notify():
+    """Preset in uso (e se modificato) e overdrive pronto riconosciuto: evento `organ_preset`."""
+    socketio.emit('organ_preset', _organ_preset_view())
+
+_organ_pending = {}
+
+def _organ_flush():
+    changes = dict(_organ_pending)
+    _organ_pending.clear()
+    if changes:
+        _sound_changed()
+        _organ_changed(changes)
+
+def _organ_translated(changes):
+    """Comandi mossi da un controller assegnato (thread del MIDI): salvataggio e pagine dopo, a gruppi."""
+    _organ_pending.update(changes)
+    router.call_later(0.1, _organ_flush, key='organ_keys')
+
+def _organ_midi_view():
+    return {'midi_map': organ_midi.mapping(), 'learning': organ_midi.learning(),
+            'targets': list(organ_params.TARGETS)}
+
+def _organ_map_saved():
+    """Dopo un MIDI learn o una modifica a mano: l'assegnazione e' dell'impianto, non di scene e brani."""
+    def done():
+        save_state('organ_midi_map', organ_midi.mapping())
+        socketio.emit('organ_midi', _organ_midi_view())
+    router.call_later(0, done, key='organ_map')
+
+organ_midi = organ_link.OrganMidi(organ_state, get_last_state().get('organ_midi_map'),
+                                  on_change=_organ_translated, on_map=_organ_map_saved)
+
+def _organ_from_keyboard(messages):
+    changes = {}
+    for ch, cc, val in messages:
+        changes.update(organ_state.update(organ_params.from_cc(ch, cc, val, organ_state.values())))
+    if changes:
+        _sound_changed()
+        _organ_changed(changes)
+
+if organ_enabled:
+    try:
+        if organ_link.ensure_device(router):
+            print("[Organo] Strumento 'organ' aggiunto ai dispositivi MIDI")
+    except Exception as e:
+        print(f"[Organo] Registrazione dello strumento non riuscita: {e}")
+    router.set_input_tap(organ_link.ORGAN_ALIAS, _organ_from_keyboard)
+    router.set_input_transform(organ_link.ORGAN_ALIAS, organ_midi.translate)
 
 
 # ==========================================
@@ -1066,6 +1176,7 @@ def api_audio():
     engine = audio_cards.engine_view(state)
     engine['available'] = shutil.which('jackd') is not None           # JACK installato
     engine['mug73_available'] = engine['available'] and os.access(MUG73_BIN, os.X_OK)
+    engine['organ_available'] = engine['available'] and bool(shutil.which('setBfree') and shutil.which('a2jmidid'))
     return jsonify({"devices": devices, "current": current, "engine": engine})
 
 @app.route('/api/save_hardware', methods=['POST'])
@@ -1110,7 +1221,7 @@ JACK_LOCK = threading.Lock()
 def _routes_body(state, jack):
     return {"routes": jack_routes.routes_view(state), "saved": isinstance(state.get('audio_routes'), dict),
             "sources": [{"id": k, "label": v[0]} for k, v in jack_routes.SOURCES.items()],
-            "mug73": state.get('mug73') is True, "jack": jack}
+            "mug73": state.get('mug73') is True, "organ": state.get('organ') is True, "jack": jack}
 
 @app.route('/api/audio_routes', methods=['GET'])
 def api_audio_routes():
@@ -1135,7 +1246,7 @@ def api_audio_routes_save():
         if merged['mug73']:
             state['mug73_outputs'] = merged['mug73'][0]
         _write_state_atomic(state)
-    live = {k: v for k, v in merged.items() if k != 'mug73' or state.get('mug73') is True}
+    live = jack_routes.enabled_routes(merged, state)
     eq_pair = jack_routes.eq_pair_of(state)
     with JACK_LOCK:
         applied = jack_routes.apply(live, eq_pair=eq_pair)
@@ -1190,7 +1301,7 @@ def api_eq_set():
             _write_state_atomic(state)
     if toggled:                       # acceso/spento: le sorgenti passano da mateq o tornano dritte alla scheda
         routes = jack_routes.routes_view(state)
-        live = {k: v for k, v in routes.items() if k != 'mug73' or state.get('mug73') is True}
+        live = jack_routes.enabled_routes(routes, state)
         with JACK_LOCK:
             jack_routes.apply(live, eq_pair=jack_routes.eq_pair_of(state))
     return jsonify(ok(**_eq_body(values, state, with_jack=toggled)))
@@ -2926,6 +3037,264 @@ def _on_input_state(changed, sound):
 
 router.set_input_state_listener(_on_input_state)
 
+if organ_enabled:
+    router.call_later(2.0, _organ_send_all, key='organ_boot')
+
+
+@app.route('/api/organ')
+def api_organ():
+    return jsonify(ok(enabled=organ_enabled, values=organ_state.values(), **_organ_midi_view()))
+
+
+@app.route('/api/organ/midi', methods=['POST'])
+def api_organ_midi():
+    """{learn: funzione | null} | {target, cc: n | null, mode} | {reset: true}."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _respond(err('BAD_REQUEST', 'corpo JSON atteso', {'field': ''}))
+    if data.get('reset') is True:
+        organ_midi.reset()
+        _organ_map_saved()
+    elif 'learn' in data:
+        if data['learn'] is not None and data['learn'] not in organ_params.TARGETS:
+            return _respond(err('BAD_REQUEST', 'funzione sconosciuta', {'field': 'learn'}))
+        organ_midi.learn(data['learn'])
+    else:
+        target, cc, mode = data.get('target'), data.get('cc'), data.get('mode', 'abs')
+        cc_ok = cc is None or (isinstance(cc, int) and not isinstance(cc, bool) and 0 <= cc <= 127
+                               and cc not in organ_params.NOT_LEARNABLE)
+        if target not in organ_params.TARGETS or not cc_ok or mode not in organ_params.MODES:
+            return _respond(err('BAD_REQUEST', 'target, cc o mode non validi', {'field': 'target'}))
+        organ_midi.assign(target, cc, mode)
+        _organ_map_saved()
+    return jsonify(ok(**_organ_midi_view()))
+
+
+@app.route('/api/organ', methods=['POST'])
+def api_organ_set():
+    data = request.get_json(silent=True)
+    t = _part_id_or_none(data.get('part')) if isinstance(data, dict) else None
+    if t is None:
+        return _respond(err('BAD_REQUEST', 'part: parte 0..15 attesa', {'field': 'part'}))
+    d = router.get_part(t)['destination']
+    if d['kind'] != 'external' or d['device_alias'] != organ_link.ORGAN_ALIAS:
+        return _respond(err('BAD_REQUEST', 'la parte non suona con l\'organo', {'field': 'part'}))
+    changes = data.get('changes')
+    bad = organ_params.check_changes(changes, d['channel'])
+    if bad:
+        return _respond(err('BAD_REQUEST', bad, {'field': 'changes'}))
+    sent = []
+    for name, value in changes.items():
+        _ch, cc, val = organ_params.message(name, value, d['channel'])
+        if router.send_track(t, mido.Message('control_change', channel=d['channel'], control=cc, value=val)) is None:
+            return _respond(err('SYNTH_UNAVAILABLE', 'organo non raggiungibile'))
+        sent.append((cc, val))
+    daw.record_organ_cc(t, sent)               # un comando mosso durante il Record entra nel take
+    changed = organ_state.update(changes)
+    if changed:
+        _sound_changed()                       # i comandi si salvano con scene e brani
+        origin = data.get('origin')
+        _organ_changed(changed, origin[:40] if isinstance(origin, str) else '')
+    return jsonify(ok(values=organ_state.values()))
+
+
+def _organ_setup_status():
+    st = organ_setup_state.status()
+    return {'enabled': organ_enabled, 'pending': st['pending'], 'map_ready': st['map_ready'],
+            'restarting': organ_process.busy(), 'last_restart_s': organ_process.last_seconds}
+
+
+def _organ_ports_ready():
+    try:
+        with JACK_LOCK, jack_routes.Jack() as j:
+            return bool(j.source_ports('setBfree'))
+    except jack_routes.JackUnavailable:
+        return False
+
+
+def _organ_after_restart():
+    """setBfree e' ripartito: collegamenti audio della matrice, comandi e regolazioni dal vivo."""
+    with STATE_LOCK:
+        state = get_last_state()
+    live = jack_routes.enabled_routes(jack_routes.routes_view(state), state)
+    with JACK_LOCK:
+        jack_routes.apply(live, eq_pair=jack_routes.eq_pair_of(state))
+        # di solito il MIDI lo collega setBfree (midi.port); se non l'ha fatto lo si collega qui, e senza si avvisa
+        with jack_routes.Jack() as j:
+            if not j.link_midi(organ_link.MIDI_PORT_RE, organ_link.MIDI_IN):
+                raise RuntimeError("ingresso MIDI dell'organo non collegato (a2jmidid gira?)")
+    organ_setup_state.started_with(organ_link.read_text(ORGAN_CFG))
+    if not _organ_send_all():
+        raise RuntimeError('organo non raggiungibile via MIDI')
+    socketio.emit('organ_setup', dict(_organ_setup_status(), values={}, origin=''))
+
+
+def _organ_restart_phase(phase, info):
+    print(f"[Organo] riavvio: {phase} {info or ''}")
+    socketio.emit('organ_restart', dict(info, phase=phase))
+
+
+organ_process = organ_link.OrganProcess(_organ_ports_ready, _organ_after_restart, _organ_restart_phase)
+
+
+@app.route('/api/organ/setup')
+def api_organ_setup():
+    return jsonify(ok(values=organ_setup_state.values(), params=organ_setup.catalog(),
+                      sections=list(organ_setup.SECTIONS),
+                      presets={g: list(p) for g, p in organ_setup.PRESETS.items()},
+                      waves={w: {str(n): a for n, a in h.items()} for w, h in organ_setup.WAVES.items()},
+                      **_organ_setup_status()))
+
+
+@app.route('/api/organ/setup', methods=['POST'])
+def api_organ_setup_set():
+    """{changes: {parametro: valore}} | {preset: {group, name}} | {reset: sezione | "all"}; facoltativo `origin`.
+    I parametri dal vivo partono subito, gli altri vanno nel file e aspettano il riavvio dell'organo."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _respond(err('BAD_REQUEST', 'corpo JSON atteso', {'field': ''}))
+    if 'preset' in data:
+        pr = data['preset'] if isinstance(data['preset'], dict) else {}
+        changes = organ_setup.preset_changes(pr.get('group'), pr.get('name'))
+        if changes is None:
+            return _respond(err('BAD_REQUEST', 'scorciatoia sconosciuta', {'field': 'preset'}))
+    elif 'reset' in data:
+        section = None if data['reset'] == 'all' else data['reset']
+        if section is not None and section not in organ_setup.SECTIONS:
+            return _respond(err('BAD_REQUEST', 'sezione sconosciuta', {'field': 'reset'}))
+        changes = organ_setup.section_defaults(section)
+    else:
+        changes, bad = organ_setup.check(data.get('changes'))
+        if bad:
+            return _respond(err('BAD_REQUEST', bad, {'field': 'changes'}))
+    changed = organ_setup_state.update(changes)
+    if organ_enabled:
+        for k, v in changed.items():
+            if organ_setup.is_live(k):
+                cc = organ_setup.BY_KEY[k]['cc']
+                router.send_device(organ_link.ORGAN_ALIAS, mido.Message('control_change', channel=0, control=cc,
+                                                                        value=organ_setup.to_cc(k, v)))
+    if changed:
+        if any(not organ_setup.is_live(k) for k in changed):
+            _organ_write_cfg()
+        router.call_later(0.5, _organ_setup_save, key='organ_setup_save')
+        origin = data.get('origin')
+        socketio.emit('organ_setup', dict(_organ_setup_status(), values=changed,
+                                          origin=origin[:40] if isinstance(origin, str) else ''))
+        if any(k in organ_presets.DRIVE_KEYS for k in changed):
+            _organ_preset_notify()
+    return jsonify(ok(values=organ_setup_state.values(), changed=changed, **_organ_setup_status()))
+
+
+@app.route('/api/organ/restart', methods=['POST'])
+def api_organ_restart():
+    """Riavvia solo setBfree con le regolazioni salvate (qualche secondo di silenzio dell'organo). Risposta subito,
+    avanzamento con l'evento `organ_restart` {phase: stopping|starting|connecting|done|failed, seconds?, message?}."""
+    if not organ_enabled:
+        return _respond(err('SYNTH_UNAVAILABLE', "l'organo e' spento: si accende in Impostazioni"))
+    if daw.is_recording:
+        return _respond(err('RECORDING_ACTIVE', "Non si riavvia l'organo durante la registrazione"))
+    if not _organ_write_cfg():
+        return _respond(err('DISK_ERROR', 'configurazione dell\'organo non scritta'))
+    if not organ_process.start():
+        return _respond(err('OPERATION_IN_PROGRESS', "riavvio dell'organo gia' in corso"))
+    return jsonify(ok(**_organ_setup_status()))
+
+
+def _organ_presets_body():
+    user, _n = organ_presets.read_user(ORGAN_PRESETS_FILE)
+    return dict(presets=organ_presets.listing(user), groups=list(organ_presets.GROUPS),
+                drives=list(organ_presets.DRIVE), **_organ_preset_view())
+
+
+@app.route('/api/organ/presets')
+def api_organ_presets():
+    """Elenco dei suoni dell'organo (registrazioni di setBfree e i tuoi), preset in uso, overdrive pronti."""
+    return jsonify(ok(**_organ_presets_body()))
+
+
+@app.route('/api/organ/presets/apply', methods=['POST'])
+def api_organ_preset_apply():
+    """{part, id, origin?}: applica un preset ("f:<n>", "u:<n>") o un overdrive pronto ("drive:<nome>").
+    I drawbar di una registrazione vanno sul manuale della parte."""
+    data = request.get_json(silent=True)
+    t = _part_id_or_none(data.get('part')) if isinstance(data, dict) else None
+    if t is None:
+        return _respond(err('BAD_REQUEST', 'part: parte 0..15 attesa', {'field': 'part'}))
+    d = router.get_part(t)['destination']
+    if d['kind'] != 'external' or d['device_alias'] != organ_link.ORGAN_ALIAS:
+        return _respond(err('BAD_REQUEST', 'la parte non suona con l\'organo', {'field': 'part'}))
+    if not organ_enabled:
+        return _respond(err('SYNTH_UNAVAILABLE', "l'organo e' spento: si accende in Impostazioni"))
+    user, _n = organ_presets.read_user(ORGAN_PRESETS_FILE)
+    pr = organ_presets.resolve(data.get('id'), user, d['channel'])
+    if pr is None:
+        return _respond(err('NOT_FOUND', 'preset sconosciuto', {'field': 'id'}))
+    msgs = [organ_params.message(k, v) for k, v in pr['settings'].items()]
+    msgs += [(0, organ_setup.BY_KEY[k]['cc'], organ_setup.to_cc(k, v)) for k, v in pr['setup'].items()]
+    for ch, cc, val in msgs:
+        if not router.send_device(organ_link.ORGAN_ALIAS, mido.Message('control_change', channel=ch, control=cc, value=val)):
+            return _respond(err('SYNTH_UNAVAILABLE', 'organo non raggiungibile'))
+    origin = data.get('origin')
+    origin = origin[:40] if isinstance(origin, str) else ''
+    if pr['name']:
+        _organ_preset['current'] = {'id': data['id'], 'name': pr['name'], 'settings': pr['settings'], 'setup': pr['setup']}
+        save_state('organ_preset', _organ_preset['current'])
+    changed = organ_state.update(pr['settings'])
+    setup_changed = organ_setup_state.update(pr['setup'])
+    if setup_changed:
+        router.call_later(0.5, _organ_setup_save, key='organ_setup_save')
+        socketio.emit('organ_setup', dict(_organ_setup_status(), values=setup_changed, origin=origin))
+    if changed:
+        _sound_changed()
+        _organ_changed(changed, origin)            # manda anche `organ_preset`
+    else:
+        _organ_preset_notify()
+    return jsonify(ok(values=organ_state.values(), setup=setup_changed, **_organ_preset_view()))
+
+
+@app.route('/api/organ/presets', methods=['POST'])
+def api_organ_preset_save():
+    """{name}: salva l'organo com'e' adesso (comandi tranne il Leslie, parametri dell'overdrive) tra i tuoi.
+    Un nome gia' usato (maiuscole a parte) sostituisce quel preset."""
+    data = request.get_json(silent=True)
+    name = data.get('name') if isinstance(data, dict) else None
+    with _organ_presets_lock:
+        user, nxt = organ_presets.read_user(ORGAN_PRESETS_FILE)
+        user, nxt, entry, bad = organ_presets.save_user(user, nxt, name, organ_state.values(), organ_setup_state.values())
+        if bad:
+            return _respond(err('BAD_REQUEST', bad, {'field': 'name'}))
+        try:
+            organ_presets.write_user(ORGAN_PRESETS_FILE, user, nxt)
+        except OSError as e:
+            return _respond(err('DISK_ERROR', 'preset non salvato: %s' % e))
+    _organ_preset['current'] = {'id': 'u:%d' % entry['id'], 'name': entry['name'], 'settings': entry['settings'],
+                                'setup': entry['setup']}
+    save_state('organ_preset', _organ_preset['current'])
+    body = _organ_presets_body()
+    socketio.emit('organ_presets', body)
+    return jsonify(ok(id='u:%d' % entry['id'], **body))
+
+
+@app.route('/api/organ/presets/<pid>', methods=['DELETE'])
+def api_organ_preset_delete(pid):
+    """Cancella uno dei tuoi ("u:<n>"); il numero non torna in uso."""
+    with _organ_presets_lock:
+        user, nxt = organ_presets.read_user(ORGAN_PRESETS_FILE)
+        keep = [e for e in user if 'u:%d' % e['id'] != pid]
+        if len(keep) == len(user):
+            return _respond(err('NOT_FOUND', 'preset sconosciuto', {'field': 'id'}))
+        try:
+            organ_presets.write_user(ORGAN_PRESETS_FILE, keep, nxt)
+        except OSError as e:
+            return _respond(err('DISK_ERROR', 'preset non cancellato: %s' % e))
+    if (_organ_preset['current'] or {}).get('id') == pid:
+        _organ_preset['current'] = None
+        save_state('organ_preset', None)
+    body = _organ_presets_body()
+    socketio.emit('organ_presets', body)
+    return jsonify(ok(**body))
+
 
 def notify_parts_changed(part_ids, sound_change=True):
     """`parts_update` coalescato (max 10 Hz, ultimo valore vince).
@@ -3489,6 +3858,19 @@ def _apply_mug73(block, parts):
     return None
 
 
+def _apply_organ(block):
+    """Comandi dell'organo salvati in una scena o in un brano. Ritorna un warning o None."""
+    if not block:
+        return None
+    changes = organ_state.update(organ_params.normalize(block))
+    if changes:
+        _organ_changed(changes)
+    if organ_enabled and _organ_send_all():
+        return None
+    return {'code': 'ORGAN_NOT_APPLIED', 'message': 'Organo non attivo: i suoi comandi salvati non sono applicati.',
+            'details': {}}
+
+
 def _apply_internal_part(part, reset_controllers=False):
     """Suono e controlli di una parte FluidSynth salvata. Le mandate reverb/chorus che il file non ha tornano
     a 0 (valore di un canale FluidSynth appena avviato), altrimenti resterebbero quelle di prima.
@@ -3521,6 +3903,10 @@ def _capture_scene(scene_id, name, created=None, previous=None):
         extras['mug73'] = block
     if warning:
         warnings.append(warning)
+    if organ_enabled:
+        extras['organ'] = organ_state.values()
+    elif (previous or {}).get('organ'):
+        extras['organ'] = previous['organ']       # salvando a organo spento il suo suono resta
     scene = ps.make_scene(scene_id, name, snd['parts'],
                           snd['soundfont']['file'] if snd['soundfont'] else None,
                           snd['globals'], created=created, extras=extras)
@@ -3805,7 +4191,7 @@ def _apply_sound(sound, preflight, scene=None, reset_controllers=False):
         delivery = rep.get('delivery', 'failed')
         results.append({'part_id': p['part_id'], 'result': 'failed' if delivery == 'failed' else 'sent',
                         'delivery': delivery})
-    warning = _apply_mug73(sound.get('mug73'), sound['parts'])
+    warnings = [w for w in (_apply_mug73(sound.get('mug73'), sound['parts']), _apply_organ(sound.get('organ'))) if w]
     disk = None
     try:
         _persist_sound(parts=sound['parts'], globals_=g, scene=scene)
@@ -3814,7 +4200,7 @@ def _apply_sound(sound, preflight, scene=None, reset_controllers=False):
                    f'Suono applicato ma stato non salvato: {e}')
     notify_parts_changed(list(range(16)), sound_change=False)
     socketio.emit('sound_applied', {})           # i fader master e l'EQ delle pagine aperte si rileggono
-    return results, globals_ok, disk, [warning] if warning else []
+    return results, globals_ok, disk, warnings
 
 
 def _partial_error(results, globals_ok, what):
@@ -3914,6 +4300,18 @@ def _project_meta(pid):
     return dict(meta)
 
 
+def _stored_organ(pid):
+    """Comandi dell'organo gia' nel file del brano: a organo spento un salvataggio non li cancella."""
+    if not pid:
+        return None
+    try:
+        block = ps.read_json_file(_project_file(pid), ps.MAX_PROJECT_BYTES)['sound']['organ']
+        ps.validate_organ(block)
+        return block
+    except (ps.ContractError, ps.StoreError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def _stored_mug73(pid):
     """Blocco `mug73` del brano gia' su disco (None se non c'e' o non e' leggibile)."""
     if not _project_exists(pid):
@@ -4011,6 +4409,9 @@ def _build_current_project_doc(pid, name, created, source_scene, previous_pid=No
             warning = _mug73_warning('MUG73_NOT_SAVED', 'Mug-73 non risponde: restano le manopole salvate prima.')
     if block:
         sound['mug73'] = block
+    organ = organ_state.values() if organ_enabled else _stored_organ(previous_pid)
+    if organ:
+        sound['organ'] = organ
     cur_scene = scene_state.public()
     if cur_scene['scene_id'] and cur_scene['name']:
         source_scene = {'id': cur_scene['scene_id'], 'name': cur_scene['name'][:64]}

@@ -785,6 +785,8 @@ class MidiRouter:
         self._in_bank = {}                  # parte -> [msb, lsb] latched
         self._in_pc = {}                    # parte -> programma
         self._on_input_state = None         # callable(parti cambiate, parti con suono cambiato)
+        self._tap_alias, self._tap_fn, self._tap_cc = None, None, {}   # set_input_tap
+        self._xf_alias, self._xf_fn = None, None                       # set_input_transform
         self._deferred = _Deferred()
         self._poll_stop = threading.Event()
         self._poll_thread = None
@@ -1583,23 +1585,82 @@ class MidiRouter:
                 now = time.time()
                 ch = msg.channel
                 gate = self._live_gate
-                for t in ip.mon[ch]:            # vuota in legacy: zero reinvii
-                    send_track(t, msg, gate=gate, live=True)   # copia solo se il canale va rimappato
-                match = ip.match[ch]
-                if match:
+                if self._xf_fn is not None and msg.type == 'control_change':
+                    cache = {}
+                    mon = self._translate_cc(ip.mon[ch], msg, cache)
+                    match = self._translate_cc(ip.match[ch], msg, cache)
+                else:
+                    mon = ((msg, ip.mon[ch]),)
+                    match = ((msg, ip.match[ch]),)
+                for m, parts in mon:
+                    for t in parts:                 # vuota in legacy: zero reinvii
+                        send_track(t, m, gate=gate, live=True)   # copia solo se il canale va rimappato
+                for m, parts in match:
+                    if not parts:
+                        continue
                     rec = self._recorder
                     if rec is not None:
-                        rec(match, msg, now)
-                    for t in match:
+                        rec(parts, m, now)
+                    for t in parts:
                         activity[t] = 1
                     if self._emit_fn is not None:
                         self._deferred.call_later(ACTIVITY_INTERVAL_S, self._flush_activity, key='activity')
-                    typ = msg.type
+                    typ = m.type
                     if typ == 'control_change' or typ == 'program_change':
-                        self._note_input_state(match, msg)
+                        self._note_input_state(parts, m)
             except Exception as e:
                 print(f'[Router] Errore callback input: {e}')
         return _on_message
+
+    def set_input_tap(self, alias, fn):
+        """fn([(canale, cc, valore)]): CC arrivati dalla tastiera e inoltrati a parti che suonano con `alias`
+        (tutti i controller, non solo quelli della parte). Chiamata sul thread differito, a 10 Hz al massimo."""
+        self._tap_alias, self._tap_fn, self._tap_cc = alias, fn, {}
+
+    def _flush_tap(self):
+        with self._in_lock:
+            ccs, self._tap_cc = self._tap_cc, {}
+        if ccs and self._tap_fn is not None:
+            try:
+                self._tap_fn([(ch, cc, v) for (ch, cc), v in ccs.items()])
+            except Exception as e:
+                print(f'[Router] Ascolto dei controlli di {self._tap_alias}: {e}')
+
+    def set_input_transform(self, alias, fn):
+        """fn(canale di destinazione, cc, valore) per i controller diretti a parti che suonano con `alias`:
+        False = passa com'e', None = scartato, (cc, valore) = sostituito (per monitor e registrazione).
+        Chiamata nel thread del MIDI in ingresso: deve essere breve."""
+        self._xf_alias, self._xf_fn = alias, fn
+
+    def _translate_cc(self, parts, msg, cache):
+        """[(messaggio da usare, parti)] per un controller; le parti con il messaggio scartato mancano."""
+        same, out = [], []
+        for t in parts:
+            d = self._parts[t]['destination']
+            if d['device_alias'] != self._xf_alias:
+                same.append(t)
+                continue
+            ch = d['channel']
+            if ch not in cache:                 # una sola volta per manuale: "press" non scatta due volte
+                try:
+                    cache[ch] = self._xf_fn(ch, msg.control, msg.value)
+                except Exception as e:
+                    print(f'[Router] Traduzione dei controller di {self._xf_alias}: {e}')
+                    cache[ch] = False
+            res = cache[ch]
+            if res is False:
+                same.append(t)
+            elif res is not None:
+                out.append((msg.copy(control=res[0], value=res[1]), (t,)))
+        if same:
+            out.append((msg, same))
+        return out
+
+    def send_device(self, alias, msg):
+        """Messaggio allo strumento `alias`, anche se nessuna parte lo usa. False se la sua uscita non c'e'."""
+        name = self._bound.get((alias, 'output'))
+        op = self._outs.get(name) if name else None
+        return False if op is None else self._send_out(op, msg)
 
     def set_input_state_listener(self, fn):
         """fn(parti, parti_con_suono): chiamata a 10 Hz al massimo dopo controlli girati sulla tastiera."""
@@ -1607,6 +1668,14 @@ class MidiRouter:
 
     def _note_input_state(self, match, msg):
         # thread di rtmidi: solo dizionari piccoli sotto un lock dedicato (mai quello di configurazione)
+        if self._tap_fn is not None and msg.type == 'control_change' and (msg.control != 64 or msg.value >= 64):
+            for t in match:
+                part = self._parts[t]
+                d = part['destination']
+                if part['monitor'] and d['device_alias'] == self._tap_alias:
+                    with self._in_lock:                 # il rilascio del pedale non copre la pressione
+                        self._tap_cc[(d['channel'], msg.control)] = msg.value
+                    self._deferred.call_later(ACTIVITY_INTERVAL_S, self._flush_tap, key='input_tap')
         with self._in_lock:
             if msg.type == 'program_change':
                 for t in match:

@@ -81,10 +81,10 @@ class PureTest(unittest.TestCase):
             self.assertFalse(jr.valid_pair(p), p)
 
     def test_view_migrates_old_key_and_keeps_saved(self):
-        self.assertEqual(jr.routes_view({}), {'fluidsynth': ['1,2'], 'mug73': ['1,2'], 'matape': ['1,2']})
-        self.assertEqual(jr.routes_view({'mug73_outputs': '3,4'}), {'fluidsynth': ['1,2'], 'mug73': ['3,4'], 'matape': ['1,2']})
+        self.assertEqual(jr.routes_view({}), {'fluidsynth': ['1,2'], 'mug73': ['1,2'], 'organ': ['1,2'], 'matape': ['1,2']})
+        self.assertEqual(jr.routes_view({'mug73_outputs': '3,4'}), {'fluidsynth': ['1,2'], 'mug73': ['3,4'], 'organ': ['1,2'], 'matape': ['1,2']})
         v = jr.routes_view({'mug73_outputs': '3,4', 'audio_routes': {'fluidsynth': ['5,6', '1,2', '1,2'], 'mug73': ['bad']}})
-        self.assertEqual(v, {'fluidsynth': ['1,2', '5,6'], 'mug73': ['3,4'], 'matape': ['1,2']})
+        self.assertEqual(v, {'fluidsynth': ['1,2', '5,6'], 'mug73': ['3,4'], 'organ': ['1,2'], 'matape': ['1,2']})
         self.assertEqual(jr.routes_view({'audio_routes': {'mug73': []}})['mug73'], [])
 
     def test_on_demand_source_absent_is_not_missing(self):

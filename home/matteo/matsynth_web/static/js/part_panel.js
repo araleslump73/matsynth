@@ -187,6 +187,12 @@
      * Stessa numerazione di mug73d e di GET /api/mug73/sounds: MSB 0 = fabbrica, MSB 1 = i tuoi; LSB*128 + PC. */
     var MUG73_ALIAS = 'mug73';
     function isMug73(part) { return isExternal(part) && part.destination.device_alias === MUG73_ALIAS; }
+    var ORGAN_ALIAS = 'organ';
+    function isOrgan(part) { return isExternal(part) && part.destination.device_alias === ORGAN_ALIAS; }
+    // Parti con un elenco di suoni (frecce e menu): FluidSynth, Mug-73 (suoi preset), organo (preset di organ_panel.js).
+    function hasSoundList(part) { return !isExternal(part) || isMug73(part) || isOrgan(part); }
+    // Archivio dei preset dell'organo (organ_panel.js), se caricato.
+    function organPresets() { var o = root.MatSynth && root.MatSynth.organPanel; return o && o.presets ? o.presets : null; }
     function mug73Key(s) { return s ? s.bank_msb + '-' + s.bank_lsb + '-' + s.program : ''; }
     function mug73Index(list, s) {
         if (!s || s.program === null || s.program === undefined) return -1;
@@ -238,9 +244,17 @@
     }
 
     // Nome del suono per titolo: esterna = solo nome utente (mai nomi FluidSynth); interna = nome da elenco o bank/programma.
-    function soundTitle(part, instruments) {
+    // Organo: il preset in uso (`organ` = {id, name, modified}; assente = quello dell'archivio di organ_panel.js).
+    function soundTitle(part, instruments, organ) {
         if (!part || !part.sound) return { name: tx('part_panel.suono_non_letto'), detail: '' };
         var s = part.sound;
+        if (isOrgan(part)) {
+            var manual = ['organ.upper', 'organ.lower', 'organ.pedal'][part.destination.channel | 0];
+            if (organ === undefined) { var op = organPresets(); organ = op ? op.current : null; }
+            var where = tx('live.organo') + ' · ' + (manual ? tx(manual) : tx('organ.canale_non_valido'));
+            if (!organ || !organ.name) return { name: tx('live.organo'), detail: manual ? tx(manual) : tx('organ.canale_non_valido') };
+            return { name: organ.name + (organ.modified ? ' *' : ''), detail: where + (organ.modified ? ' · ' + tx('organ.preset_modificato') : '') };
+        }
         if (isMug73(part)) {
             if (s.program === null || s.program === undefined) return { name: s.name ? i18n.mugName(s.name) : tx('part_panel.nessun_preset_scelto'), detail: tx('part_panel.mug_73_scegli_un_suono') };
             var n = (s.bank_lsb || 0) * 128 + s.program + 1;
@@ -740,6 +754,7 @@
         var routingKey = '';
         var statusTimer = null;
         var dead = false;
+        var organUi = null;                 // pannello dell'organo montato nella scheda Suono
 
         /* ── scheletro fisso ── */
         var titleEl = el('span', { class: 'pp-title' });
@@ -873,7 +888,7 @@
         function signature(part) {
             var dev = curDevice(part);
             return [partId, isExternal(part) ? 'e' : 'i', part && part.destination ? part.destination.device_alias : '',
-                    allowedControls(part, dev).join(','), part ? 'p' : 'n', devicesStore.loaded ? 'd' : '-'].join('|');
+                    allowedControls(part, dev).join(','), isOrgan(part) ? part.destination.channel : '', part ? 'p' : 'n', devicesStore.loaded ? 'd' : '-'].join('|');
         }
 
         function note(text, cls) { return el('p', { class: 'pp-note' + (cls ? ' ' + cls : ''), text: text }); }
@@ -884,10 +899,17 @@
 
         function buildSoundPane(part, allowed) {
             var host = panes.sound;
+            if (organUi) { organUi.destroy(); organUi = null; }
             host.textContent = '';
             if (!part) { host.appendChild(note(tx('part_panel.parti_non_ancora_lette_dal'))); return; }
             if (isMug73(part)) {
                 host.appendChild(note(tx('part_panel.i_suoni_di_mug_73')));
+                return;
+            }
+            if (isOrgan(part)) {
+                var organ = root.MatSynth && root.MatSynth.organPanel;
+                if (organ && api) organUi = organ.mount(host, { partId: partId, channel: part.destination.channel | 0, api: api,
+                    createKnob: createKnob, createCoalescer: createCoalescer, say: say, errorText: errorText });
                 return;
             }
             if (isExternal(part)) {
@@ -964,7 +986,7 @@
             delete controls[10];
             if (!part) return;
             buildGroup(volHost, groupById('mix'), allowed);
-            if (isExternal(part)) {
+            if (isExternal(part) && !isOrgan(part)) {
                 if (allowed.indexOf(7) < 0) volHost.appendChild(note(tx('part_panel.volume_cc7_non_dichiarato_da'), 'pp-note-small'));
                 if (allowed.indexOf(10) < 0) volHost.appendChild(note(tx('part_panel.pan_cc10_non_dichiarato_da'), 'pp-note-small'));
             }
@@ -981,7 +1003,7 @@
 
         function updateChangeButton(part) {
             // Mug-73 ha il suo elenco di suoni: come FluidSynth (frecce ed elenco), non come uno strumento esterno.
-            var ext = isExternal(part) && !isMug73(part);
+            var ext = !hasSoundList(part);
             soundIcon.className = 'fas pp-soundcaret ' + (ext ? 'fa-pen' : 'fa-chevron-down');
             changeBtn.setAttribute('aria-label', ext ? tx('part_panel.modifica_il_suono_della_parte') : tx('part_panel.scegli_il_suono_della_parte'));
             changeBtn.disabled = !part;
@@ -1153,6 +1175,7 @@
             var t = soundTitle(part, instrumentsStore.loaded ? instrumentsStore.list : null);
             var pend = pendingIdx !== null ? stepList(part)[pendingIdx] : null;
             if (pend) t = isMug73(part) ? { name: i18n.mugName(pend.name), detail: tx('part_panel.mug_73') + i18n.mugCategory(pend.category) }
+                : isOrgan(part) ? { name: pend.name, detail: tx('live.organo') }
                 : { name: pend.name, detail: 'Bank ' + pend.bank + tx('part_panel.programma_2') + pend.program };   // risposta in volo: si vede subito
             setText(soundName, t.name);
             setText(soundDetail, t.detail);
@@ -1205,15 +1228,20 @@
          * Toccate in fretta, le richieste non si perdono ne' si accodano tutte: conta solo l'ultimo suono voluto,
          * inviato appena la richiesta in corso finisce (uso tipico: scorrere i suoni ascoltandoli). */
         // Elenco su cui scorrono le frecce: strumenti FluidSynth o preset di Mug-73.
-        function stepList(part) { return isMug73(part) ? mug73Store.list : instrumentsStore.list; }
+        function stepList(part) {
+            if (isOrgan(part)) { var op = organPresets(); return op ? op.list : []; }
+            return isMug73(part) ? mug73Store.list : instrumentsStore.list;
+        }
         function browserKeyOf(part) {
             if (!part || !part.sound) return '';
+            if (isOrgan(part)) { var op = organPresets(); return 'o' + (op && op.current ? op.current.id : ''); }
             return isMug73(part) ? 'm' + mug73Key(part.sound) : part.sound.bank + '-' + part.sound.program;
         }
         function stepSound(dir) {
             var part = curPart();
-            if (!part || (isExternal(part) && !isMug73(part)) || !api) return;
+            if (!part || !hasSoundList(part) || !api) return;
             var tok = stepToken;
+            if (isOrgan(part)) { stepOrgan(dir, tok); return; }
             var mug = isMug73(part);
             (mug ? mug73Store : instrumentsStore).load(false).then(function (list) {
                 if (dead || tok !== stepToken) return;
@@ -1226,12 +1254,44 @@
             });
         }
 
+        // Organo: le frecce scorrono i suoi preset; la scelta passa da POST /api/organ/presets/apply.
+        function stepOrgan(dir, tok) {
+            var op = organPresets();
+            if (!op) return;
+            op.load(api, false).then(function (list) {
+                if (dead || tok !== stepToken) return;
+                if (!list.length) { say(op.error || tx('organ.preset_non_letti'), 'error'); return; }
+                var from = pendingIdx !== null ? pendingIdx : root.MatSynth.organPanel.presetIndex(list, op.current ? op.current.id : null);
+                pendingIdx = stepIndex(list.length, from, dir);
+                refresh();
+                flushStep();
+            });
+        }
+        function applyOrgan(it, pid) {
+            return organPresets().apply(api, pid, it.id, u).then(function (r) {
+                if (!dead && pid === partId) {
+                    if (r.ok) say(tx('organ.preset_scelto', { name: it.name }), 'ok');
+                    else say(errorText(r), 'error');
+                }
+                return r;
+            });
+        }
+
         function flushStep() {
             if (stepInFlight || pendingIdx === null || dead) return;
             var part = curPart();
             var idx = pendingIdx, it = stepList(part)[idx], tok = stepToken;
             if (!it) { pendingIdx = null; return; }
             stepInFlight = true;
+            if (isOrgan(part)) {
+                applyOrgan(it, partId).then(function (r) {
+                    stepInFlight = false;
+                    if (dead || tok !== stepToken) return;
+                    if (!r.ok || pendingIdx === idx) { pendingIdx = null; refresh(); return; }
+                    flushStep();
+                });
+                return;
+            }
             var body = isMug73(part) ? mug73Body(it) : { bank: it.bank, program: it.program, name: it.name.slice(0, 64) };
             patchPart({ sound: body }, tx('part_panel.suono_cambiato')).then(function (r) {
                 stepInFlight = false;
@@ -1291,7 +1351,7 @@
         function toggleBrowser() {
             if (!docked) { if (browserOpen) closeBrowser(); else openBrowser(); return; }
             var part = curPart();
-            if (isExternal(part) && !isMug73(part)) { selectTab('sound'); var nm = container.querySelector('#' + u + '-xname'); if (nm) nm.focus(); return; }
+            if (!hasSoundList(part)) { selectTab('sound'); var nm = container.querySelector('#' + u + '-xname'); if (nm) nm.focus(); return; }
             var open = !dockHost.classList.contains('is-open');
             dockHost.classList.toggle('is-open', open);
             changeBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -1303,7 +1363,7 @@
         function openBrowser() {
             var part = curPart();
             if (!part) return;
-            if (isExternal(part) && !isMug73(part) && !docked) { selectTab('sound'); var nm = container.querySelector('#' + u + '-xname'); if (nm) nm.focus(); return; }
+            if (!hasSoundList(part) && !docked) { selectTab('sound'); var nm = container.querySelector('#' + u + '-xname'); if (nm) nm.focus(); return; }
             browserOpen = true;
             browserSoundKey = browserKeyOf(part);
             if (!docked) { mainEl.hidden = true; changeBtn.setAttribute('aria-expanded', 'true'); }
@@ -1319,9 +1379,10 @@
             var list = el('ul', { class: 'pp-instlist', 'aria-label': tx('part_panel.strumenti') });
             browserEl.appendChild(el('div', { class: 'pp-browserhead' }, [el('strong', { text: tx('part_panel.suono_della_parte') + (pid + 1) }), closeB]));
             if (isMug73(part)) { openMug73Browser(pid, search, cats, info, list, closeB); return; }
+            if (isOrgan(part) && organPresets()) { openOrganBrowser(pid, search, cats, info, list, closeB); return; }
             if (isExternal(part)) {
                 // Parte esterna: il suono e' quello dello strumento collegato, non un elenco FluidSynth.
-                browserEl.appendChild(el('p', { class: 'pp-note', text: tx('part_panel.la_parte') + (pid + 1) + tx('part_panel.suona_con_uno_strumento_esterno') }));
+                browserEl.appendChild(el('p', { class: 'pp-note', text: isOrgan(part) ? tx('organ.comandi_nella_scheda') : tx('part_panel.la_parte') + (pid + 1) + tx('part_panel.suona_con_uno_strumento_esterno') }));
                 browserDraw = function () {};
                 return;
             }
@@ -1552,6 +1613,121 @@
             if (!docked) focusSearchIfFine(search);
         }
 
+        /* Elenco dei suoni dell'organo: registrazioni di setBfree e i tuoi preset (organ_panel.js), stesso aspetto del
+         * browser di Mug-73. La scelta applica il preset (POST /api/organ/presets/apply); i tuoi si cancellano qui. */
+        function openOrganBrowser(pid, search, cats, info, list, closeB) {
+            var OP = root.MatSynth.organPanel, store = OP.presets;
+            search.placeholder = tx('organ.cerca_suono');
+            search.setAttribute('aria-label', tx('organ.cerca_suono'));
+            cats.setAttribute('aria-label', tx('organ.gruppi_suoni'));
+            list.setAttribute('aria-label', tx('organ.suoni'));
+            browserEl.appendChild(note(tx('organ.suoni_aiuto'), 'pp-browserinfo'));
+            browserEl.appendChild(search);
+            browserEl.appendChild(cats);
+            browserEl.appendChild(info);
+            browserEl.appendChild(list);
+            var group = catByPart['o' + pid] || '';
+            var pickBusy = false;
+            function draw(keepScroll) {
+                var oldTop = list.scrollTop;
+                list.textContent = '';
+                cats.textContent = '';
+                if (!store.loaded) {
+                    info.textContent = store.loading ? tx('organ.preset_lettura') : (store.error || tx('part_panel.elenco_non_ancora_letto'));
+                    if (!store.loading) list.appendChild(el('li', null, [el('button', { type: 'button', class: 'pp-btn', 'data-retry': '1', text: tx('part_panel.riprova') })]));
+                    return;
+                }
+                var groups = OP.presetGroups(store.list, store.groups);
+                if (group && !groups.some(function (g) { return g.id === group; })) group = '';
+                [{ id: '', label: tx('part_panel.tutti') }].concat(groups).forEach(function (g) {
+                    cats.appendChild(el('button', { type: 'button', class: 'pp-cat', 'data-cat': g.id, 'aria-pressed': g.id === group ? 'true' : 'false',
+                        text: g.label + (g.count ? ' ' + g.count : '') }));
+                });
+                var items = OP.filterPresets(store.list, search.value, group);
+                var curId = store.current ? store.current.id : '';
+                info.textContent = items.length ? items.length + (items.length === 1 ? tx('part_panel.suono_2') : tx('part_panel.suoni')) : tx('part_panel.nessun_suono_corrisponde');
+                items.forEach(function (it) {
+                    var sel = it.id === curId;
+                    var row = [el('button', { type: 'button', class: 'pp-inst' + (sel ? ' is-selected' : ''), 'aria-current': sel ? 'true' : null, 'data-id': it.id }, [
+                        el('span', { class: 'pp-inst-mark', 'aria-hidden': 'true', text: sel ? '✓' : '' }),
+                        el('span', { class: 'pp-inst-name', text: it.name + (sel && store.current.modified ? ' *' : '') }),
+                        el('small', { class: 'pp-inst-num', text: OP.presetGroups([it])[0].label })])];
+                    if (it.user) row.push(el('button', { type: 'button', class: 'pp-btn pp-inst-del', 'data-del': it.id,
+                        'aria-label': tx('organ.preset_cancella', { name: it.name }), title: tx('organ.preset_cancella', { name: it.name }) },
+                        [el('i', { class: 'fas fa-trash-alt', 'aria-hidden': 'true' })]));
+                    list.appendChild(el('li', { class: 'pp-instrow' }, row));
+                });
+                if (keepScroll) { list.scrollTop = oldTop; return; }
+                var cur = list.querySelector('.is-selected');
+                list.scrollTop = cur ? Math.max(0, cur.offsetTop - (list.clientHeight - cur.offsetHeight) / 2) : 0;
+            }
+            browserDraw = draw;
+            search.addEventListener('input', function () { draw(false); });
+            cats.addEventListener('click', function (e) {
+                var b = e.target.closest ? e.target.closest('.pp-cat') : null;
+                if (!b) return;
+                group = b.getAttribute('data-cat') || '';
+                catByPart['o' + pid] = group;
+                draw(false);
+            });
+            closeB.addEventListener('click', closeBrowser);
+            browserEl.onkeydown = function (e) {
+                if (e.key === 'Escape') { e.stopPropagation(); closeBrowser(); return; }
+                if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+                var items = Array.prototype.slice.call(list.querySelectorAll('.pp-inst'));
+                if (!items.length) return;
+                var i = items.indexOf(root.document.activeElement);
+                var next = null;
+                if (e.target === search) next = e.key === 'ArrowDown' ? (list.querySelector('.pp-inst.is-selected') || items[0]) : null;
+                else if (i >= 0) next = e.key === 'ArrowDown' ? items[Math.min(items.length - 1, i + 1)] : (i === 0 ? search : items[i - 1]);
+                if (next) { next.focus(); e.preventDefault(); }
+            };
+            list.addEventListener('click', function (e) {
+                if (e.target.closest && e.target.closest('[data-retry]')) {
+                    store.load(api, true).then(function () { if (browserOpen) draw(false); });
+                    draw(false);
+                    return;
+                }
+                var del = e.target.closest ? e.target.closest('[data-del]') : null;
+                if (del) { deleteOrganPreset(del.getAttribute('data-del')); return; }
+                var b = e.target.closest ? e.target.closest('.pp-inst') : null;
+                if (!b || pickBusy) return;
+                var it = store.list[OP.presetIndex(store.list, b.getAttribute('data-id'))];
+                if (!it) return;
+                pickBusy = true;
+                b.disabled = true;
+                var prevKey = browserSoundKey;
+                browserSoundKey = 'o' + it.id;
+                applyOrgan(it, pid).then(function (r) {
+                    pickBusy = false;
+                    if (!r.ok) { browserSoundKey = prevKey; b.disabled = false; return; }
+                    if (!docked) { closeBrowser(); return; }
+                    draw(true);
+                });
+            });
+            draw(false);
+            store.load(api, false).then(function () { if (browserOpen && pid === partId) draw(false); });
+            if (!docked) focusSearchIfFine(search);
+        }
+
+        function deleteOrganPreset(id) {
+            var store = organPresets();
+            var it = store.list[root.MatSynth.organPanel.presetIndex(store.list, id)];
+            if (!it) return;
+            var dlg = root.MatSynth.dialogs;
+            var ask = dlg ? dlg.choice({ title: tx('organ.preset_cancella', { name: it.name }), body: tx('organ.preset_cancella_aiuto'), dismissId: 'no',
+                actions: [{ id: 'ok', label: tx('organ.preset_cancella_ok'), kind: 'danger' }, { id: 'no', label: tx('part_panel.annulla') }] })
+                : Promise.resolve(root.confirm && root.confirm(tx('organ.preset_cancella', { name: it.name })) ? 'ok' : 'no');
+            ask.then(function (c) {
+                if (c !== 'ok' || dead) return;
+                store.remove(api, id).then(function (r) {
+                    if (dead) return;
+                    if (!r.ok) { say(errorText(r), 'error'); return; }
+                    say(tx('organ.preset_cancellato', { name: it.name }), 'ok');
+                });
+            });
+        }
+
         /* ── schede ── */
         function selectTab(name) {
             activeTab = name;
@@ -1597,6 +1773,14 @@
         }) : function () {};
         var unsubInst = onStore('instruments', function () { if (dead) return; refresh(); if (browserOpen && browserDraw) browserDraw(false); });
         var unsubDev = onStore('devices', function () { if (!dead) refresh(); });
+        // Preset dell'organo: titolo del suono e menu seguono il preset in uso e l'elenco (evento del server).
+        var op0 = organPresets();
+        var unsubOrgan = op0 ? op0.on(function () {
+            if (dead) return;
+            refresh();
+            if (browserOpen && browserDraw && isOrgan(curPart())) browserDraw(true);
+        }) : function () {};
+        if (op0 && api && isOrgan(curPart())) op0.load(api, false);
         // Il registro dispositivi serve a conoscere i `controls` di una parte esterna: si legge una volta.
         var p0 = curPart();
         if (isExternal(p0) && !devicesStore.loaded) devicesStore.load(false);
@@ -1615,6 +1799,7 @@
                 say('', 'info');
                 var p = curPart();
                 if (isExternal(p) && !devicesStore.loaded) devicesStore.load(false);
+                if (isOrgan(p) && op0 && api) op0.load(api, false);
                 sig = null;
                 refresh();
             },
@@ -1623,7 +1808,7 @@
             // Apre il menu dei suoni (scorciatoia "/" di Suona, riga del suono in Studio); fuoco sulla ricerca col mouse.
             openSearch: function () {
                 var part = curPart();
-                if (!part || (isExternal(part) && !isMug73(part))) return;
+                if (!part || !hasSoundList(part)) return;
                 if (!docked) { if (!browserOpen) openBrowser(); }
                 else {
                     if (!browserOpen) openBrowser();
@@ -1638,7 +1823,7 @@
                 coal.flush();
                 container.removeEventListener('click', onClick);
                 container.removeEventListener('keydown', onKey);
-                unsub(); unsubInst(); unsubDev();
+                unsub(); unsubInst(); unsubDev(); unsubOrgan();
                 mountedCount = Math.max(0, mountedCount - 1);
                 clearTimeout(statusTimer);
                 container.textContent = '';
@@ -1663,7 +1848,7 @@
         indexOfInstrument: indexOfInstrument, stepIndex: stepIndex, windowAround: windowAround,
         soundKeyOf: soundKeyOf, toggleKey: toggleKey, pushRecent: pushRecent, pickByKeys: pickByKeys, RECENT_MAX: RECENT_MAX,
         parseMidiField: parseMidiField, allowedControls: allowedControls, destinationLabel: destinationLabel,
-        soundTitle: soundTitle, describeNotes: describeNotes, isMug73: isMug73, mug73Key: mug73Key, mug73Index: mug73Index,
+        soundTitle: soundTitle, describeNotes: describeNotes, isMug73: isMug73, hasSoundList: hasSoundList, mug73Key: mug73Key, mug73Index: mug73Index,
         mug73Groups: mug73Groups, filterMug73: filterMug73, mug73Body: mug73Body, mug73: mug73Store, openMug73Panel: openMug73Panel, buildRoutingPatch: buildRoutingPatch,
         draftFromPart: draftFromPart, errorText: errorText, createCoalescer: createCoalescer, statusText: statusText,
         isExternal: isExternal,

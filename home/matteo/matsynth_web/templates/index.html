@@ -148,6 +148,15 @@
             <div id="rt-body" class="ms-panel-body rt-body"></div>
         </div>
     </div>
+    <div id="ms-panel-organ" class="ms-panel" role="dialog" aria-modal="true" aria-labelledby="ms-panel-organ-title" hidden>
+        <div class="ms-panel-sheet os-sheet">
+            <header class="ms-panel-head">
+                <h2 id="ms-panel-organ-title"><i class="fas fa-sliders-h" aria-hidden="true"></i> {{ t('organ_setup.titolo') }}</h2>
+                <button type="button" class="ms-icon-btn" data-close-panel aria-label="{{ t('organ_setup.chiudi') }}"><i class="fas fa-times" aria-hidden="true"></i></button>
+            </header>
+            <div id="os-body" class="ms-panel-body os-body"></div>
+        </div>
+    </div>
 
 
     <div id="ms-toast" class="ms-toast" role="status" aria-live="polite" hidden></div>
@@ -159,6 +168,8 @@
     <script src="/static/js/state.js"></script>
     <script src="/static/js/api.js"></script>
     <script src="/static/js/touch_gesture.js"></script>
+    <script src="/static/js/organ_panel.js"></script>
+    <script src="/static/js/organ_setup.js"></script>
     <script src="/static/js/part_panel.js"></script>
     <script src="/static/js/library.js"></script>
     <script src="/static/js/explorer.js"></script>

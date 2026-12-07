@@ -49,7 +49,7 @@ def playback_channels(stream_text):
 
 
 # JACK e synth Mug-73 (letti da startfluid.sh, vedi l'intestazione della sezione 8 dello script).
-ENGINE_DEFAULTS = {'jack': False, 'mug73': False, 'audio_rate': 48000, 'jack_period': 128, 'jack_periods': 3, 'mug73_outputs': '1,2',
+ENGINE_DEFAULTS = {'jack': False, 'mug73': False, 'organ': False, 'audio_rate': 48000, 'jack_period': 128, 'jack_periods': 3, 'mug73_outputs': '1,2',
                    'mug73_level_db': 0}
 RATES = (44100, 48000)
 PERIODS = (64, 128, 256, 512, 1024)
@@ -62,7 +62,8 @@ def engine_view(state):
     state = state if isinstance(state, dict) else {}
     out = dict(ENGINE_DEFAULTS)
     out['mug73'] = state.get('mug73') is True
-    out['jack'] = state.get('jack') is True or out['mug73']      # Mug-73 accende comunque JACK
+    out['organ'] = state.get('organ') is True
+    out['jack'] = state.get('jack') is True or out['mug73'] or out['organ']   # accendono comunque JACK
     for k, allowed in (('audio_rate', RATES), ('jack_period', PERIODS), ('jack_periods', NPERIODS)):
         v = state.get(k)
         if isinstance(v, int) and not isinstance(v, bool) and v in allowed:
@@ -84,7 +85,7 @@ def engine_update(data):
     """Campi del motore audio presenti in `data` -> (da salvare, None) oppure (None, (campo, messaggio))."""
     data = data if isinstance(data, dict) else {}
     out = {}
-    for k in ('jack', 'mug73'):
+    for k in ('jack', 'mug73', 'organ'):
         if k in data:
             if not isinstance(data[k], bool):
                 return None, (k, 'atteso true o false')

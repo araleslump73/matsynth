@@ -736,6 +736,10 @@ test('nextSource: Pi -> Tastiera -> Mug-73 -> Pi, saltando quelle non pronte', (
     assert.equal(live.nextSource('keyboard', { keyboard: true, mug73: false }), 'pi');
     assert.equal(live.nextSource('pi', {}), 'keyboard');            // nulla di pronto: sourcePatch spiega cosa manca
     assert.equal(live.nextSource('external', all), 'pi');
+    assert.equal(live.nextSource('mug73', { keyboard: true, mug73: true, organ: true }), 'organ');
+    assert.equal(live.nextSource('organ', { keyboard: true, mug73: true, organ: true }), 'pi');
+    assert.deepEqual(live.sourcePatch({ destination: { kind: 'internal', channel: 4 } }, 'organ').patch,
+        { destination: { kind: 'external', device_alias: 'organ', channel: 0 }, monitor: true });
 });
 
 test('deviceReady: uscita registrata e presente', () => {

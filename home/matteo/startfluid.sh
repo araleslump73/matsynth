@@ -66,6 +66,9 @@ fi
 MUG73=$(jq -r '.mug73 // false' "$STATE_FILE" 2>/dev/null)
 JACK_CFG=$(jq -r '.jack // false' "$STATE_FILE" 2>/dev/null)
 MUG73_BIN="/home/matteo/mug73/mug73d"
+# "organ": true  avvia l'organo Hammond setBfree (apt install setbfree a2jmidid); richiede e accende JACK.
+ORGAN=$(jq -r '.organ // false' "$STATE_FILE" 2>/dev/null)
+command -v setBfree >/dev/null && command -v a2jmidid >/dev/null || ORGAN=false
 num_key() {  # num_key chiave default minimo massimo
     local v
     v=$(jq -r ".$1 // empty" "$STATE_FILE" 2>/dev/null)
@@ -85,12 +88,12 @@ USE_JACK=0
 sudo killall -9 fluidsynth 2>/dev/null
 sudo killall -9 python3 2>/dev/null
 pkill -f mateq_run.sh 2>/dev/null
-killall -9 mug73d mateq matape jackd 2>/dev/null
+killall -9 mug73d mateq matape setBfree a2jmidid jackd 2>/dev/null
 # i log della sessione precedente restano leggibili (xrun, limitatore di Mug-73) dopo un riavvio
-for LOG in /tmp/jackd.log /tmp/mug73d.log; do [ -s "$LOG" ] && mv -f "$LOG" "${LOG%.log}.prev.log"; done
+for LOG in /tmp/jackd.log /tmp/mug73d.log /tmp/setbfree.log; do [ -s "$LOG" ] && mv -f "$LOG" "${LOG%.log}.prev.log"; done
 
 [ -x "$MUG73_BIN" ] || MUG73=false
-if { [ "$JACK_CFG" = "true" ] || [ "$MUG73" = "true" ]; } && command -v jackd >/dev/null; then
+if { [ "$JACK_CFG" = "true" ] || [ "$MUG73" = "true" ] || [ "$ORGAN" = "true" ]; } && command -v jackd >/dev/null; then
     export JACK_NO_AUDIO_RESERVATION=1
     JACK_DEV="${AUDIO_DEVICE#plug}"          # plughw:CARD=X -> hw:CARD=X (JACK converte il formato da se')
     JACK_SOCK="/dev/shm/jack_default_$(id -u)_0"
@@ -107,6 +110,7 @@ if { [ "$JACK_CFG" = "true" ] || [ "$MUG73" = "true" ]; } && command -v jackd >/
             tutti) PORTS=64; DIR_OPTS=() ;;
             *)     PORTS=32; DIR_OPTS=(-P) ;;
         esac
+        [ "$ORGAN" = "true" ] && PORTS=128   # il ponte MIDI dell'organo registra una porta per ogni porta ALSA
         for RATE in "$JACK_RATE" "$OTHER_RATE"; do
             rm -f "$JACK_SOCK"               # resto di un jackd terminato con kill -9
             jackd -R -P 75 -p "$PORTS" -d alsa -d "$JACK_DEV" -r "$RATE" -p "$JACK_PERIOD" -n "$JACK_PERIODS" \
@@ -187,6 +191,16 @@ if [ "$USE_JACK" = 1 ] && [ "$MUG73" = "true" ]; then
     "$MUG73_BIN" --backend jack --jack-connect "system:playback_${MUG73_OUT%,*},system:playback_${MUG73_OUT#*,}"         --presets /home/matteo/mug73/mug73-presets.json --user-presets /home/matteo/mug73/mug73-user.json         > /tmp/mug73d.log 2>&1 &
     sleep 1
 fi
+# Organo setBfree: il pacchetto Debian ha solo JACK MIDI. a2jmidid (-e: anche le porte del kernel) porta in
+# JACK la porta ALSA "Midi Through", su cui scrive il router (organ_link.py).
+ROUTES_WAIT=8
+if [ "$USE_JACK" = 1 ] && [ "$ORGAN" = "true" ]; then
+    a2jmidid -e > /tmp/a2jmidid.log 2>&1 &
+    sleep 2
+    setBfree "midi.port=a2j:Midi Through.*capture.*" jack.out.left=system:playback_1 jack.out.right=system:playback_2 \
+        > /tmp/setbfree.log 2>&1 &
+    ROUTES_WAIT=20   # setBfree impiega diversi secondi a registrare le porte
+fi
 # EQ a 3 bande dell'uscita principale (mateq, client JACK tra le sorgenti e la scheda; valori in "eq" di
 # last_state.json, coppia in "eq_pair", predefinita "1,2"). Parte solo se JACK e' acceso, il programma e'
 # installato e "eq": {"enabled": false} non lo spegne. Il supervisore lo riavvia e, se cade, rimette le
@@ -201,7 +215,7 @@ fi
 if [ "$USE_JACK" = 1 ]; then
     # Collegamenti della matrice di Impostazioni (audio_routes). Se non riesce restano quelli qui sopra:
     # FluidSynth su 1-2 (autoconnect) e Mug-73 su MUG73_OUT.
-    /usr/bin/python3 /home/matteo/matsynth_web/jack_routes.py apply "$STATE_FILE" --wait 8 $EQ_FLAG \
+    /usr/bin/python3 /home/matteo/matsynth_web/jack_routes.py apply "$STATE_FILE" --wait "$ROUTES_WAIT" $EQ_FLAG \
         || echo "Collegamenti audio salvati non applicati del tutto (vedi riga [jack_routes] qui sopra)"
 fi
 

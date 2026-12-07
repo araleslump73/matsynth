@@ -30,6 +30,7 @@ import time
 SOURCES = {
     'fluidsynth': ('FluidSynth', 'fluidsynth'),
     'mug73': ('Mug-73', 'Mug-73'),
+    'organ': ('Organo', 'setBfree'),
     'matape': ('Tracce audio', 'matape'),
 }
 # matape gira solo quando il progetto ha tracce audio (lo collega app.py appena parte): all'avvio la sua
@@ -63,7 +64,7 @@ def default_routes(state):
     (FluidSynth su 1-2 con l'autoconnect, Mug-73 sulla coppia `mug73_outputs`)."""
     state = state if isinstance(state, dict) else {}
     m = state.get('mug73_outputs')
-    return {'fluidsynth': ['1,2'], 'mug73': [m if valid_pair(m) else '1,2'], 'matape': ['1,2']}
+    return {'fluidsynth': ['1,2'], 'mug73': [m if valid_pair(m) else '1,2'], 'organ': ['1,2'], 'matape': ['1,2']}
 
 
 def routes_view(state):
@@ -77,6 +78,11 @@ def routes_view(state):
             if isinstance(v, list) and len(v) <= MAX_PAIRS_PER_SOURCE and all(valid_pair(p) for p in v):
                 out[k] = _sorted_pairs(v)
     return out
+
+
+def enabled_routes(routes, state):
+    """Senza i motori facoltativi spenti (Mug-73, organo): non vanno aspettati ne' segnalati mancanti."""
+    return {k: v for k, v in routes.items() if k not in ('mug73', 'organ') or state.get(k) is True}
 
 
 def routes_update(data):
@@ -290,6 +296,16 @@ class Jack:
     def disconnect(self, port, n):
         return self.lib.jack_disconnect(self.c, port.encode(), destination_port(n).encode()) == 0
 
+    def link_midi(self, pattern, dst):
+        """Collega a `dst` le uscite MIDI il cui nome corrisponde all'espressione `pattern` (come `midi.port` di
+        setBfree). -> porte collegate a `dst` dopo l'operazione."""
+        names = self._names(self.lib.jack_get_ports(self.c, None, b'8 bit raw midi', _JackPortIsOutput))
+        for n in names:
+            if re.match(pattern, n):
+                self.lib.jack_connect(self.c, n.encode(), dst.encode())
+        p = self.lib.jack_port_by_name(self.c, dst.encode())
+        return self._names(self.lib.jack_port_get_all_connections(self.c, p)) if p else []
+
     def captures(self):
         """Numero di ingressi fisici aperti da JACK (system:capture_N)."""
         names = self._names(self.lib.jack_get_ports(self.c, b'^system:capture_', _AUDIO,
@@ -426,8 +442,7 @@ def _main(argv):
         print('[jack_routes] nessun collegamento salvato: restano quelli di avvio')
         return 0
     routes = routes_view(state)
-    wanted = [k for k in routes if k != 'mug73' or state.get('mug73') is True]
-    routes = {k: routes[k] for k in wanted}
+    routes = enabled_routes(routes, state)
     deadline = time.time() + wait
     while True:
         res = apply(routes, eq_pair=eq_pair)

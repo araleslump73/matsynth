@@ -3960,6 +3960,27 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                     ids.append(0)
                 self._rec_touched.setdefault((ch, ('M', enc[0])), beat)
 
+    def record_organ_cc(self, ch, messages):
+        """Comandi dell'organo mossi dal pannello durante il Record: [(cc, valore)] sulla traccia `ch`, se
+        sta registrando. Sono CC normali: la riproduzione li rimanda alla destinazione della traccia."""
+        rec = self._rec_tracks
+        if not rec or ch not in rec:
+            return
+        elapsed = time.time() - self._rec_start_time
+        if elapsed < RECORD_GRACE_S:
+            return
+        beat = self.tempo.s2b(self._rec_initial_pos + elapsed)
+        with self._rec_lock:
+            if self._rec_tracks is not rec:
+                return
+            ids = self._ids(ch)
+            for cc, value in messages:
+                data = [0xB0 | ch, cc, value]
+                self.tracks[ch].append((beat, data))
+                ids.append(0)
+                if knob_cc(data) is not None:
+                    self._rec_touched.setdefault((ch, cc), beat)
+
     def _on_router_input(self, parts, msg, t):
         """Callback del router per ogni messaggio canale ricevuto da un input.
         `parts` = tracce il cui input coincide con la porta/canale sorgente."""

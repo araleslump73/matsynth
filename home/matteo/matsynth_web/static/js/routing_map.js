@@ -25,7 +25,7 @@
 
     /* ══════════════════ Parte pura ══════════════════ */
 
-    var MUG73_ALIAS = 'mug73';
+    var MUG73_ALIAS = 'mug73', ORGAN_ALIAS = 'organ';
     var NODE_W = 170, NODE_H = 46, STEP = 58, HEAD = 34, PAD = 20, GAP_MIN = 70;
     var COLS = ['input', 'track', 'dest', 'out'];
 
@@ -87,6 +87,8 @@
             var dn;
             if (d.kind === 'external' && d.device_alias === MUG73_ALIAS) {
                 dn = node('d:mug73', 2, 'mug73', 'Mug-73', { off: inp.mug73On === false, open: { type: 'settings', section: 'audio' } });
+            } else if (d.kind === 'external' && d.device_alias === ORGAN_ALIAS) {
+                dn = node('d:organ', 2, 'organ', tx('live.organo'), { off: inp.organOn === false, open: { type: 'settings', section: 'audio' } });
             } else if (d.kind === 'external') {
                 dn = node('d:' + d.device_alias, 2, 'ext', devLabel(d.device_alias), { off: devOff(d.device_alias, 'output'), open: { type: 'settings', section: 'midi' } });
             } else {
@@ -113,7 +115,7 @@
         // Audio: solo le sorgenti che qualche traccia usa davvero.
         var routes = isObj(inp.routes) ? inp.routes : null;
         if (routes) {
-            [['d:pi', 'fluidsynth'], ['d:mug73', 'mug73'], ['d:matape', 'matape']].forEach(function (pair) {
+            [['d:pi', 'fluidsynth'], ['d:mug73', 'mug73'], ['d:organ', 'organ'], ['d:matape', 'matape']].forEach(function (pair) {
                 var src = byId[pair[0]];
                 if (!src || src.off) return;
                 var list = Array.isArray(routes[pair[1]]) ? routes[pair[1]] : [];
@@ -246,7 +248,7 @@
         function graph() {
             var ps = state.get('parts') || {};
             return buildGraph({
-                parts: ps.items, daw: state.get('daw'), devices: data.devices, routes: data.routes, mug73On: data.mug73On,
+                parts: ps.items, daw: state.get('daw'), devices: data.devices, routes: data.routes, mug73On: data.mug73On, organOn: data.organOn,
                 jack: data.jack, conflicts: ps.conflicts, nameOf: nameOf
             });
         }
@@ -353,6 +355,7 @@
                 if (my !== gen || !r.ok || !r.body || !isObj(r.body.routes)) return;
                 data.routes = r.body.routes;
                 data.mug73On = r.body.mug73 === true;
+                data.organOn = r.body.organ === true;
                 data.jack = isObj(r.body.jack) ? { running: r.body.jack.running === true, outputs: +r.body.jack.outputs || 0 } : null;
                 draw(false);
             });
