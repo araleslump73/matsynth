@@ -50,13 +50,13 @@ def normalize(saved):
 
 
 def check_changes(changes, channel):
-    """-> None se tutti i comandi sono validi sul canale, altrimenti il motivo."""
+    """-> None se tutti i comandi sono validi sul canale (None: su uno qualsiasi), altrimenti il motivo."""
     if not isinstance(changes, dict) or not changes:
         return 'changes: oggetto {comando: valore} atteso'
     for name, value in changes.items():
         if not valid(name, value):
             return f'comando o valore non valido: {name}'
-        if channel not in CONTROLS[name][3]:
+        if channel is not None and channel not in CONTROLS[name][3]:
             return f'{name} non disponibile sul canale {channel + 1}'
     return None
 

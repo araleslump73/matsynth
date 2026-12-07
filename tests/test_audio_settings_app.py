@@ -210,7 +210,8 @@ class AudioSettingsApiTest(unittest.TestCase):
         p0 = self.app.router.get_part(0)
         self.assertEqual((p0['sound']['program'], p0['cc']['73'], p0['cc']['7']), (0, 64, 100))
         self.assertEqual(self.app.router.get_part(9)['sound']['bank'], 128)            # canale 10: batteria
-        self.assertEqual(self.app.router.get_part(2)['destination']['device_alias'], 'mug73')   # collegamenti invariati
+        self.assertEqual(self.app.router.get_part(2)['destination'],                    # Mug-73 e organo tornano al Pi
+                         {'kind': 'internal', 'device_alias': None, 'channel': 2})
         self.assertEqual(self.client.post('/api/projects/new', json={'discard_changes': True, 'reset_parts': 'si'}).status_code, 400)
 
 

@@ -58,3 +58,34 @@ test('titolo della parte d\'organo: nome del preset in uso, segnato se modificat
     assert.equal(pp.soundTitle(part, null, { id: 'f:1', name: 'Jimmy Smith', modified: true }).name, 'Jimmy Smith *');
     assert.ok(!pp.hasSoundList({ destination: { kind: 'external', device_alias: 'synth', channel: 0 }, sound: {} }));
 });
+
+test('tracce dell\'organo per manuale e tastiere che mancano a una disposizione', () => {
+    const o = (ch) => ({ destination: { kind: 'external', device_alias: 'organ', channel: ch } });
+    const parts = [o(0), { destination: { kind: 'internal', channel: 1 } }, o(2), null, o(0), o(1)];
+    assert.deepEqual(organ.organTracks(parts), { 0: [0, 4], 1: [5], 2: [2] });
+    assert.deepEqual(organ.organTracks(parts, (i) => i !== 4 && i !== 5), { 0: [0], 1: [], 2: [2] });
+    const tr = organ.organTracks([o(0)]);
+    assert.deepEqual(organ.missingManuals(tr, 'one'), []);
+    assert.deepEqual(organ.missingManuals(tr, 'two'), [1]);
+    assert.deepEqual(organ.missingManuals(tr, 'full'), [1, 2]);
+    assert.deepEqual(organ.missingManuals(tr, 'boh'), []);
+});
+
+test('addManuals: una traccia per manuale, in fila; si ferma al primo errore', async () => {
+    const calls = [];
+    let next = 6;
+    const api = { request: (m, url, body) => {
+        calls.push([m, url, body]);
+        if (url === '/api/daw/track/add') return Promise.resolve(next === 7 ? { ok: false, error: { code: 'TRACK_LIMIT' } } : { ok: true, body: { channel: next++ } });
+        if (m === 'PATCH') return Promise.resolve({ ok: true, body: { part: { part_id: 0 } } });
+        return Promise.resolve({ ok: true, body: { data: {} } });
+    } };
+    const merged = [];
+    const state = { mergePartsUpdate: (p) => merged.push(p), ingestDawState: () => {} };
+    const res = await organ.addManuals(api, state, [1, 2]);
+    assert.deepEqual(res.added, [{ part: 6, channel: 1 }]);
+    assert.equal(res.error.error.code, 'TRACK_LIMIT');
+    assert.deepEqual(calls[1], ['PATCH', '/api/parts/6', { destination: { kind: 'external', device_alias: 'organ', channel: 1 }, monitor: true }]);
+    assert.equal(merged.length, 1);
+    assert.equal(calls[calls.length - 1][1], '/api/daw/state');
+});

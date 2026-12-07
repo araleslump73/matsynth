@@ -535,10 +535,12 @@ def compute_conflicts(parts, active=None):
     return out
 
 
-def new_track_part(parts, active, new_id):
+def new_track_part(parts, active, new_id, own_synths=()):
     """Parte di una traccia appena aggiunta: ingresso e destinazione come l'ultima traccia attiva (stesso
     dispositivo, stesso tipo), canali MIDI incrementali = i primi liberi tra le tracce attive con lo stesso
-    dispositivo. Suono e controlli di partenza del nuovo strumento (la batteria sul canale 10)."""
+    dispositivo. Suono e controlli di partenza del nuovo strumento (la batteria sul canale 10).
+    `own_synths` = alias degli strumenti che stanno nel Pi (organo, Mug-73): sono uno solo e si scelgono apposta,
+    quindi non si ereditano; la traccia nuova suona col Pi."""
     others = [p for p in parts if p['part_id'] in active and p['part_id'] != new_id]
     new = copy.deepcopy(parts[new_id])
     if not others:
@@ -547,14 +549,19 @@ def new_track_part(parts, active, new_id):
     alias = last['input']['device_alias']
     used_in = {p['input']['channel'] for p in others
                if p['input']['device_alias'] == alias and p['input']['channel'] is not None}
-    d = last['destination']
+    d, monitor = last['destination'], bool(last['monitor'])
+    redirected = d['kind'] == 'external' and d['device_alias'] in own_synths
+    if redirected:
+        d, monitor = {'kind': 'internal', 'device_alias': None}, True
     used_out = {p['destination']['channel'] for p in others
                 if p['destination']['kind'] == d['kind'] and p['destination']['device_alias'] == d['device_alias']}
     in_ch = next((c for c in range(16) if c not in used_in), 0)
     out_ch = next((c for c in range(16) if c not in used_out), 0)
+    if redirected and new_id not in used_out:
+        out_ch = new_id                      # il canale FluidSynth della traccia, se libero
     new['input'] = {'device_alias': alias, 'channel': in_ch}
     new['destination'] = {'kind': d['kind'], 'device_alias': d['device_alias'], 'channel': out_ch}
-    new['monitor'] = bool(last['monitor'])
+    new['monitor'] = monitor
     if d['kind'] == 'internal':
         new['sound'], new['cc'] = default_internal_sound(out_ch), dict(DEFAULT_CC)
     else:
@@ -787,6 +794,7 @@ class MidiRouter:
         self._on_input_state = None         # callable(parti cambiate, parti con suono cambiato)
         self._tap_alias, self._tap_fn, self._tap_cc = None, None, {}   # set_input_tap
         self._xf_alias, self._xf_fn = None, None                       # set_input_transform
+        self._shared_cc = {}                # alias -> chiavi CC uniche per lo strumento (set_shared_cc)
         self._deferred = _Deferred()
         self._poll_stop = threading.Event()
         self._poll_thread = None
@@ -1707,6 +1715,7 @@ class MidiRouter:
                 if part['cc'].get(key) != v:
                     part['cc'][key] = v
                     changed.add(t)
+                changed.update(self._share_cc(t, key, v))
             for t, pc in pcs.items():
                 part = self._parts[t]
                 # parte interna: FluidSynth cambia programma da se', ma il banco dipende dal suo stile di
@@ -1835,15 +1844,41 @@ class MidiRouter:
         report['delivery'] = 'sent'
         return report
 
+    def set_shared_cc(self, alias, keys):
+        """Controller che lo strumento `alias` ha uno solo per tutti i canali (l'espressione dell'organo):
+        il valore dato a una parte vale per tutte le parti che suonano quello strumento."""
+        with self._cfg_lock:
+            self._shared_cc[alias] = frozenset(str(k) for k in keys)
+
+    def cc_siblings(self, t, cc):
+        """Altre parti che condividono il controller `cc` della parte `t` (set_shared_cc)."""
+        key = str(cc)
+        with self._cfg_lock:
+            d = self._parts[t]['destination']
+            if d['kind'] != 'external' or key not in self._shared_cc.get(d['device_alias'], ()):
+                return []
+            return [i for i, p in enumerate(self._parts) if i != t and p['destination']['kind'] == 'external'
+                    and p['destination']['device_alias'] == d['device_alias']]
+
+    def _share_cc(self, t, key, value):
+        # sotto _cfg_lock: copia il valore sulle parti sorelle -> quelle cambiate
+        out = []
+        for i in self.cc_siblings(t, key):
+            if self._parts[i]['cc'].get(key) != value:
+                self._parts[i]['cc'][key] = value
+                out.append(i)
+        return out
+
     def send_part_cc(self, t, cc, value):
         """CC di una parte (fast path slider, route /cc): stessa risoluzione
         della destinazione. Interno -> console; esterno -> porta. Ritorna
-        'sent' | 'failed' | 'skipped'."""
+        'sent' | 'failed' | 'skipped'. Un controller condiviso (set_shared_cc) passa anche alle parti sorelle."""
         with self._cfg_lock:
             part = self._parts[t]
             key = str(cc)
             if key in CC_KEYS:
                 part['cc'][key] = value
+                self._share_cc(t, key, value)
             kind, ch = part['destination']['kind'], part['destination']['channel']
             alias = part['destination']['device_alias']
         if kind == 'internal':

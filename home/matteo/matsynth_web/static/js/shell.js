@@ -19,7 +19,7 @@
     // Vista predefinita: Suona (ui-live l'ha resa operativa). Una vista scelta in precedenza (prefs.lastView) o
     // l'hash dell'URL hanno la precedenza.
     var DEFAULT_VIEW = 'live';
-    var PANELS = ['library', 'settings', 'routing', 'organ'];
+    var PANELS = ['library', 'settings', 'routing', 'organ', 'organ-console'];
 
     var currentView = null;
     var openPanelName = null;

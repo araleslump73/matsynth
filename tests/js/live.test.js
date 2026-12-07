@@ -727,6 +727,31 @@ test('Mug-73 come sorgente: riconosciuto, PATCH con monitor acceso', () => {
         { destination: { kind: 'external', device_alias: 'mug73', channel: kbPart().destination.channel | 0 }, monitor: true });
 });
 
+test('Organo come sorgente: il nome dice la tastiera (canali 1-3)', () => {
+    const o = (ch) => live.sourceOf(kbPart({ destination: { kind: 'external', device_alias: 'organ', channel: ch } }));
+    assert.deepEqual([0, 1, 2].map((ch) => o(ch).label), ['Organo · Sup', 'Organo · Inf', 'Organo · Ped']);
+    assert.deepEqual(o(5), { kind: 'organ', label: 'Organo' });
+});
+
+test('Organo: una traccia per tastiera, e tornando al Pi si riprende il proprio canale', () => {
+    const og = (ch, id) => kbPart({ part_id: id, destination: { kind: 'external', device_alias: 'organ', channel: ch } });
+    assert.equal(live.freeManual([]), 0);
+    assert.equal(live.freeManual([og(0, 0)]), 1);
+    assert.equal(live.freeManual([og(0, 0), og(1, 1), og(2, 3)]), null);
+    assert.equal(live.sourcePatch(kbPart(), 'organ', null, null, [og(0, 0)]).patch.destination.channel, 1);
+    assert.equal(live.sourcePatch(og(0, 4), 'pi', null, null, []).patch.destination.channel, 4);
+    assert.equal(live.sourcePatch(og(1, 4), 'mug73').patch.destination.channel, 4);
+    const taken = [kbPart({ part_id: 0, destination: { kind: 'internal', device_alias: null, channel: 4 } })];
+    assert.equal(live.sourcePatch(og(0, 4), 'pi', null, null, taken).patch.destination.channel, 0);
+});
+
+test('stripOrder: le tracce dell\'organo vicine, per tastiera, dove sta la prima', () => {
+    const l = (manuals) => manuals.map((manual, t) => ({ t, manual }));
+    assert.deepEqual(live.stripOrder(l([null, null, 1, null, null, null, 0, 2])), [0, 1, 6, 2, 7, 3, 4, 5]);
+    assert.deepEqual(live.stripOrder(l([null, null])), [0, 1]);
+    assert.deepEqual(live.stripOrder([]), []);
+});
+
 test('nextSource: Pi -> Tastiera -> Mug-73 -> Pi, saltando quelle non pronte', () => {
     const all = { keyboard: true, mug73: true };
     assert.equal(live.nextSource('pi', all), 'keyboard');
@@ -836,4 +861,35 @@ test('knobArc: arco da zero (effetti) o dal centro (pan), indice da -135 a +135 
     const l = pp.knobArc(0, 0, 127, true, 64);                   // tutto a sinistra: dall'inizio al centro
     assert.ok(l.from === 0 && Math.abs(l.to - 135.0) < 1.1, JSON.stringify(l));
     assert.equal(pp.knobClamp(200, 0, 127), 127);
+});
+
+test('mobile dell\'organo: tracce vicine in un solo mobile', () => {
+    assert.deepEqual(live.organRuns([true, true, false, true, false, false, true, true, true]),
+        [{ from: 0, len: 2 }, { from: 3, len: 1 }, { from: 6, len: 3 }]);
+    assert.deepEqual(live.organRuns([false, false]), []);
+    assert.deepEqual(live.organRuns([]), []);
+});
+
+test('Leslie della targhetta: accelera con le rampe di setBfree, si ferma, tromba e tamburo in versi opposti', () => {
+    let r = { horn: 40.32, drum: 36, ha: 0, da: 0 };
+    r = live.rotorStep(r, 2, null, 0.161);                      // una costante di tempo della tromba: ~63% della strada
+    assert.ok(r.horn > 40.32 + (423.36 - 40.32) * 0.6 && r.horn < 423.36);
+    assert.ok(r.drum < 36 + (357.3 - 36) * 0.1);               // il tamburo e' pesante: quasi fermo dov'era
+    assert.ok(r.ha > 0 && r.da > 180);                         // versi opposti (angolo del tamburo che scende)
+    for (let i = 0; i < 400; i++) r = live.rotorStep(r, 1, null, 0.05);
+    assert.equal(r.horn, 0);
+    assert.equal(r.still, true);
+    const custom = live.rotorStep({ horn: 0, drum: 0, ha: 0, da: 0 }, 0, { 'whirl.horn.slowrpm': 60, 'whirl.horn.acceleration': 1e-9 }, 0.1);
+    assert.equal(custom.horn, 60);                             // valori dalle regolazioni dell'organo
+});
+
+test('oscilloscopio di Mug-73: linea piatta a riposo, onda dentro il vetro quando suona', () => {
+    assert.equal(live.scopePath(0, 0.3), 'M0 12H64');
+    const d = live.scopePath(1, 0.25);
+    const ys = [...d.matchAll(/[ML]\d+ (-?[\d.]+)/g)].map((m) => +m[1]);
+    assert.equal(ys.length, 33);
+    assert.ok(Math.min(...ys) >= 0 && Math.max(...ys) <= 24);
+    assert.ok(Math.max(...ys) - Math.min(...ys) > 8);                     // piena ampiezza: si vede
+    const quiet = [...live.scopePath(0.1, 0.25).matchAll(/[ML]\d+ (-?[\d.]+)/g)].map((m) => +m[1]);
+    assert.ok(Math.max(...quiet) - Math.min(...quiet) < 2.5);              // si spegne con l'inviluppo
 });

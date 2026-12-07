@@ -113,7 +113,11 @@
         var d = part.destination;
         if (d.kind !== 'external') return { kind: 'pi', label: 'Pi' };
         if (d.device_alias === MUG73_ALIAS) return { kind: 'mug73', label: 'Mug-73' };
-        if (d.device_alias === ORGAN_ALIAS) return { kind: 'organ', label: tx('live.organo') };
+        if (d.device_alias === ORGAN_ALIAS) {
+            // un solo organo, tre tastiere: il nome dice quale (canali 1-3)
+            var manual = ['live.organo_sup', 'live.organo_inf', 'live.organo_ped'][d.channel];
+            return { kind: 'organ', label: tx(manual || 'live.organo') };
+        }
         var inAlias = part.input ? part.input.device_alias : null;
         if (inAlias && d.device_alias === inAlias) return { kind: 'keyboard', label: tx('live.tastiera_2') };
         return { kind: 'external', label: d.device_alias || tx('live.esterno_2') };
@@ -127,12 +131,36 @@
     //    altrimenti il backend rimette il suono predefinito del canale (sez. 3.2).
     // `device` = voce del registro dispositivi per l'alias d'ingresso (serve sapere se ha un'uscita).
     //  - mug73: destinazione = il synth Mug-73, monitor acceso (la tastiera non suona da se': il router le passa le note).
-    function sourcePatch(part, target, device, memory) {
+    // La prima tastiera dell'organo (0 sup, 1 inf, 2 pedali) che nessuna di `others` (le altre tracce attive) suona;
+    // null se sono tutte prese.
+    function freeManual(others) {
+        for (var c = 0; c < 3; c++) {
+            if (!(others || []).some(function (p) {
+                var d = p && p.destination;
+                return d && d.kind === 'external' && d.device_alias === ORGAN_ALIAS && d.channel === c;
+            })) return c;
+        }
+        return null;
+    }
+    // Canale FluidSynth per una parte che torna al Pi: il suo (numero di traccia) se libero, mai quello lasciato
+    // dallo strumento di prima (due tracce sullo stesso canale cambiano suono insieme).
+    function freePiChannel(own, others) {
+        var used = {};
+        (others || []).forEach(function (p) { if (p && p.destination && p.destination.kind === 'internal') used[p.destination.channel] = true; });
+        if (!used[own]) return own;
+        for (var c = 0; c < 16; c++) if (c !== 9 && !used[c]) return c;
+        return own;
+    }
+
+    function sourcePatch(part, target, device, memory, others) {
         if (!part || !part.destination) return { error: tx('live.parte_non_ancora_letta_dal') };
         var ch = part.destination.channel | 0;
+        var own = Number.isInteger(part.part_id) ? part.part_id : ch;
+        // il canale dell'organo dice la tastiera: lasciandolo non vale per il nuovo strumento
+        if (part.destination.device_alias === ORGAN_ALIAS) ch = own;
         if (target === 'mug73') return { patch: { destination: { kind: 'external', device_alias: MUG73_ALIAS, channel: ch }, monitor: true } };
-        // l'organo ascolta solo i canali 1-3 (upper, lower, pedali): la parte va sull'upper
-        if (target === 'organ') return { patch: { destination: { kind: 'external', device_alias: ORGAN_ALIAS, channel: 0 }, monitor: true } };
+        // l'organo ascolta solo i canali 1-3 (upper, lower, pedali): la parte va sulla prima tastiera libera
+        if (target === 'organ') return { patch: { destination: { kind: 'external', device_alias: ORGAN_ALIAS, channel: freeManual(others) || 0 }, monitor: true } };
         if (target === 'keyboard') {
             var alias = part.input ? part.input.device_alias : null;
             if (!alias) return { error: tx('live.la_parte') + (part.part_id + 1) + tx('live.non_ha_uno_strumento_d') };
@@ -141,7 +169,7 @@
             var inCh = part.input.channel;
             return { patch: { destination: { kind: 'external', device_alias: alias, channel: Number.isInteger(inCh) ? inCh : ch }, monitor: false } };
         }
-        var patch = { destination: { kind: 'internal', device_alias: null, channel: ch }, monitor: true };
+        var patch = { destination: { kind: 'internal', device_alias: null, channel: freePiChannel(own, others) }, monitor: true };
         if (memory && memory.sound && Number.isInteger(memory.sound.bank) && Number.isInteger(memory.sound.program)) {
             patch.sound = { bank: memory.sound.bank, program: memory.sound.program, name: memory.sound.name || null };
             if (memory.cc && typeof memory.cc === 'object') patch.cc = memory.cc;
@@ -161,6 +189,68 @@
             if (cand === 'pi' || (ok && ok[cand])) return cand;
         }
         return cur === 'pi' ? 'keyboard' : 'pi';
+    }
+
+    // Tracce dell'organo una accanto all'altra nel mixer (il "mobile" di legno). `organ` = per ogni striscia visibile,
+    // in ordine, true se suona l'organo. -> [{from, len}]
+    function organRuns(organ) {
+        var out = [], cur = null;
+        (organ || []).forEach(function (on, i) {
+            if (!on) { cur = null; return; }
+            if (!cur) { cur = { from: i, len: 0 }; out.push(cur); }
+            cur.len += 1;
+        });
+        return out;
+    }
+
+    // Ordine delle strisce nel mixer: le tracce dell'organo stanno sempre vicine, dove sta la prima, in ordine di
+    // tastiera. `list` = [{t, manual}] delle tracce visibili in ordine di numero (manual null = non e' l'organo).
+    // -> numeri di traccia nell'ordine di disegno.
+    function stripOrder(list) {
+        var organ = (list || []).filter(function (x) { return x.manual !== null; })
+            .sort(function (a, b) { return a.manual - b.manual || a.t - b.t; }).map(function (x) { return x.t; });
+        var out = [], put = false;
+        (list || []).forEach(function (x) {
+            if (x.manual === null) { out.push(x.t); return; }
+            if (!put) { out = out.concat(organ); put = true; }
+        });
+        return out;
+    }
+
+    // Il Leslie della targhetta: stesse velocita' e rampe di setBfree (organ_setup.py), girato a 1/4 per l'occhio.
+    var LESLIE_DEFAULTS = { 'whirl.horn.slowrpm': 40.32, 'whirl.horn.fastrpm': 423.36, 'whirl.drum.slowrpm': 36.0, 'whirl.drum.fastrpm': 357.3,
+        'whirl.horn.acceleration': 0.161, 'whirl.horn.deceleration': 0.321, 'whirl.drum.acceleration': 4.127, 'whirl.drum.deceleration': 1.371 };
+    var ROTOR_VIS = 0.25;
+    // Un passo: rpm verso l'obiettivo del comando (0 lento, 1 fermo, 2 veloce), angoli in gradi; tromba e tamburo girano
+    // in versi opposti come nel mobile vero. `still` = fermo e senza piu' nulla da animare.
+    function rotorStep(r, leslie, setupValues, dt) {
+        var v = Object.assign({}, LESLIE_DEFAULTS);
+        Object.keys(LESLIE_DEFAULTS).forEach(function (k) { if (setupValues && typeof setupValues[k] === 'number') v[k] = setupValues[k]; });
+        var fast = leslie === 2, stop = leslie === 1;
+        var th = stop ? 0 : v[fast ? 'whirl.horn.fastrpm' : 'whirl.horn.slowrpm'];
+        var td = stop ? 0 : v[fast ? 'whirl.drum.fastrpm' : 'whirl.drum.slowrpm'];
+        function step(rpm, target, acc, dec) {
+            var tau = Math.max(target > rpm ? acc : dec, 1e-6);
+            var n = target + (rpm - target) * Math.exp(-dt / tau);
+            return Math.abs(n - target) < 0.05 ? target : n;
+        }
+        var horn = step(r.horn, th, v['whirl.horn.acceleration'], v['whirl.horn.deceleration']);
+        var drum = step(r.drum, td, v['whirl.drum.acceleration'], v['whirl.drum.deceleration']);
+        return { horn: horn, drum: drum, ha: (r.ha + horn * 6 * dt * ROTOR_VIS) % 360, da: ((r.da - drum * 6 * dt * ROTOR_VIS) % 360 + 360) % 360,
+            still: horn === 0 && drum === 0 };
+    }
+
+    // Traccia dell'oscilloscopio di Mug-73 (viewBox 64x24): un'onda a dente di sega addolcita dal filtro ladder
+    // (prime armoniche), ampiezza `env` 0..1, che scorre con `phase` 0..1. A riposo: la linea piatta.
+    function scopePath(env, phase) {
+        if (!(env > 0.001)) return 'M0 12H64';
+        var pts = [];
+        for (var i = 0; i <= 32; i++) {
+            var x = i * 2, a = (x / 64 * 2.5 + phase) * 2 * Math.PI;
+            var y = Math.sin(a) + Math.sin(2 * a) / 2 * 0.8 + Math.sin(3 * a) / 3 * 0.55 + Math.sin(4 * a) / 4 * 0.3;
+            pts.push((i ? 'L' : 'M') + x + ' ' + (12 - y * 6.2 * env).toFixed(2));
+        }
+        return pts.join('');
     }
 
     // Lo strumento c'e' e la sua uscita MIDI e' presente adesso? (voce di /api/midi/devices)
@@ -409,6 +499,18 @@
                 onDrag: function (on) { panDrag[t] = on; },
                 onBlocked: function () { mixSay(tx('live.questo_strumento_non_dichiara_il_2'), 'warn'); } });
         }
+        var OG = MS.organPanel || {};
+        var OG_TONES = OG.TONES || ['brown', 'brown', 'white', 'white', 'black', 'white', 'black', 'black', 'white'];
+        // Leslie visto dall'alto: tamburo (rotore dei bassi, con la sua bocca) e sopra la tromba a due campane.
+        var ROTOR_SVG = '<svg class="lv-rotor" viewBox="0 0 40 40" aria-hidden="true">' +
+            '<circle cx="20" cy="20" r="18.5" class="lv-rotor-cab"/>' +
+            '<g class="lv-rotor-drum"><circle cx="20" cy="20" r="14" class="lv-rotor-drum-body"/>' +
+            '<path d="M20 20 L31 11 A14 14 0 0 1 34 20 Z" class="lv-rotor-drum-mouth"/></g>' +
+            '<g class="lv-rotor-horn"><rect x="7" y="18.6" width="26" height="2.8" rx="1.4" class="lv-rotor-arm"/>' +
+            '<path d="M33 20 L38 15.5 L38 24.5 Z" class="lv-rotor-bell"/><path d="M7 20 L2 15.5 L2 24.5 Z" class="lv-rotor-bell lv-rotor-dummy"/>' +
+            '<circle cx="20" cy="20" r="3" class="lv-rotor-hub"/></g></svg>';
+        var SCOPE_SVG = '<svg class="lv-mg-scope" viewBox="0 0 64 24" preserveAspectRatio="none" aria-hidden="true">' +
+            '<path d="M0 12H64M16 0V24M32 0V24M48 0V24" class="lv-mg-grid"/><path d="M0 12H64" class="lv-mg-trace"/></svg>';
         for (var i = 0; i < 16; i++) {
             var sName = h('span', { class: 'lv-strip-name' });
             var sFlag = h('span', { class: 'lv-strip-flag', hidden: true, title: tx('live.avvisi_di_routing') }, [h('span', { 'aria-hidden': 'true', text: '⚠' }), h('span', { class: 'lv-sr', text: tx('live.avvisi') })]);
@@ -426,11 +528,23 @@
             var arm = h('button', { type: 'button', class: 'lv-flag lv-flag-arm', 'data-act': 'arm', 'aria-pressed': 'false', 'aria-label': tx('live.arma_la_parte') + (i + 1) + tx('live.per_la_registrazione'), title: tx('live.arma_per_la_registrazione') },
                 [h('span', { class: 'lv-arm-dot', 'aria-hidden': 'true' }), ' REC']);
             var pan = makePanKnob(i);
+            // organo: i drawbar della tastiera in miniatura e (sulla prima del mobile) la targhetta col Leslie
+            var ogBars = OG_TONES.map(function (tone) { return h('span', { class: 'lv-og-bar lv-og-' + tone }); });
+            var ogPlate = h('button', { type: 'button', class: 'lv-og-plate', 'data-act': 'organ', tabindex: '-1' });
+            ogPlate.innerHTML = ROTOR_SVG;
+            ogPlate.appendChild(h('span', { class: 'lv-og-plate-name', text: tx('live.organo') }));
+            var ogState = h('span', { class: 'lv-og-plate-state' });
+            ogPlate.appendChild(ogState);
+            // Mug-73: targhetta col logo e l'oscilloscopio ambra del suo pannello, che si accende quando la traccia suona
+            var mgPlate = h('button', { type: 'button', class: 'lv-mg-plate', 'data-act': 'mug73', tabindex: '-1', 'aria-label': tx('part_panel.pannello_di_mug_73') });
+            mgPlate.innerHTML = SCOPE_SVG + '<span class="lv-mg-logo" aria-hidden="true">MUG<b>-73</b></span>';
             var li = h('li', { class: 'lv-strip', 'data-part': i }, [sel, src, pan.el, h('div', { class: 'lv-fader-wrap' }, [fader, val]),
-                h('div', { class: 'lv-strip-ms' }, [mute, solo]), arm]);
+                h('div', { class: 'lv-strip-ms' }, [mute, solo]), arm, h('div', { class: 'lv-og-bars', 'aria-hidden': 'true' }, ogBars), ogPlate, mgPlate]);
             stripList.appendChild(li);
             strips.push({ li: li, sel: sel, name: sName, flag: sFlag, led: sLed, src: src, fader: fader, val: val, mute: mute, solo: solo, arm: arm, pan: pan,
-                v: -1, srcKey: '', ledTimer: null });
+                v: -1, srcKey: '', ledTimer: null, ogBars: ogBars, ogPlate: ogPlate, ogState: ogState,
+                mgPlate: mgPlate, trace: mgPlate.querySelector('.lv-mg-trace'), env: 0,
+                horn: ogPlate.querySelector('.lv-rotor-horn'), drum: ogPlate.querySelector('.lv-rotor-drum') });
         }
 
         // "+" in fondo alle strip (come GarageBand): aggiunge una traccia, con ingresso/uscita dell'ultima e canali incrementali.
@@ -453,6 +567,169 @@
             if (r.fader.getAttribute('aria-disabled') !== dis) {
                 if (dis) r.fader.setAttribute('aria-disabled', 'true'); else r.fader.removeAttribute('aria-disabled');
                 r.fader.tabIndex = enabled ? 0 : -1;
+            }
+        }
+
+        /* ── Il mobile dell'organo nel mixer: tracce vicine dell'organo in un unico mobile di noce, drawbar in
+         *    miniatura e targhetta d'ottone con il Leslie che gira (e accelera) come quello vero. ── */
+        var mgRuns = [];
+        var ogVals = null, ogRuns = [], ogRot = { horn: 0, drum: 0, ha: 0, da: 0, last: 0, raf: 0 };
+        var ogStill = root.matchMedia ? root.matchMedia('(prefers-reduced-motion: reduce)') : null;
+        var LESLIE_KEYS = ['organ.lento', 'organ.fermo', 'organ.veloce'];
+        // Mobili delle sorgenti con un'identita' propria (organo: og-*, Mug-73: mg-*): tracce vicine della stessa
+        // sorgente in un mobile solo. -> [{first, last}] (strisce estreme, per misurare la targhetta)
+        function applyRuns(vis, kind, pre, plateOf, inset) {
+            var runs = organRuns(vis.map(function (t) { return sourceOf(state.getPart(t)).kind === kind; }));
+            var role = {};
+            runs.forEach(function (r) {
+                for (var j = 0; j < r.len; j++) role[vis[r.from + j]] = { first: j === 0, last: j === r.len - 1 };
+            });
+            for (var t = 0; t < 16; t++) {
+                var li = strips[t].li, ro = role[t];
+                li.classList.toggle(pre + '-run', !!ro);
+                li.classList.toggle(pre + '-first', !!(ro && ro.first));
+                li.classList.toggle(pre + '-last', !!(ro && ro.last));
+                li.classList.toggle(pre + '-solo', !!(ro && ro.first && ro.last));
+                plateOf(strips[t]).tabIndex = ro && ro.first ? 0 : -1;
+            }
+            return runs.map(function (r) { return { first: strips[vis[r.from]], last: strips[vis[r.from + r.len - 1]],
+                members: vis.slice(r.from, r.from + r.len), plate: plateOf, inset: inset }; });
+        }
+        function drawOrganRuns() {
+            var shown = [];
+            for (var k = 0; k < 16; k++) {
+                if (strips[k].li.hidden) continue;
+                var pk = state.getPart(k);
+                shown.push({ t: k, manual: sourceOf(pk).kind === 'organ' ? pk.destination.channel | 0 : null });
+            }
+            var vis = stripOrder(shown);
+            // solo CSS `order`: i nodi non si spostano (un fader sotto il dito e il focus restano dove sono)
+            vis.forEach(function (t, pos) {
+                var o = String(pos + 1);
+                if (strips[t].li.style.order !== o) strips[t].li.style.order = o;
+            });
+            addLi.style.order = '99';
+            var wasOrgan = strips.map(function (r) { return r.li.classList.contains('og-run'); });
+            ogRuns = applyRuns(vis, 'organ', 'og', function (r) { return r.ogPlate; }, 12);
+            mgRuns = applyRuns(vis, 'mug73', 'mg', function (r) { return r.mgPlate; }, 24);   // dentro i due fianchi
+            for (var t = 0; t < 16; t++) {
+                var inRun = strips[t].li.classList.contains('og-run');
+                if (wasOrgan[t] && !inRun) {                              // uscita dal mobile: torna il nome lungo
+                    strips[t].srcKey = '';
+                    setText(strips[t].src, sourceOf(state.getPart(t)).label);
+                }
+                // nel mobile la targhetta dice gia' "Organo": la sorgente nomina solo la tastiera
+                if (inRun) {
+                    var p = state.getPart(t);
+                    var mk = ['live.organo_man_sup', 'live.organo_man_inf', 'live.organo_man_ped'][p && p.destination ? p.destination.channel : -1];
+                    if (mk) setText(strips[t].src, tx(mk));
+                }
+            }
+            sizePlates();
+            paintOrgan();
+            rotorKick();
+        }
+        // La targhetta va dalla prima all'ultima striscia del mobile (larghezze diverse secondo lo schermo).
+        function sizePlates() {
+            ogRuns.concat(mgRuns).forEach(function (r) {
+                var a = r.first.li.getBoundingClientRect(), b = r.last.li.getBoundingClientRect();
+                if (!a.width) return;                       // vista nascosta: si misura quando torna
+                var w = Math.round(b.right - a.left - r.inset) + 'px', pl = r.plate(r.first);
+                if (pl.style.width !== w) pl.style.width = w;
+            });
+        }
+        if (root.addEventListener) root.addEventListener('resize', function () { if (visible()) sizePlates(); });
+        function paintOrgan() {
+            if (!ogVals) return;
+            for (var t = 0; t < 16; t++) {
+                var r = strips[t];
+                if (!r.li.classList.contains('og-run')) continue;
+                var part = state.getPart(t), manual = ['upper', 'lower', 'pedal'][part && part.destination ? part.destination.channel : -1];
+                r.ogBars.forEach(function (bar, i) {
+                    var v = manual ? ogVals[manual + '.' + i] || 0 : 0;
+                    var f = (v / 8).toFixed(3);
+                    if (bar.style.getPropertyValue('--v') !== f) bar.style.setProperty('--v', f);
+                });
+                if (r.li.classList.contains('og-first')) {
+                    setText(r.ogState, tx(LESLIE_KEYS[ogVals.leslie] || LESLIE_KEYS[0]));
+                    r.ogPlate.setAttribute('data-leslie', String(ogVals.leslie));
+                    r.ogPlate.setAttribute('aria-label', tx('organ.console') + ' · Leslie ' + r.ogState.textContent);
+                }
+            }
+        }
+        function rotorKick() {
+            if (ogRot.raf || !ogRuns.length || !visible() || !root.requestAnimationFrame || (ogStill && ogStill.matches)) return;
+            ogRot.raf = root.requestAnimationFrame(rotorFrame);
+        }
+        function rotorFrame(ts) {
+            ogRot.raf = 0;
+            if (!ogRuns.length || !visible()) { ogRot.last = 0; return; }
+            var dt = ogRot.last ? Math.min(0.1, (ts - ogRot.last) / 1000) : 0;
+            ogRot.last = ts;
+            var n = rotorStep(ogRot, ogVals ? ogVals.leslie : 0, OG.setupValues ? OG.setupValues() : null, dt);
+            ogRot.horn = n.horn; ogRot.drum = n.drum; ogRot.ha = n.ha; ogRot.da = n.da;
+            var fast = n.horn > 200;
+            ogRuns.forEach(function (r) {
+                var s = r.first;
+                if (s.horn) s.horn.setAttribute('transform', 'rotate(' + n.ha.toFixed(1) + ' 20 20)');
+                if (s.drum) s.drum.setAttribute('transform', 'rotate(' + n.da.toFixed(1) + ' 20 20)');
+                s.ogPlate.classList.toggle('is-whirl', fast);
+            });
+            if (n.still) { ogRot.last = 0; return; }          // fermo: riparte al prossimo cambio del Leslie
+            rotorKick();
+        }
+        /* Oscilloscopio di Mug-73: ogni nota suonata nella traccia accende la traccia ambra, che si spegne in ~0,6 s.
+         * Un mobile mostra la traccia piu' viva tra le sue. Fermo (e niente rAF) quando tutto tace. */
+        var scope = { raf: 0, last: 0, phase: 0 };
+        function scopeHit(t) {
+            strips[t].env = 1;
+            if (!scope.raf && root.requestAnimationFrame && !(ogStill && ogStill.matches)) scope.raf = root.requestAnimationFrame(scopeFrame);
+            else if (ogStill && ogStill.matches) paintScopes(0);
+        }
+        function scopeFrame(ts) {
+            scope.raf = 0;
+            var dt = scope.last ? Math.min(0.1, (ts - scope.last) / 1000) : 0;
+            scope.last = ts;
+            scope.phase = (scope.phase + dt * 1.7) % 1;
+            var alive = false;
+            for (var t = 0; t < 16; t++) {
+                var r = strips[t];
+                if (r.env > 0) { r.env = r.env * Math.exp(-dt / 0.22); if (r.env < 0.02) r.env = 0; else alive = true; }
+            }
+            paintScopes(scope.phase);
+            if (alive && visible()) scope.raf = root.requestAnimationFrame(scopeFrame);
+            else scope.last = 0;
+        }
+        function paintScopes(phase) {
+            mgRuns.forEach(function (run) {
+                var env = 0;
+                run.members.forEach(function (t) { if (strips[t].env > env) env = strips[t].env; });
+                var tr = run.first.trace;
+                if (tr) tr.setAttribute('d', scopePath(env, phase));
+                run.first.mgPlate.classList.toggle('is-live', env > 0.05);
+            });
+        }
+
+        if (OG.watch) OG.watch(function (v) { ogVals = v; if (visible()) { paintOrgan(); rotorKick(); } });
+
+        // Console dell'organo in fondo alla vista: si vede quando la parte selezionata suona l'organo. Resta montata
+        // finche' c'e' una traccia organo (e' lei a leggere i valori che il mobile nel mixer disegna).
+        var organSec = $('lv-organ'), organHost = $('lv-organ-host'), organUi = null;
+        function isOrganTrack(daw, k) { return trackActive(daw, k) && sourceOf(state.getPart(k)).kind === 'organ'; }
+        function drawOrgan(daw) {
+            var OP = MS.organPanel;
+            if (!OP || !OP.mountConsole || !organSec || !organHost) return;
+            var any = false;
+            for (var k = 0; k < 16 && !any; k++) any = isOrganTrack(daw, k);
+            var show = any && isOrganTrack(daw, selected) && !(audio && audio.selected() !== null);
+            if (organSec.hidden === show) organSec.hidden = !show;
+            if (any && !organUi) {
+                organUi = OP.mountConsole(organHost, { api: api, state: state, createKnob: pp.createKnob, createCoalescer: pp.createCoalescer,
+                    say: mixSay, errorText: pp.errorText });
+            } else if (!any && organUi) {
+                organUi.destroy();
+                organUi = null;
+                organHost.textContent = '';
             }
         }
 
@@ -482,7 +759,7 @@
                     if (on) r.sel.setAttribute('aria-current', 'true'); else r.sel.removeAttribute('aria-current');
                 }
                 var so = sourceOf(part);
-                var sk = so.kind + '|' + so.label;
+                var sk = so.kind + '|' + so.label + (r.li.classList.contains('og-run') ? '|og' : '');
                 if (sk !== r.srcKey) {
                     r.srcKey = sk;
                     r.src.textContent = so.label;
@@ -494,7 +771,14 @@
                 var dev = pp.isExternal(part) ? pp.devices.get(part.destination.device_alias) : null;
                 var okCC = part ? pp.allowedControls(part, dev) : [];
                 var allowed = okCC.indexOf(7) >= 0;
-                if (faderDrag !== k) showFader(r, part && part.cc && part.cc[7] !== undefined ? part.cc[7] : 100, allowed);
+                var linked = so.kind === 'organ' && volumeSiblings(k).length > 0;
+                if (r.li.classList.contains('is-vol-linked') !== linked) {
+                    r.li.classList.toggle('is-vol-linked', linked);
+                    r.val.title = linked ? tx('live.organo_volume_unico') : '';
+                }
+                // durante il trascinamento comanda il dito, anche sui fader collegati
+                var dragging = faderDrag === k || (faderDrag >= 0 && linked && volumeSiblings(faderDrag).indexOf(k) >= 0);
+                if (!dragging) showFader(r, part && part.cc && part.cc[7] !== undefined ? part.cc[7] : 100, allowed);
                 r.pan.setEnabled(okCC.indexOf(10) >= 0);
                 if (!panDrag[k]) r.pan.set(part && part.cc && part.cc[10] !== undefined ? part.cc[10] : 64);
                 var muted = dawFlag(daw, 'muted', k);
@@ -503,6 +787,8 @@
                 setPressed(r.arm, dawFlag(daw, 'armed', k));
                 if (r.li.classList.contains('is-muted') !== muted) r.li.classList.toggle('is-muted', muted);
             }
+            drawOrgan(daw);
+            drawOrganRuns();
             if (audio) audio.draw();
             if (MS.studio && MS.studio.renderTransport) MS.studio.renderTransport();   // "Rec P#" della barra in alto
         }
@@ -514,8 +800,17 @@
                 if (!res.ok) mixSay((meta.cc === 10 ? tx('live.pan_parte') : tx('live.volume_parte')) + (meta.part + 1) + ': ' + pp.errorText(res), 'error');
             });
         }, pp.THROTTLE_MS);
+        // Parti che hanno lo stesso volume di `t`: l'organo ha un solo pedale d'espressione per le tre tastiere
+        // (il server copia il valore anche su di loro, router.set_shared_cc).
+        function volumeSiblings(t) {
+            if (sourceOf(state.getPart(t)).kind !== 'organ') return [];
+            var daw = state.get('daw'), out = [];
+            for (var k = 0; k < 16; k++) if (k !== t && trackActive(daw, k) && sourceOf(state.getPart(k)).kind === 'organ') out.push(k);
+            return out;
+        }
         function setFader(t, v, final) {
             showFader(strips[t], v, true);
+            volumeSiblings(t).forEach(function (k) { showFader(strips[k], v, true); });
             ccCoal.push(String(t), v, { part: t, cc: 7 }, !!final);
         }
         function faderEnabled(r) { return r.fader.getAttribute('aria-disabled') !== 'true'; }
@@ -599,9 +894,12 @@
             var target;
             function go() {
                 var kbDev = inAlias ? pp.devices.get(inAlias) : null;
+                var daw = state.get('daw'), others = [];
+                for (var k = 0; k < 16; k++) if (k !== t && trackActive(daw, k)) others.push(state.getPart(k));
                 target = nextSource(cur, { keyboard: deviceReady(kbDev), mug73: deviceReady(pp.devices.get(MUG73_ALIAS)),
-                    organ: deviceReady(pp.devices.get(ORGAN_ALIAS)) });
-                var plan = sourcePatch(part, target, inAlias && pp.devices.loaded ? kbDev : undefined, mem[t]);
+                    // tre tastiere, tre tracce al massimo: oltre, l'organo non si propone
+                    organ: deviceReady(pp.devices.get(ORGAN_ALIAS)) && freeManual(others) !== null });
+                var plan = sourcePatch(part, target, inAlias && pp.devices.loaded ? kbDev : undefined, mem[t], others);
                 if (plan.error) { mixSay(plan.error, 'warn'); return; }
                 if (cur === 'pi' && part.sound) {
                     var next = Object.assign({}, mem);
@@ -617,9 +915,12 @@
                     if (r.body && r.body.part) state.mergePartsUpdate({ parts: [r.body.part], runtime: r.body.runtime ? [r.body.runtime] : undefined, conflicts: r.body.conflicts });
                     var dch = plan.patch.destination.channel + 1;
                     mixSay(target === 'keyboard' ? tx('live.parte') + (t + 1) + tx('live.suona_con_la_tastiera_canale') + dch + tx('live.il_pi_registra_e_in')
-                        : target === 'organ' ? tx('live.parte') + (t + 1) + tx('live.suona_con_l_organo')
+                        : target === 'organ' ? tx('live.parte') + (t + 1) + tx('live.suona_con_l_organo') + dch + ').'
                         : target === 'mug73' ? tx('live.parte') + (t + 1) + tx('live.suona_con_mug_73_canale') + dch + ').'
                         : tx('live.parte') + (t + 1) + tx('live.suona_con_il_pi'), 'ok');
+                    // prima traccia dell'organo: una, due tastiere o l'organo completo (organ_panel.js)
+                    var OP = MS.organPanel;
+                    if (target === 'organ' && OP && OP.offerPlan) OP.offerPlan({ api: api, state: state, say: mixSay, errorText: pp.errorText });
                 });
             }
             if (!pp.devices.loaded) pp.devices.load(false).then(go); else go();
@@ -632,6 +933,7 @@
             d.parts.forEach(function (t) {
                 var r = strips[t];
                 if (!r) return;
+                if (r.li.classList.contains('mg-run')) scopeHit(t);
                 r.led.classList.add('is-on');
                 root.clearTimeout(r.ledTimer);
                 r.ledTimer = root.setTimeout(function () { r.led.classList.remove('is-on'); }, 150);
@@ -718,6 +1020,10 @@
             var t = stripOf(b);
             if (act === 'select') { selectPart(t); return; }
             if (act === 'source') { toggleSource(t); return; }
+            if (act === 'mug73') { if (pp.openMug73Panel) pp.openMug73Panel(); return; }
+            // la targhetta porta alla console: prima si seleziona una traccia dell'organo, cosi' la console e' in pagina
+            if (act === 'organ' && !isOrganTrack(state.get('daw'), selected)) selectPart(t);
+            if (act === 'organ') { if (MS.organPanel && MS.organPanel.openConsole) MS.organPanel.openConsole({ partId: t, api: api, state: state, createKnob: pp.createKnob, createCoalescer: pp.createCoalescer, say: mixSay, errorText: pp.errorText }); return; }
             if (act === 'mute' || act === 'solo' || act === 'arm') {
                 var tr = state.get('transport') || {};
                 if (act === 'arm' && tr.is_recording) { mixSay(tx('live.ferma_la_registrazione_prima_di'), 'warn'); return; }
@@ -919,6 +1225,7 @@
         init: init, MASTER: MASTER, clampStep: clampStep, formatMaster: formatMaster, masterFromState: masterFromState,
         partRowInfo: partRowInfo, nextPartId: nextPartId, trackActive: trackActive, firstActive: firstActive, activeCount: activeCount, sceneKey: sceneKey,
         dawFlag: dawFlag, sourceOf: sourceOf, sourcePatch: sourcePatch, nextSource: nextSource, deviceReady: deviceReady, faderValue: faderValue, faderFraction: faderFraction,
+        organRuns: organRuns, stripOrder: stripOrder, freeManual: freeManual, rotorStep: rotorStep, scopePath: scopePath,
         masterFraction: masterFraction, masterFromFraction: masterFromFraction, masterKey: masterKey, shortcutAction: shortcutAction, faderKey: faderKey, recordPlan: recordPlan
     };
 });

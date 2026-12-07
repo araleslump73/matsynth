@@ -407,6 +407,7 @@ if organ_enabled:
         print(f"[Organo] Registrazione dello strumento non riuscita: {e}")
     router.set_input_tap(organ_link.ORGAN_ALIAS, _organ_from_keyboard)
     router.set_input_transform(organ_link.ORGAN_ALIAS, organ_midi.translate)
+router.set_shared_cc(organ_link.ORGAN_ALIAS, organ_link.SHARED_CC)   # vale solo per le parti che suonano l'organo
 
 
 # ==========================================
@@ -691,8 +692,10 @@ def _send_part_cc(chan, cc, val):
     # Una manopola girata a mano mentre si registra entra nel take come quelle della tastiera.
     daw.record_cc(chan, cc, val)
     if str(cc) in midi_router.CC_KEYS:
-        save_part_debounced(chan)
-        notify_parts_changed([chan])
+        parts = [chan] + router.cc_siblings(chan, cc)    # es. il volume dell'organo, uno per i tre manuali
+        for t in parts:
+            save_part_debounced(t)
+        notify_parts_changed(parts)
     return delivery
 
 @app.route('/cc/<int:chan>/<int:cc>/<int:val>')
@@ -2454,6 +2457,11 @@ def _copy_part_config(src, dest):
     return None
 
 
+def _own_synths():
+    """Alias degli strumenti che stanno nel Pi: si scelgono traccia per traccia, non sono cablaggio."""
+    return (organ_link.ORGAN_ALIAS, mug73_link.MUG73_ALIAS)
+
+
 @app.route('/api/daw/track/add', methods=['POST'])
 def daw_add_track():
     """Aggiungi traccia (come GarageBand): attiva il primo slot libero (annullabile, max 16) e le da' ingresso e
@@ -2472,7 +2480,7 @@ def daw_add_track():
         warnings = []
         try:
             parts = router.get_parts()
-            new = midi_router.new_track_part(parts, set(daw.active_tracks()), ch)
+            new = midi_router.new_track_part(parts, set(daw.active_tracks()), ch, own_synths=_own_synths())
             router.apply_part(new, send='all')
             save_part(new)
         except (midi_router.RouterError, OSError) as e:
@@ -3070,6 +3078,25 @@ def api_organ_midi():
     return jsonify(ok(**_organ_midi_view()))
 
 
+def _organ_route(t, name):
+    """Comando dell'organo dato dalla parte `t` -> (parte che lo manda, canale). La parte stessa se il suo manuale
+    lo accetta, altrimenti un'altra parte dell'organo sul manuale giusto (cosi' entra nella sua traccia), altrimenti
+    nessuna (None: si manda direttamente allo strumento, sul primo canale che lo accetta)."""
+    channels = organ_params.CONTROLS[name][3]
+    order = [t] + [i for i in range(16) if i != t]
+    for i in order:
+        d = router.get_part(i)['destination']
+        if d['kind'] == 'external' and d['device_alias'] == organ_link.ORGAN_ALIAS and d['channel'] in channels:
+            if i == t or _organ_part_active(i):
+                return i, d['channel']
+    return None, channels[0]
+
+
+def _organ_part_active(i):
+    """La parte e' una traccia in uso (le parti nascoste restano nel router con l'ultima destinazione)."""
+    return bool(daw.track_active[i])
+
+
 @app.route('/api/organ', methods=['POST'])
 def api_organ_set():
     data = request.get_json(silent=True)
@@ -3080,16 +3107,22 @@ def api_organ_set():
     if d['kind'] != 'external' or d['device_alias'] != organ_link.ORGAN_ALIAS:
         return _respond(err('BAD_REQUEST', 'la parte non suona con l\'organo', {'field': 'part'}))
     changes = data.get('changes')
-    bad = organ_params.check_changes(changes, d['channel'])
+    bad = organ_params.check_changes(changes, None)
     if bad:
         return _respond(err('BAD_REQUEST', bad, {'field': 'changes'}))
-    sent = []
+    sent = {}
     for name, value in changes.items():
-        _ch, cc, val = organ_params.message(name, value, d['channel'])
-        if router.send_track(t, mido.Message('control_change', channel=d['channel'], control=cc, value=val)) is None:
+        route, ch = _organ_route(t, name)
+        _ch, cc, val = organ_params.message(name, value, ch)
+        msg = mido.Message('control_change', channel=ch, control=cc, value=val)
+        ok_ = router.send_track(route, msg) is not None if route is not None \
+            else router.send_device(organ_link.ORGAN_ALIAS, msg)
+        if not ok_:
             return _respond(err('SYNTH_UNAVAILABLE', 'organo non raggiungibile'))
-        sent.append((cc, val))
-    daw.record_organ_cc(t, sent)               # un comando mosso durante il Record entra nel take
+        if route is not None:
+            sent.setdefault(route, []).append((cc, val))
+    for route, msgs in sent.items():
+        daw.record_organ_cc(route, msgs)       # un comando mosso durante il Record entra nel take della sua tastiera
     changed = organ_state.update(changes)
     if changed:
         _sound_changed()                       # i comandi si salvano con scene e brani
@@ -4468,24 +4501,26 @@ def api_project_new():
         if daw.armed.get(ch):
             daw.arm_track(ch, False)
     if reset_parts:
-        _reset_internal_parts()
+        _reset_project_parts()
     project_state.set(None, ps.UNTITLED_PROJECT, False)
     _audio_cleanup()
     return jsonify(_project_payload(revision=daw.last_revision))
 
 
-def _reset_internal_parts():
-    """Nuovo progetto "azzera tutto": le parti che suonano con FluidSynth tornano al suono e ai controlli
-    iniziali (canale 10 = batteria). Ingresso, destinazione e monitor restano: sono la configurazione dello
-    strumento (Mug-73, tastiera), non del brano."""
+def _reset_project_parts():
+    """Nuovo progetto "azzera tutto": ogni traccia torna a suonare col Pi (FluidSynth sul proprio canale, suono e
+    controlli iniziali, canale 10 = batteria), comprese quelle su organo e Mug-73. Restano l'ingresso e le parti
+    verso strumenti esterni veri (tastiera, expander): quelli sono cablaggio, non brano."""
     changed = []
     for t in range(16):
         part = router.get_part(t)
-        if part['destination']['kind'] != 'internal':
+        d = part['destination']
+        if d['kind'] != 'internal' and d['device_alias'] not in _own_synths():
             continue
-        new = copy.deepcopy(part)
-        new['sound'] = midi_router.default_internal_sound(part['destination']['channel'])
-        new['cc'] = dict(midi_router.DEFAULT_CC)
+        new = midi_router.default_part(t)
+        new['input'] = copy.deepcopy(part['input'])
+        if d['kind'] == 'internal':
+            new['monitor'] = part['monitor']
         if new != part:
             _apply_internal_part(new, reset_controllers=True)
             save_part(new)

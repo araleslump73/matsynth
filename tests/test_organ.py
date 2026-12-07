@@ -101,6 +101,17 @@ class OrganAppTest(_AppCase):
             self.addCleanup(p.stop)
         a.router.apply_part(_external_part(2, 0, alias='organ'), send='none')
 
+    def test_volume_is_one_for_all_organ_parts(self):
+        a = self.app
+        a.router.apply_part(_external_part(3, 1, alias='organ'), send='none')
+        a.router.apply_part(_external_part(4, 2, alias='mug73'), send='none')
+        before = a.router.get_part(4)['cc'].get('7')
+        self.assertEqual(self.client.get('/cc/3/7/40').status_code, 200)
+        self.assertEqual([a.router.get_part(t)['cc']['7'] for t in (2, 3)], [40, 40])
+        self.assertEqual(a.router.get_part(4)['cc'].get('7'), before)        # altro strumento: non c'entra
+        self.assertEqual(a.router.cc_siblings(2, 7), [3])
+        self.assertEqual(a.router.cc_siblings(2, 10), [])                     # il pan resta per parte
+
     def test_post_sends_stores_and_records(self):
         taken = []
         with mock.patch.object(self.app.daw, 'record_organ_cc', lambda t, m: taken.append((t, m))):
@@ -110,7 +121,29 @@ class OrganAppTest(_AppCase):
         self.assertEqual([(t, sorted(m)) for t, m in taken], [(2, [(1, 127), (73, 0)])])
         self.assertEqual(self.client.get('/api/organ').get_json()['values']['upper.3'], 8)
         self.assertEqual(self.client.post('/api/organ', json={'part': 0, 'changes': {'leslie': 1}}).status_code, 400)
-        self.assertEqual(self.client.post('/api/organ', json={'part': 2, 'changes': {'lower.0': 1}}).status_code, 400)
+        self.assertEqual(self.client.post('/api/organ', json={'part': 2, 'changes': {'nope': 1}}).status_code, 400)
+
+    def test_console_sends_each_command_to_its_manual(self):
+        a = self.app
+        taken, direct = [], []
+        p = mock.patch.object(a.router, 'send_device', lambda alias, msg: direct.append(msg.bytes()) or True)
+        p.start()
+        self.addCleanup(p.stop)
+        # nessuna traccia sulla pedaliera: si manda allo strumento, sul canale 3, e non si registra
+        with mock.patch.object(a.daw, 'record_organ_cc', lambda t, m: taken.append((t, m))):
+            r = self.client.post('/api/organ', json={'part': 2, 'changes': {'pedal.0': 8}})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertEqual((self.sent, direct, taken), ([], [[0xB2, 70, 0]], []))
+        # traccia attiva sul manuale inferiore: il drawbar parte da li' ed entra nel suo take
+        a.router.apply_part(_external_part(5, 1, alias='organ'), send='none')
+        active = a.daw.track_active[5]
+        a.daw.track_active[5] = True
+        self.addCleanup(lambda: a.daw.track_active.__setitem__(5, active))
+        with mock.patch.object(a.daw, 'record_organ_cc', lambda t, m: taken.append((t, m))):
+            self.client.post('/api/organ', json={'part': 2, 'changes': {'lower.1': 8, 'leslie': 2}})
+        self.assertEqual(sorted(self.sent), [(2, [0xB0, 1, 127]), (5, [0xB1, 71, 0])])
+        self.assertEqual(sorted(taken), [(2, [(1, 127)]), (5, [(71, 0)])])
+        self.assertEqual(a.organ_state.values()['lower.1'], 8)
 
     def test_scene_saves_and_restores_the_organ(self):
         self._load_sf()

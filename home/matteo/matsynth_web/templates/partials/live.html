@@ -76,6 +76,14 @@
         </div>
     </section>
 
+    {# Console dell'organo (organ_panel.js mountConsole): a tutta larghezza in fondo, solo se una traccia suona l'organo. #}
+    <section class="lv-organ" id="lv-organ" aria-labelledby="lv-organ-title" hidden>
+        <div class="ms-card lv-card lv-organ-card">
+            <h2 id="lv-organ-title" class="ms-card-title"><i class="fas fa-th-large" aria-hidden="true"></i> {{ t('organ.console') }}</h2>
+            <div id="lv-organ-host"></div>
+        </div>
+    </section>
+
     {# Browser suoni della parte selezionata (part_panel.js, opzione browserHost): colonna fissa da 1180 px,
        foglio sopra la vista sotto quella larghezza (classe is-open messa dal pulsante del suono). #}
     <section class="lv-col lv-browser" id="lv-browser" aria-label="{{ t('live.browser_suoni') }}">

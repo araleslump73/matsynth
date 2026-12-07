@@ -148,6 +148,16 @@ class PartPlanTests(unittest.TestCase):
         self.assertEqual(new['sound'], midi_router.default_external_sound())
         self.assertEqual(new['cc'], {})
 
+    def test_own_synths_are_not_inherited(self):
+        parts = midi_router.default_parts()
+        parts[0]['destination'] = {'kind': 'external', 'device_alias': 'organ', 'channel': 0}
+        parts[0]['sound'] = midi_router.default_external_sound()
+        parts[0]['cc'] = {}
+        new = midi_router.new_track_part(parts, {0}, 1, own_synths=('organ', 'mug73'))
+        self.assertEqual(new['destination'], {'kind': 'internal', 'device_alias': None, 'channel': 1})
+        self.assertEqual(new['sound'], midi_router.default_internal_sound(1))
+        self.assertTrue(new['monitor'])
+
     def test_omni_input_is_not_copied(self):
         parts = midi_router.default_parts()
         parts[0]['input']['channel'] = None

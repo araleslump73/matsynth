@@ -19,6 +19,7 @@ ORGAN_ALIAS = 'organ'
 ORGAN_DEVICE = {'label': 'Organo', 'input': None,
                 'output': {'descriptor': {'client': 'Midi Through', 'port': 'Midi Through Port-0'}},
                 'controls': ['7']}
+SHARED_CC = ('7',)        # l'espressione e' una sola per i tre manuali: le parti dell'organo hanno lo stesso volume
 
 
 def ensure_device(router):

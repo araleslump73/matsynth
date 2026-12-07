@@ -89,6 +89,26 @@
         }
     }
 
+    // Tracce dell'organo per manuale: {0: [parti], 1: [...], 2: [...]}. `parts` = parti 0-15 (null ammesso),
+    // `isActive(i)` = la traccia e' in uso (le parti delle tracce tolte restano nel router con l'ultima uscita).
+    var ORGAN_ALIAS = 'organ';
+    function isOrganPart(p) {
+        var d = p && p.destination;
+        return !!(d && d.kind === 'external' && d.device_alias === ORGAN_ALIAS);
+    }
+    function organTracks(parts, isActive) {
+        var out = { 0: [], 1: [], 2: [] };
+        (parts || []).forEach(function (p, i) {
+            if (isOrganPart(p) && out[p.destination.channel] && (!isActive || isActive(i))) out[p.destination.channel].push(i);
+        });
+        return out;
+    }
+    // Manuali da aggiungere per una disposizione: 'one' (solo superiore), 'two' (+ inferiore), 'full' (+ pedaliera).
+    var PLANS = { one: [0], two: [0, 1], full: [0, 1, 2] };
+    function missingManuals(tracks, plan) {
+        return (PLANS[plan] || []).filter(function (ch) { return !(tracks[ch] || []).length; });
+    }
+
     function presetIndex(list, id) {
         for (var i = 0; i < (list || []).length; i++) if (list[i].id === id) return i;
         return -1;
@@ -260,7 +280,11 @@
         }
         var box = el('div', 'og');
         host.appendChild(box);
-        var lay = layout(opts.channel);
+        // Console (opts.console): le tre tastiere insieme; i comandi partono da una traccia dell'organo qualsiasi e il
+        // server li manda al manuale giusto (POST /api/organ).
+        var consoleMode = !!opts.console;
+        var lay = consoleMode ? { manual: null, full: true, manuals: [0, 1, 2].map(layout) } : layout(opts.channel);
+        function partFor() { return consoleMode && opts.partFor ? opts.partFor() : opts.partId; }
         if (!lay) {
             box.appendChild(el('p', 'pp-note pp-note-warn', tx('organ.canale_non_valido')));
             return { destroy: function () {} };
@@ -269,7 +293,7 @@
         var coal = opts.createCoalescer(function (name, value) {
             var changes = {};
             changes[name] = value;
-            api.request('POST', '/api/organ', { part: opts.partId, changes: changes, origin: me }).then(function (r) {
+            api.request('POST', '/api/organ', { part: partFor(), changes: changes, origin: me }).then(function (r) {
                 if (!r.ok && !dead) opts.say(opts.errorText(r), 'error');
             });
         }, 40);
@@ -325,7 +349,7 @@
             track.setAttribute('aria-orientation', 'vertical');
             track.setAttribute('aria-valuemin', '0');
             track.setAttribute('aria-valuemax', '8');
-            track.setAttribute('aria-label', tx('organ.drawbar') + ' ' + def.foot + '′');
+            track.setAttribute('aria-label', tx('organ.drawbar') + ' ' + def.foot + '′' + (consoleMode ? ' · ' + tx(MANUAL_KEYS[def.name.split('.')[0]]) : ''));
             var stem = el('div', 'og-stem');
             var cap = el('span', 'og-cap');
             stem.appendChild(cap);
@@ -403,14 +427,28 @@
         }
 
         box.classList.add('og-console');                    // legno, luce ambra e tacche: vedi live.css
-        var fig = el('figure', 'og-figure');
-        fig.appendChild(picture(d, lay.manual));
-        fig.appendChild(el('figcaption', 'og-caption', tx(MANUAL_KEYS[lay.manual]) + ' · ' + tx('organ.canale') + ' ' + (opts.channel + 1)));
-        box.appendChild(fig);
-
+        if (consoleMode) box.classList.add('og-full');
         function icon(name) { var i = el('i', 'fas ' + name); i.setAttribute('aria-hidden', 'true'); return i; }
+        if (!consoleMode) {
+            var fig = el('figure', 'og-figure');
+            fig.appendChild(picture(d, lay.manual));
+            fig.appendChild(el('figcaption', 'og-caption', tx(MANUAL_KEYS[lay.manual]) + ' · ' + tx('organ.canale') + ' ' + (opts.channel + 1)));
+            box.appendChild(fig);
+        }
         var actions = el('div', 'og-actions');
         box.appendChild(actions);
+        // Dal pannello della traccia: la console con le tre tastiere e tutti i comandi.
+        if (!consoleMode) {
+            var consBtn = el('button', 'pp-btn og-setup-btn og-console-btn');
+            consBtn.type = 'button';
+            consBtn.appendChild(icon('fa-th-large'));
+            var ctxt = el('span', 'og-setup-text');
+            ctxt.appendChild(el('strong', '', tx('organ.console')));
+            ctxt.appendChild(el('small', '', tx('organ.console_sotto')));
+            consBtn.appendChild(ctxt);
+            consBtn.addEventListener('click', function () { openConsole(opts); });
+            actions.appendChild(consBtn);
+        }
         // Regolazioni dello strumento (organ_setup.js): velocita' e rampe del Leslie, timbro, percussione...
         if (OS) {
             var open = el('button', 'pp-btn og-setup-btn');
@@ -421,7 +459,7 @@
             txt.appendChild(el('small', '', tx('organ_setup.apri_sotto')));
             open.appendChild(txt);
             open.addEventListener('click', function () {
-                OS.open({ api: api, partId: opts.partId, say: opts.say, errorText: opts.errorText });
+                OS.open({ api: api, partId: partFor(), say: opts.say, errorText: opts.errorText });
             });
             actions.appendChild(open);
         }
@@ -457,8 +495,52 @@
             });
         }
 
-        var bars = group(tx('organ.drawbar') + ' · ' + tx(MANUAL_KEYS[lay.manual]), 'og-drawbars');
-        lay.drawbars.forEach(function (def) { drawbar(bars, def); });
+        var trackPainters = [];
+        if (consoleMode) {
+            // Tre file di drawbar, ognuna con le tracce che suonano quella tastiera (o "+ aggiungi").
+            var manualsBox = el('div', 'og-manuals');
+            box.appendChild(manualsBox);
+            lay.manuals.forEach(function (ml, ch) {
+                var row = group(tx(MANUAL_KEYS[ml.manual]), 'og-drawbars og-manual og-manual-' + ml.manual, manualsBox);
+                var g = row.parentNode;
+                var head = el('div', 'og-manual-head');
+                head.appendChild(picture(d, ml.manual));
+                var who = el('span', 'og-manual-who');
+                head.appendChild(who);
+                var add = el('button', 'pp-btn og-btn og-manual-add');
+                add.type = 'button';
+                add.appendChild(icon('fa-plus'));
+                add.appendChild(el('span', '', ' ' + tx('organ.aggiungi_traccia')));
+                head.appendChild(add);
+                g.insertBefore(head, row);
+                var busy = false;
+                add.addEventListener('click', function () {
+                    if (busy || !opts.addManuals) return;
+                    busy = true;
+                    add.disabled = true;
+                    opts.addManuals([ch]).then(function () { busy = false; add.disabled = false; paintTracks(); });
+                });
+                ml.drawbars.forEach(function (def) { drawbar(row, def); });
+                trackPainters.push(function (tracks) {
+                    var list = tracks[ch] || [];
+                    g.classList.toggle('is-unplayed', !list.length);
+                    who.textContent = list.length ? tx('organ.suonata_da', { list: list.map(function (t) { return t + 1; }).join(', ') })
+                        : tx('organ.nessuna_traccia');
+                    add.hidden = list.length > 0 || !opts.addManuals;
+                    add.title = list.length ? '' : tx('organ.nessuna_traccia');
+                });
+            });
+            box.appendChild(el('span', 'pp-kg-title og-common-title', tx('organ.comandi_comuni')));
+        } else {
+            var bars = group(tx('organ.drawbar') + ' · ' + tx(MANUAL_KEYS[lay.manual]), 'og-drawbars');
+            lay.drawbars.forEach(function (def) { drawbar(bars, def); });
+        }
+        function paintTracks() {
+            if (dead || !opts.tracks) return;
+            var tr = opts.tracks();
+            trackPainters.forEach(function (p) { p(tr); });
+        }
+        paintTracks();
         choice(group('Leslie'), 'leslie', [tx('organ.lento'), tx('organ.fermo'), tx('organ.veloce')]);
         var odGroup = null, odKnobs = null;
         var od = group('Overdrive', 'og-od');
@@ -469,7 +551,7 @@
             [['light', 'organ.od_light', 'organ.od_light_aiuto'], ['medium', 'organ.od_medium', 'organ.od_medium_aiuto'],
                 ['heavy', 'organ.od_heavy', 'organ.od_heavy_aiuto']].forEach(function (dv) {
                 var b = button(od, tx(dv[1]), function () { return presets.drive === dv[0]; }, function () {
-                    presets.apply(api, opts.partId, 'drive:' + dv[0], me).then(function (r) {
+                    presets.apply(api, partFor(), 'drive:' + dv[0], me).then(function (r) {
                         if (!r.ok && !dead) opts.say(opts.errorText(r), 'error');
                     });
                 });
@@ -598,7 +680,7 @@
                 if (dead) return;
                 if (!r.ok || !r.body || !r.body.values) { opts.say(opts.errorText(r), 'error'); return; }
                 values = r.body.values;
-                refresh();
+                publish({}, 'load');              // tutti i pannelli e chi segue i valori (watch)
                 drawMidi(r.body);
                 if (!r.body.enabled && !box.querySelector('.pp-note-warn')) box.insertBefore(el('p', 'pp-note pp-note-warn', tx('organ.spento')), box.firstChild);
             });
@@ -606,6 +688,7 @@
         load();
 
         return {
+            refreshTracks: paintTracks,
             destroy: function () {
                 coal.flush();
                 setupCoal.flush();
@@ -619,6 +702,167 @@
         };
     }
 
-    return { layout: layout, manualShape: manualShape, targetLabel: targetLabel, assignedTo: assignedTo, barFromDrag: barFromDrag, barFromKey: barFromKey,
+    /* ══════════════════ Valori per chi non monta un pannello (il mobile dell'organo nel mixer di Suona) ══════════════════ */
+
+    // fn(valori) a ogni cambio, dopo che un pannello o la console li ha letti. -> annulla
+    function watch(fn) {
+        function w() { if (values) fn(values); }
+        listeners.push(w);
+        setupListeners.push(w);
+        w();
+        return function () {
+            listeners = listeners.filter(function (f) { return f !== w; });
+            setupListeners = setupListeners.filter(function (f) { return f !== w; });
+        };
+    }
+    function setupValues() { return setup.values; }
+
+    /* ══════════════════ Console a tutto schermo (#ms-panel-organ-console) ══════════════════ */
+
+    function stateParts(state) {
+        var out = [];
+        for (var i = 0; i < 16; i++) out.push(state && state.getPart ? state.getPart(i) : null);
+        return out;
+    }
+    function activeFn(state) {
+        var daw = state && state.get ? state.get('daw') : null;
+        var a = daw && daw.track_active;
+        return function (i) {
+            if (!a) return true;
+            var v = a[String(i)];
+            if (v === undefined) v = a[i];
+            return v === undefined ? true : !!v;
+        };
+    }
+    function tracksNow(state) { return organTracks(stateParts(state), activeFn(state)); }
+
+    // Aggiunge una traccia per ogni manuale in `channels` (le rotte di "+ Aggiungi traccia" e della sorgente), in fila.
+    // -> {added: [{part, channel}], error: risposta fallita | null}
+    function addManuals(api, state, channels) {
+        var added = [];
+        return (channels || []).reduce(function (prev, ch) {
+            return prev.then(function (fail) {
+                if (fail) return fail;
+                return api.request('POST', '/api/daw/track/add', {}).then(function (r) {
+                    if (!r.ok) return r;
+                    var t = r.body.channel;
+                    return api.request('PATCH', '/api/parts/' + t, { destination: { kind: 'external', device_alias: ORGAN_ALIAS, channel: ch }, monitor: true })
+                        .then(function (r2) {
+                            if (!r2.ok) return r2;
+                            if (r2.body && r2.body.part && state && state.mergePartsUpdate) {
+                                state.mergePartsUpdate({ parts: [r2.body.part], runtime: r2.body.runtime ? [r2.body.runtime] : undefined, conflicts: r2.body.conflicts });
+                            }
+                            added.push({ part: t, channel: ch });
+                            return null;
+                        });
+                });
+            });
+        }, Promise.resolve(null)).then(function (fail) {
+            return api.request('GET', '/api/daw/state').then(function (r) {
+                if (r.ok && r.body && r.body.data && state && state.ingestDawState) state.ingestDawState(r.body.data);
+                return { added: added, error: fail || null };
+            });
+        });
+    }
+    function reportAdded(opts, res) {
+        if (res.error) { opts.say(tx('organ.aggiunta_fallita', { msg: opts.errorText(res.error) }), 'error'); return; }
+        if (res.added.length) {
+            opts.say(tx('organ.aggiunte', { list: res.added.map(function (a) { return (a.part + 1) + ' (' + tx(MANUAL_KEYS[MANUALS[a.channel]]) + ')'; }).join(', ') }), 'ok');
+        }
+    }
+
+    // Console dentro `host` (pannello a tutto schermo o fascia di Suona). opts come mount (partId facoltativo, api,
+    // createKnob, createCoalescer, say, errorText) + state facoltativo. -> {destroy, refreshTracks}
+    function mountConsole(host, opts) {
+        var state = opts.state || (root.MatSynth || {}).state;
+        function partFor() {
+            if (isOrganPart(state && state.getPart ? state.getPart(opts.partId) : null)) return opts.partId;
+            var tr = tracksNow(state);
+            var first = tr[0].concat(tr[1], tr[2])[0];
+            return first === undefined ? opts.partId : first;
+        }
+        var ui = mount(host, Object.assign({}, opts, {
+            console: true, partFor: partFor,
+            tracks: function () { return tracksNow(state); },
+            addManuals: function (channels) {
+                return addManuals(opts.api, state, channels).then(function (res) { reportAdded(opts, res); return res; });
+            }
+        }));
+        var unsub = state && state.subscribe ? [state.subscribe('parts', ui.refreshTracks), state.subscribe('daw', ui.refreshTracks)] : [];
+        return { refreshTracks: ui.refreshTracks, destroy: function () { ui.destroy(); unsub.forEach(function (f) { f(); }); } };
+    }
+
+    var consoleInst = null;
+    // Pulsante "Console organo" del pannello della traccia: se la vista ha la console in pagina (Suona) ci si
+    // arriva, altrimenti si apre il pannello a tutto schermo.
+    function openConsole(opts) {
+        var d = root.document, MS = root.MatSynth || {};
+        var inPage = d.getElementById('lv-organ');
+        if (inPage && !inPage.hidden && inPage.offsetParent !== null) {
+            if (inPage.scrollIntoView) inPage.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            return true;
+        }
+        var panel = d.getElementById('ms-panel-organ-console'), body = d.getElementById('oc-body');
+        if (!panel || !body || !opts || !opts.api) return false;
+        if (consoleInst) consoleInst.destroy();
+        body.textContent = '';
+        consoleInst = mountConsole(body, opts);
+        if (MS.shell && MS.shell.openPanel) MS.shell.openPanel('organ-console');
+        else panel.hidden = false;
+        return true;
+    }
+
+    /* ══════════════════ Scelta della disposizione (prima volta che una traccia passa all'organo) ══════════════════ */
+
+    // -> Promise<'one'|'two'|'full'|null>. Senza dialoghi in pagina: 'one' (com'era prima).
+    function choosePlan() {
+        var d = root.document, dlg = root.MatSynth && root.MatSynth.dialogs;
+        if (!dlg || !dlg.custom) return Promise.resolve('one');
+        return dlg.custom({
+            title: tx('organ.scegli_titolo'), wide: true,
+            build: function (done) {
+                function el(tag, cls, text) {
+                    var n = d.createElement(tag);
+                    if (cls) n.className = cls;
+                    if (text !== undefined) n.textContent = text;
+                    return n;
+                }
+                var list = el('div', 'og-plans');
+                var first = null;
+                [['one', 'organ.scelta_una', 'organ.scelta_una_aiuto'], ['two', 'organ.scelta_due', 'organ.scelta_due_aiuto'],
+                    ['full', 'organ.scelta_tutto', 'organ.scelta_tutto_aiuto']].forEach(function (o) {
+                    var b = el('button', 'og-plan og-plan-' + o[0]);
+                    b.type = 'button';
+                    var pics = el('span', 'og-plan-pics');
+                    PLANS[o[0]].forEach(function (ch) { pics.appendChild(picture(d, MANUALS[ch])); });
+                    b.appendChild(pics);
+                    b.appendChild(el('strong', 'og-plan-name', tx(o[1])));
+                    b.appendChild(el('small', 'og-plan-help', tx(o[2])));
+                    b.addEventListener('click', function () { done(o[0]); });
+                    list.appendChild(b);
+                    if (!first) first = b;
+                });
+                var cancel = el('button', 'lv-btn', tx('part_panel.annulla'));
+                cancel.type = 'button';
+                cancel.addEventListener('click', function () { done(null); });
+                return { body: [el('p', '', tx('organ.scegli_aiuto')), list, el('p', 'lv-dlg-hint', tx('organ.scegli_dopo'))],
+                    actions: [cancel], focus: first, dismiss: function () { done(null); } };
+            }
+        });
+    }
+    // Dopo che la parte `partId` e' passata all'organo: se e' l'unica traccia dell'organo propone la disposizione e
+    // aggiunge le tracce mancanti. opts: {api, state, say, errorText}.
+    function offerPlan(opts) {
+        var tr = tracksNow(opts.state);
+        if (tr[0].length + tr[1].length + tr[2].length > 1) return Promise.resolve(null);
+        return choosePlan().then(function (plan) {
+            var missing = plan ? missingManuals(tracksNow(opts.state), plan) : [];
+            if (!missing.length) return null;
+            return addManuals(opts.api, opts.state, missing).then(function (res) { reportAdded(opts, res); return res; });
+        });
+    }
+
+    return { layout: layout, manualShape: manualShape, organTracks: organTracks, missingManuals: missingManuals,
+        addManuals: addManuals, openConsole: openConsole, watch: watch, setupValues: setupValues, FEET: FEET, TONES: TONES, mountConsole: mountConsole, offerPlan: offerPlan, targetLabel: targetLabel, assignedTo: assignedTo, barFromDrag: barFromDrag, barFromKey: barFromKey,
         presets: presets, presetGroups: presetGroups, filterPresets: filterPresets, presetIndex: presetIndex, knobText: knobText, mount: mount };
 });
