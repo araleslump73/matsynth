@@ -30,12 +30,6 @@
 .st-clip-audio .st-clip-name { position: relative; z-index: 1; text-shadow: 0 0 3px #000, 0 0 3px #000; }
 .st-clip-audio.is-missing { border-style: dashed; opacity: 0.6; }
 
-/* Nell'ispettore di una traccia audio restano nome ed elimina. */
-#st-track-form.is-audio .ms-field:has(#st-swatches),
-#st-track-form.is-audio .ms-field:has(#st-dup-dest),
-#st-track-form.is-audio label:has(#st-dup-config),
-#st-track-form.is-audio .ms-actions:has([data-st-op="duplicate_track"]) { display: none; }
-
 .st-au-chooser { position: fixed; inset: 0; z-index: 3000; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.6); padding: 16px; }
 .st-au-chooser-box { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; max-width: 440px; padding: 18px; border: 1px solid var(--ms-border); border-radius: 16px; background: var(--ms-surface); }
 .st-au-chooser-box h3 { flex: 1 0 100%; margin: 0; font-size: 1rem; text-align: center; }
@@ -45,10 +39,7 @@
 .st-au-kind:hover, .st-au-kind:focus-visible { border-color: var(--ms-accent); }
 .st-au-kind:disabled { opacity: 0.4; cursor: default; }
 
-/* ── Ispettore di Studio ── */
-.st-insp-ops { margin-top: 10px; }
-.st-insp-ops .ms-actions { flex-wrap: wrap; }
-.st-insp-ops .ms-btn[aria-disabled="true"] { opacity: 0.4; }
+/* ── Ispettore di Studio: colore e duplica sono sezioni .st-midi-only (una traccia audio tiene nome, vista ed elimina) ── */
 .st-inspector.is-audio .st-midi-only { display: none !important; }
 .st-inspector:not(.is-audio) .st-audio-only { display: none; }
 .st-selbar:not(.is-audio) .st-audio-only { display: none; }
@@ -65,9 +56,6 @@
 .st-fx-actions .ms-btn { flex: 1 1 0; min-height: var(--ms-touch); }
 .st-fx-actions .ms-btn[hidden] { display: none; }
 .st-fx-help { color: var(--ms-text-dim); line-height: 1.4; }
-
-.st-insp-flags [aria-pressed="true"] { border-color: var(--ms-accent); background: #12283a; color: #fff; }
-.st-insp-flags [data-flag="arm"][aria-pressed="true"] { border-color: #ff8a80; background: var(--ms-danger-bg); }
 
 /* ── Suona: strisce e pannello delle tracce audio (viola, come l'audio nella mappa Collegamenti) ── */
 .lv-ausep { flex: 0 0 22px; display: flex; align-items: center; justify-content: center; border-left: 2px solid #5b4a8a; }
@@ -116,8 +104,8 @@
 .au-range:disabled { cursor: not-allowed; opacity: 0.4; }
 .au-range:focus-visible { outline: none; }
 .au-range:focus-visible::-webkit-slider-thumb { box-shadow: var(--ms-focus); }
-#st-track-form .au-volrow { margin: 10px 0; }
-#st-insp-eq { margin: 0 0 12px; }
+#st-track-form .au-volrow { margin: 10px 0 0; }
+#st-insp-eq { margin: 0; }                  /* nei Dettagli la distanza la da il gap della colonna */
 
 .au-eq { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid #26263a; border-radius: 14px; background: #151522; }
 .au-eq-head { display: flex; align-items: center; gap: 10px; min-height: 32px; cursor: help; }

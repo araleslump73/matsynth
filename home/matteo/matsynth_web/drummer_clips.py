@@ -11,6 +11,12 @@ le clip batterista si rigenerano tutte.
 
 `clip['drums']` non si modifica mai sul posto: si assegna un dict nuovo (gli
 snapshot di Annulla copiano le clip in modo superficiale).
+
+Una clip bloccata (`drums['locked']`) non si rigenera mai: le sue note restano quelle
+che c'erano quando e' stata bloccata, qualunque cosa cambi nel brano (musica, clip
+vicine, metro, tempo). Sposta, dividi, duplica, copia la trattano come una clip MIDI
+(le note viaggiano con lei); le sue impostazioni non si cambiano finche' non la si
+sblocca, e sbloccandola torna a seguire il brano (si rigenera).
 """
 
 import math
@@ -24,6 +30,16 @@ import sound_ring
 
 MAX_DRUM_BEATS = 2048.0
 TRACK_MIX = ('cymbals', 'dynamics')   # impostazioni di tutta la traccia, non della singola clip
+
+
+def is_locked(clip):
+    """La clip batterista e' bloccata: le sue note non si rigenerano."""
+    return bool(clip.get('drums') and clip['drums'].get('locked'))
+
+
+def _sound(drums):
+    """Le impostazioni che decidono le note (il blocco no: bloccare una clip non cambia le vicine)."""
+    return {k: v for k, v in drums.items() if k != 'locked'}
 
 
 def _pedal(events):
@@ -141,7 +157,8 @@ class DrummerClipsMixin:
     def _drum_plan(self):
         """{id clip: argomenti della generazione} per tutte le clip batterista; in
         `self._drum_ctx` il brano ascoltato da ognuna. Gli argomenti contengono la
-        firma di cio' che la clip ascolta: se la musica intorno cambia, cambiano."""
+        firma di cio' che la clip ascolta: se la musica intorno cambia, cambiano.
+        Una clip bloccata ha None: non si rigenera mai (e sbloccandola si rigenera)."""
         dm = self._drum_meter()
         per_channel = {ch: sorted((c for c in self.clips[ch] if 'drums' in c),
                                   key=lambda c: (c['start_beat'], c['id'])) for ch in range(16)}
@@ -158,6 +175,9 @@ class DrummerClipsMixin:
         plan, contexts = {}, {}
         for ch, clips in per_channel.items():
             for i, c in enumerate(clips):
+                if is_locked(c):
+                    plan[int(c['id'])] = None
+                    continue
                 prev = clips[i - 1] if i else None
                 nxt = clips[i + 1] if i + 1 < len(clips) else None
                 start = float(c['start_beat'])
@@ -175,8 +195,8 @@ class DrummerClipsMixin:
                 follow = c['drums'].get('follow', 'auto')
                 ctx = self._drum_context(follow if follow != ch else 'none', music, made, dm)
                 contexts[int(c['id'])] = ctx
-                plan[int(c['id'])] = (ch, start, end, dm, c['drums'],
-                                      prev['drums'] if prev else None, nxt['drums'] if nxt else None,
+                plan[int(c['id'])] = (ch, start, end, dm, _sound(c['drums']),
+                                      _sound(prev['drums']) if prev else None, _sound(nxt['drums']) if nxt else None,
                                       end_fill, ctx.signature(start / dm.scale, end / dm.scale) if ctx else None)
         self._drum_ctx = contexts
         return plan
@@ -190,7 +210,8 @@ class DrummerClipsMixin:
         if self._drum_meter() is None:
             self._drum_synced = plan                    # niente da suonare: le note restano quelle di prima
             return False
-        changed = {cid: args for cid, args in plan.items() if before.get(cid) != args}
+        # Le clip bloccate (args None) restano come sono.
+        changed = {cid: args for cid, args in plan.items() if args is not None and before.get(cid) != args}
         for ch in sorted({args[0] for args in changed.values()}):
             mine = {cid: args for cid, args in changed.items() if args[0] == ch}
             events, ids = self.tracks[ch], self._ids(ch)
@@ -231,9 +252,13 @@ class DrummerClipsMixin:
             channels = [ch for ch in range(16) if any('drums' in c for c in self.clips[ch])]
             self.router.release_tracks(channels)
 
+    def _drum_clip_ids(self, channel):
+        """Gli ID delle clip batterista della traccia: le loro note non si toccano a mano."""
+        return {int(c['id']) for c in self.clips.get(channel, ()) if 'drums' in c}
+
     def _refuse_drum_edit(self, channel, indices):
         """True (con errore) se fra gli eventi `indices` ce n'e' di una clip batterista."""
-        drum_ids = {int(c['id']) for c in self.clips.get(channel, ()) if 'drums' in c}
+        drum_ids = self._drum_clip_ids(channel)
         if drum_ids:
             ids = self._ids(channel)
             if any(isinstance(i, int) and 0 <= i < len(ids) and ids[i] in drum_ids for i in indices):
@@ -274,8 +299,9 @@ class DrummerClipsMixin:
             if self._refuse_transport(allow_playing=live) or not self.check_revision(expected_revision):
                 return None
             if clip_id is None:
+                # Una clip nuova non ha ancora note da tenere: nasce sbloccata.
                 settings = drummer.normalize_settings(
-                    {'v': drummer.SETTINGS_VERSION, **self._drum_track_mix(channel), **changes})
+                    {'v': drummer.SETTINGS_VERSION, **self._drum_track_mix(channel), **changes, 'locked': False})
                 new_id = self._alloc_clip_id()              # PRIMA dell'undo
                 self._push_undo(label='Nuova clip batterista')
                 self.track_active[channel] = True
@@ -296,18 +322,26 @@ class DrummerClipsMixin:
                 if reroll:
                     merged['seed'] = old['seed'] + 1
                 settings = drummer.normalize_settings(merged)
+                if settings['locked'] and _sound(settings) != _sound(drummer.normalize_settings(old)):
+                    # Bloccata (o bloccata adesso): le note sono quelle, quindi anche le impostazioni.
+                    return self._nope('DRUM_LOCKED', 'Clip del batterista bloccata: sbloccala per cambiarla',
+                                      {'clip_id': int(clip['id'])})
                 updates = [(clip, settings)] if settings != old else []
                 shared = {k: settings[k] for k in TRACK_MIX if k in changes}
                 if shared:
-                    # Sono volumi, non scelte della sezione: valgono per tutte le clip della traccia.
+                    # Sono volumi, non scelte della sezione: valgono per tutte le clip della traccia. Una clip
+                    # bloccata li prende nelle impostazioni (le note restano), e li usa quando la si sblocca.
                     updates += [(c, {**c['drums'], **shared}) for c in self.clips[channel]
                                 if c is not clip and 'drums' in c
                                 and any(c['drums'].get(k) != v for k, v in shared.items())]
                 if updates:
-                    self._push_undo(label='Modifica batterista')
+                    label = 'Modifica batterista'
+                    if settings['locked'] != bool(old.get('locked')):
+                        label = 'Blocca batterista' if settings['locked'] else 'Sblocca batterista'
+                    self._push_undo(label=label)
                     for target, new in updates:
                         target['drums'] = new
-                    changed = True
+                    changed = not settings['locked']        # bloccare non riscrive nulla
             self._emit_state_change()
         if changed and self.is_playing:
             # Le note in coda sono state riscritte: chiude quelle ancora aperte

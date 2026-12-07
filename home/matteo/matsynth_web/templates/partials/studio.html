@@ -228,98 +228,133 @@
             </div>
         </div>
 
+        {# Dettagli (revisione grafica 2026-12): in cima a Clip e Traccia una scheda "eroe" nel colore della traccia (studio.js
+           imposta --st-tc sull'inspector), sotto sezioni a riquadri; i comandi sono tasselli di misura fissa (icona + nome),
+           i distruttivi a parte in fondo. Gli attributi data-st-op/data-st-cmd e gli id sono quelli che legge studio.js. #}
         <aside class="st-inspector" id="st-inspector" aria-label="{{ t('studio.dettagli') }}" hidden>
             <span class="st-grip st-insp-grip" id="st-insp-grip" role="separator" aria-label="{{ t('studio.ridimensiona_dettagli') }}" title="{{ t('studio.ridimensiona_aiuto') }}"></span>
             <div class="st-insp-head">
                 <div class="st-tabs" role="tablist">
-                    <button type="button" class="st-tab" role="tab" data-st-tab="clip" aria-selected="true">{{ t('studio.clip') }}</button>
-                    <button type="button" class="st-tab" role="tab" data-st-tab="track" aria-selected="false">{{ t('studio.traccia') }}</button>
-                    <button type="button" class="st-tab" role="tab" data-st-tab="sound" aria-selected="false">{{ t('studio.suono') }}</button>
+                    <button type="button" class="st-tab" role="tab" data-st-tab="clip" aria-selected="true"><i class="fas fa-vector-square" aria-hidden="true"></i><span>{{ t('studio.clip') }}</span></button>
+                    <button type="button" class="st-tab" role="tab" data-st-tab="track" aria-selected="false"><i class="fas fa-sliders-h" aria-hidden="true"></i><span>{{ t('studio.traccia') }}</span></button>
+                    <button type="button" class="st-tab" role="tab" data-st-tab="sound" aria-selected="false"><i class="fas fa-wave-square" aria-hidden="true"></i><span>{{ t('studio.suono') }}</span></button>
                 </div>
-                <button type="button" class="st-btn st-icon" data-st-cmd="inspector" aria-label="{{ t('studio.chiudi_i_dettagli') }}" title="{{ t('studio.chiudi') }}"><i class="fas fa-times" aria-hidden="true"></i></button>
+                <button type="button" class="st-btn st-icon st-insp-x" data-st-cmd="inspector" aria-label="{{ t('studio.chiudi_i_dettagli') }}" title="{{ t('studio.chiudi') }}"><i class="fas fa-times" aria-hidden="true"></i></button>
             </div>
             <div class="st-pane" data-st-pane="clip">
-                <p class="ms-note" id="st-clip-empty">{{ t('studio.tocca_un_clip_per_selezionarlo') }}</p>
-                <div id="st-clip-form" hidden>
-                    <div class="st-kv"><span>{{ t('studio.nome') }}</span><strong id="st-clip-name"></strong></div>
-                    <div class="st-kv"><span>{{ t('studio.posizione') }}</span><span id="st-clip-span"></span></div>
-                    <div class="st-kv st-kv-dim"><span>{{ t('studio.id') }}</span><span id="st-clip-id"></span></div>
-                    <details class="st-adv">
-                        <summary>{{ t('studio.posizione_esatta_beat') }}</summary>
-                        <label class="ms-field"><span>{{ t('studio.inizio_beat') }}</span><input type="number" class="ms-select" id="st-clip-start" min="0" step="0.25" inputmode="decimal"></label>
-                        <label class="ms-field"><span>{{ t('studio.fine_beat') }}</span><input type="number" class="ms-select" id="st-clip-end" min="0" step="0.25" inputmode="decimal"></label>
-                        <div class="ms-actions">
-                            <button type="button" class="ms-btn ms-btn-secondary" data-st-op="move">{{ t('studio.sposta') }}</button>
-                            <button type="button" class="ms-btn ms-btn-secondary" data-st-op="resize">{{ t('studio.ridimensiona') }}</button>
+                <p class="ms-note st-pane-empty" id="st-clip-empty">{{ t('studio.tocca_un_clip_per_selezionarlo') }}</p>
+                <div id="st-clip-form" class="st-stack" data-kind="midi" hidden>
+                    <div class="st-hero">
+                        <div class="st-hero-top">
+                            <span class="st-hero-chip" aria-hidden="true"><i class="fas fa-vector-square st-ico-midi"></i><i class="fas fa-drum st-ico-drums"></i><i class="fas fa-wave-square st-ico-audio"></i></span>
+                            <div class="st-hero-titles">
+                                <strong class="st-hero-name" id="st-clip-name"></strong>
+                                <span class="st-hero-sub" id="st-clip-track"></span>
+                            </div>
+                            <span class="st-hero-id" title="{{ t('studio.id') }}">#<span id="st-clip-id"></span></span>
+                        </div>
+                        <canvas class="st-hero-preview" id="st-clip-preview" aria-hidden="true"></canvas>
+                        <div class="st-stats" role="group" aria-label="{{ t('studio.posizione') }}">
+                            <div class="st-stat"><span>{{ t('studio.inizio_breve') }}</span><strong id="st-clip-from"></strong></div>
+                            <div class="st-stat"><span>{{ t('studio.fine_breve') }}</span><strong id="st-clip-to"></strong></div>
+                            <div class="st-stat"><span>{{ t('studio.durata_clip') }}</span><strong id="st-clip-len"></strong></div>
+                        </div>
+                    </div>
+                    <button type="button" class="ms-btn st-cta st-midi-only" data-st-cmd="editor"><i class="fas fa-edit" aria-hidden="true"></i> {{ t('studio.modifica_note') }}</button>
+                    <details class="st-fold">
+                        <summary><i class="fas fa-ruler-horizontal" aria-hidden="true"></i><span>{{ t('studio.posizione_esatta_beat') }}</span></summary>
+                        <div class="st-fold-body">
+                            <label class="ms-field"><span>{{ t('studio.inizio_beat') }}</span><input type="number" class="ms-select" id="st-clip-start" min="0" step="0.25" inputmode="decimal"></label>
+                            <label class="ms-field"><span>{{ t('studio.fine_beat') }}</span><input type="number" class="ms-select" id="st-clip-end" min="0" step="0.25" inputmode="decimal"></label>
+                            <button type="button" class="ms-btn ms-btn-secondary" data-st-op="move"><i class="fas fa-arrows-alt-h" aria-hidden="true"></i> {{ t('studio.sposta') }}</button>
+                            <button type="button" class="ms-btn ms-btn-secondary" data-st-op="resize"><i class="fas fa-expand-alt" aria-hidden="true"></i> {{ t('studio.ridimensiona') }}</button>
                         </div>
                     </details>
-                    <div class="ms-actions st-midi-only">
-                        <button type="button" class="ms-btn ms-btn-secondary" data-st-cmd="editor"><i class="fas fa-edit" aria-hidden="true"></i> {{ t('studio.modifica_note') }}</button>
-                    </div>
                 </div>
                 <div id="st-drums" hidden></div>
                 {# Gli stessi comandi del menu sulla selezione: si abilitano con le stesse regole (renderCommands). #}
-                <div id="st-clip-ops" class="st-insp-ops" hidden>
-                    <div class="ms-actions">
-                        <button type="button" class="ms-btn ms-btn-secondary st-audio-only" data-st-op="fx"><i class="fas fa-magic" aria-hidden="true"></i> {{ t('fx.effetti_menu') }}</button>
-                        <button type="button" class="ms-btn ms-btn-secondary" data-st-op="split"><i class="fas fa-grip-lines-vertical" aria-hidden="true"></i> {{ t('studio.dividi_qui') }}</button>
-                        <button type="button" class="ms-btn ms-btn-secondary" data-st-op="merge"><i class="fas fa-object-group" aria-hidden="true"></i> {{ t('studio.unisci_2') }}</button>
-                        <button type="button" class="ms-btn ms-btn-secondary" data-st-op="duplicate"><i class="fas fa-clone" aria-hidden="true"></i> {{ t('studio.duplica') }}</button>
-                        <button type="button" class="ms-btn ms-btn-secondary" data-st-op="copy"><i class="fas fa-copy" aria-hidden="true"></i> {{ t('studio.copia') }}</button>
-                        <button type="button" class="ms-btn ms-btn-secondary" data-st-op="cut"><i class="fas fa-cut" aria-hidden="true"></i> {{ t('studio.taglia') }}</button>
-                        <button type="button" class="ms-btn ms-btn-secondary" data-st-op="paste"><i class="fas fa-paste" aria-hidden="true"></i> {{ t('studio.incolla_qui') }}</button>
-                        <button type="button" class="ms-btn ms-btn-secondary" data-st-op="loop_from_sel"><i class="fas fa-retweet" aria-hidden="true"></i> {{ t('studio.loop_qui') }}</button>
-                        <button type="button" class="ms-btn ms-btn-secondary" data-st-cmd="multi"><i class="fas fa-layer-group" aria-hidden="true"></i> {{ t('studio.seleziona_anche_altre_clip') }}</button>
-                        <button type="button" class="ms-btn ms-btn-secondary st-midi-only" data-st-op="create"><i class="fas fa-plus-square" aria-hidden="true"></i> {{ t('studio.crea_clip') }}</button>
-                        <button type="button" class="ms-btn ms-btn-secondary st-btn-danger" data-st-op="clear_range"><i class="fas fa-eraser" aria-hidden="true"></i> {{ t('studio.cancella_intervallo') }}</button>
-                        <button type="button" class="ms-btn ms-btn-secondary st-btn-danger" data-st-op="delete"><i class="fas fa-trash-alt" aria-hidden="true"></i> {{ t('studio.elimina_2') }}</button>
-                    </div>
-                    <div class="st-midi-only" role="group" aria-label="{{ t('studio.trasponi') }}">
-                        <h3 class="ms-card-title">{{ t('studio.trasponi') }}</h3>
-                        <div class="ms-actions">
-                            <button type="button" class="ms-btn ms-btn-secondary" data-st-op="transpose" data-semitones="-12" aria-label="{{ t('studio.trasponi_1_ottava') }}">{{ t('studio.8va') }}</button>
-                            <button type="button" class="ms-btn ms-btn-secondary" data-st-op="transpose" data-semitones="-1" aria-label="{{ t('studio.trasponi_1_semitono') }}">−1</button>
-                            <button type="button" class="ms-btn ms-btn-secondary" data-st-op="transpose" data-semitones="1" aria-label="{{ t('studio.trasponi_1_semitono_2') }}">+1</button>
-                            <button type="button" class="ms-btn ms-btn-secondary" data-st-op="transpose" data-semitones="12" aria-label="{{ t('studio.trasponi_1_ottava_2') }}">{{ t('studio.8va_2') }}</button>
+                <div id="st-clip-ops" class="st-stack" hidden>
+                    <section class="st-sec">
+                        <h3 class="st-sec-title"><i class="fas fa-bolt" aria-hidden="true"></i>{{ t('studio.azioni') }}</h3>
+                        <div class="st-tiles">
+                            <button type="button" class="st-tile st-audio-only" data-st-op="fx"><i class="fas fa-magic" aria-hidden="true"></i><span>{{ t('fx.effetti_menu') }}</span></button>
+                            <button type="button" class="st-tile" data-st-op="split"><i class="fas fa-grip-lines-vertical" aria-hidden="true"></i><span>{{ t('studio.dividi_qui') }}</span></button>
+                            <button type="button" class="st-tile" data-st-op="merge"><i class="fas fa-object-group" aria-hidden="true"></i><span>{{ t('studio.unisci_2') }}</span></button>
+                            <button type="button" class="st-tile" data-st-op="duplicate"><i class="fas fa-clone" aria-hidden="true"></i><span>{{ t('studio.duplica') }}</span></button>
+                            <button type="button" class="st-tile" data-st-op="copy"><i class="fas fa-copy" aria-hidden="true"></i><span>{{ t('studio.copia') }}</span></button>
+                            <button type="button" class="st-tile" data-st-op="cut"><i class="fas fa-cut" aria-hidden="true"></i><span>{{ t('studio.taglia') }}</span></button>
+                            <button type="button" class="st-tile" data-st-op="paste"><i class="fas fa-paste" aria-hidden="true"></i><span>{{ t('studio.incolla_qui') }}</span></button>
+                            <button type="button" class="st-tile" data-st-op="loop_from_sel"><i class="fas fa-retweet" aria-hidden="true"></i><span>{{ t('studio.loop_qui') }}</span></button>
+                            <button type="button" class="st-tile" data-st-cmd="multi" title="{{ t('studio.seleziona_anche_altre_clip') }}"><i class="fas fa-layer-group" aria-hidden="true"></i><span>{{ t('studio.multi_selezione') }}</span></button>
+                            <button type="button" class="st-tile st-midi-only" data-st-op="create"><i class="fas fa-plus-square" aria-hidden="true"></i><span>{{ t('studio.crea_clip') }}</span></button>
                         </div>
+                    </section>
+                    <section class="st-sec st-midi-only" role="group" aria-label="{{ t('studio.trasponi') }}">
+                        <h3 class="st-sec-title"><i class="fas fa-arrows-alt-v" aria-hidden="true"></i>{{ t('studio.trasponi') }}</h3>
+                        <div class="st-seg">
+                            <button type="button" data-st-op="transpose" data-semitones="-12" aria-label="{{ t('studio.trasponi_1_ottava') }}">{{ t('studio.8va') }}</button>
+                            <button type="button" data-st-op="transpose" data-semitones="-1" aria-label="{{ t('studio.trasponi_1_semitono') }}">−1</button>
+                            <button type="button" data-st-op="transpose" data-semitones="1" aria-label="{{ t('studio.trasponi_1_semitono_2') }}">+1</button>
+                            <button type="button" data-st-op="transpose" data-semitones="12" aria-label="{{ t('studio.trasponi_1_ottava_2') }}">{{ t('studio.8va_2') }}</button>
+                        </div>
+                    </section>
+                    <div class="st-dangers">
+                        <button type="button" class="st-dz" data-st-op="clear_range"><i class="fas fa-eraser" aria-hidden="true"></i><span>{{ t('studio.cancella_intervallo') }}</span></button>
+                        <button type="button" class="st-dz" data-st-op="delete"><i class="fas fa-trash-alt" aria-hidden="true"></i><span>{{ t('studio.elimina_2') }}</span></button>
                     </div>
                 </div>
             </div>
             <div class="st-pane" data-st-pane="track" hidden>
-                <p class="ms-note" id="st-track-empty">{{ t('studio.seleziona_una_traccia_tocca_il') }}</p>
-                <div id="st-track-form" hidden>
-                    <div class="ms-actions st-insp-flags" role="group" aria-label="{{ t('studio.traccia') }}">
-                        <button type="button" class="ms-btn ms-btn-secondary" data-st-cmd="track-flag" data-flag="arm" aria-pressed="false">{{ t('studio.arma') }}</button>
-                        <button type="button" class="ms-btn ms-btn-secondary" data-st-cmd="track-flag" data-flag="mute" aria-pressed="false">{{ t('studio.m_muto') }}</button>
-                        <button type="button" class="ms-btn ms-btn-secondary" data-st-cmd="track-flag" data-flag="solo" aria-pressed="false">{{ t('studio.s_solo') }}</button>
+                <p class="ms-note st-pane-empty" id="st-track-empty">{{ t('studio.seleziona_una_traccia_tocca_il') }}</p>
+                <div id="st-track-form" class="st-stack" hidden>
+                    <div class="st-hero">
+                        <div class="st-hero-top">
+                            <span class="st-hero-chip st-hero-num" id="st-track-num" aria-hidden="true"></span>
+                            <div class="st-name-edit">
+                                <input type="text" class="st-name-input" id="st-track-name" maxlength="32" autocomplete="off" aria-label="{{ t('studio.nome_traccia') }}">
+                                <button type="button" class="st-name-ok" data-st-op="rename" aria-label="{{ t('studio.rinomina') }}"><i class="fas fa-check" aria-hidden="true"></i></button>
+                            </div>
+                        </div>
+                        <div class="st-flags" role="group" aria-label="{{ t('studio.traccia') }}">
+                            <button type="button" class="st-flag" data-st-cmd="track-flag" data-flag="arm" aria-pressed="false"><i class="fas fa-circle" aria-hidden="true"></i><span>{{ t('studio.arma_breve') }}</span></button>
+                            <button type="button" class="st-flag" data-st-cmd="track-flag" data-flag="mute" aria-pressed="false"><i class="fas fa-volume-mute" aria-hidden="true"></i><span>{{ t('studio.muto_breve') }}</span></button>
+                            <button type="button" class="st-flag" data-st-cmd="track-flag" data-flag="solo" aria-pressed="false"><i class="fas fa-headphones" aria-hidden="true"></i><span>{{ t('studio.solo_breve') }}</span></button>
+                        </div>
+                        <label class="au-volrow"><span class="au-vol-label">{{ t('audio.volume') }}</span><input type="range" class="au-range" id="st-insp-vol" min="0" max="127" step="1"><output class="au-vol-val" id="st-insp-voltext"></output></label>
                     </div>
-                    <label class="au-volrow"><span class="au-vol-label">{{ t('audio.volume') }}</span><input type="range" class="au-range" id="st-insp-vol" min="0" max="127" step="1"><output class="au-vol-val" id="st-insp-voltext"></output></label>
                     <div class="st-audio-only" id="st-insp-eq"></div>
-                    <div class="ms-actions st-audio-only"><button type="button" class="ms-btn ms-btn-secondary" id="st-insp-load"><i class="fas fa-file-import" aria-hidden="true"></i> {{ t('audio.carica_file') }}</button></div>
-                    <label class="ms-field"><span>{{ t('studio.nome_traccia') }}</span><input type="text" class="ms-select" id="st-track-name" maxlength="32"></label>
-                    <div class="ms-field"><span>{{ t('studio.colore') }}</span><div class="st-swatches" id="st-swatches"></div></div>
-                    <div class="ms-actions"><button type="button" class="ms-btn ms-btn-secondary" data-st-op="rename">{{ t('studio.rinomina') }}</button></div>
-                    <h3 class="ms-card-title">{{ t('studio.vista_traccia') }}</h3>
-                    <div class="ms-actions">
-                        <button type="button" class="ms-btn ms-btn-secondary" id="st-track-size" data-st-cmd="track-size">{{ t('studio.altezza_media') }}</button>
-                        <button type="button" class="ms-btn ms-btn-secondary" data-st-cmd="hide-track">{{ t('studio.nascondi_traccia') }}</button>
-                    </div>
-                    <h3 class="ms-card-title st-midi-only">{{ t('studio.duplica_traccia') }}</h3>
-                    <label class="ms-field"><span>{{ t('studio.destinazione') }}</span><select class="ms-select" id="st-dup-dest"></select></label>
-                    <label class="st-check"><input type="checkbox" id="st-dup-config"> {{ t('studio.copia_anche_la_configurazione_dell') }}</label>
-                    <div class="ms-actions"><button type="button" class="ms-btn ms-btn-secondary" data-st-op="duplicate_track">{{ t('studio.duplica_traccia') }}</button></div>
-                    <h3 class="ms-card-title">{{ t('studio.svuota') }}</h3>
-                    <div class="ms-actions">
-                        <button type="button" class="ms-btn ms-btn-secondary st-btn-danger" data-st-op="remove_track">{{ t('studio.elimina_traccia') }}</button>
-                        <button type="button" class="ms-btn ms-btn-secondary st-btn-danger" data-st-op="clear_track">{{ t('studio.svuota_traccia') }}</button>
-                        <button type="button" class="ms-btn ms-btn-secondary st-btn-danger" data-st-op="clear_all">{{ t('studio.svuota_tutto') }}</button>
-                    </div>
+                    <button type="button" class="ms-btn ms-btn-secondary st-audio-only" id="st-insp-load"><i class="fas fa-file-import" aria-hidden="true"></i> {{ t('audio.carica_file') }}</button>
+                    <section class="st-sec st-midi-only">
+                        <h3 class="st-sec-title"><i class="fas fa-palette" aria-hidden="true"></i>{{ t('studio.colore') }}</h3>
+                        <div class="st-swatches" id="st-swatches"></div>
+                    </section>
+                    <section class="st-sec">
+                        <h3 class="st-sec-title"><i class="fas fa-eye" aria-hidden="true"></i>{{ t('studio.vista_traccia') }}</h3>
+                        <div class="st-pair">
+                            <button type="button" class="ms-btn ms-btn-secondary" id="st-track-size" data-st-cmd="track-size">{{ t('studio.altezza_media') }}</button>
+                            <button type="button" class="ms-btn ms-btn-secondary" data-st-cmd="hide-track"><i class="fas fa-eye-slash" aria-hidden="true"></i> {{ t('studio.nascondi_traccia') }}</button>
+                        </div>
+                    </section>
+                    <section class="st-sec st-midi-only">
+                        <h3 class="st-sec-title"><i class="fas fa-clone" aria-hidden="true"></i>{{ t('studio.duplica_traccia') }}</h3>
+                        <label class="ms-field"><span>{{ t('studio.destinazione') }}</span><select class="ms-select" id="st-dup-dest"></select></label>
+                        <label class="st-check"><input type="checkbox" id="st-dup-config"> {{ t('studio.copia_anche_la_configurazione_dell') }}</label>
+                        <button type="button" class="ms-btn ms-btn-secondary" data-st-op="duplicate_track"><i class="fas fa-clone" aria-hidden="true"></i> {{ t('studio.duplica_traccia') }}</button>
+                    </section>
+                    <section class="st-sec st-sec-danger">
+                        <h3 class="st-sec-title"><i class="fas fa-exclamation-triangle" aria-hidden="true"></i>{{ t('studio.svuota') }}</h3>
+                        <div class="st-dangers">
+                            <button type="button" class="st-dz" data-st-op="clear_track"><i class="fas fa-eraser" aria-hidden="true"></i><span>{{ t('studio.svuota_traccia') }}</span></button>
+                            <button type="button" class="st-dz" data-st-op="remove_track"><i class="fas fa-trash-alt" aria-hidden="true"></i><span>{{ t('studio.elimina_traccia') }}</span></button>
+                            <button type="button" class="st-dz st-dz-wide" data-st-op="clear_all"><i class="fas fa-bomb" aria-hidden="true"></i><span>{{ t('studio.svuota_tutto') }}</span></button>
+                        </div>
+                    </section>
                 </div>
             </div>
             <div class="st-pane" data-st-pane="sound" hidden>
-                <p class="ms-note" id="st-sound-empty">{{ t('studio.seleziona_una_traccia_per_vederne') }}</p>
+                <p class="ms-note st-pane-empty" id="st-sound-empty">{{ t('studio.seleziona_una_traccia_per_vederne') }}</p>
                 <div id="st-sound-host"></div>
-                <div id="st-sound-audio" hidden>
+                <div id="st-sound-audio" class="st-sec" hidden>
                     <label class="ms-field"><span>{{ t('audio.ingresso') }}</span><select class="ms-select" id="st-au-input-insp"></select></label>
                     <div class="ms-field"><span>{{ t('audio.livello_ingresso') }}</span><span class="lv-au-level lv-au-level-wide" id="st-au-level-insp" aria-hidden="true"><span></span></span></div>
                     <p class="ms-note" id="st-au-input-note"></p>

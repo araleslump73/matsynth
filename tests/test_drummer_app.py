@@ -54,6 +54,20 @@ class DrummerRouteTests(_AppCase):
         r = self.post('/api/daw/drummer/clip', channel=9, clip_id=clip['id'], drums={})
         self.assertEqual((r.status_code, self._code(r)), (400, 'BAD_REQUEST'))
 
+    def test_lock_refuses_changes_then_unlock(self):
+        clip = self.add_drummer()['clip']
+        r = self.post('/api/daw/drummer/clip', channel=9, clip_id=clip['id'], drums={'locked': True})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertTrue(r.get_json()['clip']['drums']['locked'])
+        r = self.post('/api/daw/drummer/clip', channel=9, clip_id=clip['id'], drums={'style': 'funk'})
+        self.assertEqual((r.status_code, self._code(r)), (409, 'DRUM_LOCKED'))
+        r = self.post('/api/daw/drummer/clip', channel=9, clip_id=clip['id'], reroll=True)
+        self.assertEqual((r.status_code, self._code(r)), (409, 'DRUM_LOCKED'))
+        r = self.post('/api/daw/drummer/clip', channel=9, clip_id=clip['id'], drums={'locked': False, 'style': 'funk'})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertEqual((r.get_json()['clip']['drums']['locked'], r.get_json()['clip']['drums']['style']),
+                         (False, 'funk'))
+
     def test_create_a_clip_over_a_range(self):
         r = self.post('/api/daw/drummer/clip', channel=9, start_beat=8, end_beat=16)
         self.assertEqual(r.status_code, 201, r.get_json())

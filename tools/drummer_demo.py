@@ -4,6 +4,9 @@
         Un brano con band (accordi, basso, melodia) e batterista che la segue:
         intro automatica, strofa piano, ritornello forte, uno stacco, finale
         sull'accordo lungo.
+    python tools/drummer_demo.py drummers [cartella] [stile] [bpm]
+        Lo stesso brano con band una volta per batterista (stile-marco.mid,
+        stile-sara.mid...), con le stesse impostazioni: per sentire il carattere.
     python tools/drummer_demo.py catalog [cartella] [stile|all] [bpm]
         Per ogni stile un .mid con tutto il database, in ordine, con il nome di
         ogni pezzo come marker: groove (piano, medio, forte), fill, intro, finali.
@@ -111,14 +114,18 @@ def band_song():
     return {0: chords, 1: bass, 2: melody}
 
 
-def song(style, bpm):
+def song(style, bpm, who=None):
+    """Il brano con band; `who` = il batterista (None = quello di base dello stile)."""
     music = band_song()
     ctx = drum_follow.build(music, 4)
     settings = {'v': 2, 'style': style, 'loudness': 0.6, 'complexity': 0.55, 'fill': 0.6, 'seed': 3}
+    if who:
+        settings['drummer'] = who
     drums = drummer.generate(settings, 0, 40 * 4, 4, bpm, context=ctx)
     programs = [(0, 4), (1, 33), (2, 81)]                                  # piano elettrico, basso, synth lead
     head = [(0, bytes([0xC0 | ch, prog])) for ch, prog in programs]
-    tracks = [[marker(0, f'MatSynth batterista - {style}')] + head]
+    title = f'MatSynth batterista - {style}' + (f' - {who}' if who else '')
+    tracks = [[marker(0, title)] + head]
     tracks += [_notes_to_events(music[ch], ch) for ch in (0, 1, 2)]
     tracks.append(_bytes(drums))
     return tracks
@@ -183,6 +190,15 @@ if __name__ == '__main__':
             path = os.path.join(folder, f'{style}.mid')
             write_mid(path, catalog(style, bpm), bpm)
             print(f'{style}: {drum_db.catalog(style)} -> {os.path.abspath(path)}')
+    elif mode == 'drummers':
+        folder = args[1] if len(args) > 1 else 'drummers_demo'
+        style = args[2] if len(args) > 2 else 'rock'
+        bpm = float(args[3]) if len(args) > 3 else 100.0
+        os.makedirs(folder, exist_ok=True)
+        for who in drummer.DRUMMERS:
+            path = os.path.join(folder, f'{style}-{who}.mid')
+            write_mid(path, song(style, bpm, who), bpm)
+            print(f'Scritto {os.path.abspath(path)}')
     else:
         path = args[1] if len(args) > 1 else 'drummer_demo.mid'
         style = args[2] if len(args) > 2 else 'rock'

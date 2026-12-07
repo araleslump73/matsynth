@@ -254,5 +254,146 @@ class DrummerClipTest(unittest.TestCase):
         self.assertEqual(self.daw.tracks[CH], self.expected(cid, 0, 32))
 
 
+class LockedClipTest(unittest.TestCase):
+    """Una clip bloccata tiene le sue note, qualunque cosa cambi nel brano."""
+
+    def setUp(self):
+        self.daw = make_daw()[0]
+
+    def make(self, start=0, end=16, **drums):
+        res = self.daw.set_drum_clip(CH, start_beat=start, end_beat=end, drums=drums)
+        self.assertIsNotNone(res, self.daw.last_error)
+        return res['clip']['id']
+
+    def lock(self, cid, on=True):
+        self.assertIsNotNone(self.daw.set_drum_clip(CH, cid, drums={'locked': on}), self.daw.last_error)
+
+    def band(self):
+        for beat in range(8, 24):
+            self.daw.add_note(0, 60 + beat % 5, 90, float(beat), 0.9)
+
+    def test_new_clips_start_unlocked(self):
+        cid = self.make(locked=True)
+        self.assertFalse(clip_of(self.daw, cid)['drums']['locked'])
+        self.assertTrue(hits(self.daw, cid))
+
+    def test_locked_clip_keeps_its_notes_when_the_music_changes(self):
+        cid = self.make(0, 32)
+        self.lock(cid)
+        kept = hits(self.daw, cid)
+        self.band()                                                   # senza blocco intro e crash cambierebbero
+        self.assertEqual(hits(self.daw, cid), kept)
+        self.daw.set_time_signature(3)
+        self.assertEqual(hits(self.daw, cid), kept)
+        self.lock(cid, False)                                         # sbloccata torna a seguire il brano
+        self.assertNotEqual(hits(self.daw, cid), kept)
+        self.assertEqual(self.daw.get_state()['undo_label'], 'Sblocca batterista')
+
+    def test_locked_clip_refuses_changes_until_unlocked(self):
+        cid = self.make()
+        self.lock(cid)
+        kept = list(self.daw.tracks[CH])
+        for change in ({'drums': {'loudness': 0.9}}, {'reroll': True}, {'drums': {'cymbals': 0.2}}):
+            self.assertIsNone(self.daw.set_drum_clip(CH, cid, **change), change)
+            self.assertEqual(self.daw.last_error['code'], 'DRUM_LOCKED')
+        self.assertEqual(self.daw.tracks[CH], kept)
+        self.lock(cid, False)
+        self.assertIsNotNone(self.daw.set_drum_clip(CH, cid, drums={'loudness': 0.9}), self.daw.last_error)
+        # Bloccare e cambiare insieme no: le note non seguirebbero le impostazioni.
+        self.assertIsNone(self.daw.set_drum_clip(CH, cid, drums={'locked': True, 'loudness': 0.2}))
+        self.assertEqual(self.daw.last_error['code'], 'DRUM_LOCKED')
+        self.assertFalse(clip_of(self.daw, cid)['drums']['locked'])
+
+    def test_lock_and_unlock_are_one_undo_each(self):
+        cid = self.make()
+        kept = list(self.daw.tracks[CH])
+        self.lock(cid)
+        self.assertEqual(self.daw.tracks[CH], kept)                   # bloccare non riscrive nulla
+        self.assertTrue(self.daw.undo())
+        self.assertFalse(clip_of(self.daw, cid)['drums']['locked'])
+        self.assertTrue(self.daw.redo())
+        self.assertTrue(clip_of(self.daw, cid)['drums']['locked'])
+
+    def test_neighbours_do_not_notice_the_lock(self):
+        first, second = self.make(0, 16), self.make(16, 32, loudness=0.9)
+        after = hits(self.daw, second)
+        self.lock(first)
+        self.assertEqual(hits(self.daw, second), after)
+
+    def test_locked_clip_moves_splits_and_copies_like_midi(self):
+        cid = self.make(0, 16, fill=1.0)
+        self.lock(cid)
+        kept = hits(self.daw, cid)
+        shifted = lambda notes, d: sorted((round(b + d, 6), n, v) for b, n, v in notes)  # noqa: E731
+        self.daw.move_clip(CH, cid, 8)
+        self.assertEqual(shifted(hits(self.daw, cid), 0), shifted(kept, 8))
+        dup = self.daw.duplicate_clip(CH, cid)['new_clip_id']
+        self.assertTrue(clip_of(self.daw, dup)['drums']['locked'])
+        self.assertEqual(shifted(hits(self.daw, dup), 0), shifted(kept, 24))
+        right = self.daw.split_clip(CH, cid, 16)['new_clip_id']
+        self.assertTrue(clip_of(self.daw, right)['drums']['locked'])
+        self.assertTrue(hits(self.daw, right))
+        self.assertEqual(shifted(hits(self.daw, cid) + hits(self.daw, right), 0), shifted(kept, 8))
+
+    def test_merge_with_a_locked_clip_stays_locked(self):
+        a, b = self.make(0, 16), self.make(16, 32, loudness=0.9)
+        self.lock(b)
+        kept = sorted(hits(self.daw))
+        merged = self.daw.merge_clips(CH, [a, b])['new_clip_id']
+        self.assertTrue(clip_of(self.daw, merged)['drums']['locked'])
+        self.assertEqual(sorted(hits(self.daw, merged)), kept)
+
+    def test_mass_edits_leave_drummer_notes_alone(self):
+        locked, free = self.make(0, 16), self.make(16, 32)
+        self.lock(locked)
+        kept = list(self.daw.tracks[CH])
+        self.daw.quantize_tracks([CH], 1.0)
+        self.assertEqual(self.daw.tracks[CH], kept)
+        self.daw.transpose_notes(CH, 3)
+        self.assertEqual(self.daw.tracks[CH], kept)
+        self.daw.clear_range(CH, 4, 28)                              # nessuna clip interamente dentro
+        self.assertEqual(self.daw.tracks[CH], kept)
+        self.daw.clear_range(CH, 0, 16)                              # la bloccata e' dentro: se ne va
+        self.assertNotIn(locked, [c['id'] for c in self.daw.get_clips(CH)])
+        self.assertEqual(hits(self.daw), hits(self.daw, free))
+
+    def test_track_mix_reaches_a_locked_clip_without_touching_its_notes(self):
+        locked, other = self.make(0, 16), self.make(16, 32)
+        self.lock(locked)
+        kept = hits(self.daw, locked)
+        self.daw.set_drum_clip(CH, other, drums={'cymbals': 0.3})
+        self.assertEqual(clip_of(self.daw, locked)['drums']['cymbals'], 0.3)
+        self.assertEqual(hits(self.daw, locked), kept)
+
+    def test_locked_clip_survives_save_and_reload(self):
+        cid = self.make(0, 32)
+        self.lock(cid)
+        self.band()                                                   # la clip ora non e' piu' "rigenerabile"
+        kept = list(self.daw.tracks[CH])
+        session = self.daw.snapshot_session()
+        sound = {'soundfont': None, 'globals': dict(ps.DEFAULT_GLOBALS),
+                 'parts': [ps.default_part(n) for n in range(16)]}
+        doc = ps.build_project_doc(session, sound,
+                                   {'id': 'p-000000000001', 'name': 'x', 'created': '', 'modified': ''})
+        ps.validate_project(doc)
+        self.daw.load_session(self.daw.empty_session())
+        self.daw.load_session(ps.project_to_session(doc))
+        self.assertTrue(clip_of(self.daw, cid)['drums']['locked'])
+        self.assertEqual([(b, list(d)) for b, d in self.daw.tracks[CH]], [(b, list(d)) for b, d in kept])
+
+    def test_locking_in_play_keeps_playing(self):
+        daw, _inp, out = make_daw(bpm=240)
+        self.daw = daw
+        cid = self.make(0, 16)
+        self.assertTrue(daw.start_playback())
+        try:
+            self.assertTrue(wait_until(lambda: len(out.notes()) >= 4))
+            gen = daw._drum_live_gen
+            self.lock(cid)
+            self.assertEqual(daw._drum_live_gen, gen)                 # nessuna nota da ricaricare
+        finally:
+            daw.stop_playback()
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -64,6 +64,74 @@ class FeelTest(unittest.TestCase):
         self.assertGreater(len(set(v for v in snares if v >= 90)), 12)   # i colpi forti non sono tutti uguali
 
 
+class CharacterTest(unittest.TestCase):
+    """Quattro batteristi, quattro modi di suonare: con le stesse impostazioni non suonano uguali."""
+    TOMS = {drummer.TOM_LOW, drummer.TOM_MID, drummer.TOM_HIGH, drummer.TOM_FLOOR}
+
+    def play(self, who, start=0, end=64, **kw):
+        return drummer.generate(dict({'style': 'rock', 'drummer': who, 'seed': 5}, **kw), start, end)
+
+    def test_same_settings_different_drummers_play_different_notes(self):
+        for style in ('rock', 'pop', 'funk', 'ballad', 'hiphop'):
+            for cx, loud in ((0.3, 0.4), (0.6, 0.75)):
+                grid = {who: {(round(b * 4) / 4, n) for b, n, _v in hits(self.play(who, style=style, complexity=cx,
+                                                                                    loudness=loud))}
+                        for who in drummer.DRUMMERS}
+                apart = [len(grid[a] ^ grid[b]) / len(grid[a] | grid[b])
+                         for i, a in enumerate(grid) for b in list(grid)[i + 1:]]
+                # Prima cambiavano solo qualche ghost (sotto il 10%): ora in media un terzo delle note e oltre.
+                self.assertGreater(sum(apart) / len(apart), 0.3, (style, cx, loud))
+
+    def test_sara_plays_the_toms_marco_the_snare(self):
+        def toms(who):
+            return sum(1 for seed in range(1, 5)
+                       for _b, n, _v in hits(self.play(who, 0, 128, fill=1.0, seed=seed)) if n in self.TOMS)
+        self.assertGreater(toms('sara'), 2 * toms('marco'))
+
+    def test_anna_goes_soft_on_the_rim_and_the_ride(self):
+        quiet = {who: {n for _b, n, _v in hits(self.play(who, 0, 32, style='pop', loudness=0.2, fill=0.0))}
+                 for who in drummer.DRUMMERS}
+        self.assertIn(drummer.RIM, quiet['anna'])
+        self.assertNotIn(drummer.RIM, quiet['sara'])
+        middle = {who: {n for _b, n, _v in hits(self.play(who, 0, 32, style='pop', loudness=0.5, fill=0.0))}
+                  for who in drummer.DRUMMERS}
+        self.assertIn(drummer.RIDE, middle['anna'])
+        self.assertNotIn(drummer.RIDE, middle['marco'])
+
+    def test_luca_kicks_on_the_last_sixteenth(self):
+        def synco(who):
+            return sum(1 for b, n, _v in hits(self.play(who, 0, 128, style='funk', complexity=0.8, fill=0.0,
+                                                        humanizer=0.0))
+                       if n == drummer.KICK and abs(b % 1 - 0.75) < 0.02)
+        self.assertGreater(synco('luca'), synco('marco') + 8)
+
+    def test_each_drummer_has_a_pocket(self):
+        def offset(who, note):
+            ev = hits(self.play(who, 0, 128, style='pop', humanizer=0.5, fill=0.0, ghosts=0.0, swing=0.0))
+            got = [b - round(b * 4) / 4 for b, n, v in ev if n == note and v >= 50]
+            return sum(got) / len(got) * 500                           # ms a 120 BPM
+        self.assertLess(offset('luca', drummer.HAT_CLOSED), -3)            # hi-hat avanti
+        self.assertGreater(offset('luca', drummer.SNARE), 5)               # rullante dietro
+        self.assertLess(offset('sara', drummer.KICK), -2)                  # cassa che spinge
+        self.assertLess(abs(offset('marco', drummer.KICK)), 1)             # sulla griglia
+
+    def test_without_humanizer_everyone_is_on_the_grid(self):
+        for who in drummer.DRUMMERS:
+            ev = hits(self.play(who, style='pop', humanizer=0.0, fill=0.0, swing=0.0))
+            self.assertTrue(all(abs(b * 4 - round(b * 4)) < 1e-6 for b, _n, v in ev if v >= 50), who)
+
+    def test_the_sliders_still_rule_every_drummer(self):
+        for who in drummer.DRUMMERS:
+            none = [n for _b, n, _v in hits(self.play(who, 0, 128, fill=0.0)) if n in self.TOMS]
+            self.assertEqual(none, [], who)
+            simple = len(hits(self.play(who, complexity=0.0, fill=0.0)))
+            rich = len(hits(self.play(who, complexity=1.0, fill=0.0)))
+            self.assertGreater(rich, simple * 1.1, who)
+            quiet = hits(self.play(who, loudness=0.1, fill=0.0))
+            loud = hits(self.play(who, loudness=0.95, fill=0.0))
+            self.assertGreater(sum(v for *_x, v in loud) / len(loud), sum(v for *_x, v in quiet) / len(quiet) + 15, who)
+
+
 class PaceTest(unittest.TestCase):
     SETTINGS = {'style': 'rock', 'loudness': 0.6, 'complexity': 0.5, 'fill': 0.0, 'ghosts': 0.0,
                 'humanizer': 0.0, 'seed': 3}
@@ -131,6 +199,32 @@ class PaceFillTest(unittest.TestCase):
                 for i in range(len(db['endings'])):
                     hits_ = drum_db.render_ending(db, i, bar_len, 2, stretch)
                     self.assertTrue(all(h[0] <= 2 for h in hits_), (bar_len, stretch, i))
+
+    def test_held_endings_roll_at_the_pace(self):
+        """Rumble e swell sull'accordo tenuto: il passo del rullo segue lo stretch (nei metri in ottavi
+        e a meta' velocita' non diventa una mitragliatrice di biscrome), la durata resta l'accordo."""
+        db = drum_db.style_db('rock', 4)
+        names = {e[0]: i for i, e in enumerate(db['endings'])}
+        for kind, base, lane in (('rumble', 0.25, 't3'), ('swell', 0.5, 'r')):
+            for stretch in (1.0, 2.0, 4.0):
+                hits_ = drum_db.render_ending(db, names[kind], 4, 6.0, stretch)
+                steps = sorted({h[0] for h in hits_ if h[1] == lane and 0 < h[0] < 6.0})
+                self.assertTrue(steps, (kind, stretch))
+                gaps = {round(b - a, 6) for a, b in zip([0.0] + steps, steps)}
+                self.assertEqual(gaps, {base * stretch}, (kind, stretch))
+                self.assertEqual(max(h[0] for h in hits_), 6.0, (kind, stretch))
+                # Accordo attaccato fuori griglia (suonato a mano): il rullo resta sulla griglia del brano,
+                # a passo regolare, e non si attacca ai colpi d'inizio e di fine.
+                at = 50.208
+                hits_ = drum_db.render_ending(db, names[kind], 4, 5.127, stretch, at)
+                steps = sorted({h[0] for h in hits_ if h[1] == lane and 0 < h[0] < 5.127})
+                self.assertTrue(steps, (kind, stretch))
+                step = base * stretch
+                for p in steps:
+                    self.assertAlmostEqual((at + p) / step, round((at + p) / step), 6)
+                    self.assertGreaterEqual(p, step / 2 - 1e-9)
+                    self.assertLessEqual(p, 5.127 - step / 2 + 1e-9)
+                self.assertEqual({round(b - a, 6) for a, b in zip(steps, steps[1:])} or {step}, {step})
 
 
 class CymbalVolumeTest(unittest.TestCase):
@@ -378,6 +472,9 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(drummer.normalize_settings({'v': 2, 'intro': 'none'})['intro'], 'none')
         self.assertEqual(drummer.normalize_settings({'follow': 3})['follow'], 3)
         self.assertEqual(drummer.normalize_settings({'follow': True})['follow'], 'auto')
+        self.assertFalse(drummer.normalize_settings({})['locked'])
+        self.assertTrue(drummer.normalize_settings({'locked': True})['locked'])
+        self.assertFalse(drummer.normalize_settings({'locked': 1})['locked'])          # solo un vero booleano
 
 
 class ListeningTest(unittest.TestCase):

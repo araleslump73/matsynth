@@ -317,6 +317,7 @@
         if (e.code === 'EMPTY_CLIPBOARD') return tx('studio.appunti_vuoti');
         if (e.code === 'TRACK_LIMIT') return tx('studio.al_massimo_16_tracce');
         if (e.code === 'LAST_TRACK') return tx('studio.deve_restare_almeno_una_traccia');
+        if (e.code === 'DRUM_LOCKED') return tx('drummer.errore_bloccata');
         return e.message || tx('studio.operazione_non_riuscita');
     }
 
@@ -446,6 +447,7 @@
             var color = trackColor(d, t);
             var head = row.firstChild;
             head.firstChild.style.background = color;
+            if (head.getAttribute('data-c') !== color) { head.setAttribute('data-c', color); head.style.setProperty('--st-row-c', color); }   // CSS: traccia selezionata
             setText(head.querySelector('.st-head-label'), model.trackLabel(d, t));
             if (model.isAudio(t)) renderAudioHead(d, row, head, t);
             else renderHeadSound(head, t);
@@ -532,6 +534,10 @@
             div.innerHTML = '<span class="st-clip-handle st-clip-handle-l" data-st-handle="start" aria-hidden="true"></span><span class="st-clip-name"></span><span class="st-clip-handle" data-st-handle="end" aria-hidden="true"></span>';
             div.querySelector('.st-clip-name').textContent = c.name || ('Clip ' + c.id);
             if (c.drums) div.classList.add('st-clip-drums');
+            if (c.drums && c.drums.locked) {
+                div.classList.add('st-clip-locked');           // le note restano queste: lucchetto accanto al nome
+                div.setAttribute('aria-label', div.getAttribute('aria-label') + ', ' + tx('drummer.clip_bloccata'));
+            }
             if (model.isAudio(t)) {
                 div.classList.add('st-clip-audio');
                 MS.studioAudio.paintClip(div, daw(), c.id, g.w, g.h, color, function () { ui.rowSig[t] = null; renderTracks(); });
@@ -728,21 +734,29 @@
         var d = daw(), s = sel();
         var clips = model.selectedClips(d, s);
         var one = clips.length === 1 ? clips[0] : null;
+        var hasTrack = s.kind !== 'none';
+        if (hasTrack) paintInspectorColor(trackColor(d, s.track));
         el.clipEmpty.hidden = !!one;
         el.clipForm.hidden = !one;
         if (clips.length > 1) setText(el.clipEmpty, clips.length + tx('studio.clip_selezionati_puoi_unirli_con'));
         else setText(el.clipEmpty, tx('studio.tocca_un_clip_per_selezionarlo_2'));
         if (one) {
+            var audioClip = model.isAudio(s.track);
+            var kind = audioClip ? 'audio' : one.drums ? 'drums' : 'midi';
+            if (el.clipForm.getAttribute('data-kind') !== kind) el.clipForm.setAttribute('data-kind', kind);
             setText(el.clipName, one.name || ('Clip ' + one.id));
+            setText(el.clipTrack, (audioClip ? '' : (s.track + 1) + ' · ') + model.trackLabel(d, s.track));
             setText(el.clipId, String(one.id));
-            setText(el.clipSpan, fmtBeat(one.start_beat) + ' – ' + fmtBeat(one.end_beat));
+            setText(el.clipFrom, fmtBeat(one.start_beat));
+            setText(el.clipTo, fmtBeat(one.end_beat));
+            setText(el.clipLen, fmtLen(one.end_beat - one.start_beat));
             if (doc.activeElement !== el.clipStart) el.clipStart.value = String(one.start_beat);
             if (doc.activeElement !== el.clipEnd) el.clipEnd.value = String(one.end_beat);
             el.clipStart.step = String(ui.snap > 0 ? ui.snap : 0.01);
             el.clipEnd.step = el.clipStart.step;
         }
+        drawClipPreview(one, s.track);
         if (MS.studioDrums) MS.studioDrums.update(el.drums, one && !model.isAudio(s.track) ? one : null, s.track, meterNow().barBeats, !!(transport().is_recording || daw().is_counting_in), drumsOptions(s.track));
-        var hasTrack = s.kind !== 'none';
         el.trackEmpty.hidden = hasTrack;
         el.trackForm.hidden = !hasTrack;
         var audioSel = hasTrack && model.isAudio(s.track);
@@ -756,6 +770,7 @@
             el.trackSize.setAttribute('aria-label', tx('studio.cambia_altezza_traccia') + sizeName);
             var audio = model.isAudio(s.track);
             el.trackForm.classList.toggle('is-audio', audio);
+            setText(el.trackNum, String(audio ? audioId(s.track) + 1 : s.track + 1));
             if (doc.activeElement !== el.trackName) el.trackName.value = audio ? model.trackLabel(d, s.track) : (d.track_names && d.track_names[s.track]) || '';
             var ci = d.track_colors && d.track_colors[s.track] !== undefined ? d.track_colors[s.track] : s.track;
             var sw = el.swatches.children;
@@ -773,6 +788,73 @@
             }
         }
         if (ui.tab === 'sound') mountSound();
+    }
+
+    // Colore della traccia selezionata sui Dettagli: --st-tc e le sue trasparenze (rgba: l'esadecimale con alfa e
+    // color-mix() mancano sui tablet vecchi). Si scrive solo quando cambia.
+    function paintInspectorColor(color) {
+        if (ui.inspColor === color) return;
+        ui.inspColor = color;
+        var st = el.inspector.style;
+        st.setProperty('--st-tc', color);
+        [10, 20, 35, 60].forEach(function (a) { st.setProperty('--st-tc-' + a, hexA(color, a / 100)); });
+    }
+
+    // Durata di una clip: in battute se sono intere, altrimenti in battiti.
+    function fmtLen(beats) {
+        var bars = beats / meterNow().barBeats, whole = Math.round(bars);
+        if (whole >= 1 && Math.abs(bars - whole) < 1e-6) return whole === 1 ? tx('studio.1_battuta') : tx('studio.n_battute', { n: whole });
+        return tx('studio.n_battiti', { n: Math.round(beats * 100) / 100 });
+    }
+
+    // Anteprima della clip selezionata (scheda Clip): un piccolo piano roll nel colore della traccia sulla griglia delle
+    // battute, con le note che toccano la clip, nell'estensione delle sue altezze. Si ridisegna solo se cambia la clip, la
+    // mappa delle note, il colore o la misura; con la scheda nascosta (larghezza 0) aspetta di essere vista.
+    function drawClipPreview(one, t) {
+        var cv = el.clipPreview;
+        var show = !!one && !model.isAudio(t);
+        cv.hidden = !show;
+        var w = cv.clientWidth, h = cv.clientHeight;
+        if (!show || !w || !h) { ui.previewKey = null; return; }
+        var d = daw(), color = trackColor(d, t), m = meterNow();
+        var key = [one.id, one.start_beat, one.end_beat, color, w, h, m.text, ui.noteMapRev].join('|');
+        if (ui.previewKey === key) return;
+        ui.previewKey = key;
+        var dpr = Math.min(2, root.devicePixelRatio || 1);
+        cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+        var c = cv.getContext('2d');
+        c.setTransform(dpr, 0, 0, dpr, 0, 0);
+        c.clearRect(0, 0, w, h);
+        var a = one.start_beat, b = one.end_beat, kx = w / Math.max(0.25, b - a);
+        function gridLines(step, style) {
+            if ((b - a) / step > 96) return;
+            c.fillStyle = style;
+            for (var g = Math.ceil(a / step - 1e-9) * step; g < b - 1e-9; g += step) c.fillRect(Math.round((g - a) * kx), 0, 1, h);
+        }
+        gridLines(m.pulseBeats, 'rgba(255, 255, 255, 0.05)');
+        gridLines(m.barBeats, 'rgba(255, 255, 255, 0.14)');
+        var tr = ui.noteMap && ui.noteMap.tracks && (ui.noteMap.tracks[t] || ui.noteMap.tracks[String(t)]);
+        var notes = (tr && tr.notes) || [], list = [], lo = 127, hi = 0;
+        for (var i = model.firstNoteFrom(notes, a - ((tr && tr.maxLen) || 0)); i < notes.length && notes[i][1] < b; i++) {
+            if (notes[i][2] <= a) continue;
+            list.push(notes[i]);
+            lo = Math.min(lo, notes[i][0]); hi = Math.max(hi, notes[i][0]);
+        }
+        if (!list.length) return;
+        if (hi - lo < 12) { var mid = (hi + lo) / 2; lo = Math.floor(mid - 6); hi = lo + 12; }
+        var pad = 6, rowH = (h - 2 * pad) / (hi - lo + 1), th = Math.max(2, Math.min(6, rowH));
+        c.fillStyle = color;
+        if (list.length <= 300) { c.shadowColor = color; c.shadowBlur = 6; }      // bagliore: solo se le note sono poche
+        list.forEach(function (n) {
+            var x = Math.max(0, (n[1] - a) * kx), x2 = Math.min(w, (n[2] - a) * kx);
+            var y = pad + (hi - n[0]) * rowH + (rowH - th) / 2, nw = Math.max(2, x2 - x - 1);
+            if (c.roundRect) { c.beginPath(); c.roundRect(x, y, nw, th, th / 2); c.fill(); } else c.fillRect(x, y, nw, th);
+        });
+    }
+    function refreshClipPreview() {
+        if (!ui.inspector || ui.tab !== 'clip') return;
+        var s = sel(), clips = model.selectedClips(daw(), s);
+        drawClipPreview(clips.length === 1 ? clips[0] : null, s.track);
     }
 
     // Le parti dell'ispettore che dipendono dal tipo di traccia, e i comandi che ripetono il menu e l'intestazione.
@@ -1278,6 +1360,7 @@
                 ui.noteMapRev = r.body.revision;
                 if (!transport().is_recording && ui.noteMapRev === daw().revision) ui.recNotes = {};   // la mappa vera prende il posto delle note in arrivo
                 scheduleCanvas();
+                refreshClipPreview();
                 if (ui.noteMapRev !== daw().revision) scheduleNoteMap();
             }
         });
@@ -2512,7 +2595,11 @@
         el.cursorText = $('st-cursor-text');
         el.returnStart = $('st-return-start');
         el.clipEmpty = $('st-clip-empty'); el.clipForm = $('st-clip-form');
-        el.clipName = $('st-clip-name'); el.clipId = $('st-clip-id'); el.clipSpan = $('st-clip-span');
+        el.clipName = $('st-clip-name'); el.clipId = $('st-clip-id'); el.clipTrack = $('st-clip-track');
+        el.clipFrom = $('st-clip-from'); el.clipTo = $('st-clip-to'); el.clipLen = $('st-clip-len'); el.clipPreview = $('st-clip-preview');
+        el.trackNum = $('st-track-num');
+        // l'anteprima si ridisegna quando cambia misura (pannello ridimensionato) o compare (scheda aperta)
+        if (root.ResizeObserver) new root.ResizeObserver(refreshClipPreview).observe(el.clipPreview);
         el.clipStart = $('st-clip-start'); el.clipEnd = $('st-clip-end');
         el.trackEmpty = $('st-track-empty'); el.trackForm = $('st-track-form'); el.trackName = $('st-track-name');
         el.addRow = $('st-add-row'); el.addBtn = $('st-add-btn');

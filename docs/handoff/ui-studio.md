@@ -132,3 +132,20 @@ Decisioni dell'utente: lo split divide un clip in un punto e si può riunire (un
 - Forbici al tocco.
 - Popover e foglio Dettagli su telefono.
 - Prestazioni con molte note.
+
+## Revisione grafica dei Dettagli (2026-12-06, branch `feature/ui-redesign`)
+
+Schede Clip | Traccia | Suono ridisegnate; nessun cambio di API o di comportamento.
+
+- **Colore della traccia**: `studio.js` (`paintInspectorColor`) scrive `--st-tc` e `--st-tc-10/20/35/60` (rgba, non `color-mix()`) sull'inspector. Il colore tinge il pannello, la scheda attiva, le icone, la scheda "eroe" e il pulsante Modifica note.
+- **Clip**: scheda eroe con nome, traccia, `#id`, anteprima delle note (`drawClipPreview`, canvas da `ui.noteMap`, ridisegnato solo se cambia la chiave; `ResizeObserver` per pannello ridimensionato o scheda aperta) e tre riquadri Inizio / Fine / Durata (`fmtLen`). I comandi sono tasselli a griglia (`.st-tile`). Trasponi è un controllo unico (`.st-seg`). Cancella intervallo ed Elimina sono rossi, in fondo (`.st-dz`).
+- **Traccia**: numero e nome modificabile nell'eroe, con ✓ = Rinomina. Arma / Muto / Solo sono grandi e colorati come R/M/S nelle intestazioni. Colore, Vista, Duplica e Svuota sono riquadri `.st-sec`; quelli solo MIDI hanno `.st-midi-only` (tolte le regole `:has()` di `audio.css`).
+- **Suono**: solo CSS, limitato a `.st-inspector`; Suona non cambia.
+- **Timeline**: le clip hanno una fascia del nome piena nel colore e il corpo velato; la clip selezionata è più luminosa, con alone. La traccia selezionata ha un velo nel suo colore (`--st-row-c`).
+- **Movimento**: l'inspector entra scivolando e le schede salgono di 6 px. Usa solo opacity e transform ed è spento con `prefers-reduced-motion`. È l'unica eccezione alla regola "niente animazioni" di `studio.css`.
+- Classe `st-cta` e non `st-primary`: `settings.css` usa già `.st-primary`.
+- i18n: nuove `studio.inizio_breve`, `fine_breve`, `durata_clip`, `azioni`, `arma_breve`, `muto_breve`, `solo_breve`, `multi_selezione`; tolta `studio.nome`.
+
+Verificato in Chrome headless (1280×800, 1600×900, 768×1024, 390×844): Arma/Solo, colore, rinomina, trasponi, motivi dei comandi disabilitati, traccia audio (EQ, Carica file, niente colore/duplica), stati vuoti, nessun errore JS. Test: `node --test tests/js` 276/276, Python 758 OK.
+
+Da verificare sul tablet: fluidità dell'entrata del pannello e costo del bagliore dell'anteprima con clip molto dense (sopra le 300 note il bagliore è già spento).

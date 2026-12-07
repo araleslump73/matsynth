@@ -6,6 +6,7 @@
  *   - movimento lungo l'altro asse                              -> scroll del browser (pointercancel)
  *   - dito fermo per HOLD_MS                                    -> controllo (poi si muove libero, niente scroll)
  *   - tocco secco                                               -> controllo (il valore salta li')
+ * Se lungo l'altro asse non c'e' niente da scorrere non c'e' niente da decidere: il controllo prende il dito al tocco.
  * Il mouse non e' toccato: nessuna ambiguita' col desktop.
  *
  * Due usi:
@@ -40,6 +41,22 @@
     }
 
     function point(e, target) { return { pointerId: e.pointerId, clientX: e.clientX, clientY: e.clientY, target: target }; }
+
+    // Da `node` in su, c'e' qualcosa che il dito puo' scorrere lungo `axis` ('x' o 'y')? Se no il controllo non ha niente
+    // da cui proteggersi e prende il dito subito. Senza DOM (test) si risponde si': si arbitra come sempre.
+    function scrollsAlong(node, axis) {
+        var doc = node && node.ownerDocument, win = doc && doc.defaultView;
+        if (!win || !win.getComputedStyle) return true;
+        for (var n = node; n && n.nodeType === 1; n = n.parentElement) {
+            if (n === doc.body) continue;                  // il suo overflow passa alla pagina: lo conta documentElement
+            var over = axis === 'x' ? n.scrollWidth - n.clientWidth : n.scrollHeight - n.clientHeight;
+            if (over < 1) continue;
+            var ov = win.getComputedStyle(n)[axis === 'x' ? 'overflowX' : 'overflowY'];
+            if (ov === 'auto' || ov === 'scroll' || ov === 'overlay') return true;
+            if (n === doc.documentElement && ov !== 'hidden' && ov !== 'clip') return true;
+        }
+        return false;
+    }
 
     function installRanges(doc) {
         var pending = null;      // { input, value, pointerId, x, y } mentre la direzione non e' decisa
@@ -117,6 +134,17 @@
             clear();
         }, true);
         el.addEventListener('pointercancel', function (e) { if (mine(e)) clear(); }, true);
+        // Presa dopo l'appoggio: il dito e' gia' catturato (implicitamente) dall'elemento toccato, spesso un figlio del
+        // controllo (il valore al centro della manopola, la barra del fader). onGrab sposta la cattura sul controllo e
+        // il figlio riceve lostpointercapture, che risale: non e' la fine del gesto, i gestori non devono vederlo
+        // (lo prenderebbero per un rilascio e il controllo resterebbe fermo finche' non si tiene premuto).
+        el.addEventListener('lostpointercapture', function (e) {
+            if (!mine(e) || !p.grabbed) return;
+            for (var n = e.target; n && n !== el;) {
+                n = n.parentNode;
+                if (n && n.hasPointerCapture && n.hasPointerCapture(e.pointerId)) { e.stopPropagation(); return; }
+            }
+        }, true);
         // Preso il dito, il browser non deve piu' scorrere (anche dove touch-action non basta: WebKit, WebView).
         el.addEventListener('touchmove', function (e) {
             if (p && p.grabbed && e.cancelable) e.preventDefault();
@@ -127,6 +155,7 @@
                 clear();
                 var pt = point(e, e.target);
                 p = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, target: e.target, grabbed: false, timer: null };
+                if (!scrollsAlong(e.target, axis === 'x' ? 'y' : 'x')) { grab(pt); return; }   // niente da scorrere: subito
                 p.timer = setTimeout(function () { grab(pt); }, holdMs);
             },
             active: function () { return !!(p && p.grabbed); }

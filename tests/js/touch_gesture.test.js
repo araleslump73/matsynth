@@ -13,6 +13,7 @@ function target() {
             let stopped = false;
             ev.type = type;
             ev.stopImmediatePropagation = () => { stopped = true; };
+            ev.stopPropagation = () => { stopped = true; };       // un solo nodo: ferma anche gli ascoltatori dopo
             ev.preventDefault = () => { ev.defaultPrevented = true; };
             for (const fn of handlers[type] || []) { if (stopped) break; fn(ev); }
             return { ev, stopped };
@@ -125,4 +126,59 @@ test('pad, tocco secco: preso al rilascio nel punto toccato', (t) => {
     assert.equal(s.targets[0], 'fader-3');            // l'elemento toccato all'appoggio, per i gestori delegati
     t.mock.timers.tick(500);
     assert.equal(s.grabs.length, 1);
+});
+
+// Elementi finti con genitore, cattura del puntatore e stile calcolato: quanto basta a scrollsAlong e lostpointercapture.
+function fakeDom(scrollerOverflowX) {
+    const win = { getComputedStyle: (n) => ({ overflowX: n.ovx || 'visible', overflowY: n.ovy || 'visible' }) };
+    const doc = { defaultView: win };
+    const node = (props) => Object.assign({ nodeType: 1, ownerDocument: doc, scrollWidth: 100, clientWidth: 100,
+        scrollHeight: 100, clientHeight: 100, captured: false, hasPointerCapture() { return this.captured; } }, props);
+    doc.documentElement = node({});
+    doc.body = node({ parentElement: doc.documentElement, parentNode: doc.documentElement });
+    const list = node({ parentElement: doc.body, parentNode: doc.body, ovx: scrollerOverflowX, scrollWidth: 1200, clientWidth: 300 });
+    const control = node({ parentElement: list, parentNode: list });
+    const child = node({ parentElement: control, parentNode: control });     // il valore al centro della manopola
+    return { list, control, child };
+}
+
+function setupDomGate(t, overflowX) {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const dom = fakeDom(overflowX);
+    const el = Object.assign(target(), {});
+    const grabs = [];
+    const g = tg.gate(el, { axis: 'y', onGrab: (pt) => { grabs.push([pt.clientX, pt.clientY]); dom.control.captured = true; } });
+    const touch = (type, x, y, extra) => el.emit(type, Object.assign(finger(x, y), { cancelable: true }, extra || {}));
+    return { dom, el, g, grabs, touch };
+}
+
+test('manopola, niente da scorrere in orizzontale: presa al tocco, senza aspettare', (t) => {
+    const s = setupDomGate(t, 'hidden');
+    s.g.down(Object.assign(finger(100, 100), { target: s.dom.child }));
+    assert.deepEqual(s.grabs, [[100, 100]]);
+    assert.equal(s.touch('touchmove', 130, 104).ev.defaultPrevented, true);   // anche partendo in orizzontale
+});
+
+test('manopola in una lista che scorre in orizzontale: si arbitra', (t) => {
+    const s = setupDomGate(t, 'auto');
+    s.g.down(Object.assign(finger(100, 100), { target: s.dom.child }));
+    assert.deepEqual(s.grabs, []);
+    s.touch('pointermove', 115, 101);                // orizzontale: e' lo scroll della lista
+    t.mock.timers.tick(500);
+    assert.deepEqual(s.grabs, []);
+});
+
+test('presa dopo l\'appoggio: il lostpointercapture del figlio toccato non arriva ai gestori, quello finale si', (t) => {
+    const s = setupDomGate(t, 'auto');
+    const ended = [];
+    s.el.addEventListener('lostpointercapture', (e) => ended.push(e.target));
+    s.g.down(Object.assign(finger(100, 100), { target: s.dom.child }));
+    s.touch('pointermove', 101, 112);                // verticale: presa, la cattura passa al controllo
+    assert.equal(s.grabs.length, 1);
+    assert.equal(s.touch('lostpointercapture', 101, 112, { target: s.dom.child }).stopped, true);
+    assert.deepEqual(ended, []);
+    s.touch('pointerup', 101, 140);
+    s.dom.control.captured = false;
+    assert.equal(s.touch('lostpointercapture', 101, 140, { target: s.dom.control }).stopped, false);
+    assert.deepEqual(ended, [s.dom.control]);
 });

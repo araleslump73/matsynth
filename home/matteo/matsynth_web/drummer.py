@@ -30,6 +30,11 @@ cosa farebbe un batterista vero:
   musica, scelto da come finisce (accordo lungo, colpi secchi, chiusura piano).
 - Clip vicine. Un confine di clip da solo non fa nulla: fill di passaggio e
   crash d'arrivo solo se la clip successiva (o precedente) e' davvero diversa.
+- Carattere (DRUMMERS). Le stesse regole, ma ognuno col suo vocabolario: quali
+  fill preferisce, se prende il groove piu' semplice o piu' ricco, da quando
+  passa al ride, dove accenta i piatti, dove mette la cassa, quali piatti a
+  inizio frase, e la sua tasca (chi sta avanti, chi dietro). Gli slider contano
+  sempre piu' del carattere.
 """
 
 import math
@@ -79,17 +84,68 @@ NOTE_LEN = 0.125            # beat; i suoni GM di batteria ignorano il note-off
 _MIN_LEN = 0.001
 _SAME_HIT = 0.02            # due colpi sullo stesso pezzo piu' vicini di cosi' sono uno
 
-# Personalita': le stesse regole, pesate in modo diverso.
-#   humanize  scarto dalla griglia (ms)            ghost  gusto per le ghost notes
-#   dynamics  variazione casuale della velocity    fill   voglia di fill
-#   ride      voglia di ride nelle parti forti     power  forza dei colpi
-#   lay       rullante in ritardo (+) o anticipo (-) in ms
+# Personalita': le stesse regole, pesate in modo diverso, e il vocabolario di ognuno (quali fill, quale
+# groove, dove accenta i piatti, dove mette la cassa). Gli slider contano sempre piu' del carattere.
+#
+# Tocco:
+#   humanize  scarto casuale dalla griglia (ms)    dynamics  variazione casuale della velocity
+#   power     forza dei colpi                      lay       rullante in ritardo (+) o anticipo (-), ms
+#   pocket    {corsia: ms} cassa (k), hi-hat (h), ride (r), piatti d'accento (c) in ritardo (+) o anticipo (-)
+#   swing16   swing personale sui sedicesimi (solo negli stili a sedicesimi), sopra quello dello slider
+#   hats      accenti di hi-hat e ride sulle suddivisioni del movimento: (battere, e, &, a)
+# Il tempo (lay, pocket, swing16) segue l'umanizzatore: a 0 tutto sulla griglia, da 0.5 in su per intero.
+#
+# Scelte:
+#   groove    spinta nella scelta del groove del livello: - piu' semplice, + piu' ricco
+#   ride_level  livello di forza da cui l'hi-hat passa al ride (3 = mai); ride: voglia di ride nei ritornelli
+#   xstick    nelle parti piano il backbeat sul cerchio (cross-stick)
+#   ghost     gusto per le ghost notes
+#   fill      voglia di fill; fills: preferenze per le etichette dei fill (1 = neutro);
+#   fill_dense  spinta verso fill piu' fitti (+) o piu' radi (-); fill_len: movimenti in piu' o in meno
+#   kick      voglia di casse in controtempo; double: cassa doppia in ottavi; synco: cassa sull'ultimo
+#             sedicesimo prima del movimento; bass: quanto segue gli attacchi del basso
+#   crash     voglia di crash a inizio frase; splash: splash e campana al posto del crash nelle parti piano
+#   vary      voglia di abbellimenti a fine frase; ends: pesi di (cassa, hi-hat aperto, ghost, splash)
 DRUMMERS = {
-    'marco': {'humanize': 3, 'ghost': 0.35, 'dynamics': 5, 'fill': 0.8, 'ride': 0.3, 'power': 1.0, 'lay': 0},
-    'sara': {'humanize': 5, 'ghost': 0.5, 'dynamics': 8, 'fill': 1.3, 'ride': 0.65, 'power': 1.08, 'lay': -2},
-    'luca': {'humanize': 7, 'ghost': 1.0, 'dynamics': 10, 'fill': 1.0, 'ride': 0.2, 'power': 0.97, 'lay': 9},
-    'anna': {'humanize': 6, 'ghost': 0.7, 'dynamics': 9, 'fill': 0.6, 'ride': 0.8, 'power': 0.86, 'lay': 4},
+    # Preciso: sulla griglia, accenti regolari, fill di rullante puliti, cassa essenziale.
+    'marco': {'humanize': 3, 'dynamics': 5, 'power': 1.0, 'lay': 0, 'pocket': {}, 'swing16': 0.0,
+              'hats': (1.0, 0.9, 0.96, 0.9),
+              'groove': -0.12, 'ride_level': 3, 'ride': 0.3, 'xstick': False, 'ghost': 0.35,
+              'fill': 0.8, 'fills': {'core': 1.8, 'soft': 1.2, 'dance': 1.2, 'toms': 0.7, 'power': 0.6,
+                                     'linear': 0.5, 'funk': 0.6, 'push': 0.6},
+              'fill_dense': -0.15, 'fill_len': 0.0,
+              'kick': 0.85, 'double': 0.05, 'synco': 0.0, 'bass': 1.0,
+              'crash': 0.9, 'splash': 0.0, 'vary': 0.7, 'ends': (3, 1, 0.5, 0.5)},
+    # Energica: spinge (cassa e crash un filo avanti), battere forte, giri di tom lunghi, casse doppie.
+    'sara': {'humanize': 5, 'dynamics': 8, 'power': 1.08, 'lay': -3, 'pocket': {'k': -4, 'c': -3},
+             'swing16': 0.0, 'hats': (1.15, 0.8, 0.82, 0.8),
+             'groove': 0.0, 'ride_level': 2, 'ride': 0.65, 'xstick': False, 'ghost': 0.5,
+             'fill': 1.3, 'fills': {'toms': 2.0, 'power': 2.0, 'push': 1.6, 'metal': 1.5, 'core': 1.0,
+                                    'soft': 0.4, 'linear': 0.6, 'funk': 0.5},
+             'fill_dense': 0.1, 'fill_len': 0.6,
+             'kick': 1.15, 'double': 0.55, 'synco': 0.1, 'bass': 0.9,
+             'crash': 1.35, 'splash': 0.0, 'vary': 1.0, 'ends': (2, 1, 0.3, 2)},
+    # Funky: hi-hat avanti e rullante dietro, accenti in levare, fill lineari, cassa sincopata sul basso.
+    'luca': {'humanize': 7, 'dynamics': 10, 'power': 0.97, 'lay': 9, 'pocket': {'h': -5, 'k': 2},
+             'swing16': 0.12, 'hats': (0.9, 0.78, 1.12, 0.92),
+             'groove': 0.15, 'ride_level': 3, 'ride': 0.2, 'xstick': False, 'ghost': 1.0,
+             'fill': 1.0, 'fills': {'linear': 2.2, 'funk': 2.2, 'gospel': 1.6, 'hiphop': 1.3, 'core': 0.8,
+                                    'toms': 0.8, 'power': 0.5, 'push': 0.7},
+             'fill_dense': 0.2, 'fill_len': 0.0,
+             'kick': 1.3, 'double': 0.15, 'synco': 0.6, 'bass': 1.4,
+             'crash': 0.8, 'splash': 0.2, 'vary': 1.3, 'ends': (1, 2, 3, 0.4)},
+    # Delicata: tutto un filo dietro, piatti leggeri, ride presto e cross-stick, fill brevi e morbidi.
+    'anna': {'humanize': 6, 'dynamics': 9, 'power': 0.86, 'lay': 6, 'pocket': {'k': 2, 'h': 2, 'r': 2},
+             'swing16': 0.05, 'hats': (0.95, 0.75, 0.85, 0.75),
+             'groove': -0.05, 'ride_level': 1, 'ride': 0.8, 'xstick': True, 'ghost': 0.7,
+             'fill': 0.6, 'fills': {'soft': 2.2, 'reggae': 1.5, 'drop': 1.5, 'core': 1.0, 'toms': 0.8,
+                                    'power': 0.3, 'push': 0.4, 'metal': 0.3},
+             'fill_dense': -0.25, 'fill_len': -0.6,
+             'kick': 0.6, 'double': 0.0, 'synco': 0.05, 'bass': 0.75,
+             'crash': 0.6, 'splash': 0.6, 'vary': 1.0, 'ends': (0.5, 1.5, 2, 1)},
 }
+# Le corsie che si spostano insieme nella tasca (pocket) del batterista.
+_POCKET = {'k': 'k', 'h': 'h', 'o': 'h', 'p': 'h', 'r': 'r', 'b': 'r', 'c': 'c', 'c2': 'c', 'sp': 'c', 'ch': 'c'}
 
 
 def _unit(value, default):
@@ -151,6 +207,8 @@ def normalize_settings(settings=None):
         'pace': pace if pace in PACES else 'normal',
         'kit': {part: bool(kit.get(part, True)) for part in KIT_PARTS},
         'seed': seed,
+        # Bloccata: le note restano quelle scritte, qualunque cosa cambi nel brano (drummer_clips).
+        'locked': settings.get('locked') is True,
     }
 
 
@@ -195,7 +253,7 @@ class _Player:
         self.who = DRUMMERS[s['drummer']]
         self.origin = ctx.music_bar() if ctx else 0
         # Lo slider conta piu' del carattere: chi ha poca voglia di fill ne fa meno, ma lo slider si sente sempre.
-        self.F = min(1.0, s['fill'] * (0.5 + 0.5 * self.who['fill']))
+        self.F = min(1.0, s['fill'] * (0.4 + 0.6 * self.who['fill']))
         self._loud = {}
         # Quanto piu' lenti suonano fill, intro e finali: l'andatura del groove, vista dal tempo.
         self.stretch = {'half': 2.0, 'double': 0.5}.get(s['pace'], 1.0) * (shape.stretch if shape is not None else 1)
@@ -238,7 +296,8 @@ class _Player:
         grooves = self.db['levels'][level]
         n = len(grooves)
         pick = random.Random(f"{s['seed']}:groove:{level}").random()
-        index = min(n - 1, max(0, int(s['complexity'] * n + (pick - 0.5) * 0.7)))
+        # Il carattere sposta un po' la scelta: chi suona essenziale prende il groove piu' semplice del livello.
+        index = min(n - 1, max(0, int((s['complexity'] + who['groove']) * n + (pick - 0.5) * 0.7)))
         groove = grooves[index]
         cx = s['complexity']
         hits = []
@@ -263,12 +322,18 @@ class _Player:
             if step % grid == 0 or x >= p or round(pos, 3) in taken or any(abs(pos - t) < 0.3 for t in loud):
                 continue
             hits.append((pos, 's', P.DIGIT_VELOCITY['1' if y < 0.25 else ('2' if y < 0.8 else '3')], 0))
-        # Nelle parti forti chi ama il ride lascia l'hi-hat; nelle sezioni piu' piene del
-        # brano (i ritornelli) anche chi lo ama meno.
+        # Da un certo livello di forza (ognuno il suo) l'hi-hat lascia il posto al ride; nelle sezioni
+        # piu' piene del brano (i ritornelli) anche per chi lo ama meno.
         lifted = self.ctx is not None and bar in self.ctx.lifted and level >= 1
-        if (level == 2 and who['ride'] > 0.55) or (lifted and who['ride'] >= 0.3):
-            hits = [(p, 'r' if lane == 'h' else lane, v, g) for p, lane, v, g in hits]
+        if level >= who['ride_level'] or (lifted and who['ride'] >= 0.3):
+            # Anche il tappeto di hi-hat aperto (un colpo per movimento o piu') passa al ride.
+            wash = sum(1 for h in hits if h[1] == 'o') >= self.bar_len
+            ride = {'h', 'o'} if wash else {'h'}
+            hits = [(p, 'r' if lane in ride else lane, v, g) for p, lane, v, g in hits]
         hits = self.details(bar, hits)
+        if level == 0 and who['xstick']:
+            # Nelle parti piano il backbeat sul cerchio.
+            hits = [(p, 'x', v, 0) if lane == 's' and v > 70 else (p, lane, v, g) for p, lane, v, g in hits]
         return _exclusive(hits)
 
     def pattern(self, groove, bar):
@@ -301,8 +366,10 @@ class _Player:
         i suoi candidati, ognuno con una soglia fissa (dal seed e dalla battuta): un
         tocco c'e' se lo slider supera la sua soglia. Cosi' ogni piccolo spostamento
         aggiunge o toglie qualcosa, e tornando indietro si ritrova la stessa battuta."""
-        s, bar_len = self.s, self.bar_len
+        s, bar_len, who = self.s, self.bar_len, self.who
         cx, loud = s['complexity'], self.loudness(bar)
+        # Le stesse soglie, lette con l'appetito del batterista: piu' casse, piu' piatti.
+        kick_cx, crash_loud = cx * who['kick'], loud * who['crash']
         rnd = random.Random(f"{s['seed']}:det:{bar}")
         grid = self.db['grid']
         k = bar - self.origin + 1
@@ -319,20 +386,26 @@ class _Player:
                                    for h in out)
 
         # Tutte le estrazioni subito e sempre nello stesso ordine: una soglia superata
-        # non deve spostare le scelte degli altri tocchi.
-        r = [rnd.random() for _ in range(24)]
+        # non deve spostare le scelte degli altri tocchi. Le nuove si aggiungono in coda.
+        r = [rnd.random() for _ in range(32)]
         pick = lambda seq, x: seq[min(len(seq) - 1, int(x * len(seq)))]  # noqa: E731
         span = lambda x, lo, hi: lo + x * (hi - lo)  # noqa: E731
 
         # ── complessita' ─────────────────────────────────────────────
         # Cassa in piu' su un controtempo libero (non attaccata al rullante).
         pos = pick(offbeats, r[0])
-        if cx > span(r[1], 0.03, 0.95) and not taken(pos, ('k',)) and not loud_hit(pos):
+        if kick_cx > span(r[1], 0.03, 0.95) and not taken(pos, ('k',)) and not loud_hit(pos):
             out.append((pos, 'k', 84, 0))
         # Cassa in meno: con poca complessita' le casse in controtempo spariscono.
         extra = sorted((h for h in out if h[1] == 'k' and h[0] % 1 > 0.01), key=lambda h: h[0])
-        if extra and cx < span(r[3], 0.0, 0.45):
+        if extra and kick_cx < span(r[3], 0.0, 0.45):
             out.remove(pick(extra, r[2]))
+        # Cassa sincopata: l'ultimo sedicesimo prima di un movimento, che lo spinge (funk).
+        if grid == 4:
+            spots = [b + 0.75 for b in range(bar_len - 1) if self.on_step(b + 0.75)
+                     and not taken(b + 0.75, ('k',)) and not loud_hit(b + 0.75) and not taken(b + 1.0, ('k',))]
+            if spots and cx * who['synco'] > span(r[24], 0.04, 0.7):
+                out.append((pick(spots, r[25]), 'k', 76, 0))
         # Ghost sul rullante.
         pos = pick(light_offbeats, r[4])
         if s['ghosts'] > span(r[5], 0.08, 1.0) and not taken(pos, ('s', 'x', 'cl')) and not loud_hit(pos):
@@ -352,11 +425,16 @@ class _Player:
             out += [(bar_len - 0.5, 's', 44, 0), (bar_len - 0.25, 's', 58, 0)]
 
         # ── forza ────────────────────────────────────────────────────
-        # Piatto sull'1 a inizio frase (e, piu' forte, a inizio coppia di battute).
-        if ((k - 1) % 4 == 0 and loud > span(r[11], 0.08, 0.9)) or                 ((k - 1) % 2 == 0 and loud > span(r[12], 0.5, 1.1)):
-            if not taken(0, ('c', 'c2')):
-                out = [h for h in out if not (abs(h[0]) < 0.02 and h[1] in ('h', 'o', 'r'))]
-                out.append((0, 'c', 100, 0))
+        # Piatto sull'1 a inizio frase (e, piu' forte, a inizio coppia di battute). Chi ama lo splash,
+        # nelle parti piano, mette quello.
+        if ((k - 1) % 4 == 0 and crash_loud > span(r[11], 0.08, 0.9)) or \
+                ((k - 1) % 2 == 0 and crash_loud > span(r[12], 0.5, 1.1)):
+            if not taken(0, ('c', 'c2', 'sp')):
+                if loud < 0.5 and r[26] < who['splash']:
+                    out.append((0, 'sp', 84, 0))
+                else:
+                    out = [h for h in out if not (abs(h[0]) < 0.02 and h[1] in ('h', 'o', 'r'))]
+                    out.append((0, 'c', 100, 0))
         # Piano piano l'hi-hat si sfoltisce: un controtempo alla volta sparisce.
         thin = sorted((h for h in out if h[1] in ('h', 'r') and h[0] % 1 > 0.01), key=lambda h: h[0])
         for a, b in ((r[13], r[14]), (r[15], r[16])):
@@ -364,9 +442,9 @@ class _Player:
                 gone = pick(thin, a)
                 thin.remove(gone)
                 out.remove(gone)
-        # Splash o campana del ride ogni tanto.
+        # Splash o campana del ride ogni tanto (piu' spesso per chi li ama).
         pos = pick(light_offbeats, r[17])
-        if loud > span(r[18], 0.15, 1.05):
+        if loud + 0.3 * who['splash'] > span(r[18], 0.15, 1.05):
             out.append((pos, 'sp' if keep != 'r' else 'b', 80, 0))
         # Cassa a terra in piu' sui movimenti quando si spinge (in 3 il valzer resta valzer).
         bricks = self.db['bricks']
@@ -378,6 +456,14 @@ class _Player:
             pos = float(1 + min(bar_len - 2, int(r[19] * (bar_len - 1)))) if bar_len == 4 else None
         if pos is not None and loud > span(r[20], 0.3, 1.0) and not taken(pos, ('k',)):
             out.append((pos, 'k', 92, 0))
+        # Cassa doppia quando si spinge (un abbellimento: con complessita' 0 niente): un ottavo dopo una
+        # cassa sul movimento, in terzine sull'ultima terzina del movimento.
+        off = 0.5 if grid == 4 else 2 / 3.0
+        doubles = [h[0] + off for h in out if h[1] == 'k' and abs(h[0] - round(h[0])) < 0.01
+                   and h[0] + off < bar_len and self.on_step(h[0] + off)
+                   and not taken(h[0] + off, ('k',)) and not loud_hit(h[0] + off)]
+        if doubles and loud * who['double'] * min(1.0, 2 * cx) > span(r[27], 0.03, 0.6):
+            out.append((pick(sorted(doubles), r[28]), 'k', 82, 0))
         return out
 
     def kick_follow(self, bar, hits, rng):
@@ -403,7 +489,7 @@ class _Player:
             if any(abs(b - x) < 0.13 for x in backbeat) or any(abs(b - k) < 0.13 for k in kicks):
                 continue
             on_eighth = self.triplets or abs(b * 2 - round(b * 2)) < 1e-6
-            if explicit or (on_eighth and rng.random() < 0.35 + 0.4 * self.s['complexity']):
+            if explicit or (on_eighth and rng.random() < (0.35 + 0.4 * self.s['complexity']) * self.who['bass']):
                 out.append((b, 'k', 96 if b == int(b) else 80, 0))
         return out
 
@@ -453,7 +539,8 @@ class _Player:
             p = 0.0
         if rng.random() >= p:
             return None
-        length = 1 + int(F * (bar_len - 1) * 0.75 + rng.random() * 0.8)
+        # Chi ama i giri lunghi li allunga, chi e' delicata li accorcia.
+        length = 1 + max(0, int(F * (bar_len - 1) * 0.75 + rng.random() * 0.8 + self.who['fill_len']))
         if k % 8 == 0:
             length += 1
         if transition > 0:
@@ -510,16 +597,21 @@ class _Player:
         if transition <= 0:
             pool = [f for f in pool if 'push' not in f['tags']] or pool
         pool = sorted(pool, key=lambda f: (f['density'], f['name']))
-        # Semplice -> fill radi, complesso -> fill fitti, con un po' di liberta'.
-        center = self.s['complexity'] * (len(pool) - 1)
+        # Semplice -> fill radi, complesso -> fill fitti, con un po' di liberta'. Il carattere sposta il
+        # centro (chi e' delicato resta sui radi) e pesa le etichette (giri di tom, lineari, morbidi...).
+        who = self.who
+        center = min(1.0, max(0.0, self.s['complexity'] + who['fill_dense'])) * (len(pool) - 1)
         width = max(2.0, len(pool) / 3.0)
-        weights = [max(0.05, 1.0 - abs(i - center) / width) for i in range(len(pool))]
+        weights = [max(0.05, 1.0 - abs(i - center) / width) * _taste(who, f) for i, f in enumerate(pool)]
         return rng.choices(pool, weights)[0]
 
     def variation(self, bar, hits, rng):
-        """Abbellimento in chiusura di frase senza fill."""
+        """Abbellimento in chiusura di frase senza fill, fra quelli preferiti dal batterista."""
         bar_len = self.bar_len
-        choice = rng.choice(('kick', 'open', 'ghosts', 'kick', 'splash' if self.level(bar) else 'ghosts'))
+        kick, open_, ghosts, splash = self.who['ends']
+        if not self.level(bar):
+            ghosts, splash = ghosts + splash, 0          # piano: niente splash
+        choice = rng.choices(('kick', 'open', 'ghosts', 'splash'), (kick, open_, ghosts, splash))[0]
         q = self.sub
         last = bar_len - q
         if choice == 'kick':
@@ -532,6 +624,13 @@ class _Player:
         else:
             hits.append((bar_len - 2 * q, 'sp', 84, 0))
         return hits
+
+
+def _taste(who, fill):
+    """Quanto piace un fill al batterista: la media delle sue preferenze per le etichette del fill
+    (quelle in terzine come le dritte: 'ttoms' e' un giro di tom)."""
+    tags = [drum_db.STRAIGHT_TAG.get(t, t) for t in fill['tags']]
+    return sum(who['fills'].get(t, 1.0) for t in tags) / len(tags) if tags else 1.0
 
 
 _LIGHT = {'h', 'o', 'r', 'b', 'p', 'sp'} | set(drum_db.PERCUSSION)
@@ -799,7 +898,7 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
                     choice, hold = names['hit1' if pl.level(int(T // bar_len)) else 'soft'], None
                 else:
                     hold = min(hold, room)
-            rel = drum_db.render_ending(db, choice, bar_len, hold, pl.stretch)
+            rel = drum_db.render_ending(db, choice, bar_len, hold, pl.stretch, T)
             ending_hits = [(T + p, lane, v, g) for p, lane, v, g in rel]
             ending_from = T + min(p for p, *_r in rel) - 1e-6
         silent.append((ending_from, float('inf')))
@@ -868,7 +967,7 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
             bar_hits = _apply_fill(bar_hits, fill, bar_len - length, bar_len)
             if arrival:
                 arrivals.add(bar + 1)
-        elif (bar - pl.origin + 1) % 4 == 0 and rng.random() < 0.25 + 0.55 * s['complexity']:
+        elif (bar - pl.origin + 1) % 4 == 0 and rng.random() < (0.25 + 0.55 * s['complexity']) * who['vary']:
             bar_hits = pl.variation(bar, bar_hits, rng)
         if plan is None and soon is not None and soon >= 0 and bar < last_bar:
             bar_hits = pl.variation(bar, bar_hits, random.Random(f"{s['seed']}:soon:{bar}"))
@@ -876,7 +975,9 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
             level = pl.level(bar)
             crash = CRASH if (bar // 2) % 2 == 0 or level < 2 else CRASH_2
             bar_hits = [h for h in bar_hits if not (abs(h[0]) < 0.01 and h[1] in ('h', 'o', 'r', 'b', 'c'))]
-            bar_hits += [(0, 'c2' if crash == CRASH_2 else 'c', 118 if level else 92, 0), (0, 'k', 112, 0)]
+            # Nelle parti piano chi ama lo splash arriva con quello, non col crash.
+            lane = 'sp' if level == 0 and who['splash'] >= 0.5 else ('c2' if crash == CRASH_2 else 'c')
+            bar_hits += [(0, lane, 118 if level else 92, 0), (0, 'k', 112, 0)]
         hits += [(at + p, lane, v, g) for p, lane, v, g in bar_hits]
 
     # Stacco: il colpo con la band, silenzio, e un lancio per la ripresa.
@@ -933,6 +1034,18 @@ def generate_in(shape, settings, start_beat, end_beat, bpm=120.0, channel=9, pre
     return [(min(round(beat * k, 6), end), data) for beat, data in events]
 
 
+_ACCENTED = {'h', 'r'}       # i piatti del tempo, accentati a modo del batterista
+
+
+def _subdivision(frac):
+    """La parte del movimento di una posizione: 0 battere, 1 'e', 2 '&', 3 'a' (in terzine: 1 e 3)."""
+    if frac < 1e-6 or frac > 1 - 1e-6:
+        return 0
+    if abs(frac - 0.5) < 1e-6:
+        return 2
+    return 1 if frac < 0.5 else 3
+
+
 def _render(hits, s, pl, start, end, bpm, channel, db):
     """Swing, umanizzazione, dinamica e kit: dai colpi alle coppie di eventi."""
     who, bar_len = pl.who, pl.bar_len
@@ -941,9 +1054,17 @@ def _render(hits, s, pl, start, end, bpm, channel, db):
     feel = s['humanizer']
     max_jitter = who['humanize'] * min(1.5, 2 * feel if feel < 0.5 else 0.5 + feel) / 1000.0 * float(bpm) / 60.0
     spread = who['dynamics'] / 100.0 * 3.0 * feel
-    lay = who['lay'] / 1000.0 * float(bpm) / 60.0
+    # La tasca del batterista (chi sta avanti, chi dietro) e lo swing suo: a umanizzatore 0 tutto sulla
+    # griglia, da 0.5 in su per intero.
+    pocket_amount = min(1.0, 2 * feel)
+    ms = pocket_amount / 1000.0 * float(bpm) / 60.0
+    lay = who['lay'] * ms
+    pocket = {lane: who['pocket'].get(group, 0) * ms for lane, group in _POCKET.items()}
     unit = db['swing_unit']
     swing = s['swing'] if unit else 0.0
+    if unit == 16:
+        swing = min(1.0, swing + who['swing16'] * pocket_amount)
+    accents = who['hats']
     notes = []
     voices = P.VOICES
     kit = {lane: s['kit'][part_of(note)] for lane, note in voices.items()}
@@ -976,6 +1097,9 @@ def _render(hits, s, pl, start, end, bpm, channel, db):
                 beat += swing / 6.0
         if lane in backbeat:
             beat += lay
+        else:
+            beat += pocket.get(lane, 0.0)
+        accent = accents[_subdivision(frac)] if lane in _ACCENTED else 1.0
         if start - 0.125 <= beat < start:
             beat = start                           # primo colpo appena in anticipo: sul bordo
         if beat < start - 1e-9 or beat >= last_ok:
@@ -983,7 +1107,7 @@ def _render(hits, s, pl, start, end, bpm, channel, db):
         beat += (rnd() * 2 - 1) * max_jitter
         beat = last_ok if beat > last_ok else (start if beat < start else beat)
         # Le ghost restano ghost anche nelle parti forti.
-        v = velocity * gains[bar][0 if velocity >= 50 else 1] * (1 + (rnd() * 2 - 1) * spread)
+        v = velocity * accent * gains[bar][0 if velocity >= 50 else 1] * (1 + (rnd() * 2 - 1) * spread)
         if frac < 1e-6 and lane in pulse:
             v += 3
         if v > _KNEE:                              # sopra il ginocchio si comprime: gli accenti restano accenti

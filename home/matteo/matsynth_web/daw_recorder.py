@@ -1267,10 +1267,16 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         """Rimozione di Taglia/Cancella intervallo (sotto _edit, validazione
         gia' fatta). Un livello di undo solo se qualcosa cambia."""
         events = self.tracks[channel]
-        if indices is None:
-            indices = self._owned_by_id(events, self._ids(channel), start, end) if events else set()
         contained = [int(c['id']) for c in self.clips[channel]
                      if c['start_beat'] >= start and c['end_beat'] <= end]
+        if indices is None:
+            ids = self._ids(channel)
+            indices = self._owned_by_id(events, ids, start, end) if events else set()
+            # Cancella intervallo non tocca le clip batterista che restano (bloccate o no): solo quelle
+            # interamente dentro se ne vanno, con le loro note.
+            keep = self._drum_clip_ids(channel) - set(contained)
+            if keep:
+                indices = {i for i in indices if ids[i] not in keep}
         if not indices and not contained:
             return {'removed': 0, 'clips_removed': []}
         self._push_undo()
@@ -1911,8 +1917,9 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                 events = self.tracks[ch]
                 new_beats = {}
                 modified = 0
+                drum_ids, ids = self._drum_clip_ids(ch), self._ids(ch)
                 for _n, _v, on_beat, off_beat, on_idx, off_idx in self._pair_notes(events):
-                    if off_idx < 0:
+                    if off_idx < 0 or ids[on_idx] in drum_ids:          # il batterista non si quantizza
                         continue
                     q_on = self._quantize_beat_pos(on_beat, grid_beats, swing, strength)
                     q_off = q_on + max(0.0, off_beat - on_beat)
@@ -2039,8 +2046,9 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
 
             updated = list(events)
             modified = 0
+            drum_ids, ids = self._drum_clip_ids(channel), self._ids(channel)
             for idx, (beat, data) in enumerate(events):
-                if pair_indices is not None and idx not in pair_indices:
+                if (pair_indices is not None and idx not in pair_indices) or ids[idx] in drum_ids:
                     continue
                 if (data[0] & 0xF0) in (0x80, 0x90) and len(data) > 2:
                     new_note = max(0, min(127, int(data[1]) + semitones))
@@ -2397,8 +2405,11 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             merged = {'id': new_id, 'start_beat': min_start, 'end_beat': max_end,
                       'name': f'Merged {new_id}', 'created_at': time.time()}
             # Resta batterista solo se lo sono tutte: altrimenti rigenerando si perderebbero note.
+            # Se una era bloccata lo e' anche l'unione: le sue note restano.
             if all('drums' in c for c in matching):
                 merged['drums'] = min(matching, key=lambda c: c['start_beat'])['drums']
+                if any(c['drums'].get('locked') for c in matching):
+                    merged['drums'] = {**merged['drums'], 'locked': True}
             self.clips[channel].append(merged)
             ids = self._ids(channel)
             if any(c in id_set for c in ids):

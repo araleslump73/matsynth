@@ -544,6 +544,26 @@ test('pad del batterista: x = complessita, y = forza (alto = forte), dentro 0..1
     assert.deepEqual(keys, ['fill', 'ghosts', 'swing', 'humanizer', 'dynamics', 'cymbals']);
 });
 
+test('clip del batterista bloccata: restano solo Sblocca (anche in Play) e Converti', () => {
+    const drums = require('../../home/matteo/matsynth_web/static/js/studio_drums.js');
+    const free = { style: 'rock', locked: false }, locked = { style: 'rock', locked: true };
+    assert.deepEqual(drums.controlState(free, false, false), { locked: false, settings: true, lock: true, pickup: true });
+    assert.deepEqual(drums.controlState(free, false, true), { locked: false, settings: true, lock: true, pickup: false });
+    assert.deepEqual(drums.controlState(locked, false, false), { locked: true, settings: false, lock: true, pickup: false });
+    assert.deepEqual(drums.controlState(locked, false, true), { locked: true, settings: false, lock: true, pickup: false });
+    assert.deepEqual(drums.controlState(locked, true, false), { locked: true, settings: false, lock: false, pickup: false });
+    assert.deepEqual(drums.controlState({ style: 'rock' }, false, false).locked, false);       // clip salvata prima del blocco
+    // Le scritte del blocco esistono in tutte e due le lingue.
+    const js = fs.readFileSync(path.join(__dirname, '../../home/matteo/matsynth_web/static/js/studio_drums.js'), 'utf8')
+        + fs.readFileSync(path.join(__dirname, '../../home/matteo/matsynth_web/static/js/studio.js'), 'utf8');
+    const used = new Set([...js.matchAll(/'(drummer\.[a-z_]*bloc[a-z_]*)'/g)].map(x => x[1]));
+    assert.ok(used.size >= 6, [...used].join());
+    for (const lang of ['it', 'en']) {
+        const dict = JSON.parse(fs.readFileSync(path.join(__dirname, '../../home/matteo/matsynth_web/static/lang/' + lang + '.json'), 'utf8'));
+        for (const k of used) assert.ok(dict[k], lang + ' manca ' + k);
+    }
+});
+
 test('loopEdgeAt: prende il margine vicino, niente lontano o senza loop', () => {
     assert.equal(m.loopEdgeAt(130, 4, 8, 32, 8), 'start');
     assert.equal(m.loopEdgeAt(250, 4, 8, 32, 8), 'end');

@@ -1,6 +1,7 @@
 /* MatSynth - studio.css (fase ui-studio): vista Studio nuova (trasporto, tracce, timeline, inspector).
  * Prefisso st- per non collidere con Bootstrap.
- * Niente animazioni/transizioni: sul Pi e sui tablet economici costano reflow. Target tocco >= 44 px. */
+ * Niente animazioni/transizioni: sul Pi e sui tablet economici costano reflow. Unica eccezione: l'entrata dei Dettagli
+ * (solo opacita' e transform, spenta con "riduci movimento"; vedi in fondo). Target tocco >= 44 px. */
 
 .st-root {
     --st-head: 236px;          /* = HEAD_W in studio.js: righello, playhead e densita' si allineano alle corsie su questo valore */
@@ -174,7 +175,11 @@
     display: flex; align-items: center; gap: 4px; padding: 0 4px 0 0;
     background: var(--ms-surface); border-right: 1px solid var(--ms-border);
 }
-.st-row.is-selected .st-head { background: #1b1b2e; box-shadow: inset 3px 0 0 var(--ms-accent); }
+/* Traccia selezionata: velo nel suo colore (--st-row-c, da studio.js) sotto i comandi e barretta del colore accesa. */
+.st-head::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; opacity: 0; background: linear-gradient(90deg, var(--st-row-c, var(--ms-accent)), transparent 85%); }
+.st-row.is-selected .st-head { background: #15151f; }
+.st-row.is-selected .st-head::before { opacity: 0.16; }
+.st-row.is-selected .st-head-color { box-shadow: 0 0 14px 1px var(--st-row-c, var(--ms-accent)); }
 .st-head-color { flex: 0 0 5px; align-self: stretch; }
 .st-head-name {
     flex: 1 1 auto; min-width: 0; min-height: var(--ms-touch); display: flex; align-items: center; gap: 6px;
@@ -188,9 +193,10 @@
     border: 1px solid var(--ms-border); background: var(--ms-surface-2); color: var(--ms-text-dim);
     font-size: 0.75rem; font-weight: 800; cursor: pointer; touch-action: manipulation;
 }
-.st-arm[aria-pressed="true"] { background: var(--ms-danger-bg); border-color: var(--ms-danger); color: #fff; }
-.st-mute[aria-pressed="true"] { background: #7a5c00; border-color: var(--ms-warn); color: #fff; }
-.st-solo[aria-pressed="true"] { background: #00605a; border-color: #44ffcc; color: #fff; }
+/* R M S accesi: gli stessi colori dei pulsanti Arma / Muto / Solo nei Dettagli */
+.st-arm[aria-pressed="true"] { background: linear-gradient(180deg, #f44336, #b71c1c); border-color: #ff8a80; color: #fff; box-shadow: 0 0 10px rgba(255, 82, 82, 0.5); }
+.st-mute[aria-pressed="true"] { background: linear-gradient(180deg, #ffd54f, #ffb300); border-color: #ffe082; color: #241a00; box-shadow: 0 0 10px rgba(255, 193, 7, 0.4); }
+.st-solo[aria-pressed="true"] { background: linear-gradient(180deg, #64ffda, #00bfa5); border-color: #a7ffeb; color: #002a22; box-shadow: 0 0 10px rgba(29, 233, 182, 0.4); }
 
 .st-lane { position: relative; flex: 0 0 auto; height: 100%; z-index: 1; touch-action: pan-x pan-y; }
 /* Griglia: battute (piu' marcate), movimenti e suddivisioni. --st-measure, --st-beat e --st-sub li imposta studio.js in
@@ -239,20 +245,10 @@
 .st-cmdgroup-xpose .st-btn { min-width: 38px; padding: 0 4px; }
 
 /* ── Inspector ───────────────────────────────────────────────────── */
-.st-tabs { display: flex; border-bottom: 1px solid var(--ms-border); }
-.st-tab {
-    flex: 1 1 0; min-height: var(--ms-touch); background: transparent; border: 0; border-bottom: 3px solid transparent;
-    color: var(--ms-text-dim); font-weight: 600; font-size: 0.85rem; cursor: pointer; touch-action: manipulation;
-}
-.st-tab[aria-selected="true"] { color: #fff; border-bottom-color: var(--ms-accent); }
-.st-pane { flex: 1 1 auto; overflow-y: auto; padding: 10px 12px 16px; -webkit-overflow-scrolling: touch; }
+/* Schede, riquadri e comandi dei Dettagli: sezione "Dettagli: revisione grafica" in fondo al file. */
+.st-pane { flex: 1 1 auto; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .st-pane[hidden] { display: none; }
-.st-kv { display: flex; justify-content: space-between; gap: 8px; font-size: 0.85rem; margin-bottom: 6px; }
-.st-kv span:first-child { color: var(--ms-text-dim); }
 .st-pane .ms-card-title { margin-top: 14px; }
-.st-swatches { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }
-.st-swatch { min-height: 36px; border-radius: 6px; border: 2px solid transparent; cursor: pointer; touch-action: manipulation; }
-.st-swatch[aria-pressed="true"] { border-color: #fff; box-shadow: 0 0 0 2px #000 inset; }
 
 
 /* ── Navigatore orizzontale (al posto della scrollbar della timeline) ─────────────────────────
@@ -393,19 +389,25 @@
 .st-inspector {
     position: absolute; z-index: 35; top: 0; right: 0; bottom: 0; width: min(var(--st-insp-w, 360px), 92vw);
     display: flex; flex-direction: column; min-height: 0;
-    background: var(--ms-surface); border-left: 2px solid var(--ms-accent); box-shadow: -10px 0 28px rgba(0, 0, 0, 0.55);
+    /* colore della traccia selezionata: lo riscrive studio.js (paintInspectorColor); questi sono i valori senza selezione */
+    --st-tc: var(--ms-accent); --st-tc-10: rgba(0, 212, 255, 0.10); --st-tc-20: rgba(0, 212, 255, 0.20);
+    --st-tc-35: rgba(0, 212, 255, 0.35); --st-tc-60: rgba(0, 212, 255, 0.60); --st-line: rgba(255, 255, 255, 0.07);
+    background:
+        radial-gradient(130% 280px at 100% -60px, var(--st-tc-20), transparent 70%),
+        linear-gradient(180deg, #14141e, #0f0f16 70%);
+    border-left: 1px solid var(--st-tc-35); box-shadow: -14px 0 40px rgba(0, 0, 0, 0.6), inset 1px 0 0 var(--st-tc-10);
 }
 .st-inspector[hidden] { display: none; }
-.st-insp-head { display: flex; align-items: stretch; border-bottom: 1px solid var(--ms-border); }
-.st-insp-head .st-tabs { flex: 1 1 auto; border-bottom: 0; }
-.st-insp-head > .st-btn { border: 0; border-radius: 0; background: transparent; }
 /* Schermi larghi: il cassetto affianca la timeline invece di coprirla. */
 @media (min-width: 1400px) {
     .st-root.has-inspector .st-main { margin-right: min(var(--st-insp-w, 360px), 92vw); }
-    .st-inspector { box-shadow: none; border-left: 1px solid var(--ms-border); }
+    .st-inspector { box-shadow: inset 1px 0 0 var(--st-tc-10); }
 }
 @media (max-width: 700px), (max-width: 1023px) and (orientation: portrait) {
-    .st-inspector { top: auto; left: 0; width: auto; height: var(--st-insp-h, auto); max-height: var(--st-insp-h, 60%); border-left: 0; border-top: 2px solid var(--ms-accent); box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.55); }
+    .st-inspector {
+        top: auto; left: 0; width: auto; height: var(--st-insp-h, auto); max-height: var(--st-insp-h, 60%);
+        border-left: 0; border-top: 1px solid var(--st-tc-60); border-radius: 18px 18px 0 0; box-shadow: 0 -14px 36px rgba(0, 0, 0, 0.6);
+    }
 }
 
 /* Maniglie per ridimensionare i pannelli: linea sottile, presa larga (pseudo-elemento), solo dove servono.
@@ -424,9 +426,6 @@
     .st-insp-grip::before { top: -8px; bottom: -8px; left: 0; right: 0; }
     .st-insp-grip::after { top: 4px; left: 50%; width: 44px; height: 4px; margin: 0 0 0 -22px; }
 }
-.st-kv-dim { opacity: 0.6; font-size: 0.75rem; }
-.st-adv { margin: 10px 0; }
-.st-adv > summary { min-height: var(--ms-touch); display: flex; align-items: center; cursor: pointer; color: var(--ms-text-dim); font-size: 0.82rem; font-weight: 700; }
 
 /* S7 - stato vuoto */
 .st-empty {
@@ -438,11 +437,19 @@
 .st-empty .ms-actions { justify-content: center; }
 @media (max-width: 767px) { .st-empty { left: 12px; right: 12px; } }
 
-/* S8 - clip piu' leggibili */
+/* S8 - clip piu' leggibili. Revisione 2026-12: fascia del nome piena nel colore della traccia (come le regioni dei DAW),
+ * corpo velato; il velo e' il colore sotto uno strato scuro, cosi' basta --st-clip-color in esadecimale. La fascia e'
+ * alta quanto il nome (18 px): le note della densita' partono 16 px sotto il bordo. Selezionata: piu' luminosa, con alone. */
 .st-clip { border-radius: 8px; border-width: 1px; }
-.st-clip::before { opacity: 0.28; }
-.st-clip-name { padding: 3px 8px; font-size: 0.74rem; letter-spacing: 0.2px; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8); }
-.st-clip.is-selected { border-width: 2px; box-shadow: 0 0 0 2px #fff inset, 0 0 0 1px var(--ms-accent); }
+.st-clip::before {
+    opacity: 1;
+    background: linear-gradient(180deg, rgba(14, 14, 24, 0.4) 0, rgba(14, 14, 24, 0.4) 18px, rgba(14, 14, 24, 0.74) 18px), var(--st-clip-color);
+}
+.st-clip-name { padding: 2px 8px; line-height: 14px; font-size: 0.74rem; letter-spacing: 0.2px; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8); }
+.st-clip.is-selected { border-width: 2px; box-shadow: 0 0 0 2px #fff inset, 0 0 0 1px var(--st-clip-color), 0 0 18px -2px var(--st-clip-color); }
+.st-clip.is-selected::before {
+    background: linear-gradient(180deg, rgba(14, 14, 24, 0.12) 0, rgba(14, 14, 24, 0.12) 18px, rgba(14, 14, 24, 0.6) 18px), var(--st-clip-color);
+}
 
 /* Larghezza: sotto i 1440 px le azioni secondarie della barra restano icone (titolo e aria-label invariati);
    la barra flottante va a capo invece di tagliare i comandi. */
@@ -549,6 +556,17 @@
 .st-dr-meter-note { margin: 8px 0 0; padding: 8px 10px; border-radius: 8px; font-size: 0.8rem; line-height: 1.35;
     color: #ffd8a0; background: rgba(255, 171, 64, 0.12); border: 1px solid rgba(255, 171, 64, 0.35); }
 .st-dr-head .ms-card-title { margin: 0; font-size: 0.86rem; font-weight: 800; letter-spacing: 1.4px; color: #fff; }
+/* Blocca (in testata, a destra): acceso quando la clip tiene le sue note; sotto la testata l'avviso, dello stesso colore. */
+.st-dr-lock {
+    margin-left: auto; display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 12px;
+    border: 1px solid var(--ms-border); border-radius: 8px; background: transparent; color: var(--ms-text-dim); font-weight: 700;
+}
+.st-dr-lock[aria-pressed="true"] { border-color: rgba(255, 171, 64, 0.55); background: rgba(255, 171, 64, 0.14); color: #ffd8a0; }
+.st-dr-lock:focus-visible { outline: none; box-shadow: var(--ms-focus); }
+.st-dr-lock:disabled { opacity: 0.5; cursor: not-allowed; }
+.st-dr-lock-note { margin: 8px 0 0; padding: 8px 10px; border-radius: 8px; font-size: 0.8rem; line-height: 1.35;
+    color: #ffd8a0; background: rgba(255, 171, 64, 0.08); border: 1px solid rgba(255, 171, 64, 0.3); }
+.st-clip-locked .st-clip-name::after { content: '\1F512'; margin-left: 4px; }
 .st-dr-head-icon {
     display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 9px;
     background: linear-gradient(135deg, var(--ms-accent), var(--dr-violet)); color: #0b0b12; font-size: 0.85rem;
@@ -727,7 +745,8 @@
 }
 @media (min-width: 600px) and (max-width: 1023px) and (orientation: portrait) {
     .st-drums { display: grid; grid-template-columns: 1fr 1fr; column-gap: 20px; row-gap: 16px; align-items: start; }
-    .st-drums > .st-dr-head, .st-drums > .st-dr-who, .st-drums > .st-dr-more, .st-drums > .st-dr-actions { grid-column: 1 / -1; }
+    .st-drums > .st-dr-head, .st-drums > .st-dr-who, .st-drums > .st-dr-more, .st-drums > .st-dr-actions,
+    .st-drums > .st-dr-meter-note, .st-drums > .st-dr-lock-note { grid-column: 1 / -1; }
     .st-dr-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
     .st-dr-pad { height: 150px; }
 }
@@ -776,3 +795,279 @@
     border: 1px solid var(--ms-border); border-radius: var(--ms-radius); background: var(--ms-surface); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
 }
 .st-actl-menu[hidden] { display: none; }
+
+/* ══ Dettagli: revisione grafica (2026-12) ═════════════════════════════════════════════════════════════════════
+ * Clip | Traccia | Suono parlano della traccia che si guarda: il suo colore (--st-tc e le trasparenze --st-tc-10/20/35/60,
+ * scritti da studio.js) tinge il pannello, la scheda attiva, la scheda "eroe" in cima, le icone e il pulsante principale.
+ * Spazi: padding 14, distanza 12 tra i riquadri, 8 tra i comandi; ogni comando e' alto almeno 44 px. I comandi sono
+ * tasselli di misura fissa (icona sopra, nome sotto, due righe al massimo), i distruttivi stanno a parte, rossi, in fondo.
+ * Solo sfondi, bordi e ombre fermi. L'unico movimento e' l'entrata del pannello e della scheda: opacita' e transform,
+ * composti dalla GPU senza ricalcolare la pagina, e spenti con "riduci movimento". */
+
+/* Testata: schede a pillola con icona + chiudi */
+.st-insp-head { display: flex; align-items: center; gap: 6px; padding: 10px 8px 10px 12px; border-bottom: 1px solid var(--st-line); }
+.st-insp-head .st-tabs {
+    flex: 1 1 auto; min-width: 0; display: flex; gap: 3px; padding: 3px;
+    border: 1px solid var(--st-line); border-radius: 14px; background: rgba(6, 6, 12, 0.6);
+}
+.st-tab {
+    flex: 1 1 0; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    min-height: var(--ms-touch); padding: 0 6px; border: 0; border-radius: 11px; background: transparent;
+    color: var(--ms-text-dim); font-size: 0.84rem; font-weight: 700; letter-spacing: 0.2px; cursor: pointer; touch-action: manipulation;
+}
+.st-tab i { font-size: 0.82rem; }
+.st-tab span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-tab:hover { color: #fff; background: rgba(255, 255, 255, 0.04); }
+.st-tab[aria-selected="true"] {
+    color: #fff; background: linear-gradient(180deg, var(--st-tc-35), var(--st-tc-10));
+    box-shadow: inset 0 0 0 1px var(--st-tc-60), 0 6px 16px -6px var(--st-tc-60);
+}
+.st-tab[aria-selected="true"] i { color: var(--st-tc); }
+.st-tab:focus-visible { outline: none; box-shadow: var(--ms-focus); }
+.st-insp-head > .st-insp-x {
+    flex: 0 0 var(--ms-touch); width: var(--ms-touch); min-width: var(--ms-touch); height: var(--ms-touch); padding: 0;
+    border: 0; border-radius: 12px; background: transparent; color: var(--ms-text-dim);
+}
+.st-insp-head > .st-insp-x:hover { background: rgba(255, 255, 255, 0.06); color: #fff; }
+
+/* Corpo: colonna di riquadri con distanze uguali (gap: i blocchi nascosti non lasciano buchi) */
+.st-inspector .st-pane:not([hidden]) { display: flex; flex-direction: column; gap: 12px; padding: 14px 14px 28px; overscroll-behavior: contain; }
+.st-inspector .st-pane > * { flex: 0 0 auto; }
+.st-stack { display: flex; flex-direction: column; gap: 12px; }
+.st-stack[hidden], .st-sec[hidden], .st-pane-empty[hidden] { display: none; }
+.st-inspector .st-drums { margin-top: 0; }
+
+/* Stato vuoto: icona nel colore, testo centrato */
+.st-pane-empty {
+    display: flex; flex-direction: column; align-items: center; gap: 14px; margin: 4px 0 0; padding: 30px 22px;
+    text-align: center; font-size: 0.86rem; line-height: 1.5; color: var(--ms-text-dim);
+    border: 1px dashed rgba(255, 255, 255, 0.12); border-radius: 18px;
+    background: radial-gradient(120% 100% at 50% 0%, var(--st-tc-10), transparent 70%);
+}
+.st-pane-empty::before {
+    content: "\f25a"; font-family: "Font Awesome 6 Free"; font-weight: 900;
+    display: flex; align-items: center; justify-content: center; width: 58px; height: 58px; border-radius: 18px;
+    background: linear-gradient(145deg, var(--st-tc-35), var(--st-tc-10)); color: var(--st-tc); font-size: 1.4rem;
+    box-shadow: inset 0 0 0 1px var(--st-tc-35), 0 12px 26px -10px var(--st-tc-60);
+}
+#st-track-empty::before { content: "\f1de"; }
+#st-sound-empty::before { content: "\f83e"; }
+
+/* Scheda "eroe": chi e' selezionato, nel colore della traccia */
+.st-hero, .st-inspector .pp-head {
+    position: relative; overflow: hidden; padding: 14px; border-radius: 18px; border: 1px solid var(--st-tc-35);
+    background:
+        radial-gradient(120% 90% at 0% 0%, var(--st-tc-20), transparent 60%),
+        linear-gradient(160deg, rgba(255, 255, 255, 0.04), rgba(0, 0, 0, 0.2)),
+        #15151f;
+    box-shadow: 0 14px 32px -12px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.st-hero::before, .st-inspector .pp-head::before {         /* filo di luce sul bordo alto */
+    content: ""; position: absolute; left: 18px; right: 18px; top: 0; height: 1px; pointer-events: none;
+    background: linear-gradient(90deg, transparent, var(--st-tc), transparent);
+}
+.st-hero-top { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.st-hero-chip {
+    flex: 0 0 46px; width: 46px; height: 46px; display: flex; align-items: center; justify-content: center; border-radius: 14px;
+    background: linear-gradient(145deg, rgba(255, 255, 255, 0.4), rgba(255, 255, 255, 0) 55%), var(--st-tc);
+    color: #0b0b12; font-size: 1.1rem; font-weight: 900; font-variant-numeric: tabular-nums;
+    box-shadow: 0 8px 20px -6px var(--st-tc-60), inset 0 -2px 0 rgba(0, 0, 0, 0.2);
+}
+.st-hero-chip i { display: none; }
+[data-kind="midi"] .st-ico-midi, [data-kind="drums"] .st-ico-drums, [data-kind="audio"] .st-ico-audio { display: inline-block; }
+.st-hero-num { font-size: 1.25rem; }
+.st-hero-titles { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.st-hero-name { font-size: 1.22rem; font-weight: 800; line-height: 1.15; letter-spacing: 0.2px; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.st-hero-sub { font-size: 0.78rem; font-weight: 600; color: var(--ms-text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.st-hero-id {
+    flex: 0 0 auto; align-self: flex-start; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--st-line);
+    background: rgba(0, 0, 0, 0.3); color: var(--ms-text-dim); font-size: 0.7rem; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.st-hero-preview {
+    display: block; width: 100%; height: 72px; margin-top: 14px; border-radius: 12px;
+    background: linear-gradient(180deg, rgba(0, 0, 0, 0.45), rgba(0, 0, 0, 0.22)); box-shadow: inset 0 0 0 1px var(--st-line);
+}
+.st-hero-preview[hidden] { display: none; }
+.st-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.st-stat { min-width: 0; display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; border-radius: 12px; border: 1px solid var(--st-line); background: rgba(0, 0, 0, 0.28); }
+.st-stat span { font-size: 0.62rem; font-weight: 800; letter-spacing: 0.9px; text-transform: uppercase; color: var(--ms-text-dim); }
+.st-stat strong { font-size: 1rem; font-weight: 800; color: #fff; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Pulsante principale (Modifica note; non .st-primary: e' gia' di Impostazioni): pieno nel colore della traccia */
+.st-cta {
+    width: 100%; min-height: 50px; border: 0; border-radius: 14px; color: #0b0b12; font-size: 0.95rem; font-weight: 800;
+    background: linear-gradient(135deg, rgba(255, 255, 255, 0.4), rgba(255, 255, 255, 0) 60%), var(--st-tc);
+    box-shadow: 0 10px 24px -10px var(--st-tc-60), inset 0 -2px 0 rgba(0, 0, 0, 0.18);
+}
+.st-cta:hover { background: linear-gradient(135deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.08) 60%), var(--st-tc); color: #0b0b12; }
+.st-cta:active, .st-tile:active:not([aria-disabled="true"]), .st-seg button:active:not([aria-disabled="true"]), .st-flag:active { transform: translateY(1px); }
+
+/* Riquadro apribile (posizione esatta) */
+.st-fold { border: 1px solid var(--st-line); border-radius: 14px; background: rgba(255, 255, 255, 0.02); }
+.st-fold > summary {
+    display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 0 14px; list-style: none;
+    font-size: 0.84rem; font-weight: 700; color: var(--ms-text); cursor: pointer; touch-action: manipulation;
+}
+.st-fold > summary::-webkit-details-marker { display: none; }
+.st-fold > summary > i { width: 1em; font-size: 0.85rem; text-align: center; color: var(--st-tc); }
+.st-fold > summary > span { flex: 1 1 auto; min-width: 0; }
+.st-fold > summary::after { content: ''; flex: none; width: 7px; height: 7px; margin: 0 4px 3px 0; border-right: 2px solid var(--ms-text-dim); border-bottom: 2px solid var(--ms-text-dim); transform: rotate(45deg); }
+.st-fold[open] > summary::after { margin: 3px 4px 0 0; transform: rotate(-135deg); }
+.st-fold-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; padding: 2px 14px 14px; }
+.st-fold-body .ms-field { margin: 0; }
+.st-fold-body .ms-btn { width: 100%; min-width: 0; padding: 0 10px; }
+
+/* Sezioni: riquadro con titolo e icona nel colore della traccia */
+.st-sec {
+    display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 16px; border: 1px solid var(--st-line);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.028), rgba(255, 255, 255, 0.01));
+}
+.st-sec > .ms-field, .st-sec > .ms-note, .st-sec > .st-check { margin: 0; }
+.st-sec-title {
+    display: flex; align-items: center; gap: 9px; margin: 0;
+    font-size: 0.7rem; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; color: var(--ms-text-dim);
+}
+.st-sec-title i {
+    flex: 0 0 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px;
+    background: var(--st-tc-20); color: var(--st-tc); font-size: 0.7rem;
+}
+.st-sec-danger { border-color: rgba(255, 82, 82, 0.22); background: linear-gradient(180deg, rgba(255, 82, 82, 0.06), rgba(255, 82, 82, 0.015)); }
+.st-sec-danger .st-sec-title i { background: rgba(255, 82, 82, 0.16); color: #ff6b6b; }
+
+/* Controlli comuni dentro i Dettagli: stessi raggi, bordi e fondo */
+.st-inspector .ms-field > span { font-size: 0.74rem; font-weight: 700; color: var(--ms-text-dim); }
+.st-inspector .ms-select { border-radius: 12px; border-color: var(--st-line); background: rgba(0, 0, 0, 0.3); }
+.st-inspector .ms-select:focus { outline: none; border-color: var(--st-tc-60); box-shadow: 0 0 0 3px var(--st-tc-20); }
+.st-inspector .ms-btn-secondary { border-radius: 12px; border-color: var(--st-line); background: rgba(255, 255, 255, 0.045); }
+.st-inspector .ms-btn-secondary:hover { border-color: var(--st-tc-35); background: var(--st-tc-10); }
+.st-inspector .ms-btn-secondary i { color: var(--st-tc); }
+.st-inspector .st-check { align-items: flex-start; line-height: 1.4; }
+.st-inspector .st-check input { flex: 0 0 22px; margin-top: 1px; accent-color: var(--st-tc); }
+.st-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.st-pair .ms-btn { min-width: 0; padding: 4px 10px; line-height: 1.15; }
+
+/* Tasselli dei comandi: misura fissa, icona in un riquadro colorato, nome su due righe al massimo */
+.st-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; }
+.st-tile {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; min-width: 0; min-height: 78px; padding: 10px 6px 8px;
+    border: 1px solid var(--st-line); border-radius: 14px; background: linear-gradient(180deg, #1c1c29, #161620);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    color: var(--ms-text); font: inherit; font-size: 0.74rem; font-weight: 700; line-height: 1.15; text-align: center; cursor: pointer; touch-action: manipulation;
+}
+.st-tile i {
+    width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; border-radius: 11px;
+    background: var(--st-tc-10); color: var(--st-tc); font-size: 0.92rem; box-shadow: inset 0 0 0 1px var(--st-tc-20);
+}
+.st-tile span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-width: 100%; overflow: hidden; overflow-wrap: anywhere; }
+.st-tile:hover:not([aria-disabled="true"]) { border-color: var(--st-tc-35); background: linear-gradient(180deg, var(--st-tc-10), #161620); }
+.st-tile:focus-visible, .st-seg button:focus-visible, .st-dz:focus-visible, .st-flag:focus-visible, .st-name-ok:focus-visible { outline: none; box-shadow: var(--ms-focus); }
+.st-tile[aria-disabled="true"] { opacity: 0.38; cursor: not-allowed; }
+.st-tile[aria-disabled="true"] i { background: rgba(255, 255, 255, 0.04); color: var(--ms-text-dim); box-shadow: none; }
+
+/* Trasponi: un controllo solo, ottave ai lati (nel colore) e semitoni al centro */
+.st-seg { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; padding: 3px; border-radius: 14px; border: 1px solid var(--st-line); background: rgba(0, 0, 0, 0.3); }
+.st-seg button {
+    min-width: 0; min-height: var(--ms-touch); border: 0; border-radius: 11px; background: transparent; color: var(--st-tc);
+    font: inherit; font-size: 0.95rem; font-weight: 800; font-variant-numeric: tabular-nums; cursor: pointer; touch-action: manipulation;
+}
+.st-seg button:nth-child(2), .st-seg button:nth-child(3) { background: rgba(255, 255, 255, 0.05); color: #fff; }
+.st-seg button:hover:not([aria-disabled="true"]) { background: var(--st-tc-20); color: #fff; }
+.st-seg button[aria-disabled="true"] { color: var(--ms-text-dim); opacity: 0.45; cursor: not-allowed; }
+
+/* Comandi distruttivi: in fondo, rossi */
+.st-dangers { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+.st-dz {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; min-height: 46px; padding: 0 12px;
+    border: 1px solid rgba(255, 82, 82, 0.3); border-radius: 12px; background: rgba(255, 82, 82, 0.06);
+    color: #ff9a92; font: inherit; font-size: 0.82rem; font-weight: 700; cursor: pointer; touch-action: manipulation;
+}
+.st-dz span { min-width: 0; line-height: 1.15; text-align: left; }
+.st-dz:hover:not([aria-disabled="true"]) { border-color: rgba(255, 82, 82, 0.65); background: rgba(255, 82, 82, 0.16); color: #fff; }
+.st-dz[aria-disabled="true"] { opacity: 0.38; cursor: not-allowed; }
+.st-dz-wide { grid-column: 1 / -1; }
+
+/* Traccia: nome modificabile nell'eroe, Arma / Muto / Solo grandi e colorati, volume */
+.st-name-edit { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.st-name-input {
+    flex: 1 1 auto; min-width: 0; height: var(--ms-touch); padding: 0 12px; border: 1px solid transparent; border-radius: 12px;
+    background: rgba(0, 0, 0, 0.25); color: #fff; font-size: 1.12rem; font-weight: 800; letter-spacing: 0.2px;
+}
+.st-name-input:hover { border-color: var(--st-line); }
+.st-name-input:focus { outline: none; border-color: var(--st-tc-60); box-shadow: 0 0 0 3px var(--st-tc-20); }
+.st-name-ok {
+    flex: 0 0 var(--ms-touch); height: var(--ms-touch); display: inline-flex; align-items: center; justify-content: center; padding: 0;
+    border: 1px solid var(--st-tc-35); border-radius: 12px; background: var(--st-tc-10); color: var(--st-tc); cursor: pointer; touch-action: manipulation;
+}
+.st-name-ok:hover:not([aria-disabled="true"]) { background: var(--st-tc-20); }
+.st-name-ok[aria-disabled="true"] { opacity: 0.4; cursor: not-allowed; }
+.st-flags { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 14px; }
+.st-flag {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; min-height: 46px; padding: 0 8px;
+    border: 1px solid var(--st-line); border-radius: 12px; background: rgba(0, 0, 0, 0.28);
+    color: var(--ms-text-dim); font: inherit; font-size: 0.86rem; font-weight: 800; cursor: pointer; touch-action: manipulation;
+}
+.st-flag i { font-size: 0.82rem; }
+.st-flag[data-flag="arm"] i { color: #ff5252; }
+.st-flag[data-flag="mute"] i { color: #ffc107; }
+.st-flag[data-flag="solo"] i { color: #1de9b6; }
+.st-flag:hover { color: #fff; border-color: rgba(255, 255, 255, 0.16); }
+.st-flag[aria-pressed="true"] i { color: inherit; }
+.st-flag[data-flag="arm"][aria-pressed="true"] { color: #fff; border-color: #ff8a80; background: linear-gradient(180deg, #f44336, #b71c1c); box-shadow: 0 8px 20px -8px rgba(255, 82, 82, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.25); }
+.st-flag[data-flag="mute"][aria-pressed="true"] { color: #241a00; border-color: #ffe082; background: linear-gradient(180deg, #ffd54f, #ffb300); box-shadow: 0 8px 20px -8px rgba(255, 193, 7, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.4); }
+.st-flag[data-flag="solo"][aria-pressed="true"] { color: #002a22; border-color: #a7ffeb; background: linear-gradient(180deg, #64ffda, #00bfa5); box-shadow: 0 8px 20px -8px rgba(29, 233, 182, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.4); }
+
+/* Colori: pastiglie tonde, quella scelta con anello e spunta */
+.st-swatches { display: grid; grid-template-columns: repeat(8, minmax(0, 40px)); justify-content: space-between; gap: 8px; }
+.st-swatch {
+    position: relative; width: 100%; aspect-ratio: 1 / 1; min-height: 28px; padding: 0; border: 0; border-radius: 50%; cursor: pointer; touch-action: manipulation;
+    box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.3), inset 0 -3px 6px rgba(0, 0, 0, 0.25);
+}
+.st-swatch:hover { box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.3), 0 0 0 2px rgba(255, 255, 255, 0.25); }
+.st-swatch[aria-pressed="true"] { box-shadow: 0 0 0 2px #15151f, 0 0 0 4px #fff, 0 6px 14px rgba(0, 0, 0, 0.5); }
+.st-swatch[aria-pressed="true"]::after {
+    content: ""; position: absolute; left: 50%; top: 44%; width: 36%; height: 18%;
+    border-left: 3px solid #0b0b12; border-bottom: 3px solid #0b0b12; transform: translate(-50%, -50%) rotate(-45deg);
+}
+
+/* Suono (part_panel.js montato nei Dettagli; Suona non cambia): testata come l'eroe, display del suono "acceso",
+ * schede a pillola, gruppi di manopole a tutta larghezza con il pallino del loro colore. */
+.st-inspector .pp-head { gap: 12px; margin-bottom: 12px; }
+.st-inspector .pp-title { font-size: 1.1rem; }
+.st-inspector .pp-soundrow { gap: 6px; }
+.st-inspector .pp-step { flex: 0 0 var(--ms-touch); min-height: 68px; border-radius: 12px; border-color: var(--st-line); background: rgba(0, 0, 0, 0.3); color: var(--st-tc); }
+.st-inspector .pp-step:hover { background: var(--st-tc-10); }
+.st-inspector .pp-soundbtn {
+    min-height: 68px; border-radius: 14px; border: 1px solid var(--st-tc-60);
+    background: radial-gradient(140% 120% at 0% 0%, var(--st-tc-20), transparent 65%), #0a0f16;
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.4), inset 0 0 28px var(--st-tc-10), 0 10px 24px -14px var(--st-tc-60);
+}
+.st-inspector .pp-soundname { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; font-size: 1.05rem; font-weight: 800; }
+.st-inspector .pp-sounddetail { color: var(--ms-text-dim); }
+.st-inspector .pp-soundcaret { color: var(--st-tc); }
+.st-inspector .pp-volhost { margin-top: 0; }
+.st-inspector .pp-volhost .pp-kg-mix { display: block; background: rgba(0, 0, 0, 0.25); }
+.st-inspector .pp-kgroups { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 10px; }
+.st-inspector .pp-kg { padding: 12px 12px 14px; border-radius: 16px; border: 1px solid var(--st-line); background: linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0.01)); }
+.st-inspector .pp-kg-knobs { justify-content: space-around; gap: 8px 10px; }
+.st-inspector .pp-kg-title { display: inline-flex; align-items: center; gap: 8px; color: var(--ms-text); }
+.st-inspector .pp-kg-title::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--kg); box-shadow: 0 0 8px var(--kg); }
+.st-inspector .pp-kg-mix { --kg: var(--st-tc); }
+.st-inspector .pp-kg-env { --kg: #5fd3a0; }
+.st-inspector .pp-kg-filter { --kg: #ffb454; }
+.st-inspector .pp-kg-fx { --kg: #9c8cff; }
+.st-inspector .pp-tabs { gap: 3px; padding: 3px; border: 1px solid var(--st-line); border-radius: 14px; background: rgba(6, 6, 12, 0.6); }
+.st-inspector .pp-tab { border: 0; border-radius: 11px; background: transparent; box-shadow: none; }
+.st-inspector .pp-tab:hover { color: #fff; background: rgba(255, 255, 255, 0.04); }
+.st-inspector .pp-tab[aria-selected="true"] { color: #fff; background: linear-gradient(180deg, var(--st-tc-35), var(--st-tc-10)); box-shadow: inset 0 0 0 1px var(--st-tc-60); }
+
+/* Entrata: il pannello scivola dal bordo (dal basso quando e' un foglio), la scheda sale di poco */
+@media (prefers-reduced-motion: no-preference) {
+    .st-inspector:not([hidden]) { animation: st-insp-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1); }
+    .st-inspector .st-pane:not([hidden]) { animation: st-pane-in 0.18s ease-out; }
+}
+@media (prefers-reduced-motion: no-preference) and (max-width: 700px), (prefers-reduced-motion: no-preference) and (max-width: 1023px) and (orientation: portrait) {
+    .st-inspector:not([hidden]) { animation-name: st-sheet-in; }
+}
+@keyframes st-insp-in { from { opacity: 0; transform: translateX(28px); } }
+@keyframes st-sheet-in { from { opacity: 0; transform: translateY(40px); } }
+@keyframes st-pane-in { from { opacity: 0; transform: translateY(6px); } }

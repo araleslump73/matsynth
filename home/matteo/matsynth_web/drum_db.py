@@ -16,7 +16,7 @@ _TOMS_UP = {'s': 'h', 'S': 'H', 'L': 'H', 'D': 'H'}
 _TO_SNARE = {'h': 's', 'm': 's', 'f': 's', 'H': 'S', 'M': 'S', 'F': 'S', 'T': 'S'}
 _SNARE_TOKENS = set('sSgGLD-.')
 # Vocabolario a terzine -> dritto, per gli stili ternari nelle famiglie dritte del 3/4.
-_STRAIGHT_TAG = {'tcore': 'core', 'tsoft': 'soft', 'ttoms': 'toms', 'tpower': 'power'}
+STRAIGHT_TAG = {'tcore': 'core', 'tsoft': 'soft', 'ttoms': 'toms', 'tpower': 'power'}
 _GENERIC = {'core', 'soft', 'toms', 'power', 'tcore', 'tsoft', 'ttoms', 'tpower'}
 TIMEKEEPERS = ('h', 'o', 'p', 'r', 'b', 'c', 'ch')
 PERCUSSION = ('tb', 'sh', 'cb', 'cv', 'cgh', 'cgm', 'cgl', 'bgh', 'bgl', 'tlh', 'tll', 'agh', 'agl')
@@ -155,17 +155,17 @@ def all_fills():
 def _fill_pool(vocab, grid, bar_len):
     vocab = set(vocab.split())
     if grid == 4:
-        vocab |= {_STRAIGHT_TAG[t] for t in vocab if t in _STRAIGHT_TAG}
+        vocab |= {STRAIGHT_TAG[t] for t in vocab if t in STRAIGHT_TAG}
     elif grid == 3:
         # Uno stile dritto suonato in terzine (12/8, 9/8): i fill generici nella loro versione in terzine.
-        vocab |= {t for t, straight in _STRAIGHT_TAG.items() if straight in vocab}
+        vocab |= {t for t, straight in STRAIGHT_TAG.items() if straight in vocab}
     pool = []
     for fill in all_fills():
         if fill['beats'] > bar_len or not fill['tags'] & vocab:
             continue
         if grid == 3 and fill['div'] not in (3, 6):
             continue
-        if grid == 4 and fill['triplet'] and not fill['tags'] & vocab - set(_STRAIGHT_TAG):
+        if grid == 4 and fill['triplet'] and not fill['tags'] & vocab - set(STRAIGHT_TAG):
             continue
         pool.append(fill)
     return pool
@@ -331,10 +331,11 @@ def render_intro(db, index, bars, bar_len, stretch=1):
 _HELD_ENDINGS = ('rumble', 'swell', 'fade', 'push')
 
 
-def render_ending(db, index, bar_len, hold=None, stretch=1):
+def render_ending(db, index, bar_len, hold=None, stretch=1, at=0.0):
     """Colpi del finale numero `index`, con le posizioni relative al colpo finale
     (0 = il colpo, negative prima). `hold`: quanto dura l'ultimo accordo.
-    `stretch`: 2 lo prepara a meta' velocita', 0.5 al doppio."""
+    `stretch`: 2 lo prepara a meta' velocita', 0.5 al doppio. `at`: dove cade il colpo nel brano
+    (in movimenti): il rullo sull'accordo tenuto va sulla griglia del brano, non su quella dell'accordo."""
     name, kind, fill_beats, energy = db['endings'][index]
     v = P.DIGIT_VELOCITY
     big = [(0, 'c', v['9'], 0), (0, 'k', v['9'], 0)]
@@ -361,20 +362,20 @@ def render_ending(db, index, bar_len, hold=None, stretch=1):
             out += [(p, 'c', v['8'], 0), (p, 'k', v['8'], 0), (p, 's', v['7'], 0)]
         out += big + [(0, 's', v['9'], 0)]
     elif kind == 'rumble':
+        # Il rullo e' in sedicesimi veri: nei metri in ottavi (stretch 2) un sedicesimo e' mezzo movimento,
+        # non un quarto (prima suonava in biscrome, una mitragliatrice). La durata resta quella dell'accordo.
         length = hold if hold and hold >= 1 else bar_len
-        steps = int(length * 4)
         out += big
-        for i in range(1, steps):
-            scale = 0.35 + 0.65 * i / steps
-            out += [(i / 4, 't3', max(1, int(v['7'] * scale)), 0), (i / 4, 'r', max(1, int(v['6'] * scale)), 0)]
+        for p in _held_grid(at, length, 0.25 * stretch):
+            scale = 0.35 + 0.65 * p / length
+            out += [(p, 't3', max(1, int(v['7'] * scale)), 0), (p, 'r', max(1, int(v['6'] * scale)), 0)]
         out += [(length, 'c', v['9'], 0), (length, 's', v['9'], 0), (length, 'k', v['9'], 0)]
     elif kind == 'swell':
         # Accordo tenuto piano: colpo leggero, ride in crescendo finche' l'accordo suona, piatto alla fine.
         length = hold if hold and hold >= 1 else bar_len
-        steps = int(length * 2)
         out += [(0, 'c', v['5'], 0), (0, 'k', v['5'], 0)]
-        for i in range(1, steps):
-            out.append((i / 2, 'r', max(1, int(v['3'] + (v['6'] - v['3']) * i / steps)), 0))
+        for p in _held_grid(at, length, 0.5 * stretch):       # ottavi veri, come il rullo del rumble
+            out.append((p, 'r', max(1, int(v['3'] + (v['6'] - v['3']) * p / length)), 0))
         out += [(length, 'c', v['7'], 0), (length, 'k', v['6'], 0)]
     elif kind == 'soft':
         out += [(0, 'b', v['6'], 0), (0, 'k', v['6'], 0)]
@@ -402,6 +403,18 @@ def render_ending(db, index, bar_len, hold=None, stretch=1):
         # I gesti prima del colpo (il fill gia' scelto a parte) si stendono o si stringono.
         out = [h if h in fill_hits or h[0] >= 0 else (h[0] * stretch,) + h[1:] for h in out]
     return [h for h in out if h in fill_hits] + _in_triplets(db, [h for h in out if h not in fill_hits])
+
+
+def _held_grid(at, length, step):
+    """Le posizioni (relative ad `at`) del rullo su un accordo tenuto da `at` per `length` movimenti: i passi
+    `step` della griglia del brano, lontani almeno mezzo passo dal colpo d'attacco e da quello finale (che
+    seguono l'accordo, anche suonato fuori griglia). Con l'attacco sulla griglia sono step, 2*step..."""
+    out = []
+    k = math.floor((at + step * 0.5) / step + 1e-9) + 1
+    while k * step - at < length - step * 0.5 + 1e-9:
+        out.append(round(k * step - at, 9))
+        k += 1
+    return out
 
 
 def _in_triplets(db, hits):

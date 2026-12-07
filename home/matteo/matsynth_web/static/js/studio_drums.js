@@ -111,9 +111,17 @@
     function followValue(v) { return v === undefined || v === null ? 'auto' : String(v); }
     function followSetting(value) { return value === 'auto' || value === 'none' ? value : Number(value); }
 
+    // Cosa si puo' toccare nel pannello. `busy`: Record, o un metro che il batterista non suona (il Pi rifiuta);
+    // `playing`: Play. Una clip bloccata tiene le sue note (drummer_clips): restano solo Sblocca e Converti in MIDI.
+    // Bloccare e sbloccare si puo' anche in Play, come le altre impostazioni; l'entrata no (cambia la clip).
+    function controlState(drums, busy, playing) {
+        var locked = !!(drums && drums.locked);
+        return { locked: locked, settings: !busy && !locked, lock: !busy, pickup: !busy && !locked && !playing };
+    }
+
     var api = { PACES: PACES, STYLES: STYLES, CHARACTERS: CHARACTERS, PICKUPS: PICKUPS, SLIDERS: SLIDERS, TRACK_SLIDERS: TRACK_SLIDERS,
         characterOptions: characterOptions, characterInfo: characterInfo, baseDrummer: baseDrummer, pickupOf: pickupOf, pickupStart: pickupStart,
-        followValue: followValue, followSetting: followSetting, padValue: padValue, swingAvailable: swingAvailable };
+        followValue: followValue, followSetting: followSetting, padValue: padValue, swingAvailable: swingAvailable, controlState: controlState };
 
     /* ══════════════════ Parte DOM ══════════════════ */
 
@@ -347,11 +355,23 @@
         var head = el('div', { class: 'st-dr-head' });
         head.appendChild(el('span', { class: 'st-dr-head-icon', 'aria-hidden': 'true' })).appendChild(el('i', { class: 'fas fa-drum' }));
         head.appendChild(el('h3', { class: 'ms-card-title' }, tx('drummer.titolo')));
+        // Blocca: le note della clip restano queste qualunque cosa cambi nel brano. In testata: decide cosa si puo' toccare sotto.
+        var lock = el('button', { type: 'button', class: 'st-dr-lock', 'aria-pressed': 'false' });
+        var lockIcon = el('i', { class: 'fas fa-lock-open', 'aria-hidden': 'true' });
+        var lockText = el('span', { class: 'st-dr-lock-text' }, tx('drummer.blocca'));
+        lock.appendChild(lockIcon);
+        lock.appendChild(lockText);
+        lock.addEventListener('click', function () { change({ locked: lock.getAttribute('aria-pressed') !== 'true' }); });
+        head.appendChild(lock);
+        ui.lock = { btn: lock, icon: lockIcon, text: lockText };
         box.appendChild(head);
         // Metro che il batterista non sa suonare (drummer.drum_meter): le note restano, i comandi si fermano.
         ui.meterNote = el('p', { class: 'st-dr-meter-note', role: 'status' });
         ui.meterNote.hidden = true;
         box.appendChild(ui.meterNote);
+        ui.lockNote = el('p', { class: 'st-dr-lock-note', role: 'status' }, tx('drummer.nota_bloccata'));
+        ui.lockNote.hidden = true;
+        box.appendChild(ui.lockNote);
 
         var who = el('div', { class: 'st-dr-who' });
         ui.style = select(who, tx('drummer.stile'), translated(STYLES));
@@ -451,6 +471,14 @@
         ui.meterNote.textContent = meterNote;
         var canConvert = !busy;                               // Converti in MIDI resta possibile in ogni metro
         busy = busy || !!meterNote;
+        var playing = !!(opts && opts.playing);
+        var can = controlState(d, busy, playing);
+        ui.lock.btn.setAttribute('aria-pressed', String(can.locked));
+        ui.lock.icon.className = 'fas ' + (can.locked ? 'fa-lock' : 'fa-lock-open');
+        ui.lock.text.textContent = tx(can.locked ? 'drummer.bloccata' : 'drummer.blocca');
+        ui.lock.btn.title = tx(can.locked ? 'drummer.spiega_sblocca' : 'drummer.spiega_blocca');
+        ui.lockNote.hidden = !can.locked || !!meterNote;
+        ui.box.classList.toggle('is-locked', can.locked);
         setValue(ui.style, d.style);
         PACES.forEach(function (p) { ui.paces[p[0]].setAttribute('aria-pressed', String((d.pace || 'normal') === p[0])); });
         // Le tracce da seguire: quelle MIDI attive tranne questa. Il menu si rifa' solo se cambiano.
@@ -478,9 +506,9 @@
         setValue(ui.intro, d.intro);
         setValue(ui.ending, d.ending);
         if (ui.pad.drag === null) showPad(d);                 // durante il trascinamento comanda il dito
-        ui.pad.disabled = !!busy;
-        ui.pad.el.setAttribute('aria-disabled', String(!!busy));
-        ui.pad.el.tabIndex = busy ? -1 : 0;
+        ui.pad.disabled = !can.settings;
+        ui.pad.el.setAttribute('aria-disabled', String(!can.settings));
+        ui.pad.el.tabIndex = can.settings ? 0 : -1;
         var noSwing = !swingAvailable(d.style);
         SLIDERS.concat(TRACK_SLIDERS).forEach(function (s) {
             var sl = ui.sliders[s[0]];
@@ -500,12 +528,13 @@
         var pickup = pickupOf(clip, beatsPerMeasure);
         if (!ui.pickup.querySelector('option[value="' + pickup + '"]')) ui.pickup.appendChild(el('option', { value: String(pickup) }, pickupLabel(pickup)));
         setValue(ui.pickup, pickup);
-        ui.controls.forEach(function (c) { c.disabled = !!busy; });
-        ui.sliders.swing.input.disabled = !!busy || noSwing;
-        ui.sliders.swing.val.disabled = !!busy || noSwing;
+        ui.controls.forEach(function (c) { c.disabled = !can.settings; });
+        ui.lock.btn.disabled = !can.lock;
+        ui.sliders.swing.input.disabled = !can.settings || noSwing;
+        ui.sliders.swing.val.disabled = !can.settings || noSwing;
         // In Play si sentono subito le impostazioni; entrata e conversione cambiano la clip, quindi no.
-        var playing = !!(opts && opts.playing), hint = playing ? tx('drummer.ferma_il_play') : '';
-        ui.pickup.disabled = !!busy || playing;
+        var hint = playing ? tx('drummer.ferma_il_play') : '';
+        ui.pickup.disabled = !can.pickup;
         ui.convert.disabled = !canConvert || playing;
         ui.pickup.title = hint;
         ui.convert.title = hint;
