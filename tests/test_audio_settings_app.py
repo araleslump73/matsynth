@@ -140,6 +140,22 @@ class AudioSettingsApiTest(unittest.TestCase):
             self.client.get('/cc/0/74/50')
         self.assertEqual(taken, [{'cutoff': 0.3}, (0, 74, 50)])
 
+    def test_mug73_panel_embed_adds_shim_only_when_asked(self):
+        d = os.path.join(self.tmp, 'mug73')
+        os.makedirs(d)
+        with open(os.path.join(d, 'ladder72.html'), 'w', encoding='utf-8') as f:
+            f.write('<div class="fitbox" id="fitbox"></div><script>const S={};function fit(){}</script>')
+        with mock.patch.object(self.app, 'MUG73_DIR', d):
+            full = self.client.get('/mug73/panel').get_data(as_text=True)
+            emb = self.client.get('/mug73/panel?embed=1&tab=fx').get_data(as_text=True)
+        self.assertNotIn('mug73_embed.js', full)
+        self.assertIn('id="fitbox"', emb)
+        # lo shim e lo stile vengono dopo la pagina (ne usano i globali), prima della chiusura del body
+        self.assertLess(emb.index('function fit()'), emb.index('/static/js/mug73_embed.js'))
+        self.assertLess(emb.index('/static/js/mug73_embed.js'), emb.index('</body>'))
+        self.assertIn('.play,#seqrow', emb)
+        self.assertTrue(os.path.isfile(os.path.join(os.path.dirname(self.app.__file__), 'static', 'js', 'mug73_embed.js')))
+
     def test_mug73_panel_down_is_503(self):
         def down(msgs):
             raise OSError('Mug-73 non raggiungibile')

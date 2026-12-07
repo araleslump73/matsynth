@@ -191,6 +191,15 @@
         return cur === 'pi' ? 'keyboard' : 'pi';
     }
 
+    // Pannello di Mug-73 in fondo a Suona. `kinds[k]` = sorgente della traccia k ('mug73', 'organ', 'pi', ... ; null se
+    // spenta). mount: l'iframe resta caricato finche' c'e' una traccia Mug-73; show: si vede sulla traccia selezionata.
+    var MUG73_TABS = ['osc', 'filter', 'fx', 'arp'];
+    function mug73Section(kinds, selected, audioSelected) {
+        var any = (kinds || []).some(function (k) { return k === 'mug73'; });
+        return { mount: any, show: any && kinds[selected] === 'mug73' && !audioSelected };
+    }
+    function mug73Tab(t) { return MUG73_TABS.indexOf(t) >= 0 ? t : 'osc'; }
+
     // Tracce dell'organo una accanto all'altra nel mixer (il "mobile" di legno). `organ` = per ogni striscia visibile,
     // in ordine, true se suona l'organo. -> [{from, len}]
     function organRuns(organ) {
@@ -733,6 +742,73 @@
             }
         }
 
+        // Pannello di Mug-73 in fondo alla vista (stessa pagina del pannello a tutto schermo, /mug73/panel?embed=1):
+        // linguette qui, moduli e scala adatta al dito dentro (mug73_embed.js). L'iframe prende l'altezza del contenuto:
+        // si scorre la vista, non il pannello.
+        var mugSec = $('lv-mug73'), mugHost = $('lv-mug73-host'), mugFrame = null;
+        var mugTab = mug73Tab(state.getPref('mug73Tab', 'osc'));
+        function mugView() { return Math.max(400, (root.innerHeight || 800) - 140); }
+        function mugPost(msg) {
+            if (mugFrame && mugFrame.contentWindow) mugFrame.contentWindow.postMessage(msg, root.location.origin);
+        }
+        function paintMugTabs() {
+            if (!mugSec) return;
+            mugSec.querySelectorAll('.lv-mug73-tab').forEach(function (b) {
+                var on = b.getAttribute('data-tab') === mugTab;
+                b.setAttribute('aria-selected', on ? 'true' : 'false');
+                b.tabIndex = on ? 0 : -1;
+            });
+        }
+        function drawMug73(daw) {
+            if (!mugSec || !mugHost) return;
+            var kinds = [];
+            for (var k = 0; k < 16; k++) kinds.push(trackActive(daw, k) ? sourceOf(state.getPart(k)).kind : null);
+            var st = mug73Section(kinds, selected, !!(audio && audio.selected() !== null));
+            if (mugSec.hidden === st.show) mugSec.hidden = !st.show;
+            if (st.mount && !mugFrame) {
+                mugFrame = root.document.createElement('iframe');
+                mugFrame.className = 'lv-mug73-frame';
+                mugFrame.title = tx('part_panel.pannello_di_mug_73');
+                mugFrame.setAttribute('scrolling', 'no');
+                mugFrame.src = '/mug73/panel?embed=1&tab=' + mugTab + '&vh=' + mugView();
+                mugHost.appendChild(mugFrame);
+            } else if (!st.mount && mugFrame) {          // niente socket e disegni inutili senza tracce Mug-73
+                mugFrame.remove();
+                mugFrame = null;
+            }
+        }
+        if (mugSec) {
+            paintMugTabs();
+            mugSec.querySelector('.lv-mug73-tabs').addEventListener('click', function (e) {
+                var b = e.target.closest ? e.target.closest('.lv-mug73-tab') : null;
+                if (!b) return;
+                mugTab = mug73Tab(b.getAttribute('data-tab'));
+                state.setPref('mug73Tab', mugTab);
+                paintMugTabs();
+                mugPost({ mug73Tab: mugTab });
+                if (mugSec.getBoundingClientRect().top < 0 && mugSec.scrollIntoView) mugSec.scrollIntoView({ block: 'start' });
+            });
+            mugSec.querySelector('.lv-mug73-tabs').addEventListener('keydown', function (e) {
+                if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+                var i = MUG73_TABS.indexOf(mugTab) + (e.key === 'ArrowRight' ? 1 : -1);
+                var b = mugSec.querySelector('.lv-mug73-tab[data-tab="' + MUG73_TABS[(i + 4) % 4] + '"]');
+                e.preventDefault();
+                if (b) { b.focus(); b.click(); }
+            });
+            $('lv-mug73-full').addEventListener('click', function () { if (pp.openMug73Panel) pp.openMug73Panel(null, { full: true }); });
+            root.addEventListener('message', function (e) {
+                if (!mugFrame || e.source !== mugFrame.contentWindow || e.origin !== root.location.origin) return;
+                var d = e.data || {};
+                if (typeof d.mug73Height === 'number' && d.mug73Height > 0) mugFrame.style.height = Math.ceil(d.mug73Height) + 'px';
+                if (d.mug73Saved && pp.mug73 && pp.mug73.load) pp.mug73.load(true);   // il preset salvato compare nell'elenco
+            });
+            var mugRz = 0;
+            root.addEventListener('resize', function () {
+                clearTimeout(mugRz);
+                mugRz = setTimeout(function () { mugPost({ mug73View: mugView() }); }, 200);
+            });
+        }
+
         function drawParts() {
             var partsState = state.get('parts');
             var conflicts = partsState && partsState.conflicts ? partsState.conflicts : [];
@@ -788,6 +864,7 @@
                 if (r.li.classList.contains('is-muted') !== muted) r.li.classList.toggle('is-muted', muted);
             }
             drawOrgan(daw);
+            drawMug73(daw);
             drawOrganRuns();
             if (audio) audio.draw();
             if (MS.studio && MS.studio.renderTransport) MS.studio.renderTransport();   // "Rec P#" della barra in alto
@@ -1020,7 +1097,12 @@
             var t = stripOf(b);
             if (act === 'select') { selectPart(t); return; }
             if (act === 'source') { toggleSource(t); return; }
-            if (act === 'mug73') { if (pp.openMug73Panel) pp.openMug73Panel(); return; }
+            // la targhetta porta al pannello in fondo alla vista: prima si seleziona una traccia Mug-73
+            if (act === 'mug73') {
+                if (sourceOf(state.getPart(selected)).kind !== 'mug73' || (audio && audio.selected() !== null)) selectPart(t);
+                if (pp.openMug73Panel) pp.openMug73Panel();
+                return;
+            }
             // la targhetta porta alla console: prima si seleziona una traccia dell'organo, cosi' la console e' in pagina
             if (act === 'organ' && !isOrganTrack(state.get('daw'), selected)) selectPart(t);
             if (act === 'organ') { if (MS.organPanel && MS.organPanel.openConsole) MS.organPanel.openConsole({ partId: t, api: api, state: state, createKnob: pp.createKnob, createCoalescer: pp.createCoalescer, say: mixSay, errorText: pp.errorText }); return; }
@@ -1225,7 +1307,7 @@
         init: init, MASTER: MASTER, clampStep: clampStep, formatMaster: formatMaster, masterFromState: masterFromState,
         partRowInfo: partRowInfo, nextPartId: nextPartId, trackActive: trackActive, firstActive: firstActive, activeCount: activeCount, sceneKey: sceneKey,
         dawFlag: dawFlag, sourceOf: sourceOf, sourcePatch: sourcePatch, nextSource: nextSource, deviceReady: deviceReady, faderValue: faderValue, faderFraction: faderFraction,
-        organRuns: organRuns, stripOrder: stripOrder, freeManual: freeManual, rotorStep: rotorStep, scopePath: scopePath,
+        organRuns: organRuns, stripOrder: stripOrder, mug73Section: mug73Section, mug73Tab: mug73Tab, MUG73_TABS: MUG73_TABS, freeManual: freeManual, rotorStep: rotorStep, scopePath: scopePath,
         masterFraction: masterFraction, masterFromFraction: masterFromFraction, masterKey: masterKey, shortcutAction: shortcutAction, faderKey: faderKey, recordPlan: recordPlan
     };
 });

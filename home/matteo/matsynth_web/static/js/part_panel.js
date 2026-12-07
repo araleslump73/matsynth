@@ -514,7 +514,7 @@
     }
 
     /* ── Markup legacy: identico a index.html originale (ID, classi, handler inline) ── */
-    var listeners = { instruments: [], devices: [] };
+    var listeners = { instruments: [], devices: [], mug73: [] };
     function emit(kind) { listeners[kind].slice().forEach(function (fn) { try { fn(); } catch (e) { /* un pannello non blocca gli altri */ } }); }
     function onStore(kind, fn) {
         listeners[kind].push(fn);
@@ -541,6 +541,7 @@
                     self.loaded = false;
                     self.error = tx('part_panel.suoni_di_mug_73_non') + errorText(r);
                 }
+                if (force) emit('mug73');        // riletto apposta (preset salvato): i browser aperti si ridisegnano
                 return self.list;
             });
             return this.promise;
@@ -549,9 +550,15 @@
 
     // Pannello di Mug-73 (la sua pagina web in modalita' remota, servita da MatSynth su /mug73/panel) a tutto
     // schermo sopra la vista. Alla chiusura l'elenco dei suoni si rilegge: i tuoi preset salvati compaiono subito.
-    function openMug73Panel(onClose) {
+    // Se la vista ha il pannello in pagina (Suona, sezione #lv-mug73 visibile) ci si arriva e basta, salvo opts.full.
+    function openMug73Panel(onClose, opts) {
         var doc = root.document;
         if (!doc || doc.getElementById('pp-m73')) return;
+        var inPage = doc.getElementById('lv-mug73');
+        if (!(opts && opts.full) && inPage && !inPage.hidden && inPage.offsetParent !== null) {
+            if (inPage.scrollIntoView) inPage.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            return;
+        }
         var back = doc.activeElement;
         var box = doc.createElement('div');
         box.id = 'pp-m73';
@@ -770,8 +777,9 @@
             [el('i', { class: 'fas fa-chevron-left', 'aria-hidden': 'true' })]);
         var nextBtn = el('button', { type: 'button', class: 'pp-btn pp-step pp-step-next', 'aria-label': tx('part_panel.suono_successivo'), title: tx('part_panel.suono_successivo') },
             [el('i', { class: 'fas fa-chevron-right', 'aria-hidden': 'true' })]);
-        // Solo per le parti che suonano con Mug-73: apre il suo pannello a tutto schermo. Sta nella testata (sempre visibile,
-        // anche con "Avanzate" aperta); alla chiusura l'elenco dei preset si ridisegna con i tuoi suoni.
+        // Solo per le parti che suonano con Mug-73: porta al suo pannello (in Suona sta in fondo alla vista, altrove si apre
+        // a tutto schermo). Sta nella testata (sempre visibile, anche con "Avanzate" aperta); alla chiusura del pannello a
+        // tutto schermo l'elenco dei preset si ridisegna con i tuoi suoni.
         var editBtn = el('button', { type: 'button', class: 'pp-btn pp-m73-edit', hidden: true,
             'aria-label': tx('part_panel.mug_73_modifica_il_suono'), title: tx('part_panel.mug_73_modifica_il_suono') },
             [el('i', { class: 'fas fa-sliders-h', 'aria-hidden': 'true' })]);
@@ -1773,6 +1781,7 @@
         }) : function () {};
         var unsubInst = onStore('instruments', function () { if (dead) return; refresh(); if (browserOpen && browserDraw) browserDraw(false); });
         var unsubDev = onStore('devices', function () { if (!dead) refresh(); });
+        var unsubMug = onStore('mug73', function () { if (!dead && browserOpen && browserDraw) browserDraw(true); });
         // Preset dell'organo: titolo del suono e menu seguono il preset in uso e l'elenco (evento del server).
         var op0 = organPresets();
         var unsubOrgan = op0 ? op0.on(function () {
@@ -1823,7 +1832,7 @@
                 coal.flush();
                 container.removeEventListener('click', onClick);
                 container.removeEventListener('keydown', onKey);
-                unsub(); unsubInst(); unsubDev(); unsubOrgan();
+                unsub(); unsubInst(); unsubDev(); unsubMug(); unsubOrgan();
                 mountedCount = Math.max(0, mountedCount - 1);
                 clearTimeout(statusTimer);
                 container.textContent = '';

@@ -893,3 +893,52 @@ test('oscilloscopio di Mug-73: linea piatta a riposo, onda dentro il vetro quand
     const quiet = [...live.scopePath(0.1, 0.25).matchAll(/[ML]\d+ (-?[\d.]+)/g)].map((m) => +m[1]);
     assert.ok(Math.max(...quiet) - Math.min(...quiet) < 2.5);              // si spegne con l'inviluppo
 });
+
+test('mug73Section: iframe finche\' c\'e\' una traccia Mug-73, visibile solo sulla traccia selezionata', () => {
+    const kinds = ['pi', 'mug73', null, 'organ'];
+    assert.deepEqual(live.mug73Section(kinds, 1, false), { mount: true, show: true });
+    assert.deepEqual(live.mug73Section(kinds, 0, false), { mount: true, show: false });     // resta caricato
+    assert.deepEqual(live.mug73Section(kinds, 1, true), { mount: true, show: false });      // traccia audio selezionata
+    assert.deepEqual(live.mug73Section(['pi', 'organ'], 0, false), { mount: false, show: false });
+    assert.deepEqual(live.mug73Section([], 0, false), { mount: false, show: false });
+});
+
+test('mug73Tab: linguette note, altrimenti Oscillatori', () => {
+    assert.deepEqual(live.MUG73_TABS, ['osc', 'filter', 'fx', 'arp']);
+    assert.equal(live.mug73Tab('fx'), 'fx');
+    assert.equal(live.mug73Tab('boh'), 'osc');
+    assert.equal(live.mug73Tab(null), 'osc');
+});
+
+test('mug73_embed: ogni modulo della pagina di Mug-73 in una linguetta, i nuovi effetti negli Effetti', () => {
+    const emb = require(path.join(WEB, 'static/js/mug73_embed.js'));
+    assert.deepEqual(emb.TABS, live.MUG73_TABS);                     // stesse linguette dentro e fuori dall'iframe
+    const g = emb.groups(
+        [{ t: 'CONTROLLERS' }, { t: 'LFO' }, { t: 'OSCILLATORS' }, { t: 'MIXER' }],
+        [{ t: 'FILTER' }, { t: 'FILTER CONTOUR' }, { t: 'LOUDNESS' }, { t: 'OUTPUT' }, { t: 'VOICING' }, { t: 'ARPEGGIATOR' }, { t: 'NUOVO' }],
+        [{ t: 'DRIVE' }, { t: 'EQ' }, { t: 'REVERB' }, { t: 'FLANGER' }]);
+    assert.equal(g.MIXER, 'osc');
+    assert.equal(g.VOICING, 'osc');
+    assert.equal(g['FILTER CONTOUR'], 'filter');
+    assert.equal(g.LOUDNESS, 'filter');
+    assert.equal(g.ARPEGGIATOR, 'arp');
+    assert.equal(g.EQ, 'fx');
+    assert.equal(g.FLANGER, 'fx');                                   // effetto nuovo: va negli effetti
+    assert.equal(g.NUOVO, 'osc');                                    // modulo nuovo fuori dagli effetti
+    assert.equal(emb.normTab('arp'), 'arp');
+    assert.equal(emb.normTab('x'), 'osc');
+    assert.ok(emb.knobFor(1024) > emb.knobFor(400));                 // manopole grandi, un po' meno sul telefono
+    assert.ok(emb.knobFor(400) >= 44);
+});
+
+test('mug73_embed: pinch a passi del 5%, tra 60% e 200%', () => {
+    const emb = require(path.join(WEB, 'static/js/mug73_embed.js'));
+    assert.equal(emb.pinchScale(100, 200, 300), 150);                // dita allargate di una volta e mezza
+    assert.equal(emb.pinchScale(100, 200, 100), 60);                 // non sotto il minimo
+    assert.equal(emb.pinchScale(150, 100, 400), 200);                // non sopra il massimo
+    assert.equal(emb.pinchScale(100, 200, 207), 105);                // a passi di 5
+    assert.equal(emb.pinchScale(120, 0, 50), 120);                   // distanza iniziale nulla: resta com'era
+    assert.equal(emb.clampScale('130'), 130);                        // valore letto da localStorage
+    assert.equal(emb.clampScale(null), 100);
+    assert.equal(emb.clampScale(999), emb.SCALE_MAX);
+});

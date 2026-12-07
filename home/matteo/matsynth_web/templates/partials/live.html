@@ -84,6 +84,24 @@
         </div>
     </section>
 
+    {# Pannello di Mug-73 (la sua pagina in /mug73/panel?embed=1, iframe creato da live.js): a tutta larghezza in fondo,
+       solo se la traccia selezionata suona con Mug-73. Linguette appiccicate in alto, il pannello si allunga verso il basso. #}
+    <section class="lv-mug73" id="lv-mug73" aria-labelledby="lv-mug73-title" hidden>
+        <div class="ms-card lv-card lv-mug73-card">
+            <div class="lv-mug73-head">
+                <h2 id="lv-mug73-title" class="ms-card-title"><i class="fas fa-sliders-h" aria-hidden="true"></i> {{ t('live.mug73_titolo') }}</h2>
+                <div class="lv-mug73-tabs" role="tablist" aria-label="{{ t('live.mug73_gruppi') }}">
+                    <button type="button" class="lv-mug73-tab" role="tab" data-tab="osc" aria-selected="true">{{ t('live.mug73_tab_osc') }}</button>
+                    <button type="button" class="lv-mug73-tab" role="tab" data-tab="filter" aria-selected="false">{{ t('live.mug73_tab_filter') }}</button>
+                    <button type="button" class="lv-mug73-tab" role="tab" data-tab="fx" aria-selected="false">{{ t('live.mug73_tab_fx') }}</button>
+                    <button type="button" class="lv-mug73-tab" role="tab" data-tab="arp" aria-selected="false">{{ t('live.mug73_tab_arp') }}</button>
+                </div>
+                <button type="button" id="lv-mug73-full" class="lv-btn lv-mug73-full" title="{{ t('live.mug73_tutto_schermo') }}"><i class="fas fa-expand" aria-hidden="true"></i><span class="lv-btn-label"> {{ t('live.mug73_tutto_schermo') }}</span></button>
+            </div>
+            <div id="lv-mug73-host" class="lv-mug73-host"></div>
+        </div>
+    </section>
+
     {# Browser suoni della parte selezionata (part_panel.js, opzione browserHost): colonna fissa da 1180 px,
        foglio sopra la vista sotto quella larghezza (classe is-open messa dal pulsante del suono). #}
     <section class="lv-col lv-browser" id="lv-browser" aria-label="{{ t('live.browser_suoni') }}">

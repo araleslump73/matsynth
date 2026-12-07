@@ -280,11 +280,33 @@
 /* ── Layout a aree (redesign Suona) ───────────────────────────────────────────────────────────
  * Sempre: barra scena, mixer. Sotto i 1180 px la parte selezionata a tutta larghezza (browser = foglio);
  * da 1180 px parte | browser suoni affiancati. */
-.lv-root { grid-template-areas: "scenes" "mixer" "detail" "browser" "organ"; }
+.lv-root { grid-template-areas: "scenes" "mixer" "detail" "browser" "organ" "mug73"; }
 .lv-organ { grid-area: organ; min-width: 0; }
 .lv-organ[hidden] { display: none; }
 .lv-organ-card { background: #120d09; border-color: #3d2a18; }
 .lv-organ-card > .ms-card-title .fas { color: #f0b35e; margin-right: 6px; }
+/* Pannello di Mug-73 (live.js drawMug73): l'iframe prende l'altezza del contenuto (mug73_embed.js), si scorre la vista;
+ * le linguette restano in alto mentre si scorre la sezione. */
+.lv-mug73 { grid-area: mug73; min-width: 0; }
+.lv-mug73[hidden] { display: none; }
+.lv-mug73-card { background: #100c09; border-color: #3a2a1c; padding-top: 0; }
+.lv-mug73-head {
+    position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    margin: 0 -12px; padding: 8px 12px; background: #100c09; border-bottom: 1px solid #3a2a1c;
+}
+.lv-mug73-head .ms-card-title { margin: 0; flex: 0 0 auto; }
+.lv-mug73-head .ms-card-title .fas { color: #f0a43a; margin-right: 6px; }
+.lv-mug73-tabs { display: flex; flex: 1 1 auto; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+.lv-mug73-tab {
+    flex: 0 0 auto; min-height: var(--ms-touch); padding: 0 14px; border-radius: 8px; cursor: pointer;
+    font: inherit; font-weight: 600; color: #d8c8ae; background: #1d1611; border: 1px solid #3a2a1c;
+}
+.lv-mug73-tab[aria-selected="true"] { color: #1a1108; background: #f0a43a; border-color: #f0a43a; }
+.lv-mug73-tab:focus-visible { outline: 2px solid #f0a43a; outline-offset: 2px; }
+.lv-mug73-full { flex: 0 0 auto; min-height: var(--ms-touch); }
+.lv-mug73-host { margin-top: 8px; }
+.lv-mug73-frame { display: block; width: 100%; height: 400px; border: 0; background: #100c09; }
+@media (max-width: 600px) { .lv-mug73-full .lv-btn-label { display: none; } }
 .lv-scenes { grid-area: scenes; min-width: 0; }
 .lv-mixer { grid-area: mixer; min-width: 0; }
 .lv-detail { grid-area: detail; }
@@ -293,7 +315,7 @@
     .lv-root { max-width: none; align-items: start; }
 }
 @media (min-width: 1180px) {
-    .lv-root { grid-template-columns: minmax(0, 1fr) minmax(340px, 1fr); grid-template-areas: "scenes scenes" "mixer mixer" "detail browser" "organ organ"; }
+    .lv-root { grid-template-columns: minmax(0, 1fr) minmax(340px, 1fr); grid-template-areas: "scenes scenes" "mixer mixer" "detail browser" "organ organ" "mug73 mug73"; }
 }
 @media (min-width: 1440px) {
     .lv-root { grid-template-columns: minmax(0, 1.1fr) minmax(400px, 1fr); }
@@ -525,7 +547,7 @@
  * come pannello a destra, sul telefono a tutto schermo; si chiude scelto un suono o con un tocco fuori. Per provare
  * suoni di fila restano le frecce accanto al nome. La parte selezionata prende tutta la larghezza. */
 @media (min-width: 1180px) {
-    .lv-root { grid-template-columns: minmax(0, 1fr); grid-template-areas: "scenes" "mixer" "detail" "organ"; }
+    .lv-root { grid-template-columns: minmax(0, 1fr); grid-template-areas: "scenes" "mixer" "detail" "organ" "mug73"; }
     .lv-browser-card:not(.is-open) { display: none; }
     .lv-browser-card.is-open {
         position: fixed; top: 0; right: 0; bottom: 0; left: auto; z-index: 4500; margin: 0; width: min(480px, 92vw);
@@ -770,8 +792,12 @@
 .lv-mg-plate { display: none; }
 .lv-strip.mg-run {
     --mg-joint: 0 0 transparent; --mg-sel: 0 0 transparent;
+    --mg-face: linear-gradient(180deg, #2a403e 0%, #1f302f 28%, #1a2827 100%);
+    --mg-wood: repeating-linear-gradient(177deg, #6a3b1f 0 7px, #4a2712 7px 9px, #7c4727 9px 15px, #6a3b1f 15px 23px);
+    --mg-cheek-l: linear-gradient(90deg, rgba(0, 0, 0, 0.4), rgba(255, 255, 255, 0.07) 45%, rgba(0, 0, 0, 0.35));
+    --mg-cheek-r: linear-gradient(90deg, rgba(0, 0, 0, 0.35), rgba(255, 255, 255, 0.07) 55%, rgba(0, 0, 0, 0.4));
     position: relative; padding: 5px 5px 50px; border: 0; border-top: 3px solid #0d1514; border-bottom: 2px solid #0d1514; border-radius: 0;
-    background: linear-gradient(180deg, #2a403e 0%, #1f302f 28%, #1a2827 100%);
+    background: var(--mg-face);
     box-shadow: var(--mg-joint), var(--mg-sel), inset 0 1px 0 rgba(238, 228, 204, 0.08), inset 0 -16px 22px rgba(0, 0, 0, 0.35);
 }
 .lv-strip.mg-run:not(.mg-last) { --mg-joint: 6px 0 0 #1c2b2a; }      /* il frontale continua sopra lo spazio tra le strisce */
@@ -779,20 +805,16 @@
     content: ""; position: absolute; left: -4px; top: 8px; bottom: 50px; width: 1px; background: rgba(0, 0, 0, 0.5);
     box-shadow: 1px 0 0 rgba(238, 228, 204, 0.06);
 }
-/* fianchi di noce (le "guance" del mobile): sinistro con ::after sulla prima, destro come fondo sull'ultima */
+/* fianchi di noce (le "guance" del mobile): strati di sfondo a sinistra sulla prima e a destra sull'ultima, cosi'
+ * l'anello di selezione (box-shadow inset, --mg-sel) resta disegnato sopra di loro e non viene coperto */
 .lv-strip.mg-first { z-index: 1; padding-left: 15px; border-top-left-radius: 10px; border-bottom-left-radius: 10px; }
-.lv-strip.mg-first::after {
-    content: ""; position: absolute; left: 0; top: -3px; bottom: -2px; width: 10px; border-radius: 10px 0 0 10px; pointer-events: none;
+.lv-strip.mg-last { padding-right: 15px; border-top-right-radius: 10px; border-bottom-right-radius: 10px; }
+.lv-strip.mg-first { background: var(--mg-cheek-l) left / 10px 100% no-repeat, var(--mg-wood) left / 10px 100% no-repeat, var(--mg-face); }
+.lv-strip.mg-last { background: var(--mg-cheek-r) right / 10px 100% no-repeat, var(--mg-wood) right / 10px 100% no-repeat, var(--mg-face); }
+.lv-strip.mg-first.mg-last {
     background:
-        linear-gradient(90deg, rgba(0, 0, 0, 0.4), rgba(255, 255, 255, 0.07) 45%, rgba(0, 0, 0, 0.35)),
-        repeating-linear-gradient(177deg, #6a3b1f 0 7px, #4a2712 7px 9px, #7c4727 9px 15px, #6a3b1f 15px 23px);
-}
-.lv-strip.mg-last {
-    padding-right: 15px; border-top-right-radius: 10px; border-bottom-right-radius: 10px;
-    background:
-        linear-gradient(90deg, rgba(0, 0, 0, 0.35), rgba(255, 255, 255, 0.07) 55%, rgba(0, 0, 0, 0.4)) right / 10px 100% no-repeat,
-        repeating-linear-gradient(177deg, #6a3b1f 0 7px, #4a2712 7px 9px, #7c4727 9px 15px, #6a3b1f 15px 23px) right / 10px 100% no-repeat,
-        linear-gradient(180deg, #2a403e 0%, #1f302f 28%, #1a2827 100%);
+        var(--mg-cheek-l) left / 10px 100% no-repeat, var(--mg-cheek-r) right / 10px 100% no-repeat,
+        var(--mg-wood) left / 10px 100% no-repeat, var(--mg-wood) right / 10px 100% no-repeat, var(--mg-face);
 }
 .lv-strip.mg-run.is-selected { --mg-sel: inset 0 0 0 2px var(--ms-accent); }
 .lv-strip.mg-run .lv-strip-sel:hover { background: rgba(238, 228, 204, 0.06); }

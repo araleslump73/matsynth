@@ -1360,6 +1360,11 @@ def _play_mug73_params(values):
 if mug73 is not None:
     daw.mug73_sink = _play_mug73_params
 MUG73_USER_LOCK = threading.Lock()
+# Pannello incorporato in Suona: via tastiera/ruote/ottava, sequencer, barra e pulsante di aiuto, impostazioni,
+# schermo intero e lingua (le decide MatSynth), la riga di spiegazione di remote.js (restano i suoi avvisi di errore).
+MUG73_EMBED_CSS = ('.play,#seqrow,#helpbar,#help-btn,#set-btn,#fs-btn,#lang-btn,#settings,.brand .sub,'
+                   '.l72r-bar:not([data-kind="error"]){display:none!important}'
+                   'body{padding:4px!important;background:#100c09!important;overflow:hidden}')
 
 @app.route('/mug73/panel')
 def mug73_panel_page():
@@ -1382,7 +1387,14 @@ def mug73_panel_page():
             # la lingua scelta in MatSynth vale anche qui: la pagina la legge da localStorage prima di partire
             + ui_lang.mug73_panel_script(lang) +
             '<script src="/mug73/remote.js"></script></head><body>\n')
-    resp = app.response_class(head + page + '\n</body></html>\n', mimetype='text/html')
+    tail = ''
+    if request.args.get('embed') == '1':
+        # Pannello dentro Suona (live.js): solo i moduli del suono, a linguette, alla scala adatta al dito.
+        # Lo stile nasconde quello che MatSynth ha gia' (tastiera, sequencer, aiuto, impostazioni);
+        # mug73_embed.js gira dopo la pagina e ne usa i globali (MODS, MODEL, S, fit, saveSettings).
+        tail = ('<style>' + MUG73_EMBED_CSS + '</style>'
+                '<script src="/static/js/mug73_embed.js"></script>\n')
+    resp = app.response_class(head + page + '\n' + tail + '</body></html>\n', mimetype='text/html')
     resp.headers['Cache-Control'] = 'no-cache'
     return resp
 
