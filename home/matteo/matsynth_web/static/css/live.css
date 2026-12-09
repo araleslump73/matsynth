@@ -1408,3 +1408,26 @@
 .og-console .og-learn-title { color: #e8c99a; }
 .og-console .og-learn-name, .og-console .og-learn-cc { color: #d9c3a0; }
 .og-console .og-learn-row .og-btn { min-height: 36px; }
+
+/* Effetti di matfx nella strip master: pastiglie (una per effetto) e la scheda di quella aperta (fx_card.js). */
+.lv-fx { display: flex; flex-direction: column; gap: 6px; width: 156px; box-sizing: border-box; }
+.lv-fx-title { margin: 0; text-align: center; font-size: 0.8rem; font-weight: 800; letter-spacing: 0.8px; text-transform: uppercase; color: #0b0b12;
+    background: linear-gradient(90deg, #ffb347, #b794ff); border-radius: 6px; padding: 3px 6px; }
+.lv-fx-list { display: flex; flex-direction: column; gap: 5px; }
+.lv-fx-pill { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 5px 8px; border-radius: 10px; text-align: left;
+    border: 1px solid #2c2c44; background: linear-gradient(180deg, #1d1d2e, #161624); color: var(--ms-text); font: inherit; cursor: pointer;
+    transition: border-color 0.12s, background 0.12s; }
+.lv-fx-pill:hover { border-color: color-mix(in srgb, var(--fc) 55%, #2c2c44); }
+.lv-fx-pill.is-open { border-color: var(--fc); background: linear-gradient(180deg, color-mix(in srgb, var(--fc) 18%, #1d1d2e), #161624); }
+.lv-fx-pill:focus-visible { outline: none; box-shadow: var(--ms-focus); }
+.lv-fx-led { width: 9px; height: 9px; flex: none; border-radius: 50%; background: #3a3a50; box-shadow: inset 0 0 0 1px #0006; }
+.lv-fx-pill.is-on .lv-fx-led { background: var(--fc); box-shadow: 0 0 8px var(--fc); }
+.lv-fx-txt { display: flex; flex-direction: column; min-width: 0; }
+.lv-fx-name { font-size: 0.78rem; font-weight: 800; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lv-fx-sum { font-size: 0.62rem; color: var(--ms-text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lv-fx-link { min-height: 36px; border-radius: 9px; border: 1px dashed #3a3a58; background: transparent; color: var(--ms-text-dim); font: inherit;
+    font-size: 0.74rem; font-weight: 700; cursor: pointer; }
+.lv-fx-link:hover { color: var(--ms-text); border-color: #5a5a80; }
+.lv-fx-card:empty { display: none; }
+.lv-fx-card .au-eq-compact { width: 100%; }
+@media (prefers-reduced-motion: reduce) { .lv-fx-pill { transition: none; } }

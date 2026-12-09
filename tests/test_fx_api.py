@@ -1,0 +1,157 @@
+"""API degli effetti (/api/fx, nessun JACK, nessun matfx) e loro passaggio nel progetto (`sound.fx`)."""
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from unittest import mock
+
+import helpers
+
+
+class FxApiTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = helpers.import_app()
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='matsynth_fx_')
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        helpers.redirect_app_paths(self.app, self.tmp)
+        self.app._fx_live['list'] = None
+        self.client = self.app.app.test_client()
+        self.params, self.levels, self.applied = [], [], []
+        fl = self.app.fx_link
+        for target, name, repl in (
+                (fl, 'send_params', lambda inst, **k: self.params.append((inst['id'], dict(inst['params']))) or True),
+                (fl, 'send_level', lambda i, s, lv, **k: self.levels.append((i, s, lv)) or True),
+                (self.app.jack_routes, 'fx_available', lambda *a, **k: True),
+                (self.app.jack_routes, 'apply', lambda r, **kw: self.applied.append((r, kw)) or {})):
+            p = mock.patch.object(target, name, repl)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _state(self):
+        with open(self.app.STATE_FILE, encoding='utf-8') as f:
+            return json.load(f)
+
+    def _write(self, d):
+        with open(self.app.STATE_FILE, 'w', encoding='utf-8') as f:
+            json.dump(d, f)
+
+    def _ids(self, body):
+        return [i['id'] for i in body['instances']]
+
+    def test_get_defaults_come_from_the_legacy_state(self):
+        b = self.client.get('/api/fx').get_json()
+        self.assertEqual(self._ids(b), ['eq1', 'rev1'])
+        self.assertEqual((b['available'], b['max'], b['max_db']), (True, 8, 12))
+        self._write({'eq': {'low': 4}, 'reverb': {'enabled': True}})
+        b = self.client.get('/api/fx').get_json()
+        self.assertEqual((b['instances'][0]['params']['low'], b['instances'][1]['on']), (4, True))
+        self.assertNotIn('fx', self._state())                            # leggere non scrive
+
+    def test_drag_sends_but_does_not_write_then_final_saves(self):
+        self._write({'mug73': False})
+        r = self.client.post('/api/fx/eq1', json={'params': {'low': 5}, 'save': False})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.params[-1], ('eq1', {'low': 5, 'mid': 0, 'high': 0}))
+        self.assertNotIn('fx', self._state())                            # nessuna scrittura durante il trascinamento
+        self.assertNotIn('available', r.get_json())                      # e nessun client JACK aperto a ogni passo
+        self.client.post('/api/fx/eq1', json={'params': {'mid': -3}})
+        saved = self._state()['fx']['instances'][0]['params']
+        self.assertEqual(saved, {'low': 5, 'mid': -3, 'high': 0})        # il valore finale salva tutto
+        self.assertEqual(self.applied, [])                               # collegamenti JACK intatti
+
+    def test_structural_changes_save_and_reroute_with_params(self):
+        self._write({'mug73': False})
+        r = self.client.post('/api/fx', json={'type': 'rev', 'mode': 'send'})
+        self.assertEqual(r.get_json()['added'], 'rev2')
+        self.assertEqual(len(self.applied), 1)
+        self.assertTrue(self.applied[0][1]['with_params'])
+        self.assertEqual([i['id'] for i in self.applied[0][1]['fx']], ['eq1', 'rev1', 'rev2'])
+        self.assertEqual([i['id'] for i in self._state()['fx']['instances']], ['eq1', 'rev1', 'rev2'])
+        self.client.post('/api/fx/eq1', json={'on': False})
+        self.assertEqual(len(self.applied), 2)
+        self.assertFalse(self._state()['fx']['instances'][0]['on'])
+        self.client.post('/api/fx/eq1', json={'sources': ['mug73'], 'out': 'fx:rev1'})
+        self.assertEqual(self._state()['fx']['instances'][0]['sources'], ['mug73'])
+        r = self.client.delete('/api/fx/rev1')
+        self.assertEqual(self._ids(r.get_json()), ['eq1', 'rev2'])
+        self.assertEqual(self._state()['fx']['instances'][0]['out'], '1,2')   # usciva in rev1: torna sulle uscite
+        self.assertEqual(self.client.delete('/api/fx/rev1').status_code, 404)
+
+    def test_send_levels_are_live_unless_a_source_joins_or_leaves(self):
+        self._write({'mug73': False})
+        self.client.post('/api/fx', json={'type': 'rev', 'mode': 'send'})
+        n = len(self.applied)
+        self.client.post('/api/fx/rev2', json={'sends': {'mug73': 0.5}})        # nuova sorgente: servono le sue porte
+        self.assertEqual(len(self.applied), n + 1)
+        self.client.post('/api/fx/rev2', json={'sends': {'mug73': 0.8}, 'save': False})
+        self.assertEqual(len(self.applied), n + 1)                              # solo il livello
+        self.assertEqual(self.levels, [('rev2', 'mug73', 0.8)])
+        self.assertEqual(self._state()['fx']['instances'][2]['sends'], {'mug73': 0.5})
+        self.client.post('/api/fx/rev2', json={'sends': {'mug73': 0}})          # a zero la porta sparisce
+        self.assertEqual(len(self.applied), n + 2)
+
+    def test_bad_requests_change_nothing(self):
+        self._write({'mug73': True})
+        for body in ({'params': {'low': 13}}, {}, {'zzz': 1}, {'out': 'fx:nope'}, {'mode': 'send'}, {'on': 'x'}):
+            self.assertEqual(self.client.post('/api/fx/eq1', json=body).status_code, 400, body)
+        for body in ({'type': 'xx'}, {'type': 'eq', 'mode': 'send'}, None):
+            self.assertEqual(self.client.post('/api/fx', json=body).status_code, 400, body)
+        self.assertEqual(self.client.post('/api/fx/eq9', json={'on': True}).status_code, 400)
+        self.assertEqual(self._state(), {'mug73': True})
+        self.assertEqual((self.params, self.applied), ([], []))
+
+    def test_routes_body_reports_the_instances(self):
+        self._write({'mug73': False})
+        with mock.patch.object(self.app.jack_routes, 'status', lambda **kw: {'running': True, 'outputs': 18, 'fx': {'present': True}, 'live': {}}):
+            b = self.client.get('/api/audio_routes').get_json()
+        self.assertEqual([i['id'] for i in b['fx']['instances']], ['eq1', 'rev1'])
+        self.assertTrue(b['fx']['present'])
+        self.assertEqual((b['fx']['max'], b['fx']['max_rev']), (8, 4))
+
+    def test_audio_graph_saves_routes_and_fx_together_and_applies_once(self):
+        self._write({'mug73': True, 'audio_routes': {'fluidsynth': ['1,2'], 'mug73': ['3,4']}})
+        status = lambda **kw: {'running': True, 'outputs': 8, 'fx': {'present': True}, 'live': {}}
+        with mock.patch.object(self.app.jack_routes, 'status', status):
+            r = self.client.post('/api/audio_graph', json={'op': 'connect', 'from': 'src:mug73', 'to': 'fx:eq1'})
+            b = r.get_json()
+            self.assertEqual(r.status_code, 200)
+            st = self._state()
+            self.assertIn('mug73', st['fx']['instances'][0]['sources'])
+            self.assertIn('1,2', st['audio_routes']['mug73'])             # la coppia finale dell'EQ
+            self.assertEqual(len(self.applied), 1)
+            self.assertIn('mug73', b['fx']['instances'][0]['sources'])
+            self.assertEqual(b['routes']['mug73'], st['audio_routes']['mug73'])
+            r = self.client.post('/api/audio_graph', json={'op': 'disconnect', 'from': 'fx:eq1', 'to': 'out:1,2'})
+            self.assertEqual(r.status_code, 400)
+            self.assertEqual(len(self.applied), 1)                         # errore: niente scritto, niente applicato
+            self.assertEqual(self.client.post('/api/audio_graph', data='x').status_code, 400)
+
+    def test_project_roundtrip_v2_and_legacy(self):
+        self._write({'mug73': False})
+        self.client.post('/api/fx', json={'type': 'rev'})
+        blk = self.app._fx_current()
+        self.assertEqual((blk['v'], [i['id'] for i in blk['instances']]), (2, ['eq1', 'rev1', 'rev2']))
+        self._write({'mug73': False})
+        self.app._fx_live['list'] = None
+        self.applied.clear()
+        self.app._apply_fx(blk)
+        self.assertEqual([i['id'] for i in self._state()['fx']['instances']], ['eq1', 'rev1', 'rev2'])
+        self.assertEqual(len(self.applied), 1)
+        # progetto vecchio: i valori entrano nelle istanze eq1 / rev1 ricavate dallo stato
+        self._write({'mug73': False, 'eq_pair': '3,4'})
+        self.app._apply_fx({'eq': {'enabled': False, 'low': 2, 'mid': 0, 'high': 0},
+                            'reverb': {'enabled': True, 'mix': 0.3, 'decay': 0.5, 'damp': 0.5, 'pre': 0.1, 'lowcut': 0.55}})
+        eq, rev = self._state()['fx']['instances']
+        self.assertEqual((eq['on'], eq['params']['low'], eq['out']), (False, 2, '3,4'))
+        self.assertEqual((rev['on'], rev['params']['mix']), (True, 0.3))
+        before = self._state()
+        self.app._apply_fx(None)                                                 # progetto senza `fx`: nessun cambio
+        self.assertEqual(self._state(), before)
+
+
+if __name__ == '__main__':
+    unittest.main()

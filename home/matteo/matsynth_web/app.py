@@ -24,12 +24,14 @@ import drum_kits
 import drum_patterns
 import drummer
 import eq_link
+import fx_link
 import rev_link
 import jack_routes
 import mug73_link
 import epiano_link
 import epiano_params
 import epiano_presets
+import fx_presets
 import solina_link
 import solina_params
 import solina_presets
@@ -1296,28 +1298,24 @@ def save_hardware():
 # al prossimo avvio (startfluid.sh chiama `jack_routes.py apply`). Nessun riavvio del servizio.
 JACK_LOCK = threading.Lock()
 
-def _module_pairs(state):
-    """Coppie dei moduli sul percorso del segnale (EQ, riverbero) per apply/status; None = spento."""
-    return {"eq_pair": jack_routes.eq_pair_of(state), "rev_pair": jack_routes.rev_pair_of(state)}
+def _fx_kwargs(state):
+    """Istanze degli effetti salvate, per apply/status (jack_routes)."""
+    return {"fx": jack_routes.fx_of(state)}
 
 def _routes_body(state, jack):
     return {"routes": jack_routes.routes_view(state), "saved": isinstance(state.get('audio_routes'), dict),
             "sources": [{"id": k, "label": v[0]} for k, v in jack_routes.SOURCES.items()],
             "mug73": state.get('mug73') is True, "organ": state.get('organ') is True,
             "epiano": state.get('epiano') is True, "solina": state.get('solina') is True, "jack": jack,
-            "eq": {"enabled": jack_routes.eq_pair_of(state) is not None,
-                   "pair": jack_routes.eq_pair_of(state) or jack_routes.DEFAULT_EQ_PAIR,
-                   "present": bool(isinstance(jack, dict) and (jack.get('eq') or {}).get('present'))},
-            "rev": {"enabled": jack_routes.rev_pair_of(state) is not None,
-                    "pair": state.get('reverb_pair') if jack_routes.valid_pair(state.get('reverb_pair')) else jack_routes.DEFAULT_REV_PAIR,
-                    "present": bool(isinstance(jack, dict) and (jack.get('rev') or {}).get('present'))}}
+            "fx": {"instances": jack_routes.fx_of(state), "max": fx_link.MAX_INSTANCES, "max_rev": fx_link.MAX_REV,
+                   "present": bool(isinstance(jack, dict) and (jack.get('fx') or {}).get('present'))}}
 
 @app.route('/api/audio_routes', methods=['GET'])
 def api_audio_routes():
     with STATE_LOCK:
         state = get_last_state()
     with JACK_LOCK:
-        jack = jack_routes.status(**_module_pairs(state))
+        jack = jack_routes.status(**_fx_kwargs(state))
     return jsonify(ok(**_routes_body(state, jack)))
 
 @app.route('/api/audio_routes', methods=['POST'])
@@ -1336,116 +1334,188 @@ def api_audio_routes_save():
             state['mug73_outputs'] = merged['mug73'][0]
         _write_state_atomic(state)
     live = jack_routes.enabled_routes(merged, state)
-    pairs = _module_pairs(state)
+    pairs = _fx_kwargs(state)
     with JACK_LOCK:
         applied = jack_routes.apply(live, **pairs)
         jack = jack_routes.status(**pairs)
     return jsonify(ok(applied=applied, **_routes_body(state, jack)))
 
 
-# Equalizzatore a 3 bande dell'uscita principale (Suona > Master): mateq, un client JACK tra le sorgenti e la scheda
-# (eq_link.py, jack_routes.py). I valori viaggiano a mateq con un datagramma UDP; a ogni trascinamento della manopola
-# non si scrive su disco (`save: false`), solo al valore finale. L'EQ fa parte dell'impianto: sta in last_state.json,
-# nel progetto (`sound.fx`), non nelle scene.
-_eq_live = {'view': None}
+# Effetti dell'uscita (EQ e riverbero), istanze libere (fx_link.py, jack_routes.py, matfx): ognuna e' un insert (le
+# sorgenti elencate entrano nell'effetto) o, per il riverbero, un send (livello per sorgente). I valori delle manopole
+# viaggiano a matfx con un datagramma UDP; a ogni trascinamento non si scrive su disco (`save: false`), solo al valore
+# finale. Gli effetti fanno parte dell'impianto: stanno in last_state.json (`fx`), nel progetto (`sound.fx`), non nelle
+# scene. Ogni cambio di struttura (istanze, collegamenti, on/off, modo) rimanda il grafo a matfx e rifa i collegamenti.
+_fx_live = {'list': None}
 
-def _eq_current():
-    if _eq_live['view'] is None:
+def _fx_current_list():
+    if _fx_live['list'] is None:
         with STATE_LOCK:
-            _eq_live['view'] = eq_link.view(get_last_state())
-    return _eq_live['view']
+            _fx_live['list'] = jack_routes.fx_of(get_last_state())
+    return _fx_live['list']
 
-def _eq_body(values, state, with_jack=True):
-    pair = state.get('eq_pair')
-    body = {"eq": values, "pair": pair if jack_routes.valid_pair(pair) else jack_routes.DEFAULT_EQ_PAIR,
-            "bands": list(eq_link.BANDS), "max_db": eq_link.MAX_DB}
+def _fx_body(instances, with_jack=True):
+    body = {"instances": instances, "max": fx_link.MAX_INSTANCES, "max_rev": fx_link.MAX_REV,
+            "sources": [{"id": k, "label": v[0]} for k, v in jack_routes.SOURCES.items()],
+            "bands": list(eq_link.BANDS), "max_db": eq_link.MAX_DB, "params": list(rev_link.PARAMS)}
     if with_jack:                     # apre un client JACK: non a ogni passo di una manopola trascinata
         with JACK_LOCK:
-            body["available"] = jack_routes.eq_available()
+            body["available"] = jack_routes.fx_available()
     return body
 
-@app.route('/api/eq', methods=['GET'])
-def api_eq():
+def _fx_save_and_route(instances, with_params=True):
+    """Salva le istanze in last_state.json e riapplica grafo e collegamenti."""
     with STATE_LOCK:
         state = get_last_state()
-    _eq_live['view'] = eq_link.view(state)
-    return jsonify(ok(**_eq_body(_eq_live['view'], state)))
+        state['fx'] = fx_link.block(instances)
+        _write_state_atomic(state)
+    _fx_live['list'] = instances
+    live = jack_routes.enabled_routes(jack_routes.routes_view(state), state)
+    with JACK_LOCK:
+        jack_routes.apply(live, fx=instances, with_params=with_params)
+    socketio.emit('fx_changed', {})
 
-@app.route('/api/eq', methods=['POST'])
-def api_eq_set():
+@app.route('/api/fx', methods=['GET'])
+def api_fx():
+    with STATE_LOCK:
+        state = get_last_state()
+    _fx_live['list'] = jack_routes.fx_of(state)
+    return jsonify(ok(**_fx_body(_fx_live['list'])))
+
+@app.route('/api/fx', methods=['POST'])
+def api_fx_add():
     data = request.get_json(silent=True)
-    change, bad = eq_link.update(data)
+    if not isinstance(data, dict):
+        return _respond(err('BAD_REQUEST', 'atteso un oggetto {type, mode}', {'field': 'fx'}, http=400))
+    new, inst, bad = fx_link.add(_fx_current_list(), data.get('type'), data.get('mode', 'insert'))
     if bad:
-        return _respond(err('BAD_REQUEST', bad, {'field': 'eq'}, http=400))
-    save = data.get('save', True) is not False
-    values = dict(_eq_current())
-    toggled = 'enabled' in change and change['enabled'] != values['enabled']
-    values.update(change)
-    _eq_live['view'] = values
-    eq_link.send(values)
+        return _respond(err('BAD_REQUEST', bad, {'field': 'fx'}, http=400))
+    _fx_save_and_route(new)
+    return jsonify(ok(added=inst['id'], **_fx_body(new)))
+
+@app.route('/api/fx/<fx_id>', methods=['DELETE'])
+def api_fx_delete(fx_id):
+    new, bad = fx_link.remove(_fx_current_list(), fx_id)
+    if bad:
+        return _respond(err('NOT_FOUND', bad, {'field': 'fx'}, http=404))
+    _fx_save_and_route(new)
+    return jsonify(ok(**_fx_body(new)))
+
+# Patchbay (finestra Collegamenti, come il Graph di qjackctl): un cavo tirato o tolto fra sorgenti, effetti e uscite.
+# fx_link.graph_edit lo traduce in `audio_routes` + istanze; si salvano insieme e si applicano una volta sola.
+@app.route('/api/audio_graph', methods=['POST'])
+def api_audio_graph():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _respond(err('BAD_REQUEST', 'atteso un oggetto {op, from, to}', {'field': 'graph'}, http=400))
+    base = _fx_current_list()                 # con i valori delle manopole non ancora salvati
     with STATE_LOCK:
         state = get_last_state()
-        if save or toggled:
-            state['eq'] = values
-            _write_state_atomic(state)
-    if toggled:                       # acceso/spento: le sorgenti passano da mateq o tornano dritte alla scheda
-        routes = jack_routes.routes_view(state)
-        live = jack_routes.enabled_routes(routes, state)
-        with JACK_LOCK:
-            jack_routes.apply(live, **_module_pairs(state))
-    return jsonify(ok(**_eq_body(values, state, with_jack=toggled)))
+        routes, insts, note, bad = fx_link.graph_edit(jack_routes.routes_view(state), base,
+                                                      data.get('op'), data.get('from'), data.get('to'), data.get('level'))
+        if not bad:
+            routes, bad = jack_routes.routes_update(routes)          # stesse regole (e stesso ordine) di /api/audio_routes
+        if bad:
+            return _respond(err('BAD_REQUEST', bad, {'field': 'graph'}, http=400))
+        state['audio_routes'] = routes
+        if routes.get('mug73') and jack_routes.valid_pair(routes['mug73'][0]):
+            state['mug73_outputs'] = routes['mug73'][0]
+        state['fx'] = fx_link.block(insts)
+        _write_state_atomic(state)
+    _fx_live['list'] = insts
+    pairs = _fx_kwargs(state)
+    with JACK_LOCK:
+        jack_routes.apply(jack_routes.enabled_routes(routes, state), with_params=True, **pairs)
+        jack = jack_routes.status(**pairs)
+    body = _routes_body(state, jack)
+    if note:
+        body['message'] = note
+    socketio.emit('fx_changed', {})
+    return jsonify(ok(**body))
 
+def _send_set(inst):
+    return {s for s, lv in inst['sends'].items() if lv > 0}
 
-# Riverbero dell'uscita principale: matrev, un secondo client JACK dopo l'EQ (rev_link.py, jack_routes.py). Stessa
-# logica dell'EQ: valori con un datagramma UDP, su disco solo al valore finale (`save: false` durante il trascinamento),
-# di fabbrica spento. `pair` e' la coppia di uscite che passa dal riverbero (predefinita: quella dell'EQ, "1,2").
-_rev_live = {'view': None}
-
-def _rev_current():
-    if _rev_live['view'] is None:
+@app.route('/api/fx/<fx_id>', methods=['POST'])
+def api_fx_set(fx_id):
+    data = request.get_json(silent=True)
+    before = _fx_current_list()
+    new, inst, bad = fx_link.update(before, fx_id, data)
+    if bad:
+        return _respond(err('BAD_REQUEST', bad, {'field': 'fx'}, http=400))
+    old = next(i for i in before if i['id'] == fx_id)
+    save = data.get('save', True) is not False
+    structural = (set(data) - {'params', 'sends', 'save', 'name'}) or (
+        'sends' in data and _send_set(old) != _send_set(inst) and inst['mode'] == 'send')
+    if structural:
+        _fx_save_and_route(new)
+        return jsonify(ok(**_fx_body(new)))
+    _fx_live['list'] = new
+    if 'params' in data:
+        fx_link.send_params(inst)
+    if 'sends' in data:
+        for s, lv in inst['sends'].items():
+            if old['sends'].get(s) != lv:
+                fx_link.send_level(fx_id, s, lv)
+    if save:
         with STATE_LOCK:
-            _rev_live['view'] = rev_link.view(get_last_state())
-    return _rev_live['view']
-
-def _rev_body(values, state, with_jack=True):
-    pair = state.get('reverb_pair')
-    body = {"reverb": values, "pair": pair if jack_routes.valid_pair(pair) else jack_routes.DEFAULT_REV_PAIR,
-            "params": list(rev_link.PARAMS)}
-    if with_jack:                     # apre un client JACK: non a ogni passo di una manopola trascinata
-        with JACK_LOCK:
-            body["available"] = jack_routes.module_available(jack_routes.REV_CLIENT)
-    return body
-
-@app.route('/api/reverb', methods=['GET'])
-def api_reverb():
-    with STATE_LOCK:
-        state = get_last_state()
-    _rev_live['view'] = rev_link.view(state)
-    return jsonify(ok(**_rev_body(_rev_live['view'], state)))
-
-@app.route('/api/reverb', methods=['POST'])
-def api_reverb_set():
-    data = request.get_json(silent=True)
-    change, bad = rev_link.update(data)
-    if bad:
-        return _respond(err('BAD_REQUEST', bad, {'field': 'reverb'}, http=400))
-    save = data.get('save', True) is not False
-    values = dict(_rev_current())
-    toggled = 'enabled' in change and change['enabled'] != values['enabled']
-    values.update(change)
-    _rev_live['view'] = values
-    rev_link.send(values)
-    with STATE_LOCK:
-        state = get_last_state()
-        if save or toggled:
-            state['reverb'] = values
+            state = get_last_state()
+            state['fx'] = fx_link.block(new)
             _write_state_atomic(state)
-    if toggled:                       # acceso/spento: le sorgenti passano da matrev o tornano come prima
-        routes = jack_routes.routes_view(state)
-        live = jack_routes.enabled_routes(routes, state)
-        with JACK_LOCK:
-            jack_routes.apply(live, **_module_pairs(state))
-    return jsonify(ok(**_rev_body(values, state, with_jack=toggled)))
+        socketio.emit('fx_changed', {'id': fx_id})
+    return jsonify(ok(**_fx_body(new, with_jack=False)))
+
+
+# Preset degli effetti (fx_presets.py): di fabbrica e tuoi, per tipo. Applicarne uno e' un POST /api/fx/<id> {params}.
+FX_PRESETS_FILE = '/home/matteo/matsynth_web/fx_presets.json'
+_fx_presets_lock = threading.Lock()
+
+
+@app.route('/api/fx/presets')
+def api_fx_presets():
+    user, _n = fx_presets.read_user(FX_PRESETS_FILE)
+    return jsonify(ok(presets=fx_presets.listing(user)))
+
+
+@app.route('/api/fx/presets', methods=['POST'])
+def api_fx_preset_save():
+    """{fx_id, name}: salva i parametri attuali dell'effetto come preset tuo del suo tipo. Un nome gia' usato
+    (maiuscole a parte) sostituisce quel preset."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _respond(err('BAD_REQUEST', 'atteso un oggetto {fx_id, name}', {'field': 'name'}))
+    inst = next((i for i in _fx_current_list() if i['id'] == data.get('fx_id')), None)
+    if inst is None:
+        return _respond(err('NOT_FOUND', 'effetto sconosciuto', {'field': 'fx_id'}, http=404))
+    with _fx_presets_lock:
+        user, nxt = fx_presets.read_user(FX_PRESETS_FILE)
+        user, nxt, entry, bad = fx_presets.save_user(user, nxt, inst['type'], data.get('name'), inst['params'])
+        if bad:
+            return _respond(err('BAD_REQUEST', bad, {'field': 'name'}))
+        try:
+            fx_presets.write_user(FX_PRESETS_FILE, user, nxt)
+        except OSError as e:
+            return _respond(err('DISK_ERROR', 'preset non salvato: %s' % e))
+    body = {'presets': fx_presets.listing(user)}
+    socketio.emit('fx_presets', body)
+    return jsonify(ok(id='u:%d' % entry['id'], **body))
+
+
+@app.route('/api/fx/presets/<pid>', methods=['DELETE'])
+def api_fx_preset_delete(pid):
+    """Cancella uno dei tuoi ("u:<n>"); il numero non torna in uso."""
+    with _fx_presets_lock:
+        user, nxt = fx_presets.read_user(FX_PRESETS_FILE)
+        keep = fx_presets.delete_user(user, pid)
+        if keep is None:
+            return _respond(err('NOT_FOUND', 'preset sconosciuto', {'field': 'id'}, http=404))
+        try:
+            fx_presets.write_user(FX_PRESETS_FILE, keep, nxt)
+        except OSError as e:
+            return _respond(err('DISK_ERROR', 'preset non cancellato: %s' % e))
+    body = {'presets': fx_presets.listing(keep)}
+    socketio.emit('fx_presets', body)
+    return jsonify(ok(**body))
 
 
 # Suoni di Mug-73 per Suona: stessa numerazione di mug73d (Bank Select + Program Change, mug73_presets.py).
@@ -3475,7 +3545,7 @@ def _organ_after_restart():
         state = get_last_state()
     live = jack_routes.enabled_routes(jack_routes.routes_view(state), state)
     with JACK_LOCK:
-        jack_routes.apply(live, **_module_pairs(state))
+        jack_routes.apply(live, **_fx_kwargs(state))
         # di solito il MIDI lo collega setBfree (midi.port); se non l'ha fatto lo si collega qui, e senza si avvisa
         with jack_routes.Jack() as j:
             if not j.link_midi(organ_link.MIDI_PORT_RE, organ_link.MIDI_IN):
@@ -3764,30 +3834,22 @@ def _store_error(e, doc=None, supported=1):
 
 
 def _fx_current():
-    """EQ e riverbero correnti per il blocco `sound.fx` del progetto (solo le chiavi che il progetto valida)."""
-    eq, rv = _eq_current(), _rev_current()
-    return {'eq': {'enabled': eq['enabled'], **{b: eq[b] for b in eq_link.BANDS}},
-            'reverb': {'enabled': rv['enabled'], **{k: rv[k] for k in rev_link.PARAMS}}}
+    """Effetti correnti per il blocco `sound.fx` del progetto."""
+    return fx_link.block(_fx_current_list())
 
 def _apply_fx(fx):
-    """EQ e riverbero di un progetto aperto: valori a mateq e matrev, salvati in last_state come quando li si
-    regola a mano. Progetto senza `fx` (progetti precedenti): nessun cambio, come per Mug-73 e organo."""
+    """Effetti di un progetto aperto: istanze salvate in last_state come quando le si cambia a mano, grafo e valori
+    a matfx, collegamenti rifatti. Formato vecchio ({eq, reverb}): si ricava dalle coppie salvate. Progetto senza `fx`
+    (progetti precedenti): nessun cambio, come per Mug-73 e organo."""
     if not isinstance(fx, dict):
         return
-    eq, rv = dict(fx['eq']), dict(fx['reverb'])
     with STATE_LOCK:
         state = get_last_state()
-        before = (jack_routes.eq_pair_of(state), jack_routes.rev_pair_of(state))
-        state['eq'], state['reverb'] = eq, rv
-        _write_state_atomic(state)
-        after = (jack_routes.eq_pair_of(state), jack_routes.rev_pair_of(state))
-        live = jack_routes.enabled_routes(jack_routes.routes_view(state), state) if before != after else None
-    _eq_live['view'], _rev_live['view'] = eq, rv
-    eq_link.send(eq)
-    rev_link.send(rv)
-    if live is not None:              # un modulo acceso/spento cambia il percorso del segnale
-        with JACK_LOCK:
-            jack_routes.apply(live, **_module_pairs(state))
+    if isinstance(fx.get('instances'), list):
+        instances = fx_link.normalize(fx['instances'])
+    else:
+        instances = fx_link.normalize(fx_link.from_legacy(state, jack_routes.routes_view(state), eq=dict(fx['eq']), rv=dict(fx['reverb'])))
+    _fx_save_and_route(instances)
 
 def _bool_field(data, key, default=False):
     v = data.get(key, default)
@@ -5603,7 +5665,7 @@ def _matape_connect():
         state = _audio_state_file()
         routes = {'matape': jack_routes.routes_view(state)['matape']}
         with JACK_LOCK:
-            res = jack_routes.apply(routes, **_module_pairs(state))
+            res = jack_routes.apply(routes, **_fx_kwargs(state))
         if res.get('errors'):
             print(f"[audio_tracks] collegamenti: {res['errors']}")
         _link_click()
@@ -6020,6 +6082,7 @@ def api_audio_input_save():
 
 exporter = audio_export.AudioExporter(
     daw, directory=lambda: AUDIO_DIR, binary=lambda: MATREC_BIN, start_play=_transport_start_play,
+    capture=lambda: audio_export.jack_capture(fx=_fx_current_list),
     emit=lambda status: socketio.emit('audio_export', status, namespace='/'))
 
 

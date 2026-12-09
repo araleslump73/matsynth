@@ -9,24 +9,35 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'home', 'matteo', 'matsynth_web'))
 
+import fx_link  # noqa: E402
 import jack_routes as jr  # noqa: E402
 
 
-class FakeJack:
-    """Stesso contratto di jack_routes.Jack: porte -> insiemi di uscite fisiche."""
+def P(n):
+    return f'system:playback_{n}'
 
-    def __init__(self, outputs=18, clients=None, refuse=False, eq=False, rev=False):
+
+class FakeJack:
+    """Stesso contratto di jack_routes.Jack: porte -> insiemi di nomi di porta di destinazione. `matfx=True`:
+    matfx gira (porta `alive`) e, quando riceve un grafo con `receive`, espone le porte delle sue istanze."""
+
+    def __init__(self, outputs=18, clients=None, refuse=False, matfx=False):
         self.n = outputs
-        self.eq = eq                                  # mateq presente nel grafo
-        self.rev = rev                                # matrev presente nel grafo
+        self.matfx = matfx
+        self.ports = {'matfx:alive'} if matfx else set()
+        self.graph = None
         self.clients = clients if clients is not None else {
             'fluidsynth': ['fluidsynth:left', 'fluidsynth:right'], 'Mug-73': ['Mug-73:out_l', 'Mug-73:out_r']}
         self.conn = {p: set() for ports in self.clients.values() for p in ports}
         self.refuse = refuse
-        self.conn['mateq:out_L'] = set()
-        self.conn['mateq:out_R'] = set()
-        self.conn['matrev:out_L'] = set()
-        self.conn['matrev:out_R'] = set()
+
+    def receive(self, eff, with_params=False):
+        self.graph = ([dict(i) for i in eff], with_params)
+        if self.matfx:
+            self.ports = fx_link.expected_ports(eff) | {'matfx:alive'}
+            for p in self.ports:
+                self.conn.setdefault(p, set())
+        return True
 
     def __call__(self):
         return self
@@ -53,29 +64,33 @@ class FakeJack:
     def connections(self, port):
         return set(self.conn.get(port, set()))
 
-    def connect(self, port, n):
+    def physical(self, port):
+        return {jr.playback_index(n) for n in self.conn.get(port, set()) if jr.playback_index(n)}
+
+    def connect(self, port, dest):
         if self.refuse:
             return False
-        self.conn[port].add(n)
+        self.conn.setdefault(port, set()).add(P(dest) if isinstance(dest, int) else dest)
         return True
 
-    def disconnect(self, port, n):
-        self.conn[port].discard(n)
+    def disconnect(self, port, dest):
+        self.conn[port].discard(P(dest) if isinstance(dest, int) else dest)
         return True
 
-    def eq_present(self):
-        return self.eq
+    def fx_ports(self):
+        return set(self.ports)
 
-    def rev_present(self):
-        return self.rev
-
-    def link_out(self, client, left, right):
-        self.conn[client + ':out_L'], self.conn[client + ':out_R'] = set(left), set(right)
-        return True
+    def fx_present(self):
+        return 'matfx:alive' in self.ports
 
 
 def down():
     raise jr.JackUnavailable('JACK non attivo')
+
+
+def apply(routes, j, fx=None, **kw):
+    """jr.apply con il grafo mandato al matfx finto e senza attese."""
+    return jr.apply(routes, j, fx=fx, send=j.receive, fx_wait=0, **kw)
 
 
 class PureTest(unittest.TestCase):
@@ -125,26 +140,26 @@ class PureTest(unittest.TestCase):
 class JackTest(unittest.TestCase):
     def test_apply_moves_only_physical_connections_of_listed_sources(self):
         j = FakeJack()
-        j.conn['fluidsynth:left'] = {1}
-        j.conn['fluidsynth:right'] = {2}
+        j.conn['fluidsynth:left'] = {P(1)}
+        j.conn['fluidsynth:right'] = {P(2)}
         res = jr.apply({'fluidsynth': ['3,4', '5,6']}, jack_factory=j)
         self.assertEqual(res['applied'], ['fluidsynth'])
-        self.assertEqual((j.conn['fluidsynth:left'], j.conn['fluidsynth:right']), ({3, 5}, {4, 6}))
+        self.assertEqual((j.conn['fluidsynth:left'], j.conn['fluidsynth:right']), ({P(3), P(5)}, {P(4), P(6)}))
         self.assertEqual(j.conn['Mug-73:out_l'], set())             # non elencata: non toccata
 
     def test_apply_reports_missing_client_and_too_few_outputs(self):
         j = FakeJack(outputs=2, clients={'fluidsynth': ['fluidsynth:left', 'fluidsynth:right']})
         res = jr.apply({'fluidsynth': ['1,2', '3,4'], 'mug73': ['1,2']}, jack_factory=j)
         self.assertEqual(res['missing'], ['mug73'])
-        self.assertEqual(j.conn['fluidsynth:left'], {1})
+        self.assertEqual(j.conn['fluidsynth:left'], {P(1)})
         self.assertTrue(any('2 uscite' in e for e in res['errors']))
 
     def test_pairs_missing_on_this_card_fall_back_to_1_2(self):
         # misurato sul Pi: Fantom con 4 uscite, Mug-73 chiesto su 5-6 restava muto
         j = FakeJack(outputs=4)
-        j.conn['Mug-73:out_l'] = {3}
+        j.conn['Mug-73:out_l'] = {P(3)}
         res = jr.apply({'mug73': ['5,6']}, jack_factory=j)
-        self.assertEqual((j.conn['Mug-73:out_l'], j.conn['Mug-73:out_r']), ({1}, {2}))
+        self.assertEqual((j.conn['Mug-73:out_l'], j.conn['Mug-73:out_r']), ({P(1)}, {P(2)}))
         self.assertEqual(len(res['errors']), 1)
         self.assertIn('resta su 1-2', res['errors'][0])
         self.assertEqual(jr.usable_pairs(['3,4', '17,18'], 4), (['3,4'], ['17,18']))
@@ -159,8 +174,8 @@ class JackTest(unittest.TestCase):
 
     def test_status(self):
         j = FakeJack(clients={'fluidsynth': ['fluidsynth:left', 'fluidsynth:right']})
-        j.conn['fluidsynth:left'] = {1}
-        j.conn['fluidsynth:right'] = {2}
+        j.conn['fluidsynth:left'] = {P(1)}
+        j.conn['fluidsynth:right'] = {P(2)}
         s = jr.status(jack_factory=j)
         self.assertEqual((s['running'], s['rate'], s['outputs']), (True, 48000, 18))
         self.assertEqual(s['live']['fluidsynth'], {'present': True, 'pairs': ['1,2'], 'irregular': False})
@@ -182,7 +197,7 @@ class CliTest(unittest.TestCase):
     def _run(self, state, jack, *flags):
         with open(self.path, 'w') as f:
             json.dump(state, f)
-        with mock.patch.object(jr, 'apply', lambda routes, **kw: jr.__dict__['_real_apply'](routes, jack_factory=jack, **kw)), \
+        with mock.patch.object(jr, 'apply', lambda routes, **kw: jr.__dict__['_real_apply'](routes, jack_factory=jack, send=jack.receive, fx_wait=0, **{k: v for k, v in kw.items() if k not in ('send', 'fx_wait')})), \
                 mock.patch.object(jr.time, 'sleep', lambda s: None):
             return jr._main(['jack_routes.py', 'apply', self.path, *flags])
 
@@ -192,172 +207,142 @@ class CliTest(unittest.TestCase):
 
     def test_nothing_saved_leaves_startup_connections(self):
         j = FakeJack()
-        j.conn['fluidsynth:left'] = {1}
-        self.assertEqual(self._run({'mug73': True}, j), 0)
-        self.assertEqual(j.conn['fluidsynth:left'], {1})
+        j.conn['fluidsynth:left'] = {P(1)}
+        self.assertEqual(self._run({'mug73': True, 'fx': {'v': 2, 'instances': []}}, j), 0)
+        self.assertEqual(j.conn['fluidsynth:left'], {P(1)})
 
     def test_saved_routes_applied_and_mug73_skipped_when_off(self):
         j = FakeJack()
-        j.conn['Mug-73:out_l'] = {1}
+        j.conn['Mug-73:out_l'] = {P(1)}
         rc = self._run({'mug73': False, 'audio_routes': {'fluidsynth': ['3,4'], 'mug73': ['5,6']}}, j)
         self.assertEqual(rc, 0)
-        self.assertEqual(j.conn['fluidsynth:left'], {3})
-        self.assertEqual(j.conn['Mug-73:out_l'], {1})
+        self.assertEqual(j.conn['fluidsynth:left'], {P(3)})
+        self.assertEqual(j.conn['Mug-73:out_l'], {P(1)})
 
-    def test_eq_flag_inserts_mateq_even_with_nothing_saved(self):
-        j = FakeJack(eq=True)
-        j.conn['fluidsynth:left'], j.conn['fluidsynth:right'] = {1}, {2}      # autoconnect di FluidSynth
-        self.assertEqual(self._run({'mug73': True}, j, '--eq'), 0)
-        self.assertEqual((j.conn['fluidsynth:left'], j.conn['fluidsynth:right']), ({jr.EQ_IN_L}, {jr.EQ_IN_R}))
-        self.assertEqual((j.conn['mateq:out_L'], j.conn['mateq:out_R']), ({1}, {2}))
+    def test_default_fx_is_the_old_eq_on_every_source_and_is_applied_with_nothing_saved(self):
+        j = FakeJack(matfx=True)
+        j.conn['fluidsynth:left'], j.conn['fluidsynth:right'] = {P(1)}, {P(2)}      # autoconnect di FluidSynth
+        self.assertEqual(self._run({'mug73': True}, j), 0)
+        self.assertEqual((j.conn['fluidsynth:left'], j.conn['fluidsynth:right']), ({'matfx:eq1_in_L'}, {'matfx:eq1_in_R'}))
+        self.assertEqual((j.conn['matfx:eq1_out_L'], j.conn['matfx:eq1_out_R']), ({P(1)}, {P(2)}))
+        self.assertTrue(j.graph[1])                                                  # con i valori delle manopole
 
-    def test_no_eq_flag_and_eq_off_in_state(self):
-        j = FakeJack(eq=True)
-        j.conn['fluidsynth:left'] = {jr.EQ_IN_L}
-        self.assertEqual(self._run({'mug73': False, 'audio_routes': {'fluidsynth': ['1,2']}}, j, '--no-eq'), 0)
-        self.assertEqual(j.conn['fluidsynth:left'], {1})                      # dopo un guasto di mateq: dritto alle uscite
-        j2 = FakeJack(eq=True)
-        self.assertEqual(self._run({'mug73': False, 'eq': {'enabled': False}}, j2, '--eq'), 0)   # EQ spento nello stato
-        self.assertEqual(j2.conn['fluidsynth:left'], set())                    # niente da fare: restano i collegamenti di avvio
-
-
-class ReverbRoutingTest(unittest.TestCase):
-    ROUTES = {'fluidsynth': ['1,2'], 'mug73': ['1,2', '5,6']}
-    EQ = (jr.EQ_IN_L, jr.EQ_IN_R)
-    REV = (jr.REV_IN_L, jr.REV_IN_R)
-
-    def test_pair_of(self):
-        self.assertIsNone(jr.rev_pair_of({}))                                   # spento di fabbrica
-        self.assertIsNone(jr.rev_pair_of({'reverb': {'enabled': False}}))
-        self.assertEqual(jr.rev_pair_of({'reverb': {'enabled': True}}), '1,2')
-        self.assertEqual(jr.rev_pair_of({'reverb': {'enabled': True}, 'reverb_pair': '3,4'}), '3,4')
-        self.assertEqual(jr.rev_pair_of({'reverb': {'enabled': True}, 'reverb_pair': 'x'}), '1,2')
-
-    def test_chain_eq_then_reverb_on_the_same_pair(self):
-        j = FakeJack(eq=True, rev=True)
-        res = jr.apply(self.ROUTES, j, eq_pair='1,2', rev_pair='1,2')
-        self.assertEqual((res['eq'], res['rev'], res['errors']), (True, True, []))
-        self.assertEqual((j.conn['fluidsynth:left'], j.conn['fluidsynth:right']), ({jr.EQ_IN_L}, {jr.EQ_IN_R}))
-        self.assertEqual(j.conn['Mug-73:out_l'], {jr.EQ_IN_L, 5})
-        self.assertEqual((j.conn['mateq:out_L'], j.conn['mateq:out_R']), ({jr.REV_IN_L}, {jr.REV_IN_R}))
-        self.assertEqual((j.conn['matrev:out_L'], j.conn['matrev:out_R']), ({1}, {2}))
-
-    def test_reverb_alone_takes_the_sources_and_goes_to_the_card(self):
-        j = FakeJack(rev=True)
-        res = jr.apply(self.ROUTES, j, rev_pair='1,2')
-        self.assertEqual((res['eq'], res['rev']), (False, True))
-        self.assertEqual(j.conn['fluidsynth:left'], {jr.REV_IN_L})
-        self.assertEqual((j.conn['matrev:out_L'], j.conn['matrev:out_R']), ({1}, {2}))
-
-    def test_reverb_on_another_pair_than_the_eq(self):
-        j = FakeJack(eq=True, rev=True)
-        jr.apply(self.ROUTES, j, eq_pair='1,2', rev_pair='5,6')
-        self.assertEqual(j.conn['fluidsynth:left'], {jr.EQ_IN_L})
-        self.assertEqual(j.conn['Mug-73:out_l'], {jr.EQ_IN_L, jr.REV_IN_L})
-        self.assertEqual((j.conn['mateq:out_L'], j.conn['mateq:out_R']), ({1}, {2}))
-        self.assertEqual((j.conn['matrev:out_L'], j.conn['matrev:out_R']), ({5}, {6}))
-
-    def test_missing_or_off_reverb_shortens_the_chain(self):
-        j = FakeJack(eq=True, rev=False)                                        # matrev caduto: resta l'EQ
-        jr.apply(self.ROUTES, j, eq_pair='1,2', rev_pair='1,2')
-        self.assertEqual(j.conn['fluidsynth:left'], {jr.EQ_IN_L})
-        self.assertEqual((j.conn['mateq:out_L'], j.conn['mateq:out_R']), ({1}, {2}))
-        j = FakeJack(eq=False, rev=False)                                       # niente moduli: dritte alla scheda
-        jr.apply(self.ROUTES, j, eq_pair='1,2', rev_pair='1,2')
-        self.assertEqual((j.conn['fluidsynth:left'], j.conn['fluidsynth:right']), ({1}, {2}))
-
-    def test_reverb_switched_off_live_returns_to_eq_then_to_the_card(self):
-        j = FakeJack(eq=True, rev=True)
-        jr.apply(self.ROUTES, j, eq_pair='1,2', rev_pair='1,2')
-        jr.apply(self.ROUTES, j, eq_pair='1,2', rev_pair=None)
-        self.assertEqual((j.conn['mateq:out_L'], j.conn['mateq:out_R']), ({1}, {2}))
-        self.assertEqual(j.conn['fluidsynth:left'], {jr.EQ_IN_L})
-        jr.apply(self.ROUTES, j, eq_pair=None, rev_pair=None)
-        self.assertEqual(j.conn['fluidsynth:left'], {1})
-
-    def test_status_reads_modules_as_their_pair(self):
-        j = FakeJack(eq=True, rev=True)
-        jr.apply(self.ROUTES, j, eq_pair='1,2', rev_pair='5,6')
-        st = jr.status(j, eq_pair='1,2', rev_pair='5,6')
-        self.assertTrue(st['eq']['present'] and st['rev']['present'])
-        self.assertEqual(st['live']['mug73']['pairs'], ['1,2', '5,6'])
-        self.assertFalse(st['live']['mug73']['irregular'])
-        self.assertFalse(jr.status(FakeJack())['rev']['present'])
-
-    def test_expand_maps_module_inputs_to_pairs(self):
-        self.assertEqual(jr.expand_eq({jr.REV_IN_L, 3}, '1,2', 0, '5,6'), {3, 5})
-        self.assertEqual(jr.expand_eq({jr.EQ_IN_R}, '1,2', 1, '5,6'), {2})
-
-    def test_cli_rev_flags(self):
-        tmp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, tmp, True)
-        path = os.path.join(tmp, 's.json')
-        with open(path, 'w') as f:
-            json.dump({'mug73': False, 'reverb': {'enabled': True}}, f)
-        j = FakeJack(rev=True)
-        j.conn['fluidsynth:left'], j.conn['fluidsynth:right'] = {1}, {2}
-        real = jr.apply
-        with mock.patch.object(jr, 'apply', lambda routes, **kw: real(routes, jack_factory=j, **kw)), \
-                mock.patch.object(jr.time, 'sleep', lambda s: None):
-            self.assertEqual(jr._main(['x', 'apply', path, '--rev']), 0)
-            self.assertEqual(j.conn['fluidsynth:left'], {jr.REV_IN_L})
-            self.assertEqual(jr._main(['x', 'apply', path, '--no-rev']), 0)     # guasto: dritte alla scheda
-            self.assertEqual(j.conn['fluidsynth:left'], {1})
+    def test_no_fx_flag_puts_the_sources_straight_on_the_card(self):
+        j = FakeJack(matfx=True)
+        j.conn['fluidsynth:left'] = {'matfx:eq1_in_L'}
+        self.assertEqual(self._run({'mug73': False, 'audio_routes': {'fluidsynth': ['1,2']}}, j, '--no-fx'), 0)
+        self.assertEqual(j.conn['fluidsynth:left'], {P(1)})                          # dopo un guasto di matfx
+        self.assertIsNone(j.graph)                                                   # e a matfx non si manda niente
 
 
-class EqRoutingTest(unittest.TestCase):
+class FxRoutingTest(unittest.TestCase):
     ROUTES = {'fluidsynth': ['1,2'], 'mug73': ['1,2', '5,6']}
 
-    def test_pair_of(self):
-        self.assertEqual(jr.eq_pair_of({}), '1,2')
-        self.assertEqual(jr.eq_pair_of({'eq_pair': '3,4'}), '3,4')
-        self.assertEqual(jr.eq_pair_of({'eq_pair': 'x'}), '1,2')
-        self.assertIsNone(jr.eq_pair_of({'eq': {'enabled': False}}))
-        self.assertEqual(jr.eq_pair_of({'eq': {'enabled': True, 'low': 3}}), '1,2')
+    def inst(self, *specs):
+        out = []
+        for id_, kw in specs:
+            out.append(fx_link.make(id_, id_.rstrip('0123456789'), **kw))
+        return out
 
-    def test_sources_on_eq_pair_go_through_mateq(self):
-        j = FakeJack(eq=True)
-        res = jr.apply(self.ROUTES, j, eq_pair='1,2')
-        self.assertTrue(res['eq'])
-        self.assertEqual(res['errors'], [])
-        self.assertEqual((j.conn['fluidsynth:left'], j.conn['fluidsynth:right']), ({jr.EQ_IN_L}, {jr.EQ_IN_R}))
-        self.assertEqual(j.conn['Mug-73:out_l'], {jr.EQ_IN_L, 5})            # l'altra coppia resta diretta
-        self.assertEqual(j.conn['Mug-73:out_r'], {jr.EQ_IN_R, 6})
-        self.assertEqual((j.conn['mateq:out_L'], j.conn['mateq:out_R']), ({1}, {2}))
+    def test_insert_takes_the_source_and_replaces_only_its_final_pair(self):
+        fx = self.inst(('eq1', dict(sources=['fluidsynth', 'mug73'], out='1,2')))
+        j = FakeJack(matfx=True)
+        res = apply(self.ROUTES, j, fx)
+        self.assertEqual((res['fx'], res['errors']), (True, []))
+        self.assertEqual((j.conn['fluidsynth:left'], j.conn['fluidsynth:right']), ({'matfx:eq1_in_L'}, {'matfx:eq1_in_R'}))
+        self.assertEqual(j.conn['Mug-73:out_l'], {'matfx:eq1_in_L', P(5)})          # l'altra coppia resta diretta
+        self.assertEqual(j.conn['Mug-73:out_r'], {'matfx:eq1_in_R', P(6)})
+        self.assertEqual((j.conn['matfx:eq1_out_L'], j.conn['matfx:eq1_out_R']), ({P(1)}, {P(2)}))
 
-    def test_missing_mateq_is_failsafe_direct(self):
-        j = FakeJack(eq=False)
-        res = jr.apply(self.ROUTES, j, eq_pair='1,2')
-        self.assertFalse(res['eq'])
-        self.assertEqual((j.conn['fluidsynth:left'], j.conn['fluidsynth:right']), ({1}, {2}))
-        self.assertEqual(j.conn['Mug-73:out_l'], {1, 5})
+    def test_source_not_listed_stays_direct_and_effect_can_exit_elsewhere(self):
+        fx = self.inst(('eq1', dict(sources=['mug73'], out='3,4')))
+        j = FakeJack(matfx=True)
+        apply(self.ROUTES, j, fx)
+        self.assertEqual(j.conn['fluidsynth:left'], {P(1)})
+        self.assertEqual(j.conn['Mug-73:out_l'], {'matfx:eq1_in_L', P(1), P(5)})   # 1-2 non e' la coppia dell'effetto: resta
+        self.assertEqual((j.conn['matfx:eq1_out_L'], j.conn['matfx:eq1_out_R']), ({P(3)}, {P(4)}))
 
-    def test_eq_off_takes_sources_back_to_the_card(self):
-        j = FakeJack(eq=True)
-        jr.apply(self.ROUTES, j, eq_pair='1,2')
-        jr.apply(self.ROUTES, j, eq_pair=None)                                # EQ spento dal vivo
-        self.assertEqual((j.conn['fluidsynth:left'], j.conn['fluidsynth:right']), ({1}, {2}))
-        self.assertEqual(j.conn['Mug-73:out_l'], {1, 5})
+    def test_chain_is_internal_and_only_the_last_instance_reaches_the_card(self):
+        fx = self.inst(('eq1', dict(sources=['fluidsynth'], out='fx:rev1')), ('rev1', dict(out='1,2')))
+        j = FakeJack(matfx=True)
+        apply(self.ROUTES, j, fx)
+        self.assertEqual(j.conn['fluidsynth:left'], {'matfx:eq1_in_L'})
+        self.assertEqual(j.conn['matfx:eq1_out_L'], set())                         # esce dentro matfx
+        self.assertEqual((j.conn['matfx:rev1_out_L'], j.conn['matfx:rev1_out_R']), ({P(1)}, {P(2)}))
+        graph = fx_link.graph_message(j.graph[0]).decode()
+        self.assertIn('S eq1 eq insert 1 rev1', graph)
+        self.assertIn('S rev1 rev insert 1 -', graph)
 
-    def test_other_pair_and_pair_not_on_card(self):
-        j = FakeJack(eq=True)
-        jr.apply(self.ROUTES, j, eq_pair='3,4')                                # nessuna sorgente la usa
-        self.assertEqual(j.conn['fluidsynth:left'], {1})
-        self.assertEqual((j.conn['mateq:out_L'], j.conn['mateq:out_R']), ({3}, {4}))
-        j2 = FakeJack(outputs=2, eq=True)
-        res = jr.apply({'fluidsynth': ['1,2']}, j2, eq_pair='3,4')             # scheda a due uscite: EQ ignorato
-        self.assertFalse(res['eq'])
-        self.assertEqual(j2.conn['fluidsynth:left'], {1})
+    def test_off_instance_in_the_chain_is_bypassed(self):
+        fx = self.inst(('eq1', dict(sources=['fluidsynth'], out='fx:rev1')), ('rev1', dict(on=False, out='1,2')))
+        j = FakeJack(matfx=True)
+        apply(self.ROUTES, j, fx)
+        self.assertEqual((j.conn['matfx:eq1_out_L'], j.conn['matfx:eq1_out_R']), ({P(1)}, {P(2)}))
+        self.assertIn('S eq1 eq insert 1 -', fx_link.graph_message(j.graph[0]).decode())
+        self.assertNotIn('rev1', fx_link.graph_message(j.graph[0]).decode())
 
-    def test_status_reads_mateq_as_the_eq_pair(self):
-        j = FakeJack(eq=True)
-        jr.apply(self.ROUTES, j, eq_pair='1,2')
-        st = jr.status(j, eq_pair='1,2')
-        self.assertTrue(st['eq']['present'])
-        self.assertEqual(st['live']['fluidsynth'], {'present': True, 'pairs': ['1,2'], 'irregular': False})
-        self.assertEqual(st['live']['mug73']['pairs'], ['1,2', '5,6'])
+    def test_send_adds_a_connection_and_keeps_the_direct_one(self):
+        fx = self.inst(('rev1', dict(mode='send', sends={'mug73': 0.4, 'fluidsynth': 0}, out='1,2')))
+        j = FakeJack(matfx=True)
+        apply(self.ROUTES, j, fx)
+        self.assertEqual(j.conn['Mug-73:out_l'], {P(1), P(5), 'matfx:rev1_mug73_L'})
+        self.assertEqual(j.conn['fluidsynth:left'], {P(1)})                        # livello 0: nessuna porta
+        self.assertIn('N rev1 mug73 0.4', fx_link.graph_message(j.graph[0]).decode())
+        self.assertEqual(j.conn['matfx:rev1_out_L'], {P(1)})
+
+    def test_without_matfx_sources_go_straight(self):
+        fx = self.inst(('eq1', dict(sources=['fluidsynth'], out='1,2')))
+        j = FakeJack(matfx=False)                                                   # caduto o non installato
+        res = apply(self.ROUTES, j, fx)
+        self.assertFalse(res['fx'])
+        self.assertEqual((j.conn['fluidsynth:left'], j.conn['fluidsynth:right']), ({P(1)}, {P(2)}))
+        res = jr.apply(self.ROUTES, FakeJack(matfx=True), fx=None)                  # --no-fx: stesso risultato, senza toccare matfx
+        self.assertFalse(res['fx'])
+
+    def test_effect_switched_off_live_returns_sources_to_the_card(self):
+        fx = self.inst(('eq1', dict(sources=['fluidsynth'], out='1,2')))
+        j = FakeJack(matfx=True)
+        apply(self.ROUTES, j, fx)
+        fx[0]['on'] = False
+        apply(self.ROUTES, j, fx)
+        self.assertEqual((j.conn['fluidsynth:left'], j.conn['fluidsynth:right']), ({P(1)}, {P(2)}))
+
+    def test_pair_not_on_this_card_is_ignored(self):
+        fx = self.inst(('eq1', dict(sources=['fluidsynth'], out='3,4')))
+        j = FakeJack(outputs=2, matfx=True)
+        res = apply({'fluidsynth': ['1,2']}, j, fx)
+        self.assertFalse(res['fx'])
+        self.assertEqual(j.conn['fluidsynth:left'], {P(1)})
+
+    def test_instance_whose_ports_never_show_up_counts_as_absent(self):
+        fx = self.inst(('eq1', dict(sources=['fluidsynth'], out='1,2')))
+        j = FakeJack(matfx=True)
+        j.receive = lambda eff, wp=False: True                                      # il datagramma e' andato perso
+        res = jr.apply(self.ROUTES, j, fx=fx, send=j.receive, fx_wait=0)
+        self.assertFalse(res['fx'])
+        self.assertEqual(j.conn['fluidsynth:left'], {P(1)})
+
+    def test_status_reads_insert_as_its_final_pair_and_ignores_sends(self):
+        fx = self.inst(('eq1', dict(sources=['mug73'], out='fx:rev1')), ('rev1', dict(out='5,6')))
+        j = FakeJack(matfx=True)
+        apply(self.ROUTES, j, fx)
+        st = jr.status(j, fx=fx)
+        self.assertTrue(st['fx']['present'])
+        self.assertEqual(st['live']['mug73']['pairs'], ['1,2', '5,6'])             # 1-2 diretto, 5-6 via la catena
         self.assertFalse(st['live']['mug73']['irregular'])
-        self.assertFalse(jr.status(FakeJack(eq=False))['eq']['present'])
+        self.assertFalse(jr.status(FakeJack())['fx']['present'])
+
+    def test_fx_of_migrates_legacy_state(self):
+        fx = jr.fx_of({})
+        self.assertEqual([i['id'] for i in fx], ['eq1', 'rev1'])
+        self.assertTrue(fx[0]['on'] and not fx[1]['on'])                            # EQ acceso, riverbero spento di fabbrica
+        self.assertEqual(fx[0]['out'], 'fx:rev1')                                   # stessa coppia: l'EQ esce nel riverbero
+        self.assertEqual(sorted(fx[0]['sources']), sorted(jr.SOURCES))              # tutte le sorgenti erano su 1-2
+        fx = jr.fx_of({'reverb': {'enabled': True}, 'reverb_pair': '3,4', 'eq_pair': '1,2',
+                       'audio_routes': {'mug73': ['3,4']}})
+        self.assertEqual((fx[0]['out'], fx[1]['out']), ('1,2', '3,4'))
+        self.assertEqual(fx[1]['sources'], ['mug73'])
+        self.assertNotIn('mug73', fx[0]['sources'])
 
 
 if __name__ == '__main__':

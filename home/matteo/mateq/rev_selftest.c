@@ -256,8 +256,41 @@ static void test_lowcut(void) {
     CHECK(h1 > h0 * 0.8, "lowcut: anche gli acuti calano (%.4f contro %.4f)", h1, h0);
 }
 
+/* send (wet_only): mix 0 = silenzio, niente diretto; con mix > 0 solo coda, e la coda e' uguale a quella dell'insert */
+static void test_wet_only(void) {
+    rev_t a, b;
+    rev_init(&a, 48000, 0.0, 0.5, 0.5, 0);
+    rev_init(&b, 48000, 0.6, 0.5, 0.5, 0);
+    rev_set_wet_only(&a, 1);
+    float inL[N], inR[N], oL[N], oR[N], pL[N], pR[N];
+    for (int i = 0; i < N; i++) inL[i] = inR[i] = (float)frand();
+    rev_process(&a, inL, inR, oL, oR, N);
+    int zero = 1;
+    for (int i = 0; i < N; i++) if (oL[i] != 0.0f || oR[i] != 0.0f) zero = 0;
+    CHECK(zero, "wet_only a mix 0: l'uscita non e' silenzio");
+    rev_set(&a, 0.6, 0.5, 0.5, 0);
+    rev_set_wet_only(&b, 0);
+    a.cur_mix = 0.6f;                                    /* niente rampa: confronto diretto */
+    b.cur_mix = 0.6f;
+    double dry_err = 0, tail_err = 0;
+    for (int p = 0; p < 50; p++) {
+        for (int i = 0; i < N; i++) inL[i] = inR[i] = (float)(0.3 * frand());
+        rev_process(&a, inL, inR, oL, oR, N);
+        rev_process(&b, inL, inR, pL, pR, N);
+        for (int i = 0; i < N; i++) {
+            double dry = 1.0 - REV_DRY_DROP * 0.6;
+            tail_err += fabs((double)oL[i] - ((double)pL[i] - dry * inL[i]));   /* insert = dry*in + coda */
+            dry_err += fabs((double)oR[i] - ((double)pR[i] - dry * inR[i]));
+        }
+    }
+    printf("wet_only: scarto dalla coda dell'insert %.2e / %.2e\n", tail_err, dry_err);
+    CHECK(tail_err < 1e-2 && dry_err < 1e-2, "wet_only: la coda non coincide con quella dell'insert");
+    rev_free(&a); rev_free(&b);
+}
+
 int main(void) {
     rev_set_ftz();
+    test_wet_only();
     test_lowcut();
     test_bypass();
     test_tail(48000);

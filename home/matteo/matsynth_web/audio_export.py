@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 
+import fx_link
 import jack_routes
 import mug73_link
 
@@ -47,62 +48,58 @@ class ExportError(Exception):
 
 # ══════════════════ Parte pura ══════════════════
 
-def tap_ports(jack):
-    """Porte JACK da registrare -> (sinistra, destra). Una sorgente che passa dai moduli (EQ, riverbero) si prende
-    all'uscita dell'ultimo modulo della sua catena; le altre direttamente (anche se stanno su un'altra coppia di
-    uscite); una sorgente scollegata dalla matrice (muta) non si registra."""
-    left, right = [], []
-    mods = {}                                   # chiave -> (ingresso sinistro speciale, porte d'uscita)
-    for key, client, lo in jack_routes.MODULES:
-        if getattr(jack, key + '_present', lambda: False)():
-            ports = jack.source_ports(client)
-            if ports:
-                mods[key] = (lo, ports)
+def tap_ports(jack, fx=None):
+    """Porte JACK da registrare -> (sinistra, destra). Una sorgente che entra in un effetto (insert) si prende
+    all'uscita dell'ultimo effetto della sua catena; chi alimenta un send aggiunge anche l'uscita del riverbero; le
+    altre sorgenti si prendono direttamente (anche se stanno su un'altra coppia di uscite); una sorgente scollegata
+    dalla matrice (muta) non si registra. `fx`: istanze degli effetti."""
+    fx = fx or []
+    by = {i['id']: i for i in fx}
+    by_port = {}                                   # porta d'ingresso (insert o send di una sorgente) -> istanza
+    for i in fx:
+        if not i['on']:
+            continue
+        for side in (0, 1):
+            by_port[fx_link.in_port(i, side)] = i
+            for src in SOURCE_KEYS_ALL:
+                by_port[fx_link.send_port(i['id'], src, side)] = i
 
-    def entered(conns):
-        """Primo modulo a cui sono collegate queste connessioni (None se nessuno)."""
-        for key, (lo, _ports) in mods.items():
-            if any(n in (lo, lo + 1) for side in conns for n in side):
-                return key
-        return None
+    def end_of(inst):
+        while True:
+            kind, v = fx_link.resolve_out(fx, inst)
+            if kind == 'pair':
+                return inst
+            inst = by[v]
 
-    def end_of(key):
-        """Ultimo modulo della catena che parte da `key` (guarda dove esce ogni modulo)."""
-        seen = {key}
-        while len(mods) > 1:
-            nxt = entered([jack.connections(p) for p in mods[key][1]])
-            if nxt is None or nxt in seen:
-                break
-            seen.add(nxt)
-            key = nxt
-        return key
-
-    taps = []
+    left, right, taps = [], [], []
     for _key, (_label, client) in jack_routes.SOURCES.items():
         ports = jack.source_ports(client)
         if not ports:
             continue
         conns = [jack.connections(p) for p in ports]
-        first = entered(conns)
-        if first:
-            end = end_of(first)
+        entered = {by_port[n]['id'] for side in conns for n in side if n in by_port}
+        for id_ in sorted(entered):
+            end = end_of(by[id_])['id']
             if end not in taps:
                 taps.append(end)
-            continue
         for port, conn, side in zip(ports, conns, (left, right)):
-            if conn:
+            if any(jack_routes.playback_index(n) for n in conn):
                 side.append(port)
-    for key in taps:
-        left.append(mods[key][1][0])
-        right.append(mods[key][1][1])
+    for id_ in taps:
+        left.append(fx_link.out_port(id_, 0))
+        right.append(fx_link.out_port(id_, 1))
     return left, right
 
 
-def jack_capture(jack_factory=jack_routes.Jack):
-    """-> (sinistra, destra, frequenza) dal grafo JACK in funzione."""
+SOURCE_KEYS_ALL = tuple(jack_routes.SOURCES)
+
+
+def jack_capture(jack_factory=jack_routes.Jack, fx=None):
+    """-> (sinistra, destra, frequenza) dal grafo JACK in funzione. `fx`: istanze degli effetti (o una funzione che
+    le restituisce)."""
     try:
         with jack_factory() as j:
-            left, right = tap_ports(j)
+            left, right = tap_ports(j, fx() if callable(fx) else fx)
             rate = j.rate()
     except jack_routes.JackUnavailable:
         raise ExportError('AUDIO_UNAVAILABLE', "L'esportazione audio richiede JACK (Impostazioni > Audio e hardware).")

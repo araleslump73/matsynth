@@ -282,6 +282,7 @@ def redirect_app_paths(app_module, tmp_dir):
     app_module.DEVICES_FILE = os.path.join(tmp_dir, 'midi_devices.json')
     app_module.ORGAN_CFG = os.path.join(tmp_dir, 'setBfree', 'default.cfg')
     app_module.ORGAN_PRESETS_FILE = os.path.join(tmp_dir, 'organ_presets.json')
+    app_module.FX_PRESETS_FILE = os.path.join(tmp_dir, 'fx_presets.json')
     if hasattr(app_module, '_organ_preset'):
         app_module._organ_preset['current'] = None
     # ui-persistence: progetti, libreria scene, cartella SoundFont.

@@ -1,21 +1,12 @@
-"""Equalizzatore a 3 bande dell'uscita principale: valori, validazione e invio a mateq.
+"""Equalizzatore a 3 bande: valori e validazione (le istanze, i collegamenti e l'invio a matfx stanno in fx_link.py).
 
-mateq (home/matteo/mateq) e' un client JACK che sta tra le sorgenti (FluidSynth, Mug-73) e le uscite della scheda
-(jack_routes.py lo inserisce sulla coppia `eq_pair`). Si controlla con un datagramma UDP su 127.0.0.1: tre numeri,
-i dB di basso (shelf 100 Hz), medio (campana 1 kHz) e alto (shelf 8 kHz). Nessuna risposta, nessuna connessione:
-un datagramma perso lo corregge il successivo, e a ogni avvio startfluid.sh passa a mateq i valori salvati.
-
-Salvataggio in last_state.json, chiave `eq`: {"enabled": true, "low": 0, "mid": 0, "high": 0}. Il progetto lo
-salva nel suo blocco `sound.fx.eq` e lo riapplica all'apertura; le scene non lo toccano. Parte pura provata in
-tests/test_eq_link.py.
+Parametri di un'istanza EQ: low (shelf 100 Hz), mid (campana 1 kHz), high (shelf 8 kHz), in dB da -12 a 12. Il vecchio
+stato (last_state.json, chiave `eq`: {"enabled", "low", "mid", "high"}) si legge ancora, per la migrazione a `fx`.
+Parte pura provata in tests/test_eq_link.py.
 """
-
-import socket
 
 BANDS = ('low', 'mid', 'high')
 MAX_DB = 12
-UDP_HOST = '127.0.0.1'
-UDP_PORT = 7391
 
 DEFAULT = {'enabled': True, 'low': 0, 'mid': 0, 'high': 0}
 
@@ -71,21 +62,3 @@ def update(data):
 
 def is_flat(values):
     return all(abs(values.get(b, 0)) < 0.05 for b in BANDS)
-
-
-def message(values):
-    """Datagramma per mateq: "basso medio alto\\n" in dB."""
-    return ('%g %g %g\n' % tuple(values.get(b, 0) for b in BANDS)).encode('ascii')
-
-
-def send(values, port=UDP_PORT, sock_factory=socket.socket):
-    """Manda i valori a mateq. -> True se il datagramma e' partito (non vuol dire che mateq lo abbia ricevuto)."""
-    try:
-        s = sock_factory(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            s.sendto(message(values), (UDP_HOST, port))
-        finally:
-            s.close()
-        return True
-    except OSError:
-        return False

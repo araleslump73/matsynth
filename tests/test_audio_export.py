@@ -11,6 +11,7 @@ from unittest import mock
 import helpers
 
 import audio_export  # noqa: E402  (helpers mette home/matteo/matsynth_web in sys.path)
+import fx_link  # noqa: E402
 import jack_routes  # noqa: E402
 
 DONE = 'done frames=48000 rate=48000 dropped=0 clipped=0 peak=0.5000 limit=0\n'
@@ -47,15 +48,10 @@ class FakeRecorder:
 
 
 class FakeJack:
-    def __init__(self, sources, eq=False):
-        self.sources, self.eq = sources, eq            # client -> (uscite collegate sinistra, destra)
-
-    def eq_present(self):
-        return self.eq
+    def __init__(self, sources):
+        self.sources = sources                         # client -> (nomi di destinazione a sinistra, a destra)
 
     def source_ports(self, client):
-        if client == 'mateq':
-            return ('mateq:out_L', 'mateq:out_R') if self.eq else None
         return (f'{client}:L', f'{client}:R') if client in self.sources else None
 
     def connections(self, port):
@@ -63,41 +59,40 @@ class FakeJack:
         return set(self.sources[client][0 if side == 'L' else 1])
 
 
+def P(n):
+    return f'system:playback_{n}'
+
+
 class PureTest(unittest.TestCase):
-    def test_tap_without_eq_takes_connected_sources(self):
-        j = FakeJack({'fluidsynth': ({1}, {2}), 'Mug-73': ({3}, {4})})
+    def test_tap_without_fx_takes_connected_sources(self):
+        j = FakeJack({'fluidsynth': ({P(1)}, {P(2)}), 'Mug-73': ({P(3)}, {P(4)})})
         self.assertEqual(audio_export.tap_ports(j),
                          (['fluidsynth:L', 'Mug-73:L'], ['fluidsynth:R', 'Mug-73:R']))
 
-    def test_tap_through_eq_plus_sources_on_other_pairs(self):
-        eq_l, eq_r = jack_routes.EQ_IN_L, jack_routes.EQ_IN_R
-        j = FakeJack({'fluidsynth': ({eq_l}, {eq_r}), 'Mug-73': ({3}, {4})}, eq=True)
-        self.assertEqual(audio_export.tap_ports(j), (['Mug-73:L', 'mateq:out_L'], ['Mug-73:R', 'mateq:out_R']))
-        j = FakeJack({'fluidsynth': ({eq_l, 5}, {eq_r, 6}), 'Mug-73': ({eq_l}, {eq_r})}, eq=True)
-        self.assertEqual(audio_export.tap_ports(j), (['mateq:out_L'], ['mateq:out_R']))     # una volta sola
+    def test_tap_through_insert_plus_sources_on_other_pairs(self):
+        fx = [fx_link.make('eq1', 'eq', sources=['fluidsynth', 'mug73'])]
+        j = FakeJack({'fluidsynth': ({'matfx:eq1_in_L'}, {'matfx:eq1_in_R'}), 'Mug-73': ({P(3)}, {P(4)})})
+        self.assertEqual(audio_export.tap_ports(j, fx), (['Mug-73:L', 'matfx:eq1_out_L'], ['Mug-73:R', 'matfx:eq1_out_R']))
+        j = FakeJack({'fluidsynth': ({'matfx:eq1_in_L', P(5)}, {'matfx:eq1_in_R', P(6)}), 'Mug-73': ({'matfx:eq1_in_L'}, {'matfx:eq1_in_R'})})
+        self.assertEqual(audio_export.tap_ports(j, fx), (['fluidsynth:L', 'matfx:eq1_out_L'], ['fluidsynth:R', 'matfx:eq1_out_R']))   # istanza una volta sola
 
-    def test_tap_through_chain_takes_the_last_module(self):
-        class Chain(FakeJack):
-            def rev_present(self):
-                return True
+    def test_tap_through_chain_takes_the_last_instance(self):
+        fx = [fx_link.make('eq1', 'eq', sources=['fluidsynth'], out='fx:rev1'), fx_link.make('rev1', 'rev', out='1,2')]
+        j = FakeJack({'fluidsynth': ({'matfx:eq1_in_L'}, {'matfx:eq1_in_R'}), 'Mug-73': ({P(3)}, {P(4)})})
+        self.assertEqual(audio_export.tap_ports(j, fx), (['Mug-73:L', 'matfx:rev1_out_L'], ['Mug-73:R', 'matfx:rev1_out_R']))
 
-            def source_ports(self, client):
-                if client == 'matrev':
-                    return ('matrev:out_L', 'matrev:out_R')
-                return super().source_ports(client)
+    def test_tap_send_adds_the_return_and_keeps_the_dry_source(self):
+        fx = [fx_link.make('rev1', 'rev', mode='send', sends={'mug73': 0.5})]
+        j = FakeJack({'Mug-73': ({P(1), 'matfx:rev1_mug73_L'}, {P(2), 'matfx:rev1_mug73_R'})})
+        self.assertEqual(audio_export.tap_ports(j, fx), (['Mug-73:L', 'matfx:rev1_out_L'], ['Mug-73:R', 'matfx:rev1_out_R']))
 
-            def connections(self, port):
-                if port.startswith('mateq:out'):                       # mateq esce in matrev
-                    return {jack_routes.REV_IN_L if port.endswith('L') else jack_routes.REV_IN_R}
-                if port.startswith('matrev:out'):
-                    return {1 if port.endswith('L') else 2}
-                return super().connections(port)
-        eq_l, eq_r = jack_routes.EQ_IN_L, jack_routes.EQ_IN_R
-        j = Chain({'fluidsynth': ({eq_l}, {eq_r}), 'Mug-73': ({3}, {4})}, eq=True)
-        self.assertEqual(audio_export.tap_ports(j), (['Mug-73:L', 'matrev:out_L'], ['Mug-73:R', 'matrev:out_R']))
+    def test_tap_ignores_connections_to_a_switched_off_instance(self):
+        fx = [fx_link.make('eq1', 'eq', on=False, sources=['fluidsynth'])]
+        j = FakeJack({'fluidsynth': ({P(1)}, {P(2)})})
+        self.assertEqual(audio_export.tap_ports(j, fx), (['fluidsynth:L'], ['fluidsynth:R']))
 
     def test_tap_skips_muted_source(self):
-        j = FakeJack({'fluidsynth': ({1}, {2}), 'Mug-73': (set(), set())})
+        j = FakeJack({'fluidsynth': ({P(1)}, {P(2)}), 'Mug-73': (set(), set())})
         self.assertEqual(audio_export.tap_ports(j), (['fluidsynth:L'], ['fluidsynth:R']))
         self.assertEqual(audio_export.tap_ports(FakeJack({})), ([], []))
 

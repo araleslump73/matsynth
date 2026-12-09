@@ -24,7 +24,7 @@ test('buildGraph: colonne ingressi, tracce, destinazioni e uscite audio', () => 
     assert.deepEqual(ids(g, 0), ['i:fantom', 'i:kb']);
     assert.deepEqual(ids(g, 1), ['t0', 't1', 't2']);
     assert.deepEqual(ids(g, 2), ['d:fantom', 'd:mug73', 'd:pi']);
-    assert.deepEqual(ids(g, 5), ['o:1,2', 'o:3,4']);
+    assert.deepEqual(ids(g, 4), ['o:1,2', 'o:3,4']);
     const has = (a, b, kind) => g.edges.some(e => e.from === a && e.to === b && e.kind === kind);
     assert.ok(has('i:kb', 't0', 'midi') && has('t0', 'd:pi', 'midi') && has('d:pi', 'o:1,2', 'audio') && has('d:mug73', 'o:3,4', 'audio'));
     assert.equal(g.nodes.find(n => n.id === 't1').label, '2 · Suono 1');
@@ -49,14 +49,14 @@ test('buildGraph: conflitti e sorgenti mute sono avvisi, strumenti staccati sono
     assert.ok(g.edges.find(e => e.from === 't0' && e.to === 'd:pi').warn);
     assert.ok(n('d:pi').warn && n('d:pi').sub, 'FluidSynth senza uscita');
     assert.ok(n('i:kb').off && !n('i:fantom').off);
-    assert.deepEqual(ids(g, 5), ['o:3,4']);
+    assert.deepEqual(ids(g, 4), ['o:3,4']);
 });
 
 test('buildGraph: senza dati audio niente colonna uscite; Mug-73 spento non ha uscite; coppie fuori scheda', () => {
-    assert.deepEqual(ids(R.buildGraph(base({ routes: null })), 5), []);
+    assert.deepEqual(ids(R.buildGraph(base({ routes: null })), 4), []);
     const off = R.buildGraph(base({ mug73On: false }));
     assert.ok(off.nodes.find(n => n.id === 'd:mug73').off);
-    assert.deepEqual(ids(off, 5), ['o:1,2']);
+    assert.deepEqual(ids(off, 4), ['o:1,2']);
     const small = R.buildGraph(base({ jack: { running: true, outputs: 2 } }));
     assert.ok(small.nodes.find(n => n.id === 'o:3,4').off);
     const stopped = R.buildGraph(base({ jack: { running: false, outputs: 0 } }));
@@ -106,40 +106,111 @@ test('buildGraph: piano elettrico come sorgente audio', () => {
     assert.equal(R.buildGraph(base({ parts: [part(0, 'kb', null, external('epiano', 0))], epianoOn: false })).nodes.find(n => n.id === 'd:epiano').off, true);
 });
 
-test('buildGraph: le sorgenti sulla coppia dell\'EQ passano dal nodo EQ, le altre vanno dritte', () => {
-    const eq = { enabled: true, pair: '1,2', present: true };
-    const g = R.buildGraph(base({ eq }));
-    assert.deepEqual(ids(g, 3), ['e:eq']);
-    const has = (a, b) => g.edges.some(e => e.from === a && e.to === b);
-    assert.ok(has('d:pi', 'e:eq') && has('e:eq', 'o:1,2') && !has('d:pi', 'o:1,2'));
-    assert.ok(has('d:mug73', 'o:3,4'));
+const inst = (id, over) => Object.assign({ id, type: id.replace(/\d+$/, ''), mode: 'insert', on: true, params: {}, sources: [], sends: {}, out: '1,2' }, over || {});
+const FXP = (instances, present) => ({ instances, present: present !== false });
+
+test('buildGraph: un insert prende la sorgente e le toglie il collegamento diretto verso la sua coppia', () => {
+    const fx = FXP([inst('eq1', { sources: ['fluidsynth'] })]);
+    const g = R.buildGraph(base({ fx }));
+    assert.deepEqual(ids(g, 3), ['f:eq1']);
+    const has = (a, b, kind) => g.edges.some(e => e.from === a && e.to === b && (!kind || e.kind === kind));
+    assert.ok(has('d:pi', 'f:eq1', 'audio') && has('f:eq1', 'o:1,2') && !has('d:pi', 'o:1,2'));
+    assert.ok(has('d:mug73', 'o:3,4'), 'una sorgente non elencata resta dritta');
     const rel = R.related(g, 'd:pi');
-    assert.ok(rel['e:eq'] && rel['o:1,2'] && !rel['o:3,4']);
+    assert.ok(rel['f:eq1'] && rel['o:1,2'] && !rel['o:3,4']);
 });
 
-test('buildGraph: senza EQ (spento o non nel grafo JACK) niente nodo e collegamenti diretti', () => {
-    [null, { enabled: false, pair: '1,2', present: true }, { enabled: true, pair: '1,2', present: false }].forEach(eq => {
-        const g = R.buildGraph(base({ eq }));
-        assert.deepEqual(ids(g, 3), []);
-        assert.ok(g.edges.some(e => e.from === 'd:pi' && e.to === 'o:1,2'));
-    });
-    // JACK spento: vale l'intenzione salvata
-    assert.deepEqual(ids(R.buildGraph(base({ jack: { running: false }, eq: { enabled: true, pair: '1,2', present: false } })), 3), ['e:eq']);
+test('buildGraph: effetti sempre visibili anche senza collegamenti; spento o matfx assente non toccano le sorgenti', () => {
+    let g = R.buildGraph(base({ fx: FXP([inst('eq1'), inst('rev1', { type: 'rev' })]) }));
+    assert.deepEqual(ids(g, 3), ['f:eq1', 'f:rev1']);
+    assert.equal(g.nodes.find(n => n.id === 'f:eq1').label, 'EQ');
+    g = R.buildGraph(base({ fx: FXP([inst('eq1', { sources: ['fluidsynth'], on: false })]) }));
+    assert.ok(g.nodes.find(n => n.id === 'f:eq1').off);
+    assert.ok(g.edges.some(e => e.from === 'd:pi' && e.to === 'o:1,2'));
+    g = R.buildGraph(base({ fx: FXP([inst('eq1', { sources: ['fluidsynth'] })], false) }));     // matfx non nel grafo JACK
+    assert.ok(g.nodes.find(n => n.id === 'f:eq1').off);
+    assert.ok(g.edges.some(e => e.from === 'd:pi' && e.to === 'o:1,2') && !g.edges.some(e => e.to === 'f:eq1'));
+    g = R.buildGraph(base({ jack: { running: false }, fx: FXP([inst('eq1', { sources: ['fluidsynth'] })], false) }));   // JACK spento: vale l'intenzione salvata
+    assert.ok(g.edges.some(e => e.from === 'd:pi' && e.to === 'f:eq1'));
 });
 
-test('buildGraph: catena EQ poi riverbero sulla stessa coppia, o riverbero da solo o su un\'altra coppia', () => {
-    const eq = { enabled: true, pair: '1,2', present: true }, rev = { enabled: true, pair: '1,2', present: true };
-    let g = R.buildGraph(base({ eq, rev }));
-    const has = (a, b) => g.edges.some(e => e.from === a && e.to === b);
-    assert.deepEqual(ids(g, 3), ['e:eq']);
-    assert.deepEqual(ids(g, 4), ['e:rev']);
-    assert.ok(has('d:pi', 'e:eq') && has('e:eq', 'e:rev') && has('e:rev', 'o:1,2') && !has('e:eq', 'o:1,2'));
-    assert.ok(has('d:mug73', 'o:3,4'));
-    g = R.buildGraph(base({ rev }));
-    assert.ok(has('d:pi', 'e:rev') && has('e:rev', 'o:1,2'));
-    g = R.buildGraph(base({ eq, rev: { enabled: true, pair: '3,4', present: true } }));
-    assert.ok(has('d:pi', 'e:eq') && has('e:eq', 'o:1,2') && has('d:mug73', 'e:rev') && has('e:rev', 'o:3,4'));
-    g = R.buildGraph(base({ eq, rev: { enabled: true, pair: '1,2', present: false } }));      // matrev non nel grafo: catena corta
-    assert.deepEqual(ids(g, 4), []);
-    assert.ok(has('e:eq', 'o:1,2'));
+test('buildGraph: catena, send e effetto spento nella catena', () => {
+    const chain = [inst('eq1', { sources: ['fluidsynth'], out: 'fx:rev1' }), inst('rev1', { out: '1,2' })];
+    let g = R.buildGraph(base({ fx: FXP(chain) }));
+    const has = (a, b, kind) => g.edges.some(e => e.from === a && e.to === b && (!kind || e.kind === kind));
+    assert.ok(has('d:pi', 'f:eq1') && has('f:eq1', 'f:rev1') && has('f:rev1', 'o:1,2') && !has('f:eq1', 'o:1,2'));
+    chain[1].on = false;                                          // il riverbero spento si salta
+    g = R.buildGraph(base({ fx: FXP(chain) }));
+    assert.ok(g.edges.some(e => e.from === 'f:eq1' && e.to === 'o:1,2'));
+    g = R.buildGraph(base({ fx: FXP([inst('rev1', { mode: 'send', sends: { mug73: 0.4, fluidsynth: 0 }, out: '5,6' })]) }));
+    assert.ok(g.edges.some(e => e.from === 'd:mug73' && e.to === 'f:rev1' && e.kind === 'send'));
+    assert.ok(g.edges.some(e => e.from === 'd:mug73' && e.to === 'o:3,4'), 'il send non toglie il diretto');
+    assert.ok(!g.edges.some(e => e.to === 'f:rev1' && e.from === 'd:pi'), 'livello 0: nessun collegamento');
+    assert.ok(g.edges.some(e => e.from === 'f:rev1' && e.to === 'o:5,6'));
+    assert.equal(g.nodes.find(n => n.id === 'f:rev1').label, 'Riverbero');
+});
+
+test('buildGraph: una sorgente muta non entra negli effetti; piu\' istanze dello stesso tipo si numerano', () => {
+    const g = R.buildGraph(base({ routes: { fluidsynth: [], mug73: ['3,4'] }, fx: FXP([inst('eq1', { sources: ['fluidsynth'] }), inst('eq2', { sources: ['mug73'], out: '3,4' })]) }));
+    assert.ok(!g.edges.some(e => e.from === 'd:pi'));
+    assert.deepEqual(g.nodes.filter(n => n.kind === 'fx').map(n => n.label), ['EQ 1', 'EQ 2']);
+});
+
+test('sourcePlan e fxFinalPair come in fx_link.py', () => {
+    const list = [inst('eq1', { sources: ['mug73'], out: 'fx:rev1' }), inst('rev1', { out: '5,6' })];
+    assert.equal(R.fxFinalPair(list, list[0]), '5,6');
+    assert.deepEqual(R.fxResolve(list, list[0]), { kind: 'fx', v: 'rev1' });
+    assert.deepEqual(R.sourcePlan('mug73', ['1,2', '5,6'], list), { direct: ['1,2'], inserts: ['eq1'], sends: [] });
+    assert.deepEqual(R.sourcePlan('mug73', [], list), { direct: [], inserts: [], sends: [] });
+    const loop = [inst('a1', { out: 'fx:b1' }), inst('b1', { out: 'fx:a1' })];
+    assert.equal(R.fxFinalPair(loop, loop[0]), '1,2');                   // un ciclo non blocca il disegno
+});
+
+// Patchbay (come il Graph di qjackctl): nodi con porte, cavi da uscita a ingresso.
+const FX = (over) => Object.assign({ id: 'eq1', type: 'eq', mode: 'insert', on: true, params: { low: 3, mid: 0, high: -2 }, sources: [], sends: {}, out: '1,2' }, over);
+function patchIn(over) {
+    return Object.assign({
+        routes: { fluidsynth: ['1,2'], mug73: ['3,4', '1,2'], organ: [] },
+        fx: { present: true, instances: [FX({ sources: ['mug73'], out: 'fx:rev1' }), FX({ id: 'rev1', type: 'rev', params: {} }),
+            FX({ id: 'rev2', type: 'rev', mode: 'send', on: false, params: {}, sends: { fluidsynth: 0.4 }, out: '3,4' })] },
+        sources: [{ id: 'fluidsynth', label: 'FluidSynth' }, { id: 'mug73', label: 'Mug-73' }, { id: 'organ', label: 'Organo' }],
+        on: { mug73: true, organ: false }, jack: { running: true, outputs: 4 }
+    }, over || {});
+}
+
+test('patchModel: nodi con porte, cavi come si vedono (insert prende il diretto, send col livello, spenti attenuati)', () => {
+    const m = R.patchModel(patchIn());
+    assert.deepEqual(m.nodes.map(n => n.id), ['src:fluidsynth', 'src:mug73', 'fx:eq1', 'fx:rev1', 'fx:rev2', 'sys']);
+    const sys = m.nodes.find(n => n.id === 'sys');
+    assert.deepEqual(sys.ins, ['out:1,2', 'out:3,4']);
+    assert.deepEqual(sys.outs, []);
+    const w = m.wires.map(x => x.from + '>' + x.to + (x.kind === 'send' ? ' send ' + x.level : '') + (x.dim ? ' dim' : ''));
+    assert.deepEqual(w, ['src:fluidsynth>out:1,2', 'src:fluidsynth>fx:rev2 send 0.4 dim', 'src:mug73>out:3,4', 'src:mug73>fx:eq1',
+        'fx:eq1>fx:rev1', 'fx:rev1>out:1,2', 'fx:rev2>out:3,4 dim']);
+});
+
+test('patchModel: sorgente muta in avviso, uscite usate ma assenti dalla scheda in avviso, matfx assente = tutto in bypass', () => {
+    const m = R.patchModel(patchIn({ routes: { fluidsynth: [], mug73: ['7,8'] }, fx: { present: false, instances: [FX({ sources: ['mug73'], out: '7,8' })] } }));
+    assert.ok(m.nodes.find(n => n.id === 'src:fluidsynth').warn);
+    const sys = m.nodes.find(n => n.id === 'sys');
+    assert.deepEqual(sys.ins, ['out:1,2', 'out:3,4', 'out:7,8']);
+    assert.deepEqual(sys.portWarn, [false, false, true]);
+    assert.ok(m.nodes.find(n => n.id === 'fx:eq1').off);
+    assert.ok(m.wires.some(x => x.from === 'src:mug73' && x.to === 'out:7,8' && !x.dim));      // in bypass il suono va dritto
+    assert.ok(m.wires.some(x => x.from === 'src:mug73' && x.to === 'fx:eq1' && x.dim));
+});
+
+test('layoutPatch: colonne sorgenti -> effetti in catena -> scheda; le posizioni salvate vincono', () => {
+    const m = R.patchModel(patchIn());
+    const L = R.layoutPatch(m, {});
+    const x = id => L.nodes.find(n => n.id === id).x;
+    assert.ok(x('src:mug73') < x('fx:eq1') && x('fx:eq1') < x('fx:rev1') && x('fx:rev1') < x('sys'));
+    const L2 = R.layoutPatch(m, { 'fx:eq1': { x: 900, y: 500 }, sys: { x: 'boh' } });
+    const eq = L2.nodes.find(n => n.id === 'fx:eq1');
+    assert.deepEqual([eq.x, eq.y], [900, 500]);
+    assert.ok(L2.width >= 900 + R.PB.W && L2.height >= 500 + eq.h);
+    assert.equal(L2.nodes.find(n => n.id === 'sys').x, x('sys'));
+    const p = R.portXY(eq, 'out', 0);
+    assert.deepEqual([p.x, p.y], [900 + R.PB.W, 500 + R.PB.HEAD + R.PB.ROW / 2]);
+    assert.match(R.wirePath(0, 0, 100, 50), /^M0\.0 0\.0 C/);
 });

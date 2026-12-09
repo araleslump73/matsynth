@@ -27,7 +27,7 @@
 
     var MUG73_ALIAS = 'mug73', ORGAN_ALIAS = 'organ', EPIANO_ALIAS = 'epiano', SOLINA_ALIAS = 'solina';
     var NODE_W = 170, NODE_H = 46, STEP = 58, HEAD = 34, PAD = 20, GAP_MIN = 70;
-    var COLS = ['input', 'track', 'dest', 'eq', 'rev', 'out'];
+    var COLS = ['input', 'track', 'dest', 'fx', 'out'];
 
     function isObj(v) { return v !== null && typeof v === 'object' && !Array.isArray(v); }
     function pairLabel(p) { return String(p).replace(',', '–'); }
@@ -44,8 +44,52 @@
 
     function chText(c) { return c === null || c === undefined ? tx('routing.tutti') : String((c | 0) + 1); }
 
+    /* Effetti (matfx), specchio di fx_link.py: dove esce davvero un'istanza accesa (le spente si saltano) e dove va una sorgente. */
+    function fxById(list) { var m = {}; list.forEach(function (i) { m[i.id] = i; }); return m; }
+    function fxResolve(list, inst) {
+        var by = fxById(list), out = inst.out, seen = {};
+        seen[inst.id] = true;
+        while (typeof out === 'string' && out.indexOf('fx:') === 0) {
+            var nx = by[out.slice(3)];
+            if (!nx || seen[nx.id]) return { kind: 'pair', v: '1,2' };
+            if (nx.on) return { kind: 'fx', v: nx.id };
+            seen[nx.id] = true;
+            out = nx.out;
+        }
+        return { kind: 'pair', v: out };
+    }
+    function fxFinalPair(list, inst) {
+        var by = fxById(list), seen = {};
+        for (;;) {
+            var r = fxResolve(list, inst);
+            if (r.kind === 'pair') return r.v;
+            inst = by[r.v];
+            if (seen[inst.id]) return '1,2';
+            seen[inst.id] = true;
+        }
+    }
+    function sourcePlan(src, pairs, list) {
+        var direct = pairs.slice(), inserts = [], sends = [];
+        if (!direct.length) return { direct: [], inserts: [], sends: [] };
+        list.forEach(function (i) {
+            if (!i.on) return;
+            if (i.mode === 'insert' && (i.sources || []).indexOf(src) >= 0) {
+                inserts.push(i.id);
+                var at = direct.indexOf(fxFinalPair(list, i));
+                if (at >= 0) direct.splice(at, 1);
+            } else if (i.mode === 'send' && ((i.sends || {})[src] || 0) > 0) sends.push(i.id);
+        });
+        return { direct: direct, inserts: inserts, sends: sends };
+    }
+    function fxLabel(inst, list) {
+        if (inst.name) return inst.name;
+        var base = inst.type === 'eq' ? 'EQ' : tx('routing.riverbero');
+        var same = list.filter(function (i) { return i.type === inst.type; });
+        return same.length > 1 ? base + ' ' + String(inst.id).replace(/^\D+/, '') : base;
+    }
+
     // inp: { parts: [part], daw, devices: {alias: {label, input, output}} | null, routes: {fluidsynth:[], mug73:[]} | null,
-    //        mug73On, organOn, epianoOn, solinaOn, eq / rev: {enabled, pair, present} | null, jack: {running, outputs} | null, conflicts: [], nameOf(part) }
+    //        mug73On, organOn, epianoOn, solinaOn, fx: {instances: [...], present} | null, jack: {running, outputs} | null, conflicts: [], nameOf(part) }
     // -> { nodes: [{id, col, kind, label, sub, warn, off, open, order}], edges: [{from, to, kind, warn}] }
     function buildGraph(inp) {
         var parts = Array.isArray(inp.parts) ? inp.parts.slice().sort(function (a, b) { return a.part_id - b.part_id; }) : [];
@@ -116,32 +160,41 @@
             edge(tn.id, dn.id, 'audio', missing);
         });
 
-        // Audio: solo le sorgenti che qualche traccia usa davvero.
+        // Audio: solo le sorgenti che qualche traccia usa davvero. Gli effetti (matfx) si vedono sempre, anche senza
+        // collegamenti, perche' da qui si creano e si collegano.
         var routes = isObj(inp.routes) ? inp.routes : null;
         if (routes) {
-            // Moduli sul percorso del segnale, in ordine di catena: EQ (mateq) poi riverbero (matrev). Le sorgenti su
-            // una coppia passano dai moduli di quella coppia; un modulo spento o non nel grafo JACK si salta.
-            var mods = [['eq', 'EQ', 3], ['rev', tx('routing.riverbero'), 4]].map(function (m) {
-                var cfg = isObj(inp[m[0]]) && inp[m[0]].enabled && /^\d+,\d+$/.test(String(inp[m[0]].pair)) ? inp[m[0]] : null;
-                if (cfg && jack && jack.running && !cfg.present) cfg = null;
-                return cfg ? { id: 'e:' + m[0], label: m[1], col: m[2], pair: cfg.pair, kind: m[0] } : null;
-            }).filter(Boolean);
+            var fxList = isObj(inp.fx) && Array.isArray(inp.fx.instances) ? inp.fx.instances : [];
+            var fxUp = !(jack && jack.running && isObj(inp.fx) && inp.fx.present === false);       // matfx non nel grafo JACK: si salta
+            var eff = fxList.map(function (i) { return Object.assign({}, i, { on: i.on === true && fxUp }); });
+            var running = !!(jack && jack.running);
+            function outNode(p) {
+                var n = node('o:' + p, 4, 'out', pairLabel(p), { open: { type: 'settings', section: 'audio' }, pair: p });
+                if (running && jack.outputs && pairEnd(p) > jack.outputs) { n.off = true; n.sub = tx('routing.non_sulla_scheda'); }
+                else if (!running) n.sub = tx('routing.jack_spento');
+                return n;
+            }
+            fxList.forEach(function (i, k) {
+                var live = eff[k].on;
+                node('f:' + i.id, 3, 'fx', fxLabel(i, fxList), {
+                    sub: !fxUp ? tx('routing.fx_assente') : !i.on ? tx('routing.fx_spento') : i.mode === 'send' ? tx('routing.fx_send') : tx('routing.fx_insert'),
+                    off: !live, fxId: i.id, fxType: i.type, open: { type: 'fx', id: i.id }
+                });
+            });
             [['d:pi', 'fluidsynth'], ['d:mug73', 'mug73'], ['d:organ', 'organ'], ['d:epiano', 'epiano'], ['d:solina', 'solina'], ['d:matape', 'matape']].forEach(function (pair) {
                 var src = byId[pair[0]];
                 if (!src || src.off) return;
                 var list = Array.isArray(routes[pair[1]]) ? routes[pair[1]] : [];
                 if (!list.length) { src.warn = true; src.sub = tx('routing.senza_uscita'); return; }
-                list.forEach(function (p) {
-                    var n = node('o:' + p, 5, 'out', pairLabel(p), { open: { type: 'settings', section: 'audio' }, pair: p });
-                    var running = !!(jack && jack.running);
-                    if (running && jack.outputs && pairEnd(p) > jack.outputs) { n.off = true; n.sub = tx('routing.non_sulla_scheda'); }
-                    else if (!running) n.sub = tx('routing.jack_spento');
-                    var chain = mods.filter(function (m) { return m.pair === p; }).map(function (m) {
-                        return node(m.id, m.col, m.kind, m.label, { sub: pairLabel(p), open: { type: 'settings', section: 'audio' } });
-                    });
-                    var prev = src;
-                    chain.concat([n]).forEach(function (next) { edge(prev.id, next.id, 'audio', false); prev = next; });
-                });
+                var plan = sourcePlan(pair[1], list, eff);
+                plan.direct.forEach(function (p) { edge(src.id, outNode(p).id, 'audio', false); });
+                plan.inserts.forEach(function (id) { edge(src.id, 'f:' + id, 'audio', false); });
+                plan.sends.forEach(function (id) { edge(src.id, 'f:' + id, 'send', false); });
+            });
+            eff.forEach(function (i) {                                   // uscita di ogni effetto acceso: la coppia o il prossimo effetto
+                if (!i.on) return;
+                var r = fxResolve(eff, i);
+                edge('f:' + i.id, r.kind === 'fx' ? 'f:' + r.v : outNode(r.v).id, 'audio', false);
             });
         }
         nodes.forEach(function (n) { if (n.off && !n.sub) n.sub = tx('routing.non_collegato'); });
@@ -218,7 +271,140 @@
             g.edges.map(function (e) { return [e.from, e.to, e.warn]; })]);
     }
 
+
+    /* ══════════════════ Patchbay audio (come il Graph di qjackctl) ══════════════════
+     * Nodi con le loro porte: sorgenti (solo uscita), effetti di matfx (ingresso e uscita), scheda audio (un ingresso per
+     * coppia). Un cavo va da un'uscita a un ingresso; il server (POST /api/audio_graph, fx_link.graph_edit) lo traduce
+     * in collegamenti JACK ed effetti. Qui: modello dei nodi e dei cavi, disposizione e forma dei cavi. */
+
+    var SRC_COLORS = { fluidsynth: '#29b6f6', mug73: '#ff9f43', organ: '#e8c547', epiano: '#ff6b9d', solina: '#4cd99a', matape: '#9aa4b8' };
+    var FX_COLORS = { eq: '#ffb347', rev: '#b794ff' };
+    var SYS_COLOR = '#8892a6';
+    var PB = { W: 200, HEAD: 38, ROW: 28, PAD: 40, GAPX: 120, GAPY: 28, VIZ: 40 };
+
+    function destSort(a, b) {
+        var x = parseInt(a, 10) || 0, y = parseInt(b, 10) || 0;
+        return x - y || (a.indexOf(',') < 0) - (b.indexOf(',') < 0);
+    }
+
+    // inp: { routes, fx: {instances, present}, sources: [{id, label}], on: {mug73, organ, epiano, solina}, jack: {running, outputs} }
+    // -> { nodes: [{id, kind, label, sub, color, ins: [porta], outs: [porta], portLabels, off, warn, fxId, type}], wires: [{from, to, kind, level, dim, color}] }
+    function patchModel(inp) {
+        var routes = isObj(inp.routes) ? inp.routes : {};
+        var fx = isObj(inp.fx) ? inp.fx : {};
+        var list = Array.isArray(fx.instances) ? fx.instances : [];
+        var jack = isObj(inp.jack) ? inp.jack : null;
+        var running = !!(jack && jack.running);
+        var fxUp = !(running && fx.present === false);
+        var on = isObj(inp.on) ? inp.on : {};
+        var nodes = [], wires = [];
+        var srcs = (Array.isArray(inp.sources) ? inp.sources : []).filter(function (s) {
+            return s && (s.id === 'fluidsynth' || s.id === 'matape' || on[s.id] === true);
+        });
+        srcs.forEach(function (s) {
+            var r = Array.isArray(routes[s.id]) ? routes[s.id] : [];
+            nodes.push({ id: 'src:' + s.id, kind: 'src', key: s.id, label: s.label, color: SRC_COLORS[s.id] || SYS_COLOR,
+                sub: r.length ? tx('patch.sorgente') : tx('patch.muta'), warn: !r.length, ins: [], outs: ['src:' + s.id] });
+        });
+        var eff = list.map(function (i) { return Object.assign({}, i, { on: i.on === true && fxUp }); });
+        list.forEach(function (i, k) {
+            nodes.push({ id: 'fx:' + i.id, kind: 'fx', type: i.type, fxId: i.id, label: fxLabel(i, list), color: FX_COLORS[i.type] || SYS_COLOR,
+                sub: (i.mode === 'send' ? tx('patch.send') : tx('patch.insert')) + ' · ' + (!fxUp ? tx('routing.fx_assente') : i.on ? tx('routing.fx_acceso') : tx('patch.bypass')),
+                off: !eff[k].on, params: i.params, ins: ['fx:' + i.id], outs: ['fx:' + i.id] });
+        });
+        // Scheda audio: le coppie che ha davvero, piu' quelle usate (anche se mancano: si vedono in avviso).
+        var n = running && jack.outputs ? +jack.outputs : 0, dests = [], seen = {};
+        function addDest(d) { if (typeof d === 'string' && d && !seen[d]) { seen[d] = true; dests.push(d); } }
+        for (var a = 1; a < n; a += 2) addDest(a + ',' + (a + 1));
+        Object.keys(routes).forEach(function (k) { (Array.isArray(routes[k]) ? routes[k] : []).forEach(addDest); });
+        list.forEach(function (i) { if (i.out && i.out.indexOf('fx:') !== 0) addDest(i.out); });
+        if (!dests.length) addDest('1,2');
+        dests.sort(destSort);
+        nodes.push({ id: 'sys', kind: 'sys', label: tx('patch.scheda'), color: SYS_COLOR,
+            sub: running ? tx('patch.uscite_n', { n: n }) : tx('routing.jack_spento'), off: !running,
+            ins: dests.map(function (d) { return 'out:' + d; }), outs: [],
+            portLabels: dests.map(function (d) { return d.indexOf(',') < 0 ? d + ' mono' : pairLabel(d); }),
+            portWarn: dests.map(function (d) { return running && pairEnd(d.indexOf(',') < 0 ? d + ',' + d : d) > n; }) });
+
+        srcs.forEach(function (s) {
+            var r = Array.isArray(routes[s.id]) ? routes[s.id] : [];
+            if (!r.length) return;
+            var color = SRC_COLORS[s.id] || SYS_COLOR;
+            sourcePlan(s.id, r, eff).direct.forEach(function (p) { wires.push({ from: 'src:' + s.id, to: 'out:' + p, kind: 'audio', color: color, dim: false }); });
+            eff.forEach(function (i) {
+                if (i.mode === 'insert' && (i.sources || []).indexOf(s.id) >= 0) wires.push({ from: 'src:' + s.id, to: 'fx:' + i.id, kind: 'audio', color: color, dim: !i.on });
+                else if (i.mode === 'send' && ((i.sends || {})[s.id] || 0) > 0) wires.push({ from: 'src:' + s.id, to: 'fx:' + i.id, kind: 'send', level: i.sends[s.id], color: color, dim: !i.on });
+            });
+        });
+        eff.forEach(function (i) {
+            var to = typeof i.out === 'string' && i.out.indexOf('fx:') === 0 ? i.out : 'out:' + i.out;
+            wires.push({ from: 'fx:' + i.id, to: to, kind: 'audio', color: FX_COLORS[i.type] || SYS_COLOR, dim: !i.on });
+        });
+        return { nodes: nodes, wires: wires };
+    }
+
+    function nodeHeight(n) {
+        var rows = Math.max(n.ins.length, n.outs.length, 1);
+        return PB.HEAD + rows * PB.ROW + (n.kind === 'fx' ? PB.VIZ : 0) + (n.kind === 'src' ? 2 : 10);
+    }
+    // Centro di una porta: `dir` 'in' (lato sinistro) o 'out' (destro), `idx` = riga.
+    function portXY(n, dir, idx) {
+        return { x: dir === 'in' ? n.x : n.x + PB.W, y: n.y + PB.HEAD + idx * PB.ROW + PB.ROW / 2 };
+    }
+    function wirePath(x1, y1, x2, y2) {
+        var dx = Math.max(60, Math.abs(x2 - x1) * 0.5);
+        return 'M' + x1.toFixed(1) + ' ' + y1.toFixed(1) + ' C' + (x1 + dx).toFixed(1) + ' ' + y1.toFixed(1) + ' ' + (x2 - dx).toFixed(1) + ' ' +
+            y2.toFixed(1) + ' ' + x2.toFixed(1) + ' ' + y2.toFixed(1);
+    }
+
+    // Posizioni: quelle salvate (trascinate) o, per i nodi nuovi, colonne sorgenti -> effetti (chi alimenta un altro
+    // effetto piu' a sinistra) -> scheda audio. -> { nodes: [nodo + x, y, h], width, height }
+    function layoutPatch(model, saved) {
+        saved = isObj(saved) ? saved : {};
+        var next = {};
+        model.wires.forEach(function (w) { if (w.from.indexOf('fx:') === 0 && w.to.indexOf('fx:') === 0) next[w.from] = w.to; });
+        function depth(id) { var d = 0, cur = id; while (next[cur] && d < 10) { cur = next[cur]; d++; } return d; }
+        var maxD = 0;
+        model.nodes.forEach(function (n) { if (n.kind === 'fx') maxD = Math.max(maxD, depth(n.id)); });
+        var hasFx = model.nodes.some(function (n) { return n.kind === 'fx'; });
+        function col(n) { return n.kind === 'src' ? 0 : n.kind === 'fx' ? 1 + maxD - depth(n.id) : hasFx ? maxD + 2 : 1; }
+        var cols = {};
+        model.nodes.forEach(function (n) { var c = col(n); (cols[c] = cols[c] || []).push(n); });
+        var heights = {}, tallest = 0;
+        Object.keys(cols).forEach(function (c) {
+            heights[c] = cols[c].reduce(function (s, n) { return s + nodeHeight(n) + PB.GAPY; }, -PB.GAPY);
+            tallest = Math.max(tallest, heights[c]);
+        });
+        var out = [];
+        Object.keys(cols).forEach(function (c) {
+            var y = PB.PAD + (tallest - heights[c]) / 2;
+            cols[c].forEach(function (n) {
+                var h = nodeHeight(n), p = saved[n.id];
+                var at = isObj(p) && isFinite(p.x) && isFinite(p.y) ? { x: Math.max(0, +p.x), y: Math.max(0, +p.y) } : { x: PB.PAD + (+c) * (PB.W + PB.GAPX), y: y };
+                out.push(Object.assign({}, n, { x: at.x, y: at.y, h: h }));
+                y += h + PB.GAPY;
+            });
+        });
+        var order = {};
+        model.nodes.forEach(function (n, i) { order[n.id] = i; });
+        out.sort(function (a, b) { return order[a.id] - order[b.id]; });
+        var width = 640, height = 360;
+        out.forEach(function (n) { width = Math.max(width, n.x + PB.W + PB.PAD); height = Math.max(height, n.y + n.h + PB.PAD); });
+        return { nodes: out, width: width, height: height };
+    }
+
+    api.patchModel = patchModel;
+    api.layoutPatch = layoutPatch;
+    api.portXY = portXY;
+    api.wirePath = wirePath;
+    api.nodeHeight = nodeHeight;
+    api.PB = PB;
+
     api.buildGraph = buildGraph;
+    api.fxResolve = fxResolve;
+    api.fxFinalPair = fxFinalPair;
+    api.sourcePlan = sourcePlan;
+    api.fxLabel = fxLabel;
     api.layout = layout;
     api.related = related;
     api.signature = signature;
@@ -237,8 +423,8 @@
         var probe = doc.createElement('div');
         probe.innerHTML = '<svg></svg>';
         var SVG = probe.firstChild.namespaceURI;
-        var data = { devices: null, routes: null, mug73On: true, jack: null };
-        var gen = 0, lastSig = null, redrawTimer = null, laidOut = null;
+        var data = { devices: null, routes: null, mug73On: true, jack: null, fx: null, sources: [] };
+        var gen = 0, lastSig = null, redrawTimer = null, laidOut = null, note = null;
 
         function s(tag, attrs, text) {
             var el = doc.createElementNS(SVG, tag);
@@ -263,7 +449,7 @@
         function graph() {
             var ps = state.get('parts') || {};
             return buildGraph({
-                parts: ps.items, daw: state.get('daw'), devices: data.devices, routes: data.routes, mug73On: data.mug73On, organOn: data.organOn, epianoOn: data.epianoOn, solinaOn: data.solinaOn, eq: data.eq, rev: data.rev,
+                parts: ps.items, daw: state.get('daw'), devices: data.devices, routes: data.routes, mug73On: data.mug73On, organOn: data.organOn, epianoOn: data.epianoOn, solinaOn: data.solinaOn, fx: data.fx,
                 jack: data.jack, conflicts: ps.conflicts, nameOf: nameOf
             });
         }
@@ -294,12 +480,482 @@
             }
         }
 
+        /* ── Effetti e patchbay ── */
+        var TAB_KEY = 'matsynth.routing.tab', POS_KEY = 'matsynth.patchbay.pos';
+        var tab = 'patch', sel = null, armedPort = null, posSaved = {}, patchEls = null, inspSig = null, card = null;
+        try { tab = root.localStorage.getItem(TAB_KEY) === 'map' ? 'map' : 'patch'; posSaved = JSON.parse(root.localStorage.getItem(POS_KEY) || '{}') || {}; } catch (e) { /* storage bloccato */ }
+        function savePos() { try { root.localStorage.setItem(POS_KEY, JSON.stringify(posSaved)); } catch (e) { /* resta per questa volta */ } }
+        function fxList() { return data.fx && Array.isArray(data.fx.instances) ? data.fx.instances : []; }
+        function fxInst(id) { return fxList().filter(function (i) { return i.id === id; })[0] || null; }
+        function errText(r) { return MS.partPanel && MS.partPanel.errorText ? MS.partPanel.errorText(r) : tx('routing.errore'); }
+        function changed() { doc.dispatchEvent(new root.CustomEvent('matsynth:fxchange')); }
+        function absorb(b) {                                 // corpo di _routes_body (audio_routes, audio_graph)
+            if (!b) return;
+            if (isObj(b.routes)) data.routes = b.routes;
+            if (isObj(b.fx) && Array.isArray(b.fx.instances)) data.fx = b.fx;
+            if (Array.isArray(b.sources)) data.sources = b.sources;
+            if (isObj(b.jack)) data.jack = { running: b.jack.running === true, outputs: +b.jack.outputs || 0 };
+            ['mug73', 'organ', 'epiano', 'solina'].forEach(function (k) { if (typeof b[k] === 'boolean') data[k + 'On'] = b[k]; });
+        }
+        function refreshStatus() {
+            var my = gen;
+            http.request('GET', '/api/audio_routes').then(function (r) {
+                if (my !== gen || !r.ok || !r.body) return;
+                absorb(r.body);
+                draw(false);
+            });
+        }
+        function fail(r) { note = { text: tx('routing.fx_errore') + errText(r), kind: 'error' }; draw(true); }
+        function edit(op, from, to) {
+            return http.request('POST', '/api/audio_graph', { op: op, from: from, to: to }).then(function (r) {
+                if (!r.ok) { fail(r); return r; }
+                note = r.body && r.body.message ? { text: r.body.message, kind: 'info' } : null;
+                absorb(r.body);
+                if (op === 'disconnect' && sel && sel.kind === 'wire') sel = null;
+                draw(true);
+                changed();
+                return r;
+            });
+        }
+        // POST /api/fx/<id>: la risposta porta le istanze aggiornate; `quiet` = trascinamento, niente ridisegno
+        function fxPost(id, body, quiet) {
+            return http.request('POST', '/api/fx/' + id, body).then(function (r) {
+                if (!r.ok) { fail(r); return r; }
+                if (!quiet && r.body && Array.isArray(r.body.instances)) { data.fx.instances = r.body.instances; note = null; draw(true); refreshStatus(); changed(); }
+                return r;
+            });
+        }
+        function addFx(type) {
+            http.request('POST', '/api/fx', { type: type, mode: type === 'rev' ? 'send' : 'insert' }).then(function (r) {
+                if (!r.ok) { fail(r); return; }
+                note = null;
+                data.fx.instances = r.body.instances;
+                if (r.body.added) sel = { kind: 'fx', id: r.body.added };
+                draw(true);
+                refreshStatus();
+                changed();
+            });
+        }
+        function removeFx(id) {
+            http.request('DELETE', '/api/fx/' + id).then(function (r) {
+                if (!r.ok) { fail(r); return; }
+                note = null;
+                data.fx.instances = r.body.instances;
+                delete posSaved['fx:' + id];
+                savePos();
+                sel = null;
+                draw(true);
+                refreshStatus();
+                changed();
+            });
+        }
+
+        function patchInput() {
+            return { routes: data.routes, fx: data.fx, sources: data.sources, jack: data.jack,
+                on: { mug73: data.mug73On, organ: data.organOn, epiano: data.epianoOn, solina: data.solinaOn } };
+        }
+        function nodeName(id) {
+            var m = patchEls && patchEls.byId[id.indexOf('out:') === 0 ? 'sys' : id];
+            if (!m) return id;
+            if (id.indexOf('out:') === 0) return m.label + ' ' + m.portLabels[m.ins.indexOf(id)];
+            return m.label;
+        }
+
+        // Scheda in alto: Patchbay | Mappa, e i comandi della patchbay.
+        function header() {
+            var bar = h('div', { class: 'pb-bar' });
+            var tabs = h('div', { class: 'pb-tabs', role: 'tablist' });
+            [['patch', tx('patch.titolo'), 'fa-project-diagram'], ['map', tx('patch.mappa'), 'fa-route']].forEach(function (d) {
+                var b = h('button', { type: 'button', role: 'tab', class: 'pb-tab', 'aria-selected': tab === d[0] ? 'true' : 'false' });
+                b.appendChild(h('i', { class: 'fas ' + d[2], 'aria-hidden': 'true' }));
+                b.appendChild(doc.createTextNode(' ' + d[1]));
+                b.addEventListener('click', function () {
+                    if (tab === d[0]) return;
+                    tab = d[0];
+                    try { root.localStorage.setItem(TAB_KEY, tab); } catch (e) { /* niente */ }
+                    draw(true);
+                });
+                tabs.appendChild(b);
+            });
+            bar.appendChild(tabs);
+            if (tab === 'patch' && data.fx) {
+                var list = fxList(), nrev = list.filter(function (i) { return i.type === 'rev'; }).length;
+                var max = data.fx.max || 8, maxRev = data.fx.max_rev || 4;
+                var tools = h('div', { class: 'pb-tools' });
+                [['eq', tx('routing.fx_aggiungi_eq'), 'fa-sliders-h', list.length >= max], ['rev', tx('routing.fx_aggiungi_rev'), 'fa-water', list.length >= max || nrev >= maxRev]].forEach(function (d) {
+                    var b = h('button', { type: 'button', class: 'pb-btn pb-btn-' + d[0] });
+                    b.appendChild(h('i', { class: 'fas ' + d[2], 'aria-hidden': 'true' }));
+                    b.appendChild(doc.createTextNode(' ' + d[1]));
+                    if (d[3]) b.disabled = true;
+                    b.addEventListener('click', function () { addFx(d[0]); });
+                    tools.appendChild(b);
+                });
+                var re = h('button', { type: 'button', class: 'pb-btn pb-btn-ghost', title: tx('patch.riordina'), 'aria-label': tx('patch.riordina') });
+                re.appendChild(h('i', { class: 'fas fa-magic', 'aria-hidden': 'true' }));
+                re.addEventListener('click', function () { posSaved = {}; savePos(); draw(true); });
+                tools.appendChild(re);
+                bar.appendChild(tools);
+            }
+            return bar;
+        }
+
+        function drawPatch() {
+            if (!data.routes) { body.appendChild(h('p', { class: 'ms-note' }, tx('patch.caricamento'))); return; }
+            var model = patchModel(patchInput());
+            var L = layoutPatch(model, posSaved);
+            var byId = {};
+            L.nodes.forEach(function (n) { byId[n.id] = n; });
+            if (sel && sel.kind === 'fx' && !fxInst(sel.id)) sel = null;
+            if (sel && sel.kind === 'wire' && !model.wires.some(function (w) { return w.from === sel.from && w.to === sel.to; })) sel = null;
+
+            var stage = h('div', { class: 'pb-stage' });
+            var svg = s('svg', { width: L.width, height: L.height, viewBox: '0 0 ' + L.width + ' ' + L.height, class: 'pb-svg', role: 'group', 'aria-label': tx('patch.aria') });
+            var defs = s('defs');
+            var pat = s('pattern', { id: 'pb-dots', width: 22, height: 22, patternUnits: 'userSpaceOnUse' });
+            pat.appendChild(s('circle', { cx: 1.5, cy: 1.5, r: 1.2, class: 'pb-dot' }));
+            defs.appendChild(pat);
+            var sh = s('filter', { id: 'pb-shadow', x: '-20%', y: '-20%', width: '140%', height: '160%' });
+            sh.appendChild(s('feDropShadow', { dx: 0, dy: 6, stdDeviation: 8, 'flood-color': '#000', 'flood-opacity': 0.45 }));
+            defs.appendChild(sh);
+            svg.appendChild(defs);
+            svg.appendChild(s('rect', { x: 0, y: 0, width: L.width, height: L.height, fill: 'url(#pb-dots)', class: 'pb-bg' }));
+            var wiresG = s('g', { class: 'pb-wires' }), nodesG = s('g', { class: 'pb-nodes' }), tempG = s('g', { class: 'pb-temp' });
+            svg.appendChild(wiresG);
+            svg.appendChild(nodesG);
+            svg.appendChild(tempG);
+
+            function portAt(id, dir) {
+                var n = byId[id.indexOf('out:') === 0 ? 'sys' : id];
+                if (!n) return null;
+                var idx = (dir === 'in' ? n.ins : n.outs).indexOf(id);
+                return idx < 0 ? null : portXY(n, dir, idx);
+            }
+            function drawWires() {
+                wiresG.textContent = '';
+                model.wires.forEach(function (w, k) {
+                    var a = portAt(w.from, 'out'), b = portAt(w.to, 'in');
+                    if (!a || !b) return;
+                    var d = wirePath(a.x, a.y, b.x, b.y);
+                    var isSel = sel && sel.kind === 'wire' && sel.from === w.from && sel.to === w.to;
+                    var rel = sel && sel.kind === 'fx' && (w.from === 'fx:' + sel.id || w.to === 'fx:' + sel.id);
+                    var g = s('g', { class: 'pb-wire pb-' + w.kind + (w.dim ? ' is-dim' : '') + (isSel ? ' is-sel' : '') + (rel ? ' is-rel' : ''),
+                        'data-wire': k, style: '--wc:' + w.color });
+                    g.appendChild(s('path', { d: d, class: 'pb-wire-glow' }));
+                    g.appendChild(s('path', { d: d, class: 'pb-wire-line' }));
+                    g.appendChild(s('path', { d: d, class: 'pb-wire-hit' }));
+                    if (w.kind === 'send') {
+                        var mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, t = Math.round(w.level * 100) + '%';
+                        g.appendChild(s('rect', { x: mx - 21, y: my - 10, width: 42, height: 20, rx: 10, class: 'pb-pill' }));
+                        g.appendChild(s('text', { x: mx, y: my + 4, 'text-anchor': 'middle', class: 'pb-pill-t' }, t));
+                    }
+                    g.appendChild(s('title', {}, nodeName(w.from) + ' → ' + nodeName(w.to) + (w.kind === 'send' ? ' (send ' + Math.round(w.level * 100) + '%)' : '')));
+                    wiresG.appendChild(g);
+                });
+            }
+            function port(gEl, n, id, dir, idx, label, warn) {
+                var p = portXY(n, dir, idx);
+                var connected = model.wires.some(function (w) { return dir === 'in' ? w.to === id : w.from === id; });
+                var pg = s('g', { class: 'pb-port pb-port-' + dir + (connected ? ' is-linked' : '') + (warn ? ' is-warn' : '') + (armedPort === id && dir === 'out' ? ' is-armed' : ''),
+                    'data-port': id, 'data-dir': dir, role: 'button', tabindex: '-1', 'aria-label': (dir === 'in' ? tx('patch.ingresso') : tx('patch.uscita')) + ' ' + nodeName(id) });
+                pg.appendChild(s('circle', { cx: p.x, cy: p.y, r: 16, class: 'pb-port-hit' }));
+                pg.appendChild(s('circle', { cx: p.x, cy: p.y, r: 7, class: 'pb-port-ring' }));
+                pg.appendChild(s('circle', { cx: p.x, cy: p.y, r: 3, class: 'pb-port-core' }));
+                gEl.appendChild(pg);
+                if (label) gEl.appendChild(s('text', { x: dir === 'in' ? p.x + 16 : p.x - 16, y: p.y + 4, class: 'pb-port-t' + (warn ? ' is-warn' : ''), 'text-anchor': dir === 'in' ? 'start' : 'end' }, label));
+            }
+            function vizEq(gEl, n) {
+                var p = n.params || {}, x0 = n.x + 16, y0 = n.y + PB.HEAD + PB.ROW + 4, w = PB.W - 32, hh = PB.VIZ - 8;
+                gEl.appendChild(s('rect', { x: x0, y: y0, width: w, height: hh, rx: 6, class: 'pb-viz-bg' }));
+                gEl.appendChild(s('line', { x1: x0 + 4, x2: x0 + w - 4, y1: y0 + hh / 2, y2: y0 + hh / 2, class: 'pb-viz-zero' }));
+                var sa = MS.studioAudio, vals = { low: +p.low || 0, mid: +p.mid || 0, high: +p.high || 0 };
+                if (!sa || !sa.eqPath) return;
+                var d = sa.eqPath(vals, w - 8, hh - 4, 48);
+                var gg = s('g', { transform: 'translate(' + (x0 + 4) + ' ' + (y0 + 2) + ')' });
+                gg.appendChild(s('path', { d: d + ' L' + (w - 8) + ' ' + (hh - 4) / 2 + ' L0 ' + (hh - 4) / 2 + ' Z', class: 'pb-viz-eqa' }));
+                gg.appendChild(s('path', { d: d, class: 'pb-viz-eq' }));
+                gEl.appendChild(gg);
+            }
+            function vizRev(gEl, n) {
+                var p = n.params || {}, x0 = n.x + 16, y0 = n.y + PB.HEAD + PB.ROW + 4, w = PB.W - 32, hh = PB.VIZ - 8;
+                gEl.appendChild(s('rect', { x: x0, y: y0, width: w, height: hh, rx: 6, class: 'pb-viz-bg' }));
+                var pre = (+p.pre || 0) * 0.25 * w, len = 0.25 * w + (+p.decay || 0) * 0.7 * w, top = hh - 4 - (0.3 + 0.7 * (+p.mix || 0)) * (hh - 6);
+                var sx = x0 + 6 + pre, ex = Math.min(x0 + w - 4, sx + len);
+                gEl.appendChild(s('path', { d: 'M' + (x0 + 6) + ' ' + (y0 + hh - 3) + ' L' + sx + ' ' + (y0 + hh - 3) + ' L' + sx + ' ' + (y0 + top) +
+                    ' Q' + (sx + (ex - sx) * 0.25) + ' ' + (y0 + hh - 3) + ' ' + ex + ' ' + (y0 + hh - 3) + ' Z', class: 'pb-viz-rev' }));
+            }
+            L.nodes.forEach(function (n) {
+                var isSel = sel && sel.kind === 'fx' && n.fxId === sel.id;
+                var gEl = s('g', { class: 'pb-node pb-k-' + n.kind + (n.type ? ' pb-t-' + n.type : '') + (n.off ? ' is-off' : '') + (n.warn ? ' is-warn' : '') + (isSel ? ' is-sel' : ''),
+                    'data-node': n.id, style: '--nc:' + n.color, tabindex: '0', role: 'button', 'aria-label': n.label + ', ' + n.sub });
+                gEl.appendChild(s('rect', { x: n.x, y: n.y, width: PB.W, height: n.h, rx: 14, class: 'pb-card', filter: 'url(#pb-shadow)' }));
+                gEl.appendChild(s('rect', { x: n.x, y: n.y, width: PB.W, height: n.h, rx: 14, class: 'pb-card-edge' }));
+                gEl.appendChild(s('rect', { x: n.x + 1, y: n.y + 1, width: PB.W - 2, height: PB.HEAD - 4, rx: 13, class: 'pb-head' }));
+                gEl.appendChild(s('rect', { x: n.x + 14, y: n.y + 12, width: 4, height: 16, rx: 2, class: 'pb-accent' }));
+                gEl.appendChild(s('text', { x: n.x + 26, y: n.y + 20, class: 'pb-title' }, cut(n.label, 18)));
+                gEl.appendChild(s('text', { x: n.x + 26, y: n.y + 32, class: 'pb-sub' }, cut(n.sub, 30)));
+                if (n.warn) gEl.appendChild(s('text', { x: n.x + PB.W - 14, y: n.y + 24, class: 'pb-flag', 'text-anchor': 'end' }, '⚠'));
+                n.ins.forEach(function (id, i) { port(gEl, n, id, 'in', i, n.kind === 'sys' ? n.portLabels[i] : n.kind === 'fx' ? 'in' : '', n.portWarn && n.portWarn[i]); });
+                n.outs.forEach(function (id, i) { port(gEl, n, id, 'out', i, n.kind === 'fx' ? 'out' : '', false); });
+                if (n.kind === 'fx') (n.type === 'eq' ? vizEq : vizRev)(gEl, n);
+                gEl.appendChild(s('title', {}, n.label + ' · ' + n.sub));
+                nodesG.appendChild(gEl);
+            });
+            drawWires();
+
+            stage.appendChild(svg);
+            body.appendChild(stage);
+            patchEls = { svg: svg, stage: stage, byId: byId, model: model, L: L, drawWires: drawWires, tempG: tempG, portAt: portAt };
+            wire(stage, svg);
+            body.appendChild(inspector(model));
+        }
+
+        // Interazione: cavi trascinati da un'uscita a un ingresso (o tocca uscita, poi ingresso), nodi trascinati,
+        // sfondo trascinato = scorrimento. Una sola gestione col puntatore: niente differenze fra mouse, penna e dito.
+        function wire(stage, svg) {
+            var g = null;
+            function pt(e) { var r = svg.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+            function portUnder(e) {
+                var el = doc.elementFromPoint(e.clientX, e.clientY);
+                var p = el && el.closest ? el.closest('[data-port]') : null;
+                return p && p.getAttribute('data-dir') === 'in' ? p : null;
+            }
+            function hover(p) {
+                var old = svg.querySelector('.pb-port.is-target');
+                if (old && old !== p) old.classList.remove('is-target');
+                if (p) p.classList.add('is-target');
+            }
+            svg.addEventListener('pointerdown', function (e) {
+                if (e.button !== undefined && e.button !== 0) return;
+                var t = e.target;
+                var port = t.closest ? t.closest('[data-port]') : null;
+                var nodeEl = t.closest ? t.closest('[data-node]') : null;
+                var wireEl = t.closest ? t.closest('[data-wire]') : null;
+                var p = pt(e);
+                if (port && port.getAttribute('data-dir') === 'out') {
+                    var a = patchEls.portAt(port.getAttribute('data-port'), 'out');
+                    var col = (nodeEl && nodeEl.style.getPropertyValue('--nc')) || '#b794ff';
+                    g = { kind: 'cable', from: port.getAttribute('data-port'), a: a, start: p, moved: false,
+                        path: s('path', { class: 'pb-cable', style: '--wc:' + col }) };
+                    patchEls.tempG.appendChild(g.path);
+                } else if (port && armedPort) {
+                    g = { kind: 'tapin', to: port.getAttribute('data-port') };
+                } else if (nodeEl) {
+                    var n = patchEls.byId[nodeEl.getAttribute('data-node')];
+                    g = { kind: 'node', el: nodeEl, n: n, start: p, ox: n.x, oy: n.y, moved: false };
+                } else if (wireEl) {
+                    g = { kind: 'wire', k: +wireEl.getAttribute('data-wire') };
+                } else {
+                    g = { kind: 'pan', sx: e.clientX, sy: e.clientY, l: stage.scrollLeft, t: stage.scrollTop, moved: false };
+                }
+                try { svg.setPointerCapture(e.pointerId); } catch (err) { /* puntatore gia' andato */ }
+                e.preventDefault();
+            });
+            svg.addEventListener('pointermove', function (e) {
+                if (!g) return;
+                var p = pt(e);
+                if (g.kind === 'cable') {
+                    if (Math.abs(p.x - g.start.x) + Math.abs(p.y - g.start.y) > 6) g.moved = true;
+                    if (!g.moved) return;
+                    var tp = portUnder(e);
+                    hover(tp);
+                    var b = tp ? patchEls.portAt(tp.getAttribute('data-port'), 'in') : p;
+                    g.path.setAttribute('d', wirePath(g.a.x, g.a.y, b.x, b.y));
+                } else if (g.kind === 'node') {
+                    var dx = p.x - g.start.x, dy = p.y - g.start.y;
+                    if (!g.moved && Math.abs(dx) + Math.abs(dy) < 6) return;
+                    g.moved = true;
+                    g.n.x = Math.max(0, Math.round(g.ox + dx));
+                    g.n.y = Math.max(0, Math.round(g.oy + dy));
+                    g.el.setAttribute('transform', 'translate(' + (g.n.x - g.ox) + ' ' + (g.n.y - g.oy) + ')');
+                    g.el.classList.add('is-drag');
+                    patchEls.drawWires();
+                } else if (g.kind === 'pan') {
+                    var mx = e.clientX - g.sx, my = e.clientY - g.sy;
+                    if (Math.abs(mx) + Math.abs(my) > 4) g.moved = true;
+                    stage.scrollLeft = g.l - mx;
+                    stage.scrollTop = g.t - my;
+                }
+            });
+            function end(e, cancel) {
+                var cur = g;
+                g = null;
+                if (!cur) return;
+                if (cur.kind === 'cable') {
+                    cur.path.remove();
+                    var tp = cancel ? null : portUnder(e);
+                    hover(null);
+                    if (cur.moved) { armedPort = null; if (tp) edit('connect', cur.from, tp.getAttribute('data-port')); else draw(true); return; }
+                    armedPort = armedPort === cur.from ? null : cur.from;          // tocco: l'uscita resta pronta, poi si tocca l'ingresso
+                    note = armedPort ? { text: tx('patch.tocca_ingresso', { nome: nodeName(armedPort) }), kind: 'info' } : null;
+                    draw(true);
+                } else if (cur.kind === 'tapin') {
+                    var from = armedPort;
+                    armedPort = null;
+                    note = null;
+                    edit('connect', from, cur.to);
+                } else if (cur.kind === 'node') {
+                    if (cur.moved) {
+                        posSaved[cur.n.id] = { x: cur.n.x, y: cur.n.y };
+                        savePos();
+                        draw(true);
+                        return;
+                    }
+                    if (armedPort) { armedPort = null; note = null; }
+                    sel = cur.n.kind === 'fx' && !(sel && sel.kind === 'fx' && sel.id === cur.n.fxId) ? { kind: 'fx', id: cur.n.fxId } : null;
+                    draw(true);
+                } else if (cur.kind === 'wire') {
+                    var w = patchEls.model.wires[cur.k];
+                    sel = w && !(sel && sel.kind === 'wire' && sel.from === w.from && sel.to === w.to) ? { kind: 'wire', from: w.from, to: w.to } : null;
+                    armedPort = null;
+                    draw(true);
+                } else if (cur.kind === 'pan' && !cur.moved && (sel || armedPort)) {
+                    sel = null;
+                    armedPort = null;
+                    note = null;
+                    draw(true);
+                }
+            }
+            svg.addEventListener('pointerup', function (e) { end(e, false); });
+            svg.addEventListener('pointercancel', function (e) { end(e, true); });
+            svg.addEventListener('keydown', function (e) {
+                var n = e.target.closest ? e.target.closest('[data-node]') : null;
+                if ((e.key === 'Enter' || e.key === ' ') && n) {
+                    e.preventDefault();
+                    var m = patchEls.byId[n.getAttribute('data-node')];
+                    if (m && m.kind === 'fx') { sel = { kind: 'fx', id: m.fxId }; draw(true); }
+                }
+            });
+        }
+
+        // Riquadro sotto il grafo: il cavo scelto (livello del send, Scollega) o l'effetto scelto (modo, manopole, Elimina).
+        function inspector(model) {
+            var box = h('div', { class: 'pb-insp', 'aria-live': 'polite' });
+            if (note) box.appendChild(h('p', { class: 'pb-note pb-note-' + note.kind, role: note.kind === 'error' ? 'alert' : 'status' }, note.text));
+            if (sel && sel.kind === 'wire') {
+                var w = model.wires.filter(function (x) { return x.from === sel.from && x.to === sel.to; })[0];
+                var row = h('div', { class: 'pb-insp-row' });
+                var path = h('div', { class: 'pb-insp-path' });
+                var dot = h('span', { class: 'pb-swatch' });
+                dot.style.background = w.color;
+                path.appendChild(dot);
+                path.appendChild(h('strong', {}, nodeName(w.from)));
+                path.appendChild(h('span', { class: 'pb-arrow' }, w.kind === 'send' ? ' ⇢ ' : ' → '));
+                path.appendChild(h('strong', {}, nodeName(w.to)));
+                row.appendChild(path);
+                if (w.kind === 'send') {
+                    var fxId = w.to.slice(3), src = w.from.slice(4);
+                    var lab = h('label', { class: 'pb-level' });
+                    lab.appendChild(h('span', { class: 'pb-level-t' }, tx('routing.fx_livello')));
+                    var sl = h('input', { type: 'range', min: '1', max: '100', value: String(Math.round(w.level * 100)), 'aria-label': tx('routing.fx_livello') });
+                    var out = h('output', { class: 'pb-level-v' }, Math.round(w.level * 100) + '%');
+                    var busy = false, pending = null;
+                    var push = function (v, final) {
+                        var inst = fxInst(fxId);
+                        if (!inst) return;
+                        var sends = Object.assign({}, inst.sends);
+                        sends[src] = v / 100;
+                        inst.sends = sends;
+                        if (busy && !final) { pending = v; return; }
+                        busy = true;
+                        fxPost(fxId, { sends: sends, save: !!final }, true).then(function () {
+                            busy = false;
+                            if (pending !== null) { var q = pending; pending = null; push(q, false); }
+                            if (final) draw(true);
+                        });
+                    };
+                    sl.addEventListener('input', function () { out.textContent = sl.value + '%'; push(+sl.value, false); });
+                    sl.addEventListener('change', function () { push(+sl.value, true); });
+                    lab.appendChild(sl);
+                    lab.appendChild(out);
+                    row.appendChild(lab);
+                }
+                var cutBtn = h('button', { type: 'button', class: 'pb-btn pb-btn-danger' });
+                cutBtn.appendChild(h('i', { class: 'fas fa-cut', 'aria-hidden': 'true' }));
+                cutBtn.appendChild(doc.createTextNode(' ' + tx('patch.scollega')));
+                var isFxOut = w.from.indexOf('fx:') === 0;
+                if (isFxOut) { cutBtn.disabled = true; cutBtn.title = tx('patch.uscita_fx_sposta'); }
+                cutBtn.addEventListener('click', function () { edit('disconnect', w.from, w.to); });
+                row.appendChild(cutBtn);
+                box.appendChild(row);
+                if (isFxOut) box.appendChild(h('p', { class: 'pb-hint' }, tx('patch.uscita_fx_sposta')));
+                if (card && card.destroy) card.destroy();
+                card = null;
+                inspSig = null;
+            } else if (sel && sel.kind === 'fx') {
+                var inst = fxInst(sel.id), list = fxList();
+                var head = h('div', { class: 'pb-insp-row' });
+                var ttl = h('div', { class: 'pb-insp-title' });
+                var sw = h('span', { class: 'pb-swatch' });
+                sw.style.background = FX_COLORS[inst.type];
+                ttl.appendChild(sw);
+                var base = fxLabel(Object.assign({}, inst, { name: '' }), list);
+                var nameIn = h('input', { type: 'text', class: 'pb-name', maxlength: '24', value: inst.name || '', placeholder: base,
+                    'aria-label': tx('patch.nome_effetto'), title: tx('patch.nome_effetto') });
+                function rename() {
+                    var v = nameIn.value.replace(/\s+/g, ' ').trim();
+                    if (v !== (inst.name || '')) fxPost(inst.id, { name: v });
+                }
+                nameIn.addEventListener('change', rename);
+                nameIn.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); nameIn.blur(); } });
+                ttl.appendChild(nameIn);
+                ttl.appendChild(h('i', { class: 'fas fa-pen pb-name-ic', 'aria-hidden': 'true' }));
+                head.appendChild(ttl);
+                if (inst.type === 'rev') {
+                    var seg = h('div', { class: 'pb-seg', role: 'group', 'aria-label': tx('patch.modo') });
+                    [['insert', tx('patch.insert')], ['send', tx('patch.send')]].forEach(function (m) {
+                        var b = h('button', { type: 'button', 'aria-pressed': inst.mode === m[0] ? 'true' : 'false' }, m[1]);
+                        b.addEventListener('click', function () { if (inst.mode !== m[0]) fxPost(inst.id, { mode: m[0] }); });
+                        seg.appendChild(b);
+                    });
+                    head.appendChild(seg);
+                }
+                var del = h('button', { type: 'button', class: 'pb-btn pb-btn-danger' });
+                del.appendChild(h('i', { class: 'fas fa-trash-alt', 'aria-hidden': 'true' }));
+                del.appendChild(doc.createTextNode(' ' + tx('routing.fx_elimina')));
+                del.addEventListener('click', function () { removeFx(inst.id); });
+                head.appendChild(del);
+                box.appendChild(head);
+                var sig = inst.id + '|' + fxLabel(inst, list);
+                if (!card || inspSig !== sig) {
+                    inspSig = sig;
+                    if (card && card.destroy) card.destroy();
+                    card = MS.fxCard.create({ inst: inst, title: fxLabel(inst, list), api: http, errorText: errText, compact: false, presets: true,
+                        sourceLabel: function (id) { var x = (data.sources || []).filter(function (q) { return q.id === id; })[0]; return x ? x.label : id; },
+                        onParams: function (p) { inst.params = Object.assign({}, inst.params, p); draw(true); },
+                        say: function (m, k) { note = { text: m, kind: k || 'info' }; draw(true); },
+                        onBlocked: function () { note = { text: tx('live.fx_non_disponibile'), kind: 'warn' }; draw(true); },
+                        onToggle: function (on) { inst.on = on; draw(true); setTimeout(refreshStatus, 400); changed(); } });
+                }
+                card.update(inst, !!(data.fx && data.fx.present));
+                box.appendChild(card.el);
+            } else {
+                if (card && card.destroy) card.destroy();
+                card = null;
+                inspSig = null;
+            }
+            return box;
+        }
+
         function draw(force) {
+            if (tab === 'patch') {
+                var psig = 'p|' + JSON.stringify([data.routes, data.fx, data.jack, data.sources, sel, armedPort, note, data.mug73On, data.organOn, data.epianoOn, data.solinaOn]);
+                if (!force && psig === lastSig) return;
+                lastSig = psig;
+                body.textContent = '';
+                body.appendChild(header());
+                drawPatch();
+                return;
+            }
+            drawMap(force);
+        }
+
+        function drawMap(force) {
             var g = graph();
-            var sig = signature(g);
+            var sig = signature(g) + '|' + JSON.stringify([data.jack, data.fx]);
             if (!force && sig === lastSig) return;
             lastSig = sig;
             body.textContent = '';
+            body.appendChild(header());
             if (!g.nodes.some(function (n) { return n.col === 1; })) {
                 body.appendChild(h('p', { class: 'ms-note' }, tx('routing.nessuna_traccia')));
                 return;
@@ -308,13 +964,13 @@
             laidOut = { graph: g };
             var wrap = h('div', { class: 'rt-scroll' });
             var svg = s('svg', { viewBox: '0 0 ' + L.width + ' ' + L.height, width: L.width, height: L.height, class: 'rt-svg', role: 'group', 'aria-label': tx('routing.mappa_aria') });
-            var heads = { 0: tx('routing.ingressi'), 1: tx('routing.tracce'), 2: tx('routing.suonano_con'), 3: tx('routing.equalizzatore'), 4: tx('routing.riverbero'), 5: tx('routing.uscite_audio') };
+            var heads = { 0: tx('routing.ingressi'), 1: tx('routing.tracce'), 2: tx('routing.suonano_con'), 3: tx('routing.effetti'), 4: tx('routing.uscite_audio') };
             L.cols.forEach(function (c) { svg.appendChild(s('text', { x: c.x, y: 18, class: 'rt-head' }, heads[c.col])); });
             L.edges.forEach(function (e) {
                 svg.appendChild(s('path', { d: e.d, class: 'rt-edge rt-' + e.kind + (e.warn ? ' rt-warn' : ''), 'data-from': e.from, 'data-to': e.to }));
             });
             L.nodes.forEach(function (n) {
-                var gEl = s('g', { class: 'rt-node rt-k-' + n.kind + (n.warn ? ' rt-warn' : '') + (n.off ? ' rt-off' : ''), 'data-node': n.id, tabindex: '0', role: 'button',
+                var gEl = s('g', { class: 'rt-node rt-k-' + n.kind + (n.warn ? ' rt-warn' : '') + (n.off ? ' rt-off' : '') + '', 'data-node': n.id, tabindex: '0', role: 'button',
                     'aria-label': n.label + (n.sub ? ', ' + n.sub : '') + (n.warn ? ', ' + tx('routing.attenzione') : '') });
                 gEl.appendChild(s('rect', { x: n.x, y: n.y, width: n.w, height: n.h, rx: 12 }));
                 gEl.appendChild(s('text', { x: n.x + 14, y: n.y + (n.sub ? 20 : 28), class: 'rt-label' }, cut(n.label, 20)));
@@ -329,6 +985,7 @@
             var lg = h('div', { class: 'rt-legend' });
             lg.appendChild(h('span', { class: 'rt-lg rt-lg-midi' }, tx('routing.legenda_midi')));
             lg.appendChild(h('span', { class: 'rt-lg rt-lg-audio' }, tx('routing.legenda_audio')));
+            lg.appendChild(h('span', { class: 'rt-lg rt-lg-send' }, tx('routing.legenda_send')));
             lg.appendChild(h('span', { class: 'rt-lg rt-lg-warn' }, tx('routing.attenzione')));
             body.appendChild(lg);
 
@@ -341,7 +998,9 @@
                 if (!n) return;
                 var id = n.getAttribute('data-node');
                 var found = laidOut.graph.nodes.filter(function (x) { return x.id === id; })[0];
-                if (found) openTarget(found.open);
+                if (!found) return;
+                if (found.kind === 'fx') { tab = 'patch'; sel = { kind: 'fx', id: found.fxId }; draw(true); }   // l'effetto si regola nella patchbay
+                else openTarget(found.open);
             });
             wrap.addEventListener('keydown', function (e) {
                 if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -373,10 +1032,8 @@
                 data.organOn = r.body.organ === true;
                 data.epianoOn = r.body.epiano === true;
                 data.solinaOn = r.body.solina === true;
-                ['eq', 'rev'].forEach(function (k) {
-                    var m = r.body[k];
-                    data[k] = isObj(m) ? { enabled: m.enabled === true, pair: m.pair, present: m.present === true } : null;
-                });
+                data.fx = isObj(r.body.fx) && Array.isArray(r.body.fx.instances) ? r.body.fx : null;
+                data.sources = Array.isArray(r.body.sources) ? r.body.sources : [];
                 data.jack = isObj(r.body.jack) ? { running: r.body.jack.running === true, outputs: +r.body.jack.outputs || 0 } : null;
                 draw(false);
             });
@@ -389,6 +1046,23 @@
             redrawTimer = setTimeout(function () { if (!panel.hidden) draw(false); }, 120);
         }
         ['parts', 'daw'].forEach(function (d) { state.subscribe(d, soon); });
+        // Effetti cambiati da un altro tablet o da Suona (manopola rilasciata, accensione, collegamenti): si rilegge.
+        if (http.on) http.on('fx_changed', function () { if (!panel.hidden) refreshStatus(); });
+        // Patchbay da tastiera: Canc scollega il cavo scelto, Esc lascia la scelta.
+        doc.addEventListener('keydown', function (e) {
+            if (panel.hidden || tab !== 'patch' || !(sel || armedPort)) return;
+            var t = e.target;
+            if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
+            if ((e.key === 'Delete' || e.key === 'Backspace') && sel && sel.kind === 'wire' && sel.from.indexOf('fx:') !== 0) {
+                e.preventDefault();
+                edit('disconnect', sel.from, sel.to);
+            } else if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                sel = null; armedPort = null; note = null;
+                draw(true);
+            }
+        }, true);
         state.subscribe('ports', function () { if (!panel.hidden) load(); });
 
         var wasVisible = !panel.hidden;

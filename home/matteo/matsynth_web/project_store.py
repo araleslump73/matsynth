@@ -33,6 +33,7 @@ import audio_tracks
 import drum_kits
 import drummer
 import eq_link
+import fx_link
 import meter
 import rev_link
 import tempo_map
@@ -293,8 +294,20 @@ def validate_solina(o, path='solina'):
 
 
 def validate_fx(fx, path):
-    """Equalizzatore e riverbero dell'uscita principale nel progetto (`sound.fx`): stessi limiti di /api/eq e
-    /api/reverb (eq_link.update, rev_link.update). Tutti i campi presenti: il richiamo li applica."""
+    """Effetti dell'uscita principale nel progetto (`sound.fx`). Formato attuale: {"v": 2, "instances": [...]} con le
+    istanze di fx_link.py (tutte valide: una rotta fa rifiutare il file). Formato dei progetti precedenti: {"eq": {...},
+    "reverb": {...}}, stessi limiti di eq_link.update e rev_link.update."""
+    if isinstance(fx, dict) and 'instances' in fx:
+        _keys(fx, path, ('v', 'instances'))
+        if fx['v'] != 2:
+            _fail(_join(path, 'v'), 'versione 2 attesa')
+        insts = fx['instances']
+        if not isinstance(insts, list):
+            _fail(_join(path, 'instances'), 'lista attesa')
+        norm = fx_link.normalize(insts)
+        if len(norm) != len(insts) or fx_link.check(norm):
+            _fail(_join(path, 'instances'), fx_link.check(norm) or 'istanze non valide, doppie o oltre i limiti')
+        return
     _keys(fx, path, ('eq', 'reverb'))
     eqp, rvp = _join(path, 'eq'), _join(path, 'reverb')
     _keys(fx['eq'], eqp, ('enabled',) + eq_link.BANDS)

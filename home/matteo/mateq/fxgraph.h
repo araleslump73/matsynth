@@ -1,0 +1,129 @@
+/* fxgraph.h - descrizione del grafo degli effetti di matfx: lettura del testo ricevuto per UDP, controlli e ordine
+ * di calcolo. Solo C puro, niente JACK: lo prova fxgraph_selftest.c.
+ *
+ * Formato (un datagramma, righe separate da '\n'; la prima riga e' "G"):
+ *   G
+ *   S <id> <eq|rev> <insert|send> <0|1> <uscita>     uno per istanza; uscita = "-" (le uscite fisiche le collega
+ *                                                       jack_routes.py) oppure l'id di un'altra istanza
+ *   N <id> <sorgente> <livello>                       send: una riga per sorgente, livello 0..1
+ *   P <id> v1 v2 v3 [v4 v5]                           eq: basso medio alto (dB); rev: mix decay damp pre lowcut (0..1)
+ * L'insieme e' lo stato completo: cio' che non e' elencato sparisce.
+ */
+#ifndef MATFX_FXGRAPH_H
+#define MATFX_FXGRAPH_H
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define FX_MAXSLOT 8
+#define FX_MAXSRC 8
+#define FX_IDLEN 16
+
+typedef struct {
+    char id[FX_IDLEN];
+    int type;                       /* 0 = eq, 1 = rev */
+    int mode;                       /* 0 = insert, 1 = send (solo rev) */
+    int on;
+    char out[FX_IDLEN];             /* "" = uscita fisica, altrimenti id di un'altra istanza */
+    int nsend;
+    struct { char src[FX_IDLEN]; float lvl; } snd[FX_MAXSRC];
+    int np;                         /* quanti parametri sono stati dati */
+    double p[5];
+} fx_spec_t;
+
+typedef struct {
+    int n;
+    fx_spec_t s[FX_MAXSLOT];
+} fx_graph_t;
+
+static int fx_valid_name(const char *s) {
+    size_t n = strlen(s);
+    if (n < 1 || n >= FX_IDLEN) return 0;
+    for (size_t i = 0; i < n; i++) if (!(islower((unsigned char)s[i]) || isdigit((unsigned char)s[i]) || s[i] == '_')) return 0;
+    return 1;
+}
+
+static int fx_find(const fx_graph_t *g, const char *id) {
+    for (int i = 0; i < g->n; i++) if (!strcmp(g->s[i].id, id)) return i;
+    return -1;
+}
+
+static float fx_clamp01f(double v) { return v != v ? 0.0f : v < 0 ? 0.0f : v > 1 ? 1.0f : (float)v; }
+
+/* Legge il testo (che modifica). 0 = ok; -1 = errore, con un messaggio in err. */
+static int fx_parse(char *text, fx_graph_t *g, char *err, size_t errlen) {
+    memset(g, 0, sizeof *g);
+    char *save = NULL;
+    int first = 1;
+#define FX_FAIL(...) do { snprintf(err, errlen, __VA_ARGS__); return -1; } while (0)
+    for (char *line = strtok_r(text, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        char *sv2 = NULL, *tok[12];
+        int nt = 0;
+        for (char *t = strtok_r(line, " \t\r", &sv2); t && nt < 12; t = strtok_r(NULL, " \t\r", &sv2)) tok[nt++] = t;
+        if (!nt) continue;
+        if (first) { first = 0; if (!strcmp(tok[0], "G")) continue; FX_FAIL("manca la riga G"); }
+        if (!strcmp(tok[0], "S")) {
+            if (nt != 6) FX_FAIL("riga S: servono 5 campi");
+            if (g->n >= FX_MAXSLOT) FX_FAIL("troppe istanze (massimo %d)", FX_MAXSLOT);
+            if (!fx_valid_name(tok[1])) FX_FAIL("id non valido: %s", tok[1]);
+            if (fx_find(g, tok[1]) >= 0) FX_FAIL("id doppio: %s", tok[1]);
+            fx_spec_t *s = &g->s[g->n];
+            strcpy(s->id, tok[1]);
+            if (!strcmp(tok[2], "eq")) s->type = 0; else if (!strcmp(tok[2], "rev")) s->type = 1; else FX_FAIL("tipo sconosciuto: %s", tok[2]);
+            if (!strcmp(tok[3], "insert")) s->mode = 0; else if (!strcmp(tok[3], "send")) s->mode = 1; else FX_FAIL("modo sconosciuto: %s", tok[3]);
+            if (s->type == 0 && s->mode == 1) FX_FAIL("l'EQ non puo' essere un send");
+            s->on = atoi(tok[4]) != 0;
+            if (strcmp(tok[5], "-")) {
+                if (!fx_valid_name(tok[5])) FX_FAIL("uscita non valida: %s", tok[5]);
+                strcpy(s->out, tok[5]);
+            }
+            g->n++;
+        } else if (!strcmp(tok[0], "N")) {
+            if (nt != 4) FX_FAIL("riga N: servono 3 campi");
+            int i = fx_find(g, tok[1]);
+            if (i < 0) FX_FAIL("N: istanza sconosciuta %s", tok[1]);
+            fx_spec_t *s = &g->s[i];
+            if (s->mode != 1) FX_FAIL("N: %s non e' un send", tok[1]);
+            if (!fx_valid_name(tok[2])) FX_FAIL("sorgente non valida: %s", tok[2]);
+            int k;
+            for (k = 0; k < s->nsend; k++) if (!strcmp(s->snd[k].src, tok[2])) break;
+            if (k == s->nsend) {
+                if (s->nsend >= FX_MAXSRC) FX_FAIL("troppe sorgenti su %s", tok[1]);
+                s->nsend++;
+            }
+            strcpy(s->snd[k].src, tok[2]);
+            s->snd[k].lvl = fx_clamp01f(atof(tok[3]));
+        } else if (!strcmp(tok[0], "P")) {
+            if (nt < 5 || nt > 7) FX_FAIL("riga P: da 3 a 5 numeri");
+            int i = fx_find(g, tok[1]);
+            if (i < 0) FX_FAIL("P: istanza sconosciuta %s", tok[1]);
+            fx_spec_t *s = &g->s[i];
+            s->np = nt - 2;
+            if (s->np < 3) FX_FAIL("P: almeno 3 numeri");
+            for (int k = 0; k < s->np; k++) s->p[k] = atof(tok[2 + k]);
+        } else FX_FAIL("riga sconosciuta: %s", tok[0]);
+    }
+    if (first) FX_FAIL("datagramma vuoto");
+#undef FX_FAIL
+    return 0;
+}
+
+/* Ordine di calcolo: chi alimenta un altro viene prima. next[i] = indice dell'istanza a cui va l'uscita di i (-1 =
+ * uscita fisica); order[k] = indice della k-esima istanza da calcolare. 0 = ok, -1 = c'e' un ciclo. */
+static int fx_order(const fx_graph_t *g, int order[FX_MAXSLOT], int next[FX_MAXSLOT]) {
+    int hops[FX_MAXSLOT];
+    for (int i = 0; i < g->n; i++) next[i] = g->s[i].out[0] ? fx_find(g, g->s[i].out) : -1;   /* id ignoto = uscita fisica */
+    for (int i = 0; i < g->n; i++) {
+        int h = 0, j = i;
+        while (next[j] >= 0) { j = next[j]; if (++h > g->n) return -1; }
+        hops[i] = h;
+    }
+    int k = 0;
+    for (int h = g->n; h >= 0; h--)                  /* chi ha piu' passi davanti a se' va per primo */
+        for (int i = 0; i < g->n; i++) if (hops[i] == h) order[k++] = i;
+    return 0;
+}
+
+#endif

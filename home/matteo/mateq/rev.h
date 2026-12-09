@@ -59,6 +59,7 @@ typedef struct {
     float cur_mix;                         /* thread audio */
     int idle;                              /* uscita = copia dell'ingresso e memoria azzerata */
     _Atomic float mix, decay, damp, pre, lowcut;   /* voluti, dal thread di controllo */
+    _Atomic int wet_only;                  /* 1 = send: esce solo la coda (il diretto non c'e'), `mix` e' il livello di ritorno */
 } rev_t;
 
 static inline void rev_set_ftz(void) {
@@ -85,6 +86,8 @@ static void rev_set(rev_t *r, double mix, double decay, double damp, double pre)
     atomic_store_explicit(&r->damp, rev_clamp01(damp), memory_order_relaxed);
     atomic_store_explicit(&r->pre, rev_clamp01(pre), memory_order_relaxed);
 }
+
+static void rev_set_wet_only(rev_t *r, int on) { atomic_store_explicit(&r->wet_only, on ? 1 : 0, memory_order_relaxed); }
 
 static void rev_set_lowcut(rev_t *r, double lowcut) {
     atomic_store_explicit(&r->lowcut, rev_clamp01(lowcut), memory_order_relaxed);
@@ -162,6 +165,11 @@ static void rev_process(rev_t *r, const float *inL, const float *inR, float *out
     float target = atomic_load_explicit(&r->mix, memory_order_relaxed);
     if (target < REV_IDLE_MIX && r->cur_mix < REV_IDLE_MIX) {
         if (!r->idle) { rev_clear(r); r->idle = 1; r->cur_mix = 0; }
+        if (atomic_load_explicit(&r->wet_only, memory_order_relaxed)) {        /* send: niente da restituire */
+            memset(outL, 0, sizeof(float) * n);
+            memset(outR, 0, sizeof(float) * n);
+            return;
+        }
         if (outL != inL) memcpy(outL, inL, sizeof(float) * n);
         if (outR != inR) memcpy(outR, inR, sizeof(float) * n);
         return;
@@ -175,6 +183,7 @@ static void rev_process(rev_t *r, const float *inL, const float *inR, float *out
     float hp_a = (float)(1.0 - exp(-6.283185307179586 * REV_HP_MIN_HZ * pow(REV_HP_MAX_HZ / REV_HP_MIN_HZ, lc) / r->fs));
     float pre_t = atomic_load_explicit(&r->pre, memory_order_relaxed) * (float)(REV_PRE_MAX_S * r->fs);
     float m = r->cur_mix, dm = n ? (target - m) / (float)n : 0;
+    int wet_only = atomic_load_explicit(&r->wet_only, memory_order_relaxed);
     for (uint32_t i = 0; i < n; i++) {
         float l = inL[i], rr = inR[i];
         float in = (l + rr) * REV_INPUT_GAIN;
@@ -195,7 +204,7 @@ static void rev_process(rev_t *r, const float *inL, const float *inR, float *out
         float wl = rev_channel(r->comb[0], r->ap[0], in, fb, d1, d2);
         float wr = rev_channel(r->comb[1], r->ap[1], in, fb, d1, d2);
         m += dm;
-        float dry = 1.0f - REV_DRY_DROP * m, wet = m * REV_WET_GAIN;
+        float dry = wet_only ? 0.0f : 1.0f - REV_DRY_DROP * m, wet = m * REV_WET_GAIN;
         outL[i] = l * dry + wl * wet;
         outR[i] = rr * dry + wr * wet;
     }

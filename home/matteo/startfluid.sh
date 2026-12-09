@@ -96,7 +96,7 @@ sudo killall -9 fluidsynth 2>/dev/null
 sudo killall -9 python3 2>/dev/null
 pkill -f mateq_run.sh 2>/dev/null
 pkill -f matrev_run.sh 2>/dev/null
-killall -9 mug73d epianod solinad mateq matrev matape setBfree a2jmidid jackd 2>/dev/null
+killall -9 mug73d epianod solinad mateq matrev matfx matape setBfree a2jmidid jackd 2>/dev/null
 # i log della sessione precedente restano leggibili (xrun, limitatore di Mug-73) dopo un riavvio
 for LOG in /tmp/jackd.log /tmp/mug73d.log /tmp/epianod.log /tmp/solinad.log /tmp/setbfree.log; do [ -s "$LOG" ] && mv -f "$LOG" "${LOG%.log}.prev.log"; done
 
@@ -225,31 +225,19 @@ if [ "$USE_JACK" = 1 ] && [ "$ORGAN" = "true" ]; then
         > /tmp/setbfree.log 2>&1 &
     ROUTES_WAIT=20   # setBfree impiega diversi secondi a registrare le porte
 fi
-# EQ a 3 bande dell'uscita principale (mateq, client JACK tra le sorgenti e la scheda; valori in "eq" di
-# last_state.json, coppia in "eq_pair", predefinita "1,2"). Parte solo se JACK e' acceso, il programma e'
-# installato e "eq": {"enabled": false} non lo spegne. Il supervisore lo riavvia e, se cade, rimette le
-# sorgenti dritte alla scheda. Se non gira, l'audio va dritto come prima.
-MATEQ_DIR="/home/matteo/mateq"
-EQ_FLAG=""
-if [ "$USE_JACK" = 1 ] && [ -x "$MATEQ_DIR/mateq" ] && [ "$(jq -r 'if .eq.enabled == false then "off" else "on" end' "$STATE_FILE" 2>/dev/null)" != "off" ]; then
-    bash "$MATEQ_DIR/mateq_run.sh" "$STATE_FILE" > /dev/null 2>&1 &
-    EQ_FLAG="--eq"
-    sleep 1
-fi
-# Riverbero (matrev, stesso schema di mateq: client JACK dopo l'EQ; valori in "reverb" di last_state.json, coppia in
-# "reverb_pair"). Parte se JACK e' acceso e il programma e' installato; entra nel percorso del segnale solo se
-# "reverb.enabled" e' vero (di fabbrica e' spento). Se non gira, l'audio va come prima.
-MATREV_DIR="/home/matteo/mateq"
-REV_FLAG=""
-if [ "$USE_JACK" = 1 ] && [ -x "$MATREV_DIR/matrev" ]; then
-    bash "$MATREV_DIR/matrev_run.sh" "$STATE_FILE" > /dev/null 2>&1 &
-    REV_FLAG="--rev"
+# Effetti (matfx: EQ e riverbero a istanze libere, un solo client JACK; istanze, collegamenti e valori in "fx" di
+# last_state.json, o ricavati dalle vecchie chiavi "eq" / "reverb"). Parte se JACK e' acceso e il programma e'
+# installato. Il supervisore lo riavvia e, se cade, rimette le sorgenti dritte alle uscite. Se non gira, l'audio va
+# dritto come prima.
+MATFX_DIR="/home/matteo/mateq"
+if [ "$USE_JACK" = 1 ] && [ -x "$MATFX_DIR/matfx" ]; then
+    bash "$MATFX_DIR/matfx_run.sh" "$STATE_FILE" > /dev/null 2>&1 &
     sleep 1
 fi
 if [ "$USE_JACK" = 1 ]; then
-    # Collegamenti della matrice di Impostazioni (audio_routes). Se non riesce restano quelli qui sopra:
-    # FluidSynth su 1-2 (autoconnect) e Mug-73 su MUG73_OUT.
-    /usr/bin/python3 /home/matteo/matsynth_web/jack_routes.py apply "$STATE_FILE" --wait "$ROUTES_WAIT" $EQ_FLAG $REV_FLAG \
+    # Collegamenti della matrice di Impostazioni (audio_routes) e grafo degli effetti. Se non riesce restano quelli qui
+    # sopra: FluidSynth su 1-2 (autoconnect) e Mug-73 su MUG73_OUT.
+    /usr/bin/python3 /home/matteo/matsynth_web/jack_routes.py apply "$STATE_FILE" --wait "$ROUTES_WAIT" \
         || echo "Collegamenti audio salvati non applicati del tutto (vedi riga [jack_routes] qui sopra)"
 fi
 

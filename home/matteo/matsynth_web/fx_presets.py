@@ -1,0 +1,131 @@
+"""Preset degli effetti di matfx (EQ e riverbero), come quelli del piano elettrico (epiano_presets.py).
+
+Per ogni tipo due famiglie: quelli di fabbrica (sola lettura, qui sotto) e i tuoi ("u:<n>"), salvati con un nome in un
+file a parte. Un preset e' solo i parametri (le bande dell'EQ o le cinque manopole del riverbero): accensione, modo,
+collegamenti e nome dell'istanza non cambiano. Applicarlo e' un POST /api/fx/<id> {params} come le manopole.
+Solo funzioni pure, tranne lettura e scrittura del file dei tuoi.
+"""
+
+import json
+import os
+import re
+
+import eq_link
+import rev_link
+
+FORMAT = 'matsynth-fx-presets'
+TYPES = ('eq', 'rev')
+MAX_USER = 50                     # per tipo
+MAX_NAME = 32
+
+FACTORY = {
+    'eq': [
+        {'id': 'flat', 'name': 'Piatto', 'params': {'low': 0, 'mid': 0, 'high': 0}},
+        {'id': 'warm', 'name': 'Caldo', 'params': {'low': 3, 'mid': -1, 'high': -3}},
+        {'id': 'bright', 'name': 'Brillante', 'params': {'low': -1, 'mid': 1, 'high': 5}},
+        {'id': 'presence', 'name': 'Presenza', 'params': {'low': -2, 'mid': 4, 'high': 2}},
+        {'id': 'smile', 'name': 'Sorriso', 'params': {'low': 4, 'mid': -3, 'high': 4}},
+        {'id': 'thin', 'name': 'Senza bassi', 'params': {'low': -10, 'mid': 0, 'high': 1}},
+    ],
+    'rev': [
+        {'id': 'room', 'name': 'Stanza', 'params': {'mix': 0.18, 'decay': 0.3, 'damp': 0.5, 'pre': 0.1, 'lowcut': 0.5}},
+        {'id': 'plate', 'name': 'Plate', 'params': {'mix': 0.22, 'decay': 0.55, 'damp': 0.2, 'pre': 0.05, 'lowcut': 0.6}},
+        {'id': 'hall', 'name': 'Sala', 'params': {'mix': 0.25, 'decay': 0.72, 'damp': 0.45, 'pre': 0.3, 'lowcut': 0.55}},
+        {'id': 'church', 'name': 'Chiesa', 'params': {'mix': 0.3, 'decay': 0.95, 'damp': 0.55, 'pre': 0.4, 'lowcut': 0.5}},
+        {'id': 'ambient', 'name': 'Ambiente', 'params': {'mix': 0.12, 'decay': 0.2, 'damp': 0.6, 'pre': 0.0, 'lowcut': 0.65}},
+    ],
+}
+
+
+def keys(type_):
+    return eq_link.BANDS if type_ == 'eq' else rev_link.PARAMS
+
+
+def clean_params(type_, raw):
+    """Parametri completi e validi del tipo, o None."""
+    if type_ not in TYPES or not isinstance(raw, dict):
+        return None
+    check = eq_link.db_value if type_ == 'eq' else rev_link._unit
+    out = {}
+    for k in keys(type_):
+        v = check(raw.get(k))
+        if v is None:
+            return None
+        out[k] = v
+    return out
+
+
+def _clean_entry(type_, e):
+    if not isinstance(e, dict) or not isinstance(e.get('id'), int) or isinstance(e.get('id'), bool):
+        return None
+    name = e.get('name')
+    params = clean_params(type_, e.get('params'))
+    if not isinstance(name, str) or not name.strip() or params is None:
+        return None
+    return {'id': e['id'], 'name': name.strip()[:MAX_NAME], 'params': params}
+
+
+def read_user(path):
+    """-> ({tipo: [voci]}, prossimo numero). File assente o rovinato: nessun preset."""
+    empty = {t: [] for t in TYPES}
+    try:
+        with open(path, encoding='utf-8') as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return empty, 1
+    if not isinstance(doc, dict) or not isinstance(doc.get('presets'), dict):
+        return empty, 1
+    out = {t: [c for c in (_clean_entry(t, e) for e in (doc['presets'].get(t) or []) if isinstance(doc['presets'].get(t), list)) if c]
+           for t in TYPES}
+    top = max([c['id'] for t in TYPES for c in out[t]] or [0]) + 1
+    nxt = doc.get('next')
+    return out, max(top, nxt) if isinstance(nxt, int) and not isinstance(nxt, bool) else top
+
+
+def write_user(path, user, nxt):
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump({'format': FORMAT, 'version': 1, 'next': nxt, 'presets': user}, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def save_user(user, nxt, type_, name, params):
+    """Aggiunge il preset, o sostituisce quello dello stesso tipo con lo stesso nome (maiuscole a parte).
+    -> (tuoi, prossimo, voce, errore)."""
+    if type_ not in TYPES:
+        return user, nxt, None, 'type: eq o rev'
+    if not isinstance(name, str) or not name.strip():
+        return user, nxt, None, 'name: nome del preset atteso'
+    name = re.sub(r'\s+', ' ', name.strip())[:MAX_NAME]
+    snap = clean_params(type_, params)
+    if snap is None:
+        return user, nxt, None, 'parametri non validi'
+    items = user[type_]
+    old = next((e for e in items if e['name'].lower() == name.lower()), None)
+    if old is None and len(items) >= MAX_USER:
+        return user, nxt, None, 'troppi preset (massimo %d)' % MAX_USER
+    entry = {'id': old['id'] if old else nxt, 'name': name, 'params': snap}
+    out = dict(user)
+    out[type_] = [entry if e is old else e for e in items] if old else items + [entry]
+    return out, nxt if old else nxt + 1, entry, None
+
+
+def delete_user(user, pid):
+    """-> tuoi senza `pid` ("u:<n>"), o None se non c'e'. Il numero non torna in uso."""
+    out, hit = {}, False
+    for t in TYPES:
+        out[t] = [e for e in user[t] if 'u:%d' % e['id'] != pid]
+        hit = hit or len(out[t]) != len(user[t])
+    return out if hit else None
+
+
+def listing(user):
+    """{tipo: [di fabbrica..., tuoi...]} per i pannelli."""
+    return {t: [dict(p, params=dict(p['params']), user=False) for p in FACTORY[t]] +
+            [{'id': 'u:%d' % e['id'], 'name': e['name'], 'params': dict(e['params']), 'user': True} for e in user[t]]
+            for t in TYPES}
+
+
+def resolve(type_, pid, user):
+    """Preset per tipo e id ("hall" o "u:<n>") o None."""
+    return next((p for p in listing(user).get(type_, []) if p['id'] == pid), None)

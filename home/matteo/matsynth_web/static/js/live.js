@@ -1233,104 +1233,77 @@
             setMaster(key, nv, true);
         });
 
-        /* ── EQ del main (3 bande, +-12 dB) ──
-         * Un client JACK sul Pi (mateq) tra le sorgenti e la scheda. Le manopole sono le stesse delle parti; il valore
-         * parte a ogni passo (coalescato) e si salva solo a manopola rilasciata. Senza mateq (JACK spento, non installato)
-         * restano spente e dicono perche'. */
-        var eqHost = $('lv-master-eq');
-        var eqCard = root.MatSynth.studioAudio.eqCard({ compact: true, title: 'EQ', help: tx('live.eq_aiuto'),
-            onBlocked: function () { masterSay(tx('live.eq_non_disponibile'), 'warn'); },
-            send: function (slot, body, final) {
-                var req = { save: !!final };
-                Object.keys(body.eq).forEach(function (k) { req[k] = body.eq[k]; });
-                return api.request('POST', '/api/eq', req).then(function (r) { if (!r.ok) masterSay('EQ: ' + pp.errorText(r), 'error'); return r; });
-            } });
-        eqCard.update({ id: 'main' }, true);          // spento finche' il server non dice che mateq c'e'
-        eqHost.appendChild(eqCard.el);
-        function loadEq() {
-            api.request('GET', '/api/eq').then(function (r) {
-                var b = r.ok && r.body && typeof r.body === 'object' ? r.body : null;
-                var on = !!(b && b.available && b.eq && b.eq.enabled !== false);
-                var eq = {};
-                ['low', 'mid', 'high'].forEach(function (k) { eq[k] = b && b.eq ? pp.knobClamp(b.eq[k], -12, 12) : 0; });
-                eqCard.update({ id: 'main', eq: eq }, !on);
-                eqHost.setAttribute('data-eq', on ? 'on' : 'off');
-            });
+        /* ── Effetti (EQ e riverbero di matfx, istanze libere) ──
+         * Una pastiglia per effetto: nome, chi ci entra, LED acceso. Un tocco apre la sua scheda sotto (una alla volta, per
+         * non allargare la strip): manopole, accensione, livelli dei send e preset (fx_card.js). Si creano e collegano nella
+         * patchbay (finestra Collegamenti). Senza matfx (JACK spento, non installato) le schede restano spente e dicono perche'. */
+        var FX_COLORS = { eq: '#ffb347', rev: '#b794ff' };
+        var fxListEl = $('lv-fx-list'), fxCardEl = $('lv-fx-card');
+        var fx = { list: [], available: false, open: null, card: null, cardSig: null, labels: {} };
+        function fxName(inst, list) {
+            if (inst.name) return inst.name;
+            var same = list.filter(function (i) { return i.type === inst.type; });
+            var base = inst.type === 'eq' ? 'EQ' : tx('live.rev_titolo');
+            return same.length > 1 ? base + ' ' + inst.id.replace(/^\D+/, '') : base;
         }
+        function fxLabelOf(src) { return fx.labels[src] || src; }
+        function fxSummary(i) {
+            if (i.mode === 'send') {
+                var s = Object.keys(i.sends || {}).filter(function (k) { return i.sends[k] > 0; });
+                return s.length ? 'send · ' + s.map(function (k) { return fxLabelOf(k) + ' ' + Math.round(i.sends[k] * 100) + '%'; }).join(', ') : tx('live.fx_scollegato');
+            }
+            return (i.sources || []).length ? i.sources.map(fxLabelOf).join(', ') : tx('live.fx_scollegato');
+        }
+        function fxBlocked() { masterSay(tx('live.fx_non_disponibile'), 'warn'); }
+        function drawFx() {
+            if (!fxListEl) return;
+            var list = fx.list;
+            if (fx.open && !list.some(function (i) { return i.id === fx.open; })) fx.open = null;
+            fxListEl.textContent = '';
+            list.forEach(function (i) {
+                var open = fx.open === i.id;
+                var b = h('button', { type: 'button', class: 'lv-fx-pill' + (i.on ? ' is-on' : '') + (open ? ' is-open' : ''), 'aria-expanded': open ? 'true' : 'false',
+                    title: fxName(i, list) + ' · ' + fxSummary(i) }, [
+                    h('span', { class: 'lv-fx-led', 'aria-hidden': 'true' }),
+                    h('span', { class: 'lv-fx-txt' }, [h('span', { class: 'lv-fx-name', text: fxName(i, list) }), h('span', { class: 'lv-fx-sum', text: fxSummary(i) })])]);
+                b.style.setProperty('--fc', FX_COLORS[i.type] || '#8892a6');
+                b.addEventListener('click', function () { fx.open = open ? null : i.id; drawFx(); });
+                fxListEl.appendChild(b);
+            });
+            var link = h('button', { type: 'button', class: 'lv-fx-link' }, [h('i', { class: 'fas fa-project-diagram', 'aria-hidden': 'true' }), ' ' + tx(list.length ? 'live.fx_collega' : 'live.fx_aggiungi')]);
+            link.addEventListener('click', function () { if (MS.shell && MS.shell.openPanel) MS.shell.openPanel('routing'); });
+            fxListEl.appendChild(link);
 
-        /* ── Riverbero del main (mix, durata, smorzamento) ──
-         * Un secondo client JACK sul Pi (matrev) dopo l'EQ. Spento di fabbrica: il tasto lo mette sul percorso del segnale.
-         * Come l'EQ: il valore parte a ogni passo (una richiesta alla volta, l'ultimo valore vince) e si salva solo a
-         * manopola rilasciata. Senza matrev (JACK spento, non installato) resta spento e dice perche'. */
-        var revHost = $('lv-master-rev');
-        var rev = { values: { mix: 0.15, decay: 0.5, damp: 0.5, pre: 0.25, lowcut: 0.55 }, on: false, available: false, busy: false, pending: null, knobs: {} };
-        var revCard = h('div', { class: 'au-eq au-eq-compact lv-rev', role: 'group', 'aria-label': tx('live.rev_titolo'), title: tx('live.rev_aiuto') });
-        var revBtn = h('button', { type: 'button', class: 'lv-rev-toggle', 'aria-pressed': 'false' }, [
-            h('i', { class: 'fas fa-water', 'aria-hidden': 'true' }), h('span', { class: 'au-eq-title', text: tx('live.rev_titolo') }),
-            h('span', { class: 'au-eq-badge', text: tx('live.rev_off') })]);
-        var revRow = h('div', { class: 'au-eq-knobs' });
-        revCard.appendChild(revBtn);
-        revCard.appendChild(revRow);
-        function revPaint() {
-            revCard.classList.toggle('is-on', rev.on);
-            revCard.classList.toggle('is-disabled', !rev.available);
-            revBtn.setAttribute('aria-pressed', rev.on ? 'true' : 'false');
-            setText(revBtn.lastChild, rev.on ? tx('live.rev_on') : tx('live.rev_off'));
-            Object.keys(rev.knobs).forEach(function (k) { rev.knobs[k].setEnabled(rev.available); });
+            var inst = list.filter(function (i) { return i.id === fx.open; })[0];
+            var sig = inst ? inst.id + '|' + fxName(inst, list) : null;
+            if (sig !== fx.cardSig) {
+                if (fx.card && fx.card.destroy) fx.card.destroy();
+                fx.card = null;
+                fx.cardSig = null;
+                fxCardEl.textContent = '';
+                if (inst) {
+                    fx.card = root.MatSynth.fxCard.create({ inst: inst, title: fxName(inst, list), api: api, say: masterSay, onBlocked: fxBlocked,
+                        errorText: pp.errorText, presets: true, sourceLabel: fxLabelOf,
+                        onToggle: function (on) { inst.on = on; drawFx(); } });
+                    fxCardEl.appendChild(fx.card.el);
+                }
+                fx.cardSig = sig;                          // solo a scheda creata: un errore non deve bloccare la riapertura
+            }
+            if (fx.card && inst) fx.card.update(inst, fx.available);
         }
-        function revPush(body) {
-            if (rev.busy) { rev.pending = Object.assign(rev.pending || {}, body); return; }
-            rev.busy = true;
-            api.request('POST', '/api/reverb', body).then(function (r) {
-                rev.busy = false;
-                if (!r.ok) masterSay(tx('live.rev_titolo') + ': ' + pp.errorText(r), 'error');
-                var next = rev.pending;
-                rev.pending = null;
-                if (next) revPush(next);
-            });
-        }
-        [['mix', tx('live.rev_mix'), '#6fb6ff'], ['decay', tx('live.rev_durata'), '#b794ff'], ['damp', tx('live.rev_scuro'), '#ff9f43'], ['pre', tx('live.rev_pre'), '#4cd99a'], ['lowcut', tx('live.rev_lowcut'), '#ff6b9d']].forEach(function (d) {
-            var k = pp.createKnob({ label: d[1], ariaLabel: tx('live.rev_titolo') + ' ' + d[1], min: 0, max: 100, def: Math.round(rev.values[d[0]] * 100),
-                color: d[2], format: function (v) {
-                    if (d[0] === 'pre') return Math.round(v) + ' ms';
-                    if (d[0] === 'lowcut') return Math.round(20 * Math.pow(25, v / 100)) + ' Hz';
-                    return Math.round(v) + '%';
-                },
-                onChange: function (v, final) {
-                    rev.values[d[0]] = v / 100;
-                    var body = { save: !!final };
-                    body[d[0]] = v / 100;
-                    revPush(body);
-                },
-                onBlocked: function () { masterSay(tx('live.rev_non_disponibile'), 'warn'); } });
-            var wrap = h('div', { class: 'au-eq-band' });
-            wrap.appendChild(k.el);
-            revRow.appendChild(wrap);
-            rev.knobs[d[0]] = k;
-        });
-        revBtn.addEventListener('click', function () {
-            if (!rev.available) { masterSay(tx('live.rev_non_disponibile'), 'warn'); return; }
-            rev.on = !rev.on;
-            revPaint();
-            revPush({ enabled: rev.on });
-        });
-        if (revHost) revHost.appendChild(revCard);
-        revPaint();
-        function loadRev() {
-            api.request('GET', '/api/reverb').then(function (r) {
-                var b = r.ok && r.body && typeof r.body === 'object' && r.body.reverb ? r.body : null;
-                rev.available = !!(b && b.available);
-                rev.on = !!(b && b.reverb.enabled === true);
-                ['mix', 'decay', 'damp', 'pre', 'lowcut'].forEach(function (k) {
-                    if (b && !rev.knobs[k].dragging()) { rev.values[k] = b.reverb[k]; rev.knobs[k].set(Math.round(pp.knobClamp(b.reverb[k], 0, 1) * 100)); }
-                });
-                revPaint();
+        function loadFx() {
+            api.request('GET', '/api/fx').then(function (r) {
+                var b = r.ok && r.body && typeof r.body === 'object' && Array.isArray(r.body.instances) ? r.body : null;
+                if (!b) return;
+                fx.available = !!b.available;
+                fx.list = b.instances;
+                (b.sources || []).forEach(function (x) { fx.labels[x.id] = x.label; });
+                drawFx();
             });
         }
 
         function loadMaster() {
-            loadEq();
-            loadRev();
+            loadFx();
             api.request('GET', '/get_state').then(function (r) {
                 if (!r.ok || !r.body || typeof r.body !== 'object') { masterSay(tx('live.valori_master_non_letti') + pp.errorText(r), 'warn'); return; }
                 masterValues = masterFromState(r.body);
@@ -1347,6 +1320,8 @@
         }
 
         if (api.on) api.on('sound_applied', function () { loadMaster(); });
+        doc.addEventListener('matsynth:fxchange', function () { loadFx(); });     // effetti cambiati nella patchbay
+        if (api.on) api.on('fx_changed', function () { loadFx(); });              // ... o da un altro tablet
 
         // Iscrizioni: una sola volta, per tutta la vita della pagina (la vista Suona non viene mai distrutta).
         state.subscribe('scene', function () { if (visible()) drawScenes(); else stale = true; });
