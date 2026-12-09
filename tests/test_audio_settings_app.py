@@ -34,6 +34,21 @@ class AudioSettingsApiTest(unittest.TestCase):
         p2.start()
         self.addCleanup(p2.stop)
 
+    def test_card_added_notifies_pages(self):
+        with mock.patch.object(self.app.socketio, 'emit') as emit:
+            r = self.client.post('/api/audio_devices/added', json={'card': 'card0'})
+            self.assertTrue(r.get_json()['notified'])
+            emit.assert_called_once_with('audio_card_added', {'name': 'FANTOM-06 07 08 (F08)', 'selected': False})
+            emit.reset_mock()
+            self.client.post('/api/audio_devices/added', json={'card': 'card0', 'selected': True})
+            emit.assert_called_once_with('audio_card_added', {'name': 'FANTOM-06 07 08 (F08)', 'selected': True})
+            emit.reset_mock()
+            self.assertFalse(self.client.post('/api/audio_devices/added', json={'card': 'card7'}).get_json()['notified'])
+            far = self.client.post('/api/audio_devices/added', json={'card': 'card0'},
+                                   environ_base={'REMOTE_ADDR': '192.168.1.50'})
+            self.assertEqual(far.status_code, 403)
+            emit.assert_not_called()
+
     def _write_state(self, d):
         with open(self.app.STATE_FILE, 'w', encoding='utf-8') as f:
             json.dump(d, f)
@@ -52,6 +67,9 @@ class AudioSettingsApiTest(unittest.TestCase):
         self.assertTrue(e['mug73'])
         self.assertEqual(e['mug73_outputs'], '3,4')
         self.assertEqual(e['jack_period'], 128)
+        self.assertFalse(e['fallback'])
+        with mock.patch.object(self.app, 'NO_JACK_FLAG', __file__):     # startfluid.sh ha ripiegato su ALSA
+            self.assertTrue(self.client.get('/api/audio_devices').get_json()['engine']['fallback'])
         self.assertIsInstance(e['available'], bool)
 
     def test_bad_engine_value_saves_nothing_and_does_not_restart(self):

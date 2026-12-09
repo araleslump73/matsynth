@@ -21,6 +21,7 @@ AudioEngine lo tiene allineato al contenuto (sync) e al trasporto (prepare/play/
 Python non vede i campioni. Dipendenze iniettate: provato in tests/test_audio_tracks.py senza JACK e matape.
 """
 
+import beat_click
 import os
 import re
 import secrets
@@ -341,6 +342,10 @@ class AudioEngine:
     si possono chiamare da piu' thread e non sollevano: un guasto dell'audio non deve fermare il MIDI. Mentre suona
     si mandano solo volumi ed EQ: cambiare le clip fermerebbe la riproduzione, il resto si applica a trasporto fermo."""
 
+    click_wanted = False                            # il click deve uscire da matape: resta acceso
+    click_cfg = (1.0, 0)                            # (volume, suono)
+    has_click = False                               # il matape installato ha l'uscita "click"
+
     def __init__(self, binary, spawn=subprocess.Popen, on_start=None, clock=time.monotonic):
         self._binary, self._spawn, self._on_start, self._clock = binary, spawn, on_start, clock
         self._lock = threading.RLock()
@@ -359,6 +364,7 @@ class AudioEngine:
         self._clips, self._gains, self._loop, self._armed = {}, {}, (0.0, 0.0), None
         self._eqs = {}
         self._monitor = False
+        self._click_sent = (1.0, 0)                 # matape parte cosi'
         with self._ack:
             self._arms_sent = self._arms_done = 0
             self._recorded = None
@@ -409,6 +415,7 @@ class AudioEngine:
             print(f'[audio_tracks] {e}')
             return False
         self._proc, self._failed_at, self.error = proc, None, None
+        self.has_click = 'click' in line.split()[3:]
         threading.Thread(target=self._read, args=(proc,), daemon=True).start()
         if self._on_start:
             try:
@@ -470,6 +477,26 @@ class AudioEngine:
                     pass
             self._kill()
 
+    # ── click (anche a riproduzione ferma: il preconteggio) ──
+
+    def _sync_click(self):
+        if self.has_click and self.click_cfg != self._click_sent:
+            if self._send(f'clickgain {self.click_cfg[0]:.3f}') and self._send(f'clicksound {self.click_cfg[1]}'):
+                self._click_sent = self.click_cfg
+
+    def click_ready(self):
+        return self.has_click and self.alive()
+
+    def click(self, at, accent):
+        """Un click all'istante `at` (time.monotonic). -> False se matape non puo' suonarlo."""
+        with self._lock:
+            return self.click_ready() and self._send(f'click {at:.6f} {accent}')
+
+    def click_clear(self):
+        with self._lock:
+            if self.click_ready():
+                self._send('clickclear')
+
     # ── contenuto e trasporto ──
 
     def _set_loop(self, loop):
@@ -488,13 +515,14 @@ class AudioEngine:
         """`wanted` come da `desired()`; `monitor`: una traccia e' armata (matape deve girare e misurare
         l'ingresso). Senza niente da fare matape si chiude (la sua memoria torna libera)."""
         with self._lock:
-            if not wanted and not monitor and not self.recording:
+            if not wanted and not monitor and not self.recording and not self.click_wanted:
                 if self._proc is not None:
                     self.close()
                 self.error, self._failed_at = None, None
                 return
             if not self._start():
                 return
+            self._sync_click()
             if monitor != self._monitor and self._send(f'monitor {int(monitor)}'):
                 self._monitor = monitor
                 if not monitor:
@@ -1083,6 +1111,8 @@ class AudioTracksMixin:
         if engine is None:
             return
         try:
+            engine.click_wanted = self._click_wanted()
+            engine.click_cfg = (round(float(self.click_cfg['volume']), 3), beat_click.SOUNDS.index(self.click_cfg['sound']))
             wanted = desired(self.audio_tracks, self._any_solo, self.audio_dir)
             armed = self.audio_record_ready()
             engine.sync(wanted, self.audio_start_position(self.timeline_position), self.audio_loop(), monitor=armed)

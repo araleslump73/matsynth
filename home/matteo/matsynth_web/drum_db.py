@@ -89,7 +89,7 @@ def parse_fill(name, score, div, energy, tags, contour):
         scale = (lo + (hi - lo) * progress) * (_metric(i, div) if token in _PLAIN else 1.0)
         for lane, digit in P.FILL_TOKENS[token]:
             velocity = int(min(127, P.DIGIT_VELOCITY[str(digit)] * scale))
-            hits.append((i / div, lane, max(1, velocity), GRACE.get(token, 0)))
+            hits.append((i / div, lane, max(1, velocity), 'ghost' if token == 'g' else GRACE.get(token, 0)))
     count = sum(1 for t in tokens if P.FILL_TOKENS[t])
     return {'name': name, 'beats': beats, 'energy': energy, 'tags': frozenset(tags.split()),
             'contour': contour, 'div': div, 'hits': hits, 'score': tokens,
@@ -302,9 +302,10 @@ def _lead_bar(db, lead, bar_len, bar, bars):
     raise ValueError(f'intro sconosciuta: {lead}')
 
 
-def render_intro(db, index, bars, bar_len, stretch=1):
+def render_intro(db, index, bars, bar_len, stretch=1, ghosts=True):
     """Colpi dell'intro numero `index`, lunga `bars` battute, dall'inizio dell'intro.
-    `stretch`: 2 la suona a meta' velocita', 0.5 al doppio (l'intro dura sempre `bars`)."""
+    `stretch`: 2 la suona a meta' velocita', 0.5 al doppio (l'intro dura sempre `bars`).
+    `ghosts` False: via le ghost scritte nel groove che fa da intro."""
     name, lead, fill_beats, energy = db['intros'][index]
     out = []
     total = bars * bar_len
@@ -315,6 +316,8 @@ def render_intro(db, index, bars, bar_len, stretch=1):
     for bar in range(pattern_bars):
         out += [((bar * bar_len + p) * stretch + offset, lane, vel, g)
                 for p, lane, vel, g in _lead_bar(db, lead, bar_len, bar, pattern_bars)]
+    if not ghosts and lead in ('groove', 'xstick'):
+        out = [h for h in out if h[1] not in ('s', 'x') or h[2] > P.DIGIT_VELOCITY['3']]
     out = _in_triplets(db, [h for h in out if h[0] > -1e-9])
     fill_beats = min(fill_beats, bar_len)
     if fill_beats:
@@ -395,7 +398,7 @@ def render_ending(db, index, bar_len, hold=None, stretch=1, at=0.0):
                 out.append((at, lane, max(1, int(vel * (1 - 0.6 * (at + 2 * bar_len) / (2 * bar_len)))), g))
         out += [(0, 'c', v['5'], 0), (0, 'k', v['5'], 0)]
     elif kind == 'splash':
-        out += [(-0.5, 's', v['3'], 0), (-0.25, 's', v['4'], 0), (0, 'sp', v['8'], 0), (0, 'k', v['7'], 0)]
+        out += [(-0.5, 's', v['3'], 'ghost'), (-0.25, 's', v['4'], 0), (0, 'sp', v['8'], 0), (0, 'k', v['7'], 0)]
     elif kind == 'unison':
         out += [(-2 + i / 2, lane, int(v['8'] * (0.8 + 0.06 * i)), 0) for i in range(4) for lane in ('s', 'k')]
         out += big + [(0, 's', v['9'], 0)]

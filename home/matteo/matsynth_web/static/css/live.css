@@ -210,6 +210,59 @@
 }
 .pp-cat[aria-pressed="true"] { background: rgba(0, 212, 255, 0.18); border-color: var(--ms-accent); color: #fff; font-weight: 700; }
 
+/* Batterie MatSynth (canale 10): schede dei kit acustici in testa alla categoria "Batterie" */
+.pp-kits { margin: 2px 0 8px; }
+.pp-kits[hidden] { display: none; }
+.pp-kits-title { margin: 4px 0 6px; font-size: 0.7rem; font-weight: 800; letter-spacing: 1.2px; text-transform: uppercase; color: var(--ms-text-dim); }
+.pp-kits-title i { color: var(--ms-accent); }
+.pp-kits-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
+.pp-kit {
+    --kit-a: #1b2550; --kit-b: #38508f; --kit-glow: rgba(214, 228, 255, 0.35); --kit-accent: #cfe0ff;
+    position: relative; overflow: hidden; display: flex; align-items: center; gap: 12px; min-height: 72px; padding: 10px 12px;
+    border-radius: 14px; border: 1px solid rgba(255, 255, 255, 0.12); color: #fff; text-align: left; cursor: pointer; touch-action: manipulation;
+    background: radial-gradient(120% 140% at 100% 0%, var(--kit-glow), transparent 60%), linear-gradient(135deg, var(--kit-a), var(--kit-b));
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    transition: transform 0.12s ease, box-shadow 0.12s ease, border-color 0.12s ease;
+}
+.pp-kit::after {                       /* riflesso diagonale, come la vernice di un fusto */
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: linear-gradient(115deg, transparent 38%, rgba(255, 255, 255, 0.10) 48%, transparent 58%);
+}
+.pp-kit[data-kit="pearl"] { --kit-a: #141d42; --kit-b: #3a5296; --kit-glow: rgba(220, 232, 255, 0.38); --kit-accent: #d6e4ff; }
+.pp-kit[data-kit="zeppelin"] { --kit-a: #320b0b; --kit-b: #8e2c12; --kit-glow: rgba(255, 168, 76, 0.38); --kit-accent: #ffc27a; }
+.pp-kit:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45), inset 0 0 0 1px var(--kit-accent); }
+.pp-kit:focus-visible { outline: 2px solid var(--kit-accent); outline-offset: 2px; }
+.pp-kit.is-on { border-color: var(--kit-accent); box-shadow: 0 0 0 2px var(--kit-accent), 0 0 20px var(--kit-glow); }
+.pp-kit:disabled { opacity: 0.45; filter: grayscale(0.6); cursor: default; }
+.pp-kit-art {
+    flex: 0 0 46px; height: 46px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+    font-size: 1.3rem; color: var(--kit-accent);
+    background: radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.30), rgba(0, 0, 0, 0.28) 70%);
+    box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.18), 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+.pp-kit.is-busy .pp-kit-art i { animation: pp-kit-beat 0.45s ease-in-out infinite alternate; }
+@keyframes pp-kit-beat { from { transform: scale(1); } to { transform: scale(1.18); } }
+.pp-kit-text { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pp-kit-badge {
+    align-self: flex-start; padding: 1px 8px; border-radius: 999px; font-size: 0.62rem; font-weight: 800; letter-spacing: 1px;
+    text-transform: uppercase; color: var(--kit-accent); background: rgba(0, 0, 0, 0.30);
+}
+.pp-kit-name { font-size: 1.05rem; font-weight: 800; letter-spacing: 0.2px; }
+.pp-kit-desc { font-size: 0.75rem; color: rgba(255, 255, 255, 0.78); }
+.pp-kits-sep {
+    display: flex; align-items: center; gap: 8px; margin: 10px 0 2px; font-size: 0.7rem; font-weight: 800; letter-spacing: 1.2px;
+    text-transform: uppercase; color: var(--ms-text-dim);
+}
+.pp-kits-sep::after { content: ""; flex: 1 1 auto; height: 1px; background: rgba(255, 255, 255, 0.10); }
+/* Il suono della parte quando suona un kit MatSynth: tamburo e colore del kit */
+.pp-soundbtn[data-kit] .pp-soundname::before { content: "\f569"; font-family: "Font Awesome 6 Free"; font-weight: 900; margin-right: 6px; font-size: 0.9em; }
+.pp-soundbtn[data-kit="pearl"] .pp-soundname { color: #d6e4ff; }
+.pp-soundbtn[data-kit="zeppelin"] .pp-soundname { color: #ffc27a; }
+@media (prefers-reduced-motion: reduce) {
+    .pp-kit { transition: none; }
+    .pp-kit.is-busy .pp-kit-art i { animation: none; }
+}
+
 /* ── Vista Suona: ordine e densita' (riorganizzazione dopo la prova sul tablet) ───────────────
  * Telefono: una colonna, nell'ordine in cui si suona -> scena, parte (selettore + suono + volume), master.
  * Il selettore delle parti e la parte selezionata formano un'unica scheda; i titoli di sezione restano per i lettori

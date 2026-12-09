@@ -9,6 +9,7 @@ import unittest.mock
 import mido
 
 import helpers
+import beat_click
 import midi_router
 import project_store as ps
 from tempo_map import TempoMap
@@ -55,19 +56,10 @@ class TempoDawTests(unittest.TestCase):
     def test_metronome_counts_beats_with_the_map(self):
         daw = self.daw
         daw.tempo = TempoMap([(0, 120), (2, 60)])
-        daw.timeline_position = 2.0                         # a 120 fisso sarebbe il battito 4 (accento): qui e' il 3
-        sent = []
-        with unittest.mock.patch.object(daw.router, 'internal_available', return_value=True), \
-                unittest.mock.patch.object(daw.router, 'send_internal', side_effect=sent.append):
-            daw.metronome_stop_event.clear()
-            daw.last_beat = -1
-            th = threading.Thread(target=daw._metronome_loop)
-            th.start()
-            helpers.wait_until(lambda: sent, timeout=2)
-            daw.metronome_stop_event.set()
-            th.join(2)
-        self.assertEqual(sent[0].note, midi_router.CLICK_NOTE)
-        self.assertEqual(daw.last_beat, 3)
+        # a 2 s: a 120 fisso sarebbe il battito 4 (accento), con la map e' il 3
+        got = beat_click.window(daw.tempo, daw.meter, (10.0, 0.0), None, 12.0, 13.0)
+        self.assertEqual([(round(t, 6), daw._click_of(a)[0]) for t, a in got], [(12.0, midi_router.CLICK_NOTE)])
+        self.assertEqual(daw.tempo.s2b(2.0), 3)
 
     def test_set_bpm_scales_the_tempo_track(self):
         daw = self.daw

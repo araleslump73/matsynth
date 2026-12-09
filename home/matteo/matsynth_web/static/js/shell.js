@@ -165,14 +165,14 @@
         }
     }
 
-    function toast(message, kind) {
+    function toast(message, kind, ms) {
         var el = $('ms-toast');
         if (!el) return;
         el.textContent = message;
         el.setAttribute('data-kind', kind || 'info');
         el.hidden = false;
         clearTimeout(toastTimer);
-        toastTimer = setTimeout(function () { el.hidden = true; }, 4000);
+        toastTimer = setTimeout(function () { el.hidden = true; }, ms || 4000);
     }
 
     // PANIC e' idempotente: se l'esito e' incerto si puo' ripremere senza rischi.
@@ -211,6 +211,7 @@
         [['/api/projects/current', 'project_state', 'project'],
          ['/api/scenes/current', 'scene_state', 'scene'],
          ['/api/soundfont/status', 'soundfont', 'soundfont'],
+         ['/api/drumkit', 'drum_kit', 'drumkit'],
          ['/api/midi/ports', null, 'ports']].forEach(function (spec) {
             api.request('GET', spec[0]).then(function (r) {
                 if (gen !== snapshotGen || !r.ok || !r.body) return;
@@ -219,7 +220,15 @@
         });
     }
 
+    // JACK non e' partito (startfluid.sh): suona solo FluidSynth. Si avvisa a ogni (ri)connessione.
+    function warnNoJack() {
+        api.request('GET', '/api/audio_devices').then(function (r) {
+            if (r.ok && r.body && r.body.engine && r.body.engine.fallback === true) toast(tx('shell.jack_non_partito'), 'error', 20000);
+        });
+    }
+
     function loadSnapshot() {
+        warnNoJack();
         var gen = ++snapshotGen;
         api.request('GET', '/api/daw/state').then(function (r) {
             if (gen === snapshotGen && r.ok && r.body && r.body.data) state.ingestDawState(r.body.data);
@@ -255,7 +264,11 @@
         api.on('scene_state', function (p) { state.set('scene', p); });
         api.on('project_state', function (p) { state.set('project', p); });
         api.on('soundfont_status', function (p) { state.set('soundfont', p); });
+        api.on('drum_kit', function (p) { state.set('drumkit', p); });
         api.on('ports_status', function (p) { state.set('ports', p); });
+        api.on('audio_card_added', function (p) {
+            toast(tx(p.selected ? 'shell.scheda_audio_ricollegata' : 'shell.scheda_audio_rilevata', { name: p.name }), 'ok', 10000);
+        });
         // Se il socket era gia' connesso prima di iscriversi (script caricati dopo), allinea subito.
         if (api.connected()) {
             state.set('connection', { connected: true, ever_connected: true, since: Date.now(), last_error: null });

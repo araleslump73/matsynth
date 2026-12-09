@@ -15,10 +15,12 @@ import shutil
 import mido
 import audio_cards
 import audio_export
+import beat_click
 import audio_fx
 import audio_import
 import audio_tracks
 import drum_db
+import drum_kits
 import drum_patterns
 import drummer
 import eq_link
@@ -49,6 +51,7 @@ SF2_FREE_MARGIN = 512 * 1024 * 1024    # spazio che un upload deve lasciare libe
 FLUID_HOST = "127.0.0.1"
 FLUID_PORT = 9800
 STATE_FILE = '/home/matteo/matsynth_web/last_state.json'
+NO_JACK_FLAG = '/tmp/matsynth_no_jack'     # creato da startfluid.sh quando JACK non parte
 MUG73_BIN = '/home/matteo/mug73/mug73d'   # synth Mug-73, avviato da startfluid.sh insieme a JACK
 PRESETS_DIR = '/home/matteo/matsynth_web/presets/'  # Directory per i preset salvati
 MIDI_DIR = '/home/matteo/matsynth_web/midi/'  # Directory per i file MIDI salvati
@@ -61,6 +64,9 @@ DEVICES_FILE = '/home/matteo/matsynth_web/midi_devices.json'  # Registro alias d
 PROJECTS_DIR = '/home/matteo/matsynth_web/projects/'  # Progetti nativi .matsynth.json (ui-persistence)
 LIBRARY_FILE = '/home/matteo/matsynth_web/library.json'  # Preferiti/ordine scene, fuori da PRESETS_DIR
 sf_id = 1 # Global variable to track the active soundfont ID
+drum_sf_id = None   # ID FluidSynth del kit di batteria caricato (drum_kits), None = batteria dal SoundFont
+drum_kit_current = None   # kit caricato davvero ('pearl', 'zeppelin') o None
+_FONTS_LOCK = threading.Lock()   # load/unload dei font (banco e kit) uno alla volta; mai preso sotto STATE_LOCK
 STATE_LOCK = threading.Lock()
 ALLOWED_EFFECT_TYPES = {'reverb.level', 'chorus.level', 'gain'}  # whitelist /set_effect e effect_update
 _INITIALIZED = False
@@ -222,18 +228,10 @@ def send_fluid(command):
         return ""
 
 def get_active_sf_id():
-    """Trova l'ID del soundfont attualmente caricato (es. 4, 5, ecc.)"""
-    raw = send_fluid("fonts")
-    # Output tipico:
-    # ID  Name
-    #  4  /percorso/file.sf2
-    lines = raw.split('\n')
-    for line in lines:
-        parts = line.strip().split()
-        # Se la riga inizia con un numero, quello è l'ID
-        if parts and parts[0].isdigit():
-            return parts[0]
-    return "1" # Fallback nel caso peggiore
+    """ID del banco degli strumenti caricato (es. 4, 5, ecc.): il primo font di `fonts` che non e' un kit
+    di batteria (FluidSynth elenca per primo l'ultimo caricato, e il kit si carica dopo il banco)."""
+    fid = drum_kits.bank_font_id(ps.parse_fonts_output(send_fluid("fonts")))
+    return fid if fid is not None else "1"  # Fallback nel caso peggiore
 
 # ==========================================
 # ROUTER MIDI + DAW (ui-routing)
@@ -252,6 +250,7 @@ router = midi_router.MidiRouter(
     emit=lambda event, payload: socketio.emit(event, payload),
     console=_console,
     sf_id=lambda: sf_id,
+    drum_sf_id=lambda: drum_sf_id,
 )
 router.start(poll=True)
 del _boot_state
@@ -534,7 +533,7 @@ def restore_settings():
         bank = ch_data.get('bank')
         prog = ch_data.get('program')
         if bank is not None and prog is not None:
-            send_fluid(f"select {ch} {sf_id} {bank} {prog}")
+            send_fluid(drum_kits.select_command(ch, sf_id, bank, prog, drum_sf_id))
         # Applica CC se presenti
         cc_map = {
             'volume': ('7', ch_data.get('volume')),
@@ -1046,7 +1045,7 @@ def api_presets_apply():
             bank = ch_data.get('bank')
             prog = ch_data.get('program')
             if bank is not None and prog is not None:
-                send_fluid(f"select {chan} {sf_id} {bank} {prog}")
+                send_fluid(drum_kits.select_command(chan, sf_id, bank, prog, drum_sf_id))
 
             # Applica i CC (pan incluso se presente: A2)
             if 'volume' in ch_data:
@@ -1180,7 +1179,30 @@ def api_audio():
     engine['available'] = shutil.which('jackd') is not None           # JACK installato
     engine['mug73_available'] = engine['available'] and os.access(MUG73_BIN, os.X_OK)
     engine['organ_available'] = engine['available'] and bool(shutil.which('setBfree') and shutil.which('a2jmidid'))
+    engine['fallback'] = os.path.exists(NO_JACK_FLAG)                 # ripiego: solo FluidSynth su ALSA
     return jsonify({"devices": devices, "current": current, "engine": engine})
+
+@app.route('/api/audio_devices/added', methods=['POST'])
+def api_audio_added():
+    """Scheda audio appena collegata (matsynth-card.sh, da udev): avvisa le pagine aperte con l'evento
+    `audio_card_added` {name, selected}; `selected` = e' quella scelta, il servizio sta per riavviarsi.
+    Solo dal Pi stesso."""
+    if request.remote_addr not in ('127.0.0.1', '::1'):
+        return _respond(err('BAD_REQUEST', 'solo dal dispositivo', http=403))
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    card = data.get('card')
+    try:
+        out = subprocess.check_output(['aplay', '-l'], stderr=subprocess.DEVNULL).decode('utf-8')
+    except Exception as e:
+        print(f"[Audio] Device scan error: {e}")
+        out = ''
+    for c in audio_cards.parse_aplay(out):
+        if card == f"card{c['index']}":
+            socketio.emit('audio_card_added', {'name': f"{c['name']} ({c['id']})",
+                                               'selected': data.get('selected') is True})
+            return jsonify({"status": "ok", "notified": True})
+    return jsonify({"status": "ok", "notified": False})   # senza uscita audio: non e' tra le scelte
 
 @app.route('/api/save_hardware', methods=['POST'])
 def save_hardware():
@@ -1246,7 +1268,7 @@ def api_audio_routes_save():
         merged.update(routes)
         state['audio_routes'] = merged
         # prima coppia di Mug-73 anche nella vecchia chiave: e' il collegamento di avvio di mug73d
-        if merged['mug73']:
+        if merged['mug73'] and jack_routes.valid_pair(merged['mug73'][0]):
             state['mug73_outputs'] = merged['mug73'][0]
         _write_state_atomic(state)
     live = jack_routes.enabled_routes(merged, state)
@@ -3475,8 +3497,11 @@ def _current_sound():
     """Snapshot sonoro corrente autoritativo (4.4): parti del router, SoundFont
     realmente caricato (stato 4.6), globali dello stato."""
     f = sf_state.loaded_file()
-    return {'soundfont': {'file': f} if f else None, 'globals': _current_globals(),
-            'parts': router.get_parts()}
+    snd = {'soundfont': {'file': f} if f else None, 'globals': _current_globals(),
+           'parts': router.get_parts()}
+    if drum_kit_current:                          # assente = batteria dal SoundFont (file come prima)
+        snd['drum_kit'] = drum_kit_current
+    return snd
 
 
 def _persist_sound(parts=None, globals_=None, scene=None):
@@ -3547,28 +3572,130 @@ def _run_soundfont_load(filename, mark_dirty=True):
 def _do_soundfont_load(filename, mark_dirty):
     global sf_id
     path = os.path.join(SF2_DIR, filename)
-    raw = send_fluid("fonts")
-    for fid, _ in ps.parse_fonts_output(raw):
-        send_fluid(f"unload {fid}")
-    res = send_fluid(f"load {shlex.quote(path)}")
-    check = send_fluid("fonts")
-    loaded_id = ps.verify_font_loaded(check, path)
+    with _FONTS_LOCK:
+        raw = send_fluid("fonts")
+        for fid, _ in ps.parse_fonts_output(raw):         # anche il kit di batteria: si ricarica dopo il banco
+            send_fluid(f"unload {fid}")
+        res = send_fluid(f"load {shlex.quote(path)}")
+        check = send_fluid("fonts")
+        loaded_id = ps.verify_font_loaded(check, path)
+        fonts = ps.parse_fonts_output(check)
+        if loaded_id is not None:
+            sf_id = loaded_id
+        elif fonts:
+            sf_id = drum_kits.bank_font_id(fonts) or fonts[0][0]
+        wanted = get_last_state().get('drum_kit')
+        kit_warning = _load_kit_locked(wanted)
+    if kit_warning:
+        print(f"[Batteria] {kit_warning['message']}")
+    if drum_kit_current != wanted:              # kit sparito: lo stato dice cio' che suona davvero
+        save_state('drum_kit', drum_kit_current)
+        socketio.emit('drum_kit', _drum_kit_public())
+    _reapply_drum_channel()                     # con il nuovo sf_id
     if loaded_id is not None:
-        sf_id = loaded_id
         save_state('font', filename)          # la chiave `font` si aggiorna solo a `loaded`
         sf_state.finish('loaded', filename, loaded_id)
         if mark_dirty:
             _sound_changed()
         _refresh_drums_for_sound()
     else:
-        fonts = ps.parse_fonts_output(check)
-        if fonts:
-            sf_id = fonts[0][0]
         if not res.strip() or not check.strip():
             sf_state.finish('unknown', filename, None, 'Esito non confermato dalla console FluidSynth')
         else:
             sf_state.finish('failed', filename, None, 'FluidSynth non riporta il SoundFont tra i caricati')
     return res
+
+
+# ── Batteria del canale 10 (drum_kits) ─────────────────────────────────
+
+def _kit_warning(code, message, kit):
+    return {'code': code, 'message': message, 'details': {'drum_kit': kit}}
+
+
+def _load_kit_locked(kit):
+    """Sotto _FONTS_LOCK: toglie i kit caricati e carica `kit` (None = nessuno). Aggiorna drum_sf_id e
+    drum_kit_current con cio' che e' caricato davvero. Ritorna un warning (kit non caricato) o None."""
+    global drum_sf_id, drum_kit_current
+    for fid in drum_kits.kit_font_ids(ps.parse_fonts_output(send_fluid("fonts"))):
+        send_fluid(f"unload {fid}")
+    drum_sf_id, drum_kit_current = None, None
+    if kit is None:
+        return None
+    if kit not in drum_kits.KITS:
+        return _kit_warning('DRUM_KIT_UNKNOWN', f'Batteria {kit} sconosciuta: si usa quella del SoundFont', kit)
+    path = drum_kits.kit_path(SF2_DIR, kit)
+    if not os.path.isfile(path):
+        return _kit_warning('DRUM_KIT_MISSING',
+                            f'File della batteria {drum_kits.KITS[kit]["name"]} non presente: '
+                            'si usa quella del SoundFont', kit)
+    send_fluid(f"load {shlex.quote(path)}")
+    fid = drum_kits.font_id_of(ps.parse_fonts_output(send_fluid("fonts")), path)
+    if fid is None:
+        return _kit_warning('DRUM_KIT_FAILED', f'Batteria {drum_kits.KITS[kit]["name"]} non caricata: '
+                            'si usa quella del SoundFont', kit)
+    drum_sf_id, drum_kit_current = fid, kit
+    return None
+
+
+def _reapply_drum_channel():
+    """Il canale FluidSynth 10 suona di nuovo cio' che deve: il kit, o il suono della sua parte.
+    Serve dopo ogni load/unload (FluidSynth riassegna i preset dei canali per numero)."""
+    sent = False
+    for p in router.get_parts():
+        d = p['destination']
+        if d['kind'] == 'internal' and d['channel'] == drum_kits.DRUM_CHANNEL:
+            try:
+                router.apply_part(p, send='all', cc_keys=[])
+                sent = True
+            except midi_router.RouterError as e:
+                print(f"[Batteria] parte {p['part_id']} non riapplicata: {e.message}")
+    if not sent and drum_sf_id is not None:
+        send_fluid(drum_kits.select_command(drum_kits.DRUM_CHANNEL, sf_id, 0, 0, drum_sf_id))
+
+
+def _drum_kit_public():
+    return {'kit': drum_kit_current, 'kits': drum_kits.catalog(SF2_DIR)}
+
+
+def _switch_drum_kit(kit, only_if_changed=False):
+    """Batteria del canale 10: `kit` ('pearl', 'zeppelin') o None = dal SoundFont. Carica, salva lo stato
+    (il kit caricato davvero), riapplica il canale e avvisa le pagine. Ritorna un warning o None."""
+    if only_if_changed and kit == drum_kit_current and (kit is None or drum_sf_id is not None):
+        return None
+    with _FONTS_LOCK:
+        warning = _load_kit_locked(kit)
+    save_state('drum_kit', drum_kit_current)
+    _reapply_drum_channel()
+    socketio.emit('drum_kit', _drum_kit_public())
+    return warning
+
+
+@app.route('/api/drumkit')
+def api_drumkit():
+    return jsonify(ok(drum_kit=_drum_kit_public()))
+
+
+@app.route('/api/drumkit', methods=['POST'])
+def api_drumkit_set():
+    data = _json_body() or {}
+    kit = data.get('kit')
+    if 'kit' not in data or not (kit is None or (isinstance(kit, str) and kit in drum_kits.KITS)):
+        return _respond(err('BAD_REQUEST', 'kit: null o ' + ', '.join(drum_kits.KITS), {'field': 'kit'}))
+    busy = _transport_busy()
+    if busy:
+        return _respond(busy)
+    if sf_state.is_loading():
+        return _respond(err('SOUNDFONT_LOADING', 'Caricamento SoundFont gia\' in corso'))
+    if kit is not None and not os.path.isfile(drum_kits.kit_path(SF2_DIR, kit)):
+        return _respond(err('NOT_FOUND', f'File della batteria {drum_kits.KITS[kit]["name"]} non presente',
+                            {'kind': 'drum_kit'}))
+    before = drum_kit_current
+    warning = _switch_drum_kit(kit)
+    if drum_kit_current != before:
+        _sound_changed()
+    if warning:
+        return _respond(err('DRUM_KIT_FAILED', warning['message'], {'drum_kit': kit}))
+    return jsonify(ok('Batteria aggiornata', drum_kit=_drum_kit_public()))
 
 
 @app.route('/api/soundfonts')
@@ -3952,6 +4079,8 @@ def _capture_scene(scene_id, name, created=None, previous=None):
         extras['organ'] = organ_state.values()
     elif (previous or {}).get('organ'):
         extras['organ'] = previous['organ']       # salvando a organo spento il suo suono resta
+    if snd.get('drum_kit'):
+        extras['drum_kit'] = snd['drum_kit']
     scene = ps.make_scene(scene_id, name, snd['parts'],
                           snd['soundfont']['file'] if snd['soundfont'] else None,
                           snd['globals'], created=created, extras=extras)
@@ -4221,6 +4350,7 @@ def _apply_sound(sound, preflight, scene=None, reset_controllers=False):
                 f"set synth.chorus.level {g['chorus_level']}"):
         if not send_fluid(cmd):
             globals_ok = False
+    kit_warning = _switch_drum_kit(sound.get('drum_kit'), only_if_changed=True)   # prima delle parti
     results = []
     for p, info in zip(sound['parts'], preflight['parts']):
         if info['action'] == 'skip_unavailable':
@@ -4236,7 +4366,8 @@ def _apply_sound(sound, preflight, scene=None, reset_controllers=False):
         delivery = rep.get('delivery', 'failed')
         results.append({'part_id': p['part_id'], 'result': 'failed' if delivery == 'failed' else 'sent',
                         'delivery': delivery})
-    warnings = [w for w in (_apply_mug73(sound.get('mug73'), sound['parts']), _apply_organ(sound.get('organ'))) if w]
+    warnings = [w for w in (kit_warning, _apply_mug73(sound.get('mug73'), sound['parts']),
+                            _apply_organ(sound.get('organ'))) if w]
     disk = None
     try:
         _persist_sound(parts=sound['parts'], globals_=g, scene=scene)
@@ -5114,9 +5245,57 @@ def _matape_connect():
             res = jack_routes.apply(routes, eq_pair=eq_pair)
         if res.get('errors'):
             print(f"[audio_tracks] collegamenti: {res['errors']}")
+        _link_click()
         _link_audio_input(state)
     # in un thread: il motore puo' partire da dentro un'operazione che tiene gia' altri lock
     threading.Thread(target=run, daemon=True).start()
+
+
+def _link_click():
+    try:
+        with JACK_LOCK, jack_routes.Jack() as j:
+            j.link_click(daw.click_cfg['outputs'])
+    except jack_routes.JackUnavailable:
+        pass
+
+
+def _click_body():
+    try:
+        with JACK_LOCK, jack_routes.Jack() as j:
+            channels = j.outputs()
+    except jack_routes.JackUnavailable:
+        channels = 0
+    engine = daw.audio_engine
+    return {'click': dict(daw.click_cfg, solo=daw.click_solo, enabled=daw.metronome_enabled),
+            'sounds': list(beat_click.SOUNDS), 'channels': channels,
+            # False: il click e' la nota di FluidSynth sull'uscita di sempre (niente JACK o matape da aggiornare)
+            'separate': bool(channels) and not (engine is not None and engine.alive() and not engine.has_click)}
+
+
+@app.route('/api/click', methods=['GET'])
+def api_click():
+    return jsonify(ok(**_click_body()))
+
+
+@app.route('/api/click', methods=['POST'])
+def api_click_save():
+    """Traccia Click. Corpo: uno o piu' di {outputs: [n, ...], volume: 0..1, sound, solo}."""
+    data = request.get_json(silent=True)
+    if not daw.set_click(data):
+        e = daw.last_error or {}
+        return _respond(err('BAD_REQUEST', e.get('message', 'Richiesta non valida'), {'field': 'click'}, http=400))
+    save_state('click', daw.click_cfg)
+    if 'outputs' in data:
+        _link_click()
+    return jsonify(ok(**_click_body()))
+
+
+@app.route('/api/click/preview', methods=['POST'])
+def api_click_preview():
+    if not daw.preview_click():
+        e = daw.last_error or {}
+        return _respond(err(e.get('code', 'INTERNAL'), e.get('message', 'Prova non riuscita')))
+    return jsonify(ok())
 
 
 def _link_audio_input(state):
@@ -5157,6 +5336,7 @@ def _audio_take_peaks(path):
 
 
 _load_audio_cfg(_audio_state_file())
+daw.click_cfg = beat_click.settings(_audio_state_file().get('click'))
 daw.audio_dir = AUDIO_TRACKS_DIR
 daw.audio_input = lambda: _audio_cfg['channels']
 daw.audio_latency_ms = lambda: _audio_cfg['latency_ms']
@@ -5490,13 +5670,13 @@ def audio_export_status():
 @app.route('/api/audio_export', methods=['POST'])
 @_session_op
 def audio_export_start():
-    """Suona il brano dall'inizio e lo registra in WAV. Corpo: {name}."""
+    """Suona il brano dall'inizio e lo registra in WAV. Corpo: {name, click: none|mix|left|right}."""
     data = request.get_json(silent=True)
     name = data.get('name') if isinstance(data, dict) else None
     if importer.busy() or effects.busy():
         return _respond(err('OPERATION_IN_PROGRESS', "C'e' un'operazione audio in corso: attendi."))
     try:
-        return jsonify(ok(export=exporter.start(name)))
+        return jsonify(ok(export=exporter.start(name, data.get('click', 'none') if isinstance(data, dict) else 'none')))
     except audio_export.ExportError as e:
         return _respond(err(e.code, e.message, e.details))
     except OSError as e:

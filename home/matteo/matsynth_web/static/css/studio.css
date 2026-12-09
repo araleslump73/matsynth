@@ -425,8 +425,10 @@
     .st-inspector { box-shadow: inset 1px 0 0 var(--st-tc-10); }
 }
 @media (max-width: 700px), (max-width: 1023px) and (orientation: portrait) {
+    /* Il foglio sta SOTTO la timeline, non sopra: la timeline si accorcia e anche l'ultima traccia si scorre in vista. */
+    .st-work { flex-direction: column; }
     .st-inspector {
-        top: auto; left: 0; width: auto; height: var(--st-insp-h, auto); max-height: var(--st-insp-h, 60%);
+        position: relative; flex: 0 0 auto; width: auto; height: var(--st-insp-h, auto); max-height: var(--st-insp-h, 60%);
         border-left: 0; border-top: 1px solid var(--st-tc-60); border-radius: 18px 18px 0 0; box-shadow: 0 -14px 36px rgba(0, 0, 0, 0.6);
     }
 }
@@ -502,7 +504,7 @@
 /* ══ Redesign fase 2: gesti e menu contestuale ═══════════════════════════════════════════════════════════════
  * Le tracce gestiscono da sole i tocchi (studio.js: scorrimento con inerzia, due dita, pizzico, tieni premuto):
  * niente gesti del browser, niente selezione del testo ne' menu "tieni premuto" di Chrome sulle tracce. */
-.st-root #st-rows, .st-root #st-rows * { touch-action: none; }
+.st-root .st-scroll, .st-root .st-scroll *, .st-root #st-rows, .st-root #st-rows * { touch-action: none; }   /* anche il vuoto sotto le tracce: pizzico */
 .st-root #st-rows input[type="range"] { touch-action: pan-y; }
 .st-root .st-scroll, .st-root #st-rows { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 
@@ -753,6 +755,10 @@
 .st-dr-more-body { display: flex; flex-direction: column; gap: 10px; padding: 2px 12px 12px; }
 .st-dr-more-body .ms-note { margin: 0; font-size: 0.78rem; }
 .st-dr-more-body .ms-select { font-size: 0.9rem; }
+/* Volumi del kit: dentro "Tutta la traccia", un riquadro piu' leggero (senza bordo doppio). */
+.st-dr-volumes { margin: 2px -4px 6px; border-radius: 10px; background: transparent; }
+.st-dr-volumes > summary { padding: 0 4px; }
+.st-dr-volumes .st-dr-more-body { gap: 0; padding: 0 4px 6px; }
 
 .st-dr-actions { display: grid; grid-template-columns: 1fr 1fr; margin-top: 0; }
 .st-dr-actions .ms-btn { padding: 0 10px; font-size: 0.84rem; }
@@ -1092,3 +1098,14 @@
 @keyframes st-insp-in { from { opacity: 0; transform: translateX(28px); } }
 @keyframes st-sheet-in { from { opacity: 0; transform: translateY(40px); } }
 @keyframes st-pane-in { from { opacity: 0; transform: translateY(6px); } }
+
+/* Traccia Click: sotto le tracce, con muto, solo e volume nell'intestazione e il resto accanto (fermo se si scorre). */
+.st-clickrow { display: flex; min-height: var(--st-row); border-bottom: 1px solid #1d1d2c; }
+.st-clickrow .st-head { --st-row-c: #ffb300; }
+.st-clickrow .st-head-color { background: #ffb300; }
+.st-clickrow .st-head-name { display: flex; align-items: center; cursor: default; }
+.st-clickrow .st-head-btns { grid-template-columns: repeat(2, 36px); margin-right: 38px; }
+.st-click-vol { width: 100%; height: 28px; margin: 0; touch-action: pan-y; }
+.st-click-tools { position: sticky; left: var(--st-head); z-index: 1; align-self: center; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 4px 10px; max-width: calc(100vw - var(--st-head)); font-size: 0.78rem; color: var(--ms-text-dim); }
+.st-click-tools select, .st-click-test { min-height: var(--ms-touch); border-radius: 6px; border: 1px solid var(--ms-border); background: var(--ms-surface-2); color: var(--ms-text); padding: 0 8px; }
+.st-click-test { cursor: pointer; touch-action: manipulation; }

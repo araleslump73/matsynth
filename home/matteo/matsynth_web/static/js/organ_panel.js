@@ -36,7 +36,7 @@
     }
 
     // Nome mostrato di ogni funzione assegnabile.
-    var TARGET_KEYS = { leslie: 'organ.leslie', od_on: 'organ.od_on', od_char: 'organ.od_char', reverb: 'organ.riverbero',
+    var TARGET_KEYS = { leslie: 'organ.leslie', expression: 'organ.espressione', od_on: 'organ.od_on', od_char: 'organ.od_char', reverb: 'organ.riverbero',
         perc_on: 'organ.perc_on', perc_soft: 'organ.perc_soft', perc_fast: 'organ.perc_fast', perc_third: 'organ.perc_third',
         vib_mode: 'organ.vib_mode', vib_upper: 'organ.vib_upper', vib_lower: 'organ.vib_lower' };
     function targetLabel(target) {
@@ -417,8 +417,8 @@
         function toggle(row, name, label) {
             button(row, label, function () { return values[name] === 1; }, function () { set(name, values[name] ? 0 : 1, true); });
         }
-        function knob(row, name, label, hint) {
-            var k = opts.createKnob({ label: label, ariaLabel: label, min: 0, max: 127, def: 0, color: '#d99a4e',
+        function knob(row, name, label, hint, def) {
+            var k = opts.createKnob({ label: label, ariaLabel: label, min: 0, max: 127, def: def || 0, color: '#d99a4e',
                 onChange: function (v, final) { set(name, v, final); },
                 onDrag: function (on) { dragging[name] = on; } });
             if (hint) k.el.title = hint;
@@ -542,6 +542,9 @@
         }
         paintTracks();
         choice(group('Leslie'), 'leslie', [tx('organ.lento'), tx('organ.fermo'), tx('organ.veloce')]);
+        // Espressione (CC11, come il pedale): prima dell'overdrive, quindi cambia volume e distorsione insieme. Il
+        // volume della traccia (fader, CC7) agisce invece dopo il Leslie.
+        knob(group(tx('organ.espressione'), 'og-expr'), 'expression', tx('organ.espressione'), tx('organ.espressione_aiuto'), 127);
         var odGroup = null, odKnobs = null;
         var od = group('Overdrive', 'og-od');
         toggle(od, 'od_on', tx('organ.acceso'));

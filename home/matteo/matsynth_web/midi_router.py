@@ -59,6 +59,8 @@ import time
 
 import mido
 
+import drum_kits
+
 # ── Costanti di contratto (sez. 1.1, 3.1, 3.2, 3.4, 3.5, 10) ────────────
 
 # Reverb (91) e Chorus (93) sono mandate per parte, OPZIONALI: una parte che non le ha non le invia (nessun
@@ -590,14 +592,16 @@ def external_sound_messages(part, include_sound=True, cc_keys=None):
     return msgs
 
 
-def internal_console_commands(part, sf_id, include_sound=True, cc_keys=None):
+def internal_console_commands(part, sf_id, include_sound=True, cc_keys=None, drum_sf=None):
     """[(etichetta, comando console)] per una parte interna. Via unica scelta
     (D20): bank/program/CC interni passano dalla console 9800 come oggi
-    (`select` usa il numero di bank FluidSynth, non esprimibile con CC0/CC32)."""
+    (`select` usa il numero di bank FluidSynth, non esprimibile con CC0/CC32).
+    `drum_sf`: ID del kit di batteria caricato (drum_kits), che sul canale 10 vince sul suono della parte."""
     ch = part['destination']['channel']
     cmds = []
     if include_sound:
-        cmds.append(('program', f"select {ch} {sf_id} {part['sound']['bank']} {part['sound']['program']}"))
+        cmds.append(('program', drum_kits.select_command(ch, sf_id, part['sound']['bank'],
+                                                         part['sound']['program'], drum_sf)))
     for k in (CC_KEYS if cc_keys is None else [k for k in CC_KEYS if k in cc_keys]):
         if k in part['cc']:
             cmds.append(('cc' + k, f"cc {ch} {k} {part['cc'][k]}"))
@@ -749,12 +753,13 @@ class MidiRouter:
     """
 
     def __init__(self, backend=None, parts=None, registry=None,
-                 devices_file=None, emit=None, console=None, sf_id=None):
+                 devices_file=None, emit=None, console=None, sf_id=None, drum_sf_id=None):
         self.backend = backend or MidoBackend()
         self.devices_file = devices_file
         self._emit_fn = emit
         self._console = console            # callable(cmd) -> str ("" = errore socket)
         self._sf_id = sf_id                # callable() -> id SoundFont attivo
+        self._drum_sf_id = drum_sf_id      # callable() -> id del kit di batteria caricato o None
         self._enum_lock = threading.Lock()   # ordine: _enum_lock -> _cfg_lock -> op.lock
         self._cfg_lock = threading.RLock()
         self._parts = copy.deepcopy(parts) if parts is not None else default_parts()
@@ -1821,7 +1826,8 @@ class MidiRouter:
             if self._console is None:
                 return report
             sf = self._sf_id() if callable(self._sf_id) else (self._sf_id or 1)
-            cmds = internal_console_commands(part, sf, include_sound, cc_keys)
+            drum = self._drum_sf_id() if callable(self._drum_sf_id) else None
+            cmds = internal_console_commands(part, sf, include_sound, cc_keys, drum)
             if not cmds:
                 return report
             for label, cmd in cmds:          # console fuori da ogni lock

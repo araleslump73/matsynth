@@ -40,8 +40,7 @@ class OrganTest(unittest.TestCase):
         self.assertEqual(midi_router.normalize_port_name('Midi Through:Midi Through Port-0 14:0'),
                          d['output']['descriptor'])
 
-    def test_organ_needs_jack_and_is_saved(self):
-        self.assertTrue(audio_cards.engine_view({'organ': True})['jack'])
+    def test_organ_is_saved(self):
         self.assertEqual(audio_cards.engine_update({'organ': True}), ({'organ': True}, None))
         self.assertEqual(audio_cards.engine_update({'organ': 1})[1][0], 'organ')
 
@@ -316,6 +315,11 @@ class SetupParamsTest(unittest.TestCase):
                 ch = osu.preset_changes(group, name)
                 self.assertTrue(ch and all(v is not None for v in ch.values()), (group, name))
         self.assertIsNone(osu.preset_changes('eq', 'nope'))
+        # "Nessuno" cambia anche il modello: con 'click' l'attacco schiocca pure a livello 0
+        self.assertEqual(osu.preset_changes('click', 'none')['osc.attack.model'], 'cosine')
+        self.assertEqual(osu.preset_changes('click', 'standard')['osc.attack.model'], 'click')
+        self.assertIn('osc.attack.model=cosine',
+                      osu.config_text(osu.normalize(osu.preset_changes('click', 'none'))))
         self.assertEqual(osu.preset_changes('horn_tone', 'sharp')['whirl.horn.filter.b.gain'], -48.0)
 
     def test_live_messages_at_boot_only_for_changed_values(self):
@@ -390,9 +394,10 @@ class OrganProcessTest(unittest.TestCase):
         self.assertEqual(self.killed, [(42, organ_link.signal.SIGTERM)])
         self.assertEqual(self.started, [organ_link.DEFAULT_ARGV])
         self.assertIn('midi.port=a2j:Midi Through.*capture.*', organ_link.DEFAULT_ARGV)
-        self.assertIn('setBfree "midi.port=a2j:Midi Through.*capture.*" jack.out.left=system:playback_1 '
-                      'jack.out.right=system:playback_2', open(os.path.join(os.path.dirname(__file__), '..', 'home',
-                                                                           'matteo', 'startfluid.sh')).read())
+        startup = open(os.path.join(os.path.dirname(__file__), '..', 'home', 'matteo', 'startfluid.sh')).read()
+        self.assertIn('"$SETBFREE_BIN" "midi.port=a2j:Midi Through.*capture.*" jack.out.left=system:playback_1 '
+                      'jack.out.right=system:playback_2', startup)
+        self.assertIn('SETBFREE_BIN=' + organ_link.OWN_BINARY, startup)      # stesso setBfree di MatSynth
         self.assertEqual([ph for ph, _i in self.phases], ['stopping', 'starting', 'connecting', 'done'])
         self.assertEqual(self.after, [True])
         self.assertFalse(p.busy())
@@ -511,6 +516,8 @@ class PresetsTest(unittest.TestCase):
         self.assertIsNone(bad)
         self.assertEqual((a['id'], a['name'], nxt), (1, 'Il mio jazz', 2))
         self.assertNotIn('leslie', a['settings'])
+        self.assertNotIn('expression', a['settings'])            # si suona dal vivo, come il Leslie
+        self.assertIsNone(opr.clean_user(dict(a, settings={'expression': 40})))
         self.assertEqual(set(a['setup']), set(opr.DRIVE_KEYS))
         items, nxt, b, _ = opr.save_user(items, nxt, 'Rock', st, su)
         items, nxt, c, _ = opr.save_user(items, nxt, 'il mio JAZZ', dict(st, **{'upper.8': 8}), su)

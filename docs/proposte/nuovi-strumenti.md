@@ -1,0 +1,31 @@
+# Nuovi strumenti per MatSynth (Pi Zero 2 W)
+
+Stato: piano approvato il 2026-12-08, da implementare.
+
+## Ordine
+
+| # | Strumento | Cosa aggiunge | Base | Peso stimato | Lavoro |
+|---|---|---|---|---|---|
+| 1 | Piano elettrico (Rhodes) | dinamica più viva di un SF2, tremolo, overdrive | mda ePiano (C++) | molto basso | piccolo |
+| 2 | FM tipo DX7 | suoni SysEx DX7 | motore di Dexed (msfa / Synth_Dexed) | basso con 8-16 voci | medio |
+| 3 | Multieffetto (phaser, chorus, delay, drive) | effetti per strumenti e ingresso audio | DSP proprio, come `mateq` | basso | medio |
+| 4 | Accordatore | uso sul palco, ingresso JACK | da zero | quasi nullo | piccolo |
+| 5 | Basso TB-303 | slide e accento | Open303 | molto basso | medio |
+| 6 | String machine (Solina) | tappeti | string-machine di jpcima | basso o medio | medio |
+
+Si parte dal piano elettrico, che fa da modello per gli altri strumenti.
+
+## Integrazione
+
+- Ogni strumento è un piccolo programma con uscita JACK e una propria porta MIDI ALSA, come `mug73d`.
+- Non usare la strada dell'organo (`a2jmidid` + "Midi Through"): un secondo strumento riceverebbe le stesse note senza un canale o una porta separati.
+- Attivazione singola da `last_state.json`, come `"mug73"` e `"organ"`.
+
+## Esclusi
+
+ZynAddSubFX e Yoshimi (CPU e RAM), Guitarix (troppo pesante), pianoforti SFZ grandi (512 MB), amsynth (doppia in gran parte Mug-73).
+
+## Da verificare prima di implementare
+
+- Pesi in tabella: stime, non misure. Misurare RAM e CPU libere sul Pi con FluidSynth, Mug-73 e organo accesi.
+- Licenze e stato dei sorgenti: non controllati.

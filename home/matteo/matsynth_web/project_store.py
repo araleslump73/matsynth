@@ -28,6 +28,7 @@ import threading
 import time
 from array import array
 import audio_tracks
+import drum_kits
 import drummer
 import meter
 import tempo_map
@@ -270,6 +271,11 @@ def validate_organ(o, path='organ'):
 
 
 def _validate_sound_body(doc, path):
+    if 'drum_kit' in doc:
+        kit = doc['drum_kit']
+        # La forma basta: un kit che questa versione non conosce si segnala al richiamo, non rende illeggibile il file.
+        if kit is not None and not (isinstance(kit, str) and drum_kits.ID_RE.match(kit)):
+            _fail(_join(path, 'drum_kit'), 'null o id della batteria atteso')
     if 'organ' in doc:
         validate_organ(doc['organ'], _join(path, 'organ'))
     if 'mug73' in doc:
@@ -310,8 +316,9 @@ def _check_format_version(doc, fmt, supported):
 
 SCENE_KEYS = ('format', 'schema_version', 'id', 'name', 'created', 'modified',
               'soundfont', 'globals', 'parts')
-# Assenti nelle scene salvate prima: il richiamo allora non tocca Mug-73, mixer e tempo.
-SCENE_OPTIONAL_KEYS = ('mug73', 'organ', 'mix', 'transport')
+# Assenti nelle scene salvate prima: il richiamo allora non tocca Mug-73, mixer e tempo. `drum_kit` assente
+# invece vale "batteria dal SoundFont" (com'era quando la scena e' stata salvata): il richiamo la rimette.
+SCENE_OPTIONAL_KEYS = ('mug73', 'organ', 'mix', 'transport', 'drum_kit')
 MIX_KEYS = ('active', 'mute', 'solo', 'name', 'color')
 
 
@@ -573,7 +580,7 @@ def validate_project(doc):
     if lp['enabled'] and lp['end_beat'] <= lp['start_beat']:
         _fail('transport.loop.end_beat', 'end_beat > start_beat con loop attivo')
 
-    _keys(doc['sound'], 'sound', ('soundfont', 'globals', 'parts'), ('mug73', 'organ'))
+    _keys(doc['sound'], 'sound', ('soundfont', 'globals', 'parts'), ('mug73', 'organ', 'drum_kit'))
     _validate_sound_body(doc['sound'], 'sound')
 
     src = doc.get('source_scene')

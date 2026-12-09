@@ -245,6 +245,27 @@
 
     // Nome del suono per titolo: esterna = solo nome utente (mai nomi FluidSynth); interna = nome da elenco o bank/programma.
     // Organo: il preset in uso (`organ` = {id, name, modified}; assente = quello dell'archivio di organ_panel.js).
+    // ── Batterie MatSynth (drum_kits): kit acustici AVL che suonano al posto del SoundFont sul canale 10 ──
+    var DRUM_CHANNEL = 9;
+    var KIT_DESC = { pearl: 'part_panel.kit_desc_pearl', zeppelin: 'part_panel.kit_desc_zeppelin' };
+    function kitDesc(id) { return KIT_DESC[id] ? tx(KIT_DESC[id]) : ''; }
+    function drumKitState() {
+        var ms = root.MatSynth || {};
+        try { return ms.state && ms.state.get ? ms.state.get('drumkit') : null; } catch (e) { return null; }
+    }
+    // Parte FluidSynth sul canale 10: il suo menu offre anche i kit MatSynth.
+    function isDrumChannel(part) {
+        return !!(part && part.destination && part.destination.kind === 'internal' && part.destination.channel === DRUM_CHANNEL);
+    }
+    // Kit attivo che suona questa parte ({id, name}) o null.
+    function activeKit(part) {
+        if (!isDrumChannel(part)) return null;
+        var dk = drumKitState();
+        if (!dk || !dk.kit) return null;
+        var k = (dk.kits || []).filter(function (x) { return x.id === dk.kit; })[0];
+        return { id: dk.kit, name: k ? k.name : dk.kit };
+    }
+
     function soundTitle(part, instruments, organ) {
         if (!part || !part.sound) return { name: tx('part_panel.suono_non_letto'), detail: '' };
         var s = part.sound;
@@ -267,6 +288,8 @@
             if (s.program !== null && s.program !== undefined) bits.push(tx('part_panel.programma') + s.program);
             return { name: s.name || tx('part_panel.suono_non_impostato'), detail: bits.length ? bits.join(' · ') : tx('part_panel.nessun_bank_programma_da_inviare') };
         }
+        var kit = activeKit(part);
+        if (kit) return { name: kit.name, detail: tx('part_panel.kit_dettaglio'), kit: kit.id };
         var inst = instruments ? findInstrument(instruments, s.bank, s.program) : null;
         var name = s.name || (inst ? inst.name : null) || ('Bank ' + s.bank + tx('part_panel.programma_2') + s.program);
         return { name: name, detail: 'Bank ' + s.bank + tx('part_panel.programma_2') + s.program };
@@ -1187,6 +1210,7 @@
                 : { name: pend.name, detail: 'Bank ' + pend.bank + tx('part_panel.programma_2') + pend.program };   // risposta in volo: si vede subito
             setText(soundName, t.name);
             setText(soundDetail, t.detail);
+            if (t.kit) changeBtn.setAttribute('data-kit', t.kit); else changeBtn.removeAttribute('data-kit');
             refreshSoundFields(part);
             if (browserOpen && browserDraw) {
                 var sk = browserKeyOf(part);
@@ -1202,6 +1226,21 @@
                 if (c.unsent) c.unsent.hidden = !(ext && !has);
             });
             renderNotes();
+        }
+
+        // Batteria del canale 10: un kit MatSynth (id) o null = quella del SoundFont. Ritorna una Promise<bool>.
+        function setKit(kit, name) {
+            say(tx('part_panel.kit_caricamento'), 'info');
+            return api.request('POST', '/api/drumkit', { kit: kit }).then(function (r) {
+                if (r.ok && r.body && r.body.drum_kit) {
+                    if (state) state.set('drumkit', r.body.drum_kit);
+                    if (!dead) say(kit ? tx('part_panel.kit_attivato', { name: name || kit }) : tx('part_panel.kit_tolto'), 'ok');
+                    return true;
+                }
+                if (!dead) say(tx('part_panel.kit_non_cambiato') + errorText(r), 'error');
+                api.request('GET', '/api/drumkit').then(function (g) { if (g.ok && g.body && g.body.drum_kit && state) state.set('drumkit', g.body.drum_kit); });
+                return false;
+            });
         }
 
         /* ── PATCH parte (suono, routing) ── */
@@ -1305,6 +1344,7 @@
                 stepInFlight = false;
                 if (dead || tok !== stepToken) return;
                 if (r === null) { setTimeout(flushStep, 120); return; }          // un'altra modifica della parte era in corso
+                if (r.ok && !isMug73(part) && activeKit(curPart())) setKit(null);   // un suono del SoundFont: il kit lascia il posto
                 if (!r.ok || pendingIdx === idx) { pendingIdx = null; refresh(); return; }
                 flushStep();                                                      // nel frattempo e' stato chiesto un altro suono
             });
@@ -1382,9 +1422,11 @@
             var closeB = el('button', { type: 'button', class: 'pp-btn pp-browserclose', text: tx('part_panel.chiudi') });
             var info = el('p', { class: 'pp-note pp-browserinfo', role: 'status' });
             var cats = el('div', { class: 'pp-cats', role: 'group', 'aria-label': tx('part_panel.categorie_preferiti_recenti_e_fami') });
-            var category = catByPart[pid] || '';
+            // Canale 10: il menu si apre sulle batterie (poi resta la categoria scelta a mano).
+            var category = catByPart[pid] !== undefined ? catByPart[pid] : (isDrumChannel(part) ? 'drums' : '');
             var catsKey = null;
             var list = el('ul', { class: 'pp-instlist', 'aria-label': tx('part_panel.strumenti') });
+            var kitsEl = el('div', { class: 'pp-kits', role: 'group', 'aria-label': tx('part_panel.kit_titolo'), hidden: true });
             browserEl.appendChild(el('div', { class: 'pp-browserhead' }, [el('strong', { text: tx('part_panel.suono_della_parte') + (pid + 1) }), closeB]));
             if (isMug73(part)) { openMug73Browser(pid, search, cats, info, list, closeB); return; }
             if (isOrgan(part) && organPresets()) { openOrganBrowser(pid, search, cats, info, list, closeB); return; }
@@ -1396,9 +1438,49 @@
             }
             browserEl.appendChild(search);
             browserEl.appendChild(cats);
+            browserEl.appendChild(kitsEl);
             browserEl.appendChild(info);
             browserEl.appendChild(list);
             var LIMIT = 120;
+            // Le schede dei kit MatSynth: in testa a "Batterie" (e a "Tutti"), sopra i kit del SoundFont.
+            function drawKits(p) {
+                kitsEl.textContent = '';
+                var dk = drumKitState();
+                var q = norm(search.value);
+                var kits = dk && dk.kits && isDrumChannel(p) && (category === 'drums' || category === '') ?
+                    dk.kits.filter(function (k) { return !q || q.split(/\s+/).every(function (w) { return norm(k.name + ' ' + kitDesc(k.id) + ' matsynth').indexOf(w) >= 0; }); }) : [];
+                kitsEl.hidden = !kits.length;
+                if (!kits.length) return false;
+                kitsEl.appendChild(el('p', { class: 'pp-kits-title' }, [el('i', { class: 'fas fa-drum', 'aria-hidden': 'true' }), ' ' + tx('part_panel.kit_titolo')]));
+                var row = el('div', { class: 'pp-kits-row' });
+                kits.forEach(function (k) {
+                    var on = dk.kit === k.id;
+                    row.appendChild(el('button', { type: 'button', class: 'pp-kit' + (on ? ' is-on' : ''), 'data-kit': k.id, 'data-name': k.name,
+                        'aria-pressed': on ? 'true' : 'false', disabled: !k.available && !on ? true : null }, [
+                        el('span', { class: 'pp-kit-art', 'aria-hidden': 'true' }, [el('i', { class: 'fas fa-drum' })]),
+                        el('span', { class: 'pp-kit-text' }, [
+                            el('span', { class: 'pp-kit-badge', text: on ? '✓ ' + tx('part_panel.kit_in_uso') : tx('part_panel.kit_acustica') }),
+                            el('strong', { class: 'pp-kit-name', text: k.name }),
+                            el('small', { class: 'pp-kit-desc', text: k.available ? kitDesc(k.id) : tx('part_panel.kit_non_installata') })])]));
+                });
+                kitsEl.appendChild(row);
+                kitsEl.appendChild(el('p', { class: 'pp-kits-sep', text: tx('part_panel.kit_dal_soundfont') }));
+                return true;
+            }
+            kitsEl.addEventListener('click', function (e) {
+                var b = e.target.closest ? e.target.closest('.pp-kit') : null;
+                if (!b || b.disabled || pickBusy) return;
+                var id = b.getAttribute('data-kit');
+                var dk = drumKitState();
+                if (dk && dk.kit === id) { closeBrowser(); return; }
+                pickBusy = true;
+                b.classList.add('is-busy');
+                setKit(id, b.getAttribute('data-name')).then(function (done) {
+                    pickBusy = false;
+                    b.classList.remove('is-busy');
+                    if (done && browserOpen) closeBrowser(); else if (browserOpen) draw(true);
+                });
+            });
             var pickBusy = false;
             function drawCats() {
                 var all = instrumentsStore.loaded ? instrumentsStore.list : [];
@@ -1432,6 +1514,8 @@
                     return;
                 }
                 var favs = getKeys('soundFavs');
+                drawKits(p);
+                var kitOn = !!activeKit(p);          // suona un kit MatSynth: nessuna voce del SoundFont e' "in uso"
                 var base = category === 'fav' ? pickByKeys(instrumentsStore.list, favs) :
                     category === 'recent' ? pickByKeys(instrumentsStore.list, getKeys('soundRecents')) : instrumentsStore.list;
                 var gm = category === 'fav' || category === 'recent' ? '' : category;
@@ -1439,14 +1523,14 @@
                 // il suono in uso non deve finire oltre il limite e restare irraggiungibile.
                 var res = filterInstruments(base, search.value, 0, gm);
                 var selIdx = -1;
-                for (var q = 0; q < res.items.length; q++) if (res.items[q].bank === sound.bank && res.items[q].program === sound.program) { selIdx = q; break; }
+                for (var q = 0; q < res.items.length && !kitOn; q++) if (res.items[q].bank === sound.bank && res.items[q].program === sound.program) { selIdx = q; break; }
                 var win = windowAround(res.total, selIdx, LIMIT);
                 var shown = res.items.slice(win.start, win.end);
                 info.textContent = instrumentsStore.error ? instrumentsStore.error :
                     res.total === 0 ? tx('part_panel.nessuno_strumento_corrisponde') :
                     res.total > shown.length ? tx('part_panel.mostrati') + (win.start + 1) + '–' + win.end + ' di ' + res.total + tx('part_panel.cerca_o_scegli_una_categoria') : res.total + (res.total === 1 ? tx('part_panel.strumento') : tx('part_panel.strumenti_2'));
                 shown.forEach(function (it) {
-                    var sel = it.bank === sound.bank && it.program === sound.program;
+                    var sel = !kitOn && it.bank === sound.bank && it.program === sound.program;
                     var k = soundKeyOf(it.bank, it.program);
                     var fav = favs.indexOf(k) >= 0;
                     var b = el('button', { type: 'button', class: 'pp-inst' + (sel ? ' is-selected' : ''), 'aria-current': sel ? 'true' : null,
@@ -1513,6 +1597,7 @@
                     if (!(r && r.ok)) browserSoundKey = prevKey;
                     if (r && r.ok) {
                         setKeys('soundRecents', pushRecent(getKeys('soundRecents'), soundKeyOf(bank, prog)));
+                        if (activeKit(curPart())) setKit(null);  // un kit del SoundFont: il kit MatSynth lascia il posto
                         closeBrowser(); return;                  // scelto: l'elenco si chiude (fase 3)
                         draw(true);     // resta aperto: si provano altri suoni di fila
                         var cur = list.querySelector('.is-selected');
@@ -1779,6 +1864,11 @@
             if (meta && meta.part_id !== undefined && meta.part_id !== partId) return;
             refresh();
         }) : function () {};
+        var unsubKit = state ? state.subscribe('drumkit', function () {
+            if (dead) return;
+            refresh();
+            if (browserOpen && browserDraw) browserDraw(true);
+        }) : function () {};
         var unsubInst = onStore('instruments', function () { if (dead) return; refresh(); if (browserOpen && browserDraw) browserDraw(false); });
         var unsubDev = onStore('devices', function () { if (!dead) refresh(); });
         var unsubMug = onStore('mug73', function () { if (!dead && browserOpen && browserDraw) browserDraw(true); });
@@ -1832,7 +1922,7 @@
                 coal.flush();
                 container.removeEventListener('click', onClick);
                 container.removeEventListener('keydown', onKey);
-                unsub(); unsubInst(); unsubDev(); unsubMug(); unsubOrgan();
+                unsub(); unsubInst(); unsubDev(); unsubMug(); unsubOrgan(); unsubKit();
                 mountedCount = Math.max(0, mountedCount - 1);
                 clearTimeout(statusTimer);
                 container.textContent = '';
@@ -1857,7 +1947,7 @@
         indexOfInstrument: indexOfInstrument, stepIndex: stepIndex, windowAround: windowAround,
         soundKeyOf: soundKeyOf, toggleKey: toggleKey, pushRecent: pushRecent, pickByKeys: pickByKeys, RECENT_MAX: RECENT_MAX,
         parseMidiField: parseMidiField, allowedControls: allowedControls, destinationLabel: destinationLabel,
-        soundTitle: soundTitle, describeNotes: describeNotes, isMug73: isMug73, hasSoundList: hasSoundList, mug73Key: mug73Key, mug73Index: mug73Index,
+        soundTitle: soundTitle, isDrumChannel: isDrumChannel, activeKit: activeKit, describeNotes: describeNotes, isMug73: isMug73, hasSoundList: hasSoundList, mug73Key: mug73Key, mug73Index: mug73Index,
         mug73Groups: mug73Groups, filterMug73: filterMug73, mug73Body: mug73Body, mug73: mug73Store, openMug73Panel: openMug73Panel, buildRoutingPatch: buildRoutingPatch,
         draftFromPart: draftFromPart, errorText: errorText, createCoalescer: createCoalescer, statusText: statusText,
         isExternal: isExternal,

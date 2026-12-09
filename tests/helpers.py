@@ -315,6 +315,8 @@ def redirect_app_paths(app_module, tmp_dir):
 
     app_module.send_fluid = _fake_send_fluid
     app_module.sf_id = '1'
+    app_module.drum_sf_id = None          # batteria del canale 10 dal SoundFont (drum_kits)
+    app_module.drum_kit_current = None
     return commands
 
 

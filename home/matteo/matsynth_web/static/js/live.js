@@ -1253,6 +1253,7 @@
         state.subscribe('scene', function () { if (visible()) drawScenes(); else stale = true; });
         state.subscribe('transport', function () { if (visible()) drawScenes(); else stale = true; });
         state.subscribe('parts', function () { if (visible()) drawParts(); else stale = true; });
+        state.subscribe('drumkit', function () { if (visible()) drawParts(); else stale = true; });   // nome del kit sul canale 10
         scenes.subscribe(function () { if (visible()) drawScenes(); else stale = true; });
         pp.onStore('instruments', function () { if (visible()) drawParts(); else stale = true; });
         pp.onStore('devices', function () { if (visible()) drawParts(); else stale = true; });   // CC7 dichiarato, Pi/Tastiera

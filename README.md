@@ -46,6 +46,7 @@
 
 ### DAW MIDI
 - Registrazione e riproduzione multitraccia, metronomo e loop
+- Traccia Click con muto, solo, volume, cinque suoni e uscita a scelta (per esempio solo in cuffia); nell'esportazione audio il click si può escludere, sommare o mettere su un lato
 - Editor di note e clip, quantizzazione, trasposizione e undo/redo
 - Importazione ed esportazione di file MIDI
 
@@ -107,6 +108,19 @@ chiunque sia sulla stessa rete può usare questi comandi.
 Il cambio di rete può interrompere la sessione SSH; per i prompt interattivi
 via SSH usare un terminale con `ssh -t`. Queste versioni senza credenziali non
 vengono installate automaticamente sul Pi.
+
+## Scheda audio USB ricollegata
+
+Se si spegne e riaccende la scheda audio scelta (per esempio la tastiera), il
+servizio va riavviato: lo fa una regola udev. Collegando un'altra scheda non si
+riavvia niente: la si sceglie in Impostazioni. In entrambi i casi la pagina web
+mostra un avviso. Installazione una tantum: copiare in `/home/matteo/` i
+file `install_card.sh`, `matsynth-card.sh` e `90-matsynth-card.rules`
+(`deploy.sh` non li copia) e poi
+
+```bash
+cd /home/matteo && sudo bash install_card.sh
+```
 
 ## Requisiti
 

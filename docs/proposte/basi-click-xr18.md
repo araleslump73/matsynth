@@ -1,6 +1,6 @@
 # Proposta: basi MIDI e click separato in cuffia (XR18)
 
-Stato: **idea discussa il 2026-11-23, non approvata e non implementata.** Prima di scrivere codice servono le verifiche della sezione 6.
+Stato: idea discussa il 2026-11-23. **Il click separato (P1) è implementato dal 2026-12-08** come traccia Click: lo suona `matape` su qualsiasi uscita (`beat_click.py`, `contracts.md`), non un player a parte; le uscite singole in mono della matrice coprono l'opzione A senza usare il pan. P2 e P3 restano da fare; le verifiche della sezione 6 sul Pi restano valide.
 
 ## 1. Obiettivo
 

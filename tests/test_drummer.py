@@ -53,8 +53,8 @@ class FeelTest(unittest.TestCase):
         ghosts = lambda g: sum(1 for _b, d in drummer.generate(dict(self.SETTINGS, ghosts=g, drummer='luca',  # noqa: E731
                                                                      fill=0.0), 0, 64)
                                 if d[0] & 0xF0 == 0x90 and d[1] == drummer.SNARE and d[2] < 50)
-        self.assertGreater(ghosts(0.0), 0)                  # a zero ne restano poche
-        self.assertGreater(ghosts(0.5), 2 * ghosts(0.0))
+        self.assertEqual(ghosts(0.0), 0)                    # a zero nessuna
+        self.assertGreater(ghosts(0.5), 0)
         self.assertGreater(ghosts(0.9), ghosts(0.5))
 
     def test_loud_accents_do_not_flatten_on_127(self):
@@ -238,6 +238,61 @@ class CymbalVolumeTest(unittest.TestCase):
         self.assertLessEqual({a[1] for a, _b in pairs}, {drummer.CRASH, drummer.CRASH_2, drummer.SPLASH, drummer.CHINA})
         for a, b in pairs:
             self.assertEqual(b[2], int(a[2] * 0.5 + 0.5))
+
+
+class KitVolumeTest(unittest.TestCase):
+    SETTINGS = {'style': 'funk', 'loudness': 0.95, 'complexity': 0.9, 'fill': 1.0, 'seed': 5}
+
+    def test_default_volumes_change_nothing(self):
+        plain = drummer.generate(self.SETTINGS, 0, 64)
+        full = drummer.generate(dict(self.SETTINGS, **{k: 1.0 for k in drummer.VOLUME_PARTS}), 0, 64)
+        self.assertEqual(plain, full)
+
+    def test_each_volume_only_touches_its_own_pieces(self):
+        notes = {key: {drum_patterns.VOICES[lane] for lane in lanes} for key, lanes in drummer.VOLUME_PARTS.items()}
+        named = set().union(*notes.values()) | {drummer.CRASH, drummer.CRASH_2, drummer.SPLASH, drummer.CHINA}
+        notes['vol_perc'] = set(drum_patterns.VOICES.values()) - named
+        full = drummer.generate(self.SETTINGS, 0, 64)
+        for key, mine in notes.items():
+            half = drummer.generate(dict(self.SETTINGS, **{key: 0.5}), 0, 64)
+            self.assertEqual([(b, d[:2]) for b, d in full], [(b, d[:2]) for b, d in half], key)
+            changed = {a[1] for (_x, a), (_y, b) in zip(full, half) if a[2] != b[2]}
+            self.assertLessEqual(changed, mine, key)
+            if any(d[1] in mine and d[2] > 1 for _b, d in full if d[0] & 0xF0 == 0x90):
+                self.assertTrue(changed, key)
+            for (_x, a), (_y, b) in zip(full, half):
+                if a[2] != b[2]:
+                    # gli abbellimenti derivano dal colpo gia' scalato: arrotondamento a +-1
+                    self.assertAlmostEqual(b[2], max(1, int(a[2] * 0.5 + 0.5)), delta=1, msg=key)
+
+
+class GraceNoteTest(unittest.TestCase):
+    """Flam e drag: abbellimenti stretti e piano, solo con le ghost, mai nella prima battuta."""
+
+    def snare(self, settings, bpm=120.0):
+        return sorted((b, v) for b, n, v in hits(drummer.generate(settings, 0, 64, 4, bpm)) if n == drummer.SNARE)
+
+    def graces(self, snare):
+        """(colpo, abbellimento) per ogni nota piano subito prima di un colpo forte."""
+        return [(main, g) for main in snare if main[1] > 70
+                for g in snare if g[1] < main[1] and 0 < main[0] - g[0] < 0.1]
+
+    def test_no_grace_notes_without_ghosts(self):
+        for seed in range(1, 30):
+            settings = {'style': 'rock', 'complexity': 1.0, 'fill': 0.0, 'ghosts': 0.0, 'seed': seed}
+            self.assertEqual(self.graces(self.snare(settings)), [], seed)
+
+    def test_grace_notes_are_tight_soft_and_not_in_the_first_bar(self):
+        seen = 0
+        for seed in range(1, 30):
+            for bpm in (50.0, 120.0):
+                settings = {'style': 'rock', 'complexity': 1.0, 'fill': 0.0, 'ghosts': 1.0, 'seed': seed}
+                for (b, v), (gb, gv) in self.graces(self.snare(settings, bpm)):
+                    seen += 1
+                    self.assertGreaterEqual(b, 4.0)
+                    self.assertLessEqual((b - gb) * 60000.0 / bpm, 35.0)
+                    self.assertLessEqual(gv, 0.35 * v)
+        self.assertTrue(seen)
 
 
 class DynamicsTest(unittest.TestCase):

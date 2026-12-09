@@ -182,3 +182,21 @@ test('presa dopo l\'appoggio: il lostpointercapture del figlio toccato non arriv
     assert.equal(s.touch('lostpointercapture', 101, 140, { target: s.dom.control }).stopped, false);
     assert.deepEqual(ended, [s.dom.control]);
 });
+
+test('pinch: le dita affiancate zoomano solo x, impilate solo y, in diagonale entrambi', () => {
+    const o = { x: 0, y: 0 };
+    assert.deepEqual(tg.pinch(o, { x: 100, y: 10 }, o, { x: 200, y: 20 }), { x: 2, y: 1 });
+    assert.deepEqual(tg.pinch(o, { x: 10, y: 100 }, o, { x: 5, y: 50 }), { x: 1, y: 0.5 });
+    assert.deepEqual(tg.pinch(o, { x: 100, y: 100 }, o, { x: 200, y: 200 }), { x: 2, y: 2 });
+    assert.equal(tg.nearest([8, 16, 32, 64], 40), 32);
+    assert.equal(tg.nearest([8, 16, 32, 64], 1000), 64);
+});
+
+test('inerzia: velocita\' dell\'ultimo tratto, niente se il dito si e\' fermato', () => {
+    const s = [];
+    for (let t = 0; t <= 300; t += 20) tg.sample(s, t, t * 2, 0);
+    assert.ok(s[s.length - 1].t - s[0].t <= 100);
+    assert.deepEqual(tg.velocity(s, 310), { x: 2, y: 0 });
+    assert.equal(tg.velocity(s, 500), null);
+    assert.equal(tg.velocity([{ t: 0, x: 0, y: 0 }, { t: 100, x: 5, y: 0 }], 100), null);
+});

@@ -40,6 +40,58 @@
         return ax > ay ? 'x' : 'y';
     }
 
+    // Pizzico: di quanto sono cambiati i due zoom rispetto all'appoggio. Decide la posizione INIZIALE delle dita:
+    // affiancate (entro 30 gradi dall'orizzontale) = solo x, una sopra l'altra = solo y, in diagonale = tutti e due.
+    // Il rapporto e' sulla distanza tra le dita: stabile anche quando un lato e' quasi nullo.
+    function pinch(a0, b0, a, b) {
+        var dx = Math.abs(a0.x - b0.x), dy = Math.abs(a0.y - b0.y);
+        var k = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) / Math.max(1, Math.hypot(a0.x - b0.x, a0.y - b0.y));
+        var t = Math.tan(Math.PI / 6);
+        return { x: dy > dx && dx < dy * t ? 1 : k, y: dx >= dy && dy < dx * t ? 1 : k };
+    }
+
+    // Livello di zoom (tabella crescente) piu' vicino in proporzione a `want`.
+    function nearest(levels, want) {
+        return levels.reduce(function (best, z) { return Math.abs(Math.log(z / want)) < Math.abs(Math.log(best / want)) ? z : best; });
+    }
+
+    /* Inerzia dopo uno scorrimento fatto da noi (dove il browser non scorre da se': touch-action none). */
+    var CAMPIONI_MS = 100;  // si guarda solo l'ultimo tratto del movimento
+
+    function sample(samples, t, x, y) {
+        samples.push({ t: t, x: x, y: y });
+        while (samples.length > 2 && t - samples[0].t > CAMPIONI_MS) samples.shift();
+    }
+
+    // Velocita' del dito al rilascio (px/ms); null se era quasi fermo o si e' fermato prima di alzarsi.
+    function velocity(samples, now) {
+        if (samples.length < 2) return null;
+        var a = samples[0], b = samples[samples.length - 1], dt = Math.max(1, b.t - a.t);
+        if (dt > 150 || now - b.t > 80) return null;
+        var vx = (b.x - a.x) / dt, vy = (b.y - a.y) / dt;
+        return Math.abs(vx) < 0.2 && Math.abs(vy) < 0.2 ? null : { x: vx, y: vy };
+    }
+
+    // Continua a scorrere `node` rallentando. Ritorna null se non parte, altrimenti { done, stop() }.
+    function fling(node, samples, now) {
+        var v = velocity(samples, now);
+        if (!v) return null;
+        var vx = v.x, vy = v.y, last = null;
+        var it = { done: false, stop: function () { it.done = true; } };
+        requestAnimationFrame(function step(ts) {
+            if (it.done) return;
+            var ms = last === null ? 16 : Math.min(40, ts - last);
+            last = ts;
+            node.scrollLeft -= vx * ms;
+            node.scrollTop -= vy * ms;
+            var k = Math.pow(0.94, ms / 16);
+            vx *= k; vy *= k;
+            if (Math.abs(vx) < 0.02 && Math.abs(vy) < 0.02) { it.done = true; return; }
+            requestAnimationFrame(step);
+        });
+        return it;
+    }
+
     function point(e, target) { return { pointerId: e.pointerId, clientX: e.clientX, clientY: e.clientY, target: target }; }
 
     // Da `node` in su, c'e' qualcosa che il dito puo' scorrere lungo `axis` ('x' o 'y')? Se no il controllo non ha niente
@@ -162,5 +214,5 @@
         };
     }
 
-    return { installRanges: installRanges, gate: gate, direction: direction, SOGLIA_PX: SOGLIA_PX, HOLD_MS: HOLD_MS };
+    return { installRanges: installRanges, gate: gate, direction: direction, pinch: pinch, nearest: nearest, sample: sample, velocity: velocity, fling: fling, SOGLIA_PX: SOGLIA_PX, HOLD_MS: HOLD_MS };
 });

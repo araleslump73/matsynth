@@ -167,9 +167,9 @@ test('settings.js: ogni richiesta passa da MatSynth.api e nessun riavvio parte d
 });
 
 test('engineView: predefiniti per campi assenti o non validi', () => {
-    assert.deepEqual(S.engineView({}), { available: false, mug73_available: false, organ_available: false, jack: false, mug73: false, organ: false, audio_rate: 48000, jack_period: 128, jack_periods: 3, mug73_outputs: '1,2', mug73_level_db: 0 });
+    assert.deepEqual(S.engineView({}), { available: false, mug73_available: false, organ_available: false, fallback: false, mug73: false, organ: false, audio_rate: 48000, jack_period: 128, jack_periods: 3, mug73_outputs: '1,2', mug73_level_db: 0 });
     const v = S.engineView({ engine: { available: true, mug73: true, audio_rate: 44100, jack_period: 100, jack_periods: 2, mug73_outputs: '3,4' } });
-    assert.deepEqual(v, { available: true, mug73_available: false, organ_available: false, jack: true, mug73: true, organ: false, audio_rate: 44100, jack_period: 128, jack_periods: 2, mug73_outputs: '3,4', mug73_level_db: 0 });
+    assert.deepEqual(v, { available: true, mug73_available: false, organ_available: false, fallback: false, mug73: true, organ: false, audio_rate: 44100, jack_period: 128, jack_periods: 2, mug73_outputs: '3,4', mug73_level_db: 0 });
     assert.equal(S.engineView({ engine: { mug73: 'true' } }).mug73, false);
 });
 
@@ -242,18 +242,9 @@ test('liveMismatch: collegamenti reali diversi dai salvati', () => {
     assert.deepEqual(S.liveMismatch(off), []);
 });
 
-test('engineSwitches: Mug-73 richiede JACK', () => {
-    assert.deepEqual(S.engineSwitches(false, false, 'organ', true), { jack: true, mug73: false, organ: true });
-    assert.deepEqual(S.engineSwitches(false, false, 'jack', true), { jack: false, mug73: false, organ: false });
-    assert.deepEqual(S.engineSwitches(false, true, 'mug73'), { jack: true, mug73: true, organ: false });     // acceso Mug-73 -> JACK
-    assert.deepEqual(S.engineSwitches(false, true, 'jack'), { jack: false, mug73: false, organ: false });    // spento JACK -> Mug-73
-    assert.deepEqual(S.engineSwitches(true, false, 'mug73'), { jack: true, mug73: false, organ: false });    // JACK resta da solo
-    assert.deepEqual(S.engineSwitches(false, true, null), { jack: true, mug73: true, organ: false });        // stato vecchio: mug73 implica JACK
-});
-
-test('engineView: JACK da solo; Mug-73 installato conta solo se c\'e\' JACK', () => {
-    assert.equal(S.engineView({ engine: { available: true, jack: true } }).jack, true);
-    assert.equal(S.engineView({ engine: { available: false, mug73_available: true } }).mug73_available, false);
+test('engineView: ripiego su ALSA segnalato dal server', () => {
+    assert.equal(S.engineView({ engine: { available: true, fallback: true } }).fallback, true);
+    assert.equal(S.engineView({ engine: { available: true } }).fallback, false);
 });
 
 test('nessun foglio di stile di altre viste ridefinisce .st-body (contenuto del pannello Impostazioni)', () => {
@@ -274,4 +265,12 @@ test('rete: password e nuova rete (stessi limiti del server), indirizzi dopo il 
     assert.ok(S.wifiFormError('', '12345678', nets));
     assert.deepEqual(S.netUrls({ protocol: 'http:', port: '5000' }, 'matsynth', '10.42.0.1'),
         { home: 'http://matsynth.local:5000/', hotspot: 'http://10.42.0.1:5000/' });
+});
+
+test('matrice: uscite singole in mono', () => {
+    assert.ok(S.validDest('2') && S.validDest('3,4'));
+    assert.ok(!S.validDest('0') && !S.validDest('65') && !S.validDest('2,3'));
+    assert.deepEqual(S.routesView({ routes: { fluidsynth: ['2', '1,2'] } }).routes.fluidsynth, ['1,2', '2']);
+    assert.deepEqual(S.pairRows(4, {}, true).map((r) => r.pair), ['1,2', '3,4', '1', '2', '3', '4']);
+    assert.deepEqual(S.pairRows(2, { matape: ['2'] }).map((r) => r.pair), ['1,2', '2']);
 });

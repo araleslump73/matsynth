@@ -1,0 +1,113 @@
+diff -ruN a/src/main.c b/src/main.c
+--- a/src/main.c
++++ b/src/main.c
+@@ -52,6 +52,7 @@
+ #include <windows.h>
+ #endif
+ #include "global_inst.h"
++#include "master_volume.h"
+ #include "main.h"
+ #include "pgmParser.h"
+ #include "program.h"
+@@ -123,6 +124,15 @@
+ 
+ static int synth_ready = 0;
+ 
++static master_volume_t master_vol = MASTER_VOLUME_INIT;
++
++static void
++setMasterVolumeFromMIDI (void* d, unsigned char u)
++{
++	(void)d;
++	master_volume_set (&master_vol, u);
++}
++
+ b_instance inst;
+ 
+ #define JACK_MIDI_QUEUE_SIZE (256)
+@@ -274,6 +284,7 @@
+ #else
+ 			whirlProc (inst.whirl, bufC, bufJ[0], bufJ[1], BUFFER_SIZE_SAMPLES);
+ #endif
++			master_volume_run (&master_vol, bufJ[0], bufJ[1], BUFFER_SIZE_SAMPLES);
+ 		}
+ 
+ 		int nread = MIN (nremain, (BUFFER_SIZE_SAMPLES - boffset));
+@@ -493,6 +504,7 @@
+ 	fprintf (stderr, "Whirl : ");
+ 	fflush (stderr);
+ 	initWhirl (inst.whirl, inst.midicfg, SampleRateD);
++	useMIDIControlFunction (inst.midicfg, "master.volume", setMasterVolumeFromMIDI, NULL);
+ 
+ #ifdef HAVE_ZITACONVOLVE
+ 	fprintf (stderr, "Convolve : ");
+diff -ruN a/src/master_volume.h b/src/master_volume.h
+--- a/src/master_volume.h
++++ b/src/master_volume.h
+@@ -0,0 +1,44 @@
++/* MatSynth: volume generale di setBfree, dopo overdrive, riverbero e Leslie (funzione MIDI "master.volume", CC7).
++ * Il CC7 di setBfree era il pedale di swell, che sta prima dell'overdrive e quindi cambia anche la distorsione: il
++ * volume della traccia deve invece lasciare il suono com'e'. Curva come il CC7 General MIDI: (v/127)^2.
++ * Lo scrive il parser MIDI e lo legge il ciclo audio, con MIDI JACK lo stesso thread. Un cambio si distribuisce sul
++ * blocco di 128 campioni (niente scatti); a 127 fermo non costa nulla. */
++#ifndef MASTER_VOLUME_H
++#define MASTER_VOLUME_H
++
++typedef struct {
++	float cur, tgt;
++} master_volume_t;
++
++#define MASTER_VOLUME_INIT { 1.f, 1.f }
++
++static inline void
++master_volume_set (master_volume_t* v, unsigned char u)
++{
++	const float x = (float)(u > 127 ? 127 : u) / 127.f;
++	v->tgt        = x * x;
++}
++
++static inline void
++master_volume_run (master_volume_t* v, float* restrict l, float* restrict r, int n)
++{
++	const float c = v->cur, t = v->tgt;
++	if (c == t) {
++		if (t == 1.f)
++			return;
++		for (int i = 0; i < n; i++) {
++			l[i] *= t;
++			r[i] *= t;
++		}
++		return;
++	}
++	const float s = (t - c) / (float)n;
++	for (int i = 0; i < n; i++) {
++		const float g = c + s * (float)(i + 1);
++		l[i] *= g;
++		r[i] *= g;
++	}
++	v->cur = t;
++}
++
++#endif
+diff -ruN a/src/midi.c b/src/midi.c
+--- a/src/midi.c
++++ b/src/midi.c
+@@ -161,6 +161,8 @@
+ 
+ 	"convolution.mix",
+ 
++	"master.volume", /* MatSynth: volume dopo il Leslie (master_volume.h) */
++
+ 	NULL
+ };
+ 
+@@ -943,7 +945,8 @@
+ {
+ 	struct b_midicfg* m = (struct b_midicfg*)mcfg;
+ 
+-	loadCCMap (m, "swellpedal1", 7, m->ctrlUseA, m->ctrlUseB, m->ctrlUseC);
++	/* MatSynth: CC7 e' il volume generale; lo swell resta sul CC11 (swellpedal1 senza CC predefinito) */
++	loadCCMap (m, "master.volume", 7, m->ctrlUseA, m->ctrlUseB, m->ctrlUseC);
+ 	loadCCMap (m, "swellpedal2", 11, m->ctrlUseA, m->ctrlUseB, m->ctrlUseC);
+ 
+ 	loadCCMap (m, "upper.drawbar16", 70, m->ctrlUseA, NULL, NULL);

@@ -2,6 +2,7 @@
  * (audio_export.py) per la durata di un'esportazione; fuori da li' non gira.
  *
  *   matrec --out FILE --left PORTA [--left PORTA..] --right PORTA [--right PORTA..] [--max-seconds N]
+ *          [--gain-left G] [--gain-right G]      (0..2: per esempio 0.5 su un lato che somma sinistra e destra)
  *
  * Le porte indicate (uscite di FluidSynth, Mug-73, mateq) si collegano ai suoi ingressi in_L/in_R: JACK le
  * somma. E' un client a parte: se si guasta l'audio dal vivo non ne risente.
@@ -34,6 +35,7 @@ static jack_port_t *g_in[2];
 static jack_ringbuffer_t *g_ring;
 static atomic_int g_writing, g_shutdown;
 static atomic_ulong g_dropped;
+static float g_gain[2] = { 1.0f, 1.0f };
 static volatile sig_atomic_t g_signal;
 
 static int process(jack_nframes_t n, void *arg) {
@@ -70,7 +72,7 @@ static int drain(FILE *f, wav_stats_t *st, uint64_t *frames, uint64_t max_frames
         size_t k = avail < CHUNK ? avail : CHUNK;
         jack_ringbuffer_read(g_ring, (char *)in, k * 2 * sizeof(float));
         if (*frames + k > max_frames) k = (size_t)(max_frames - *frames);     /* oltre il tetto si scarta */
-        for (size_t i = 0; i < k * 2; i++) wav_le16(out + 2 * i, (uint16_t)wav_sample(in[i], st));
+        for (size_t i = 0; i < k * 2; i++) wav_le16(out + 2 * i, (uint16_t)wav_sample(in[i] * g_gain[i & 1], st));
         if (k && fwrite(out, WAV_BYTES_PER_FRAME, k, f) != k) return -1;
         *frames += k;
     }
@@ -91,6 +93,8 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--out")) out = argv[i + 1];
         else if (!strcmp(argv[i], "--name")) name = argv[i + 1];
         else if (!strcmp(argv[i], "--max-seconds")) max_seconds = atol(argv[i + 1]);
+        else if (!strcmp(argv[i], "--gain-left")) g_gain[0] = strtof(argv[i + 1], NULL);
+        else if (!strcmp(argv[i], "--gain-right")) g_gain[1] = strtof(argv[i + 1], NULL);
         else if (!strcmp(argv[i], "--left") || !strcmp(argv[i], "--right")) {
             int side = argv[i][2] == 'r';
             if (n_src[side] >= MAX_SOURCES) return usage("troppe sorgenti");
@@ -98,6 +102,8 @@ int main(int argc, char **argv) {
         } else return usage("argomento sconosciuto");
     }
     if (!out || (!n_src[0] && !n_src[1])) return usage("servono --out e almeno una sorgente");
+    for (int side = 0; side < 2; side++)
+        if (!(g_gain[side] >= 0.0f && g_gain[side] <= 2.0f)) return usage("--gain da 0 a 2");
     if (max_seconds < 1 || max_seconds > 6 * 3600) return usage("--max-seconds da 1 a 21600");
 
     signal(SIGINT, on_signal);

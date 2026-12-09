@@ -15,11 +15,16 @@
  *   rec <canali 1|2> <percorso>              il play successivo registra l'ingresso (in_L, e in_R se stereo)
  *   play <istante> <posizione>               "all'istante <istante> di CLOCK_MONOTONIC suona <posizione>"
  *   stop
+ *   click <istante> <accento 0..2>           un click a quell'istante di CLOCK_MONOTONIC (uscita "click"), anche
+ *                                            a riproduzione ferma (preconteggio); in ordine di tempo
+ *   clickclear                               toglie i click non ancora suonati
+ *   clickgain <0..2>                         volume del click
+ *   clicksound <n>                           suono (click.h CLICK_SOUNDS)
  *   quit                                     (o fine dello standard input)
  * clear, clip e loop fermano la riproduzione.
  *
  * Standard output:
- *   ready <frequenza> <scarto_us>            scarto_us = CLOCK_MONOTONIC - orologio di JACK
+ *   ready <frequenza> <scarto_us> click      scarto_us = CLOCK_MONOTONIC - orologio di JACK
  *   armed <posizione>
  *   recorded <fotogrammi> <latenza> <frequenza> <picco> <persi>   dopo lo stop di una registrazione; la latenza e'
  *                                            uscita + ingresso in fotogrammi, secondo JACK
@@ -34,12 +39,14 @@
 #include <sys/mman.h>
 #include <time.h>
 
+#include "click.h"
 #include "tape.h"
 
 enum { STOPPED, WAITING, PLAYING, STOPPING };
 
 static jack_client_t *g_client;
-static jack_port_t *g_out[2], *g_in[2];
+static jack_port_t *g_out[2], *g_in[2], *g_click_out;
+static click_t g_click;
 static tape_t g_tape;
 static rec_t g_rec;
 static atomic_int g_state, g_shutdown, g_recording, g_monitor;
@@ -56,6 +63,13 @@ static int process(jack_nframes_t n, void *arg) {
     int state = atomic_load(&g_state);
     int recording = atomic_load(&g_recording);
     uint32_t from = 0;
+    {
+        jack_nframes_t cycle;
+        jack_time_t start_us, next_us;
+        float period_us;
+        if (jack_get_cycle_times(g_client, &cycle, &start_us, &next_us, &period_us)) start_us = jack_get_time();
+        click_process(&g_click, jack_port_get_buffer(g_click_out, n), n, (int64_t)start_us, g_rate);
+    }
     if (atomic_load(&g_monitor)) {
         float peak = atomic_load(&g_level);
         for (jack_nframes_t k = 0; k < n; k++) {
@@ -182,10 +196,10 @@ static void stop(void) {
 }
 
 static void command(char *line) {
-    char verb[8] = { 0 };
+    char verb[12] = { 0 };
     int used = 0, i = -1;
     double a = 0, b = 0, c = 0;
-    if (sscanf(line, "%7s%n", verb, &used) != 1) return;
+    if (sscanf(line, "%11s%n", verb, &used) != 1) return;
     char *rest = line + used;
     if (!strcmp(verb, "clip")) {
         int path_at = 0;
@@ -238,6 +252,17 @@ static void command(char *line) {
         atomic_store(&g_state, WAITING);
     } else if (!strcmp(verb, "stop")) {
         stop();
+    } else if (!strcmp(verb, "click")) {
+        if (sscanf(rest, "%lf %d", &a, &i) != 2 || i < 0 || i > 2) return;
+        click_add(&g_click, llround(a * 1e6) - clock_offset_us(), i);
+    } else if (!strcmp(verb, "clickclear")) {
+        click_flush(&g_click);
+    } else if (!strcmp(verb, "clickgain")) {
+        if (sscanf(rest, "%lf", &a) != 1 || !(a >= 0 && a <= 2)) return;
+        atomic_store(&g_click.gain, (float)a);
+    } else if (!strcmp(verb, "clicksound")) {
+        if (sscanf(rest, "%d", &i) != 1 || i < 0 || i >= CLICK_N_SOUNDS) return;
+        atomic_store(&g_click.sound, i);
     }
 }
 
@@ -261,9 +286,11 @@ int main(int argc, char **argv) {
         || mlock(g_rec.ring, (size_t)REC_FRAMES * 2 * sizeof(int16_t))) perror("matape: mlock");
     g_out[0] = jack_port_register(g_client, "out_L", JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
     g_out[1] = jack_port_register(g_client, "out_R", JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
+    g_click_out = jack_port_register(g_client, "click", JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);   /* dopo out_L/R */
+    click_init(&g_click);
     g_in[0] = jack_port_register(g_client, "in_L", JACK_DEFAULT_AUDIO_TYPE, JackPortIsInput, 0);
     g_in[1] = jack_port_register(g_client, "in_R", JACK_DEFAULT_AUDIO_TYPE, JackPortIsInput, 0);
-    if (!g_out[0] || !g_out[1] || !g_in[0] || !g_in[1]) {
+    if (!g_out[0] || !g_out[1] || !g_click_out || !g_in[0] || !g_in[1]) {
         fprintf(stderr, "matape: porte JACK non registrate (limite di porte di jackd raggiunto?)\n");
         return 1;
     }
@@ -271,7 +298,7 @@ int main(int argc, char **argv) {
     jack_set_process_callback(g_client, process, NULL);
     jack_on_shutdown(g_client, on_shutdown, NULL);
     if (jack_activate(g_client)) { fprintf(stderr, "matape: attivazione fallita\n"); return 1; }
-    printf("ready %u %lld\n", g_rate, (long long)clock_offset_us());
+    printf("ready %u %lld click\n", g_rate, (long long)clock_offset_us());
 
     char buf[4096];
     size_t len = 0;

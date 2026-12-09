@@ -387,16 +387,16 @@ test('brani: Salva scrive il progetto completo, senza nome chiede Salva come', a
 });
 
 test('brani: esportazione WAV, nessun download: popup con la cartella, solo per la pagina che l\'ha chiesta', async () => {
-    const h = songHarness({ id: 'p-1', name: 'Alba' }, [{ ok: true, body: { export: { state: 'recording', kind: 'export', job: 3, filename: 'Alba.wav' } }, warnings: [] }], ['Alba']);
+    const h = songHarness({ id: 'p-1', name: 'Alba' }, [{ ok: true, body: { export: { state: 'recording', kind: 'export', job: 3, filename: 'Alba.wav' } }, warnings: [] }], ['Alba', 'none']);
     assert.equal((await h.svc.exportAudio()).ok, true);
     assert.deepEqual(h.calls[0], ['POST', '/api/audio_export', { name: 'Alba' }]);
     assert.equal(h.svc.audioJob().state, 'recording');
     h.svc.audioStatus({ state: 'done', kind: 'export', job: 2, filename: 'altro.wav', warnings: [] });      // di un'altra pagina
-    assert.equal(h.dialogs.length, 1);
+    assert.equal(h.dialogs.length, 2);                                                                     // nome, click nel file
     h.svc.audioStatus({ state: 'done', kind: 'export', job: 3, filename: 'Alba.wav', warnings: [{ code: 'AUDIO_CLIPPED' }] });
     h.svc.audioStatus({ state: 'done', kind: 'export', job: 3, filename: 'Alba.wav', warnings: [] });       // ripetuto: un solo popup
     assert.deepEqual(h.downloads, []);
-    assert.equal(h.dialogs.length, 2);
+    assert.equal(h.dialogs.length, 3);
     assert.equal(h.notes.length, 1);                                                                       // solo l'avvio
     assert.equal(songs.timeText(75.4), '1:15');
     assert.equal(songs.sizeText(3 * 1048576), '3.0 MB');
@@ -413,9 +413,18 @@ test('brani: MP3 da un WAV, nessun download a conversione finita', async () => {
 });
 
 test('brani: esportazione audio rifiutata = si dice perche', async () => {
-    const h = songHarness({ id: null }, [fail('AUDIO_UNAVAILABLE')], ['x', 'close']);
+    const h = songHarness({ id: null }, [fail('AUDIO_UNAVAILABLE')], ['x', 'none', 'close']);
     assert.equal((await h.svc.exportAudio()).ok, false);
-    assert.equal(h.dialogs.length, 2);
+    assert.equal(h.dialogs.length, 3);
+});
+
+test('brani: il click nel file si sceglie a ogni esportazione; chiudere la scelta annulla', async () => {
+    let h = songHarness({ id: null }, [{ ok: true, body: { export: { state: 'recording', kind: 'export', job: 1 } }, warnings: [] }], ['x', 'left']);
+    assert.equal((await h.svc.exportAudio()).ok, true);
+    assert.deepEqual(h.calls[0], ['POST', '/api/audio_export', { name: 'x', click: 'left' }]);
+    h = songHarness({ id: null }, [], ['x', 'cancel']);
+    assert.equal((await h.svc.exportAudio()).cancelled, true);
+    assert.deepEqual(h.calls, []);
 });
 
 test('brani: file cambiato altrove o nome gia usato = si chiede prima di sovrascrivere', async () => {
@@ -540,8 +549,9 @@ test('pad del batterista: x = complessita, y = forza (alto = forte), dentro 0..1
     assert.equal(drums.swingAvailable('rock'), true);
     assert.equal(drums.swingAvailable('jazz'), false);
     // Ogni slider ha la sua impostazione e non c'e' due volte.
-    const keys = drums.SLIDERS.concat(drums.TRACK_SLIDERS).map(s => s[0]);
-    assert.deepEqual(keys, ['fill', 'ghosts', 'swing', 'humanizer', 'dynamics', 'cymbals']);
+    const keys = drums.SLIDERS.concat(drums.TRACK_SLIDERS, drums.VOLUME_SLIDERS).map(s => s[0]);
+    assert.deepEqual(keys, ['fill', 'ghosts', 'swing', 'humanizer', 'dynamics',
+        'vol_kick', 'vol_snare', 'vol_hihat', 'vol_ride', 'vol_toms', 'cymbals', 'vol_perc']);
 });
 
 test('clip del batterista bloccata: restano solo Sblocca (anche in Play) e Converti', () => {
@@ -633,4 +643,12 @@ test('pannelli ridimensionabili: maniglie nel righello e nei dettagli, misura sa
         const j = JSON.parse(fs.readFileSync(path.join(WEB_DIR_S4, 'static/lang/' + lang + '.json'), 'utf8'));
         ['studio.ridimensiona_tracce', 'studio.ridimensiona_dettagli', 'studio.ridimensiona_aiuto'].forEach((k) => assert.ok(j[k], lang + ' ' + k));
     }
+});
+
+test('zoom verticale: scala le altezze, con limiti e mai sotto la misura compatta', () => {
+    assert.equal(m.clampZoomY(9), 2.5);
+    assert.equal(m.clampZoomY(0.1), 0.6);
+    assert.equal(m.clampZoomY('boh'), 1);
+    assert.equal(m.trackGeometry(null, null, null, 2).heights[0], 128);
+    assert.equal(m.trackGeometry(['compact'], null, null, 0.6).heights[0], 40);
 });

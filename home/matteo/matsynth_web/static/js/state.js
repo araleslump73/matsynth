@@ -1,7 +1,7 @@
 /* MatSynth - state.js
  * Stato condiviso lato client (UNA sola sorgente per pagina) e selezione esplicita (contracts.md 6.8, 9).
  * Il backend resta autoritativo: qui si tiene solo la copia dell'ultimo snapshot/evento ricevuto.
- * Domini: connection, transport, daw, parts, scene, project, soundfont, ports, selection, prefs, clock.
+ * Domini: connection, transport, daw, parts, scene, project, soundfont, drumkit, ports, selection, prefs, clock.
  * `transport` notifica solo i cambi veri (Play, Stop, Rec, BPM, posizione da uno snapshot); la posizione che
  * avanza durante Play/Rec e' l'orologio (`clock`): i tick del server (pochi al secondo) lo correggono e le viste
  * la leggono a ogni fotogramma con clockNow()/onFrame(), senza ridisegnare altro.
@@ -23,7 +23,7 @@
 
     var PREFS_KEY = 'matsynth.prefs.v1';
     var SELECTION_KINDS = ['none', 'track', 'clip', 'range', 'notes', 'events'];
-    var DOMAINS = ['connection', 'transport', 'daw', 'parts', 'scene', 'project', 'soundfont', 'ports', 'selection', 'prefs', 'clock'];
+    var DOMAINS = ['connection', 'transport', 'daw', 'parts', 'scene', 'project', 'soundfont', 'drumkit', 'ports', 'selection', 'prefs', 'clock'];
     // Orologio del trasporto: posizione stimata tra un tick e l'altro. Scarto piccolo = correzione dolce (niente
     // saltelli a ogni tick), grande = salto (stop, spostamento, giro del loop). Senza tick la stima si ferma
     // dopo CLOCK_MAX_AHEAD_S (socket bloccato: la barra non scappa avanti).
@@ -43,6 +43,7 @@
         scene: { scene_id: null, name: null, dirty: false },
         project: { id: null, name: null, dirty: false, file_stat: null },
         soundfont: null,
+        drumkit: null,               // {kit: null|'pearl'|..., kits: [{id, name, available}]} (batteria del canale 10)
         ports: null,
         selection: emptySelection(),
         prefs: {},

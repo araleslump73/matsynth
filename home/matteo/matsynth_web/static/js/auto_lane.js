@@ -30,6 +30,7 @@
         function setText(n, s) { if (n && n.textContent !== s) n.textContent = s; }
         function rev() { return host.revision ? host.revision() : host.daw().revision; }
         function clipsOf(t) { return host.clipsOf(t) || []; }
+        function readonly(c) { return !!(c.readonly || (c.drums && !c.drums.locked)); }   // batterista: solo se bloccata
         // Studio: la curva letta deve essere della revisione corrente; editor: la ricarica la fa l'editor (stessa clip e controllo).
         function ready(L) { return !!L.ctrl && L.curveCtrl === L.ctrl && (L.attached || L.curveRev === rev()); }
         function hOf(L) { return L.attached ? L.curve.clientHeight : CURVE_H; }
@@ -295,7 +296,7 @@
             if (L.single) {
                 var c = singleClip(L);
                 if (!c) return tx('editor.ae_senza_clip');
-                if (c.drums || c.readonly) return tx('editor.ae_clip_batteria');
+                if (readonly(c)) return tx('editor.ae_clip_batteria');
             }
             if (host.busy() || !ready(L)) return tx('editor.ae_attendi');
             return null;
@@ -406,7 +407,7 @@
                 clipsOf(L.t).forEach(function (c) {                              // zone delle clip in trasparenza (batteria: piu' scura)
                     var x0 = Math.max(0, M.beatToX(v, c.start_beat)), x1 = Math.min(w, M.beatToX(v, c.end_beat));
                     if (x1 <= x0) return;
-                    ctx.globalAlpha = c.drums || c.readonly ? 0.05 : 0.14; ctx.fillStyle = color; ctx.fillRect(x0, 0, x1 - x0, h);
+                    ctx.globalAlpha = readonly(c) ? 0.05 : 0.14; ctx.fillStyle = color; ctx.fillRect(x0, 0, x1 - x0, h);
                     ctx.globalAlpha = 0.5; ctx.fillRect(x0, 0, 1, h); ctx.fillRect(x1 - 1, 0, 1, h);
                     ctx.globalAlpha = 1;
                 });
@@ -558,7 +559,7 @@
             if (e.button !== undefined && e.button !== 0) return;
             var p = local(L, e), beat = laneBeat(p.x), clip = clipAt(L.t, beat), h = hOf(L);
             if (!clip) { if (!L.single) host.showReason(tx('studio.auto_fuori_clip')); return; }          // fuori dalle clip: nessun gesto
-            if (clip.drums || clip.readonly) { host.showReason(tx('editor.ae_clip_batteria')); return; }
+            if (readonly(clip)) { host.showReason(tx('editor.ae_clip_batteria')); return; }
             e.preventDefault();
             try { L.curve.setPointerCapture(e.pointerId); } catch (_e) { /* ignorato */ }
             var g = { kind: ae.tool, clip: clip, x0: p.x, y0: p.y, x: p.x, y: p.y, moved: false, b0: beat };

@@ -28,6 +28,7 @@
     var el = {};
     var ui = {
         ppb: state.getPref('studio.zoom', model.DEFAULT_ZOOM),
+        zoomY: model.clampZoomY(state.getPref('studio.zoomY', 1)),
         snap: state.getPref('studio.snap', 0.25),
         tool: 'select',
         multi: false,
@@ -158,7 +159,7 @@
         var t = transport(), d = daw();
         return units.beatsToBBT(b, t.beats_per_measure || d.beats_per_measure || 4, t.beat_unit || d.beat_unit || 4).text;
     }
-    function trackLayout() { return model.trackGeometry(ui.rowSizes, hiddenNow(), laneExtra()); }
+    function trackLayout() { return model.trackGeometry(ui.rowSizes, hiddenNow(), laneExtra(), ui.zoomY); }
     function laneExtra() { var ex = []; if (lanes) for (var t = 0; t < 16; t++) ex[t] = lanes.extra(t); return ex; }
 
     // Sorgente e suono nell'intestazione (stessi dati del mixer di Suona): "Pi · Grand Piano", "Tastiera", alias.
@@ -450,7 +451,8 @@
             var rowHeight = geometry.heights[t];
             row.hidden = isHidden(t);
             row.style.height = rowHeight + 'px';
-            if (row.getAttribute('data-size') !== ui.rowSizes[t]) row.setAttribute('data-size', ui.rowSizes[t]);   // CSS: suono/volume per altezza
+            var size = rowHeight < model.TRACK_SIZES.medium - 8 ? 'compact' : rowHeight >= model.TRACK_SIZES.large - 10 ? 'large' : 'medium';
+            if (row.getAttribute('data-size') !== size) row.setAttribute('data-size', size);   // CSS: suono/volume secondo l'altezza vera
             var color = trackColor(d, t);
             var head = row.firstChild;
             head.firstChild.style.background = color;
@@ -615,6 +617,7 @@
         if (tnote) tnote.hidden = !Array.isArray(d.tempo);
         setText(el.tempoMeter, mt.text);
         el.tempoBtn.disabled = playing || rec;
+        if (ui.clickRow) ui.clickRow.render();
         renderPlayhead();
     }
 
@@ -1396,7 +1399,9 @@
         return h ? Number(h.getAttribute('data-st-head')) : null;
     }
     function clearLong(d) { if (d && d.longTimer) { clearTimeout(d.longTimer); d.longTimer = null; } }
-    function stopInertia() { if (ui.inertia) { ui.inertia.stop = true; ui.inertia = null; } }
+    function stopInertia() { if (ui.inertia) { ui.inertia.stop(); ui.inertia = null; } }
+    // Inerzia dopo uno scorrimento col dito (touch_gesture.js); un nuovo tocco la interrompe.
+    function startInertia(samples, now) { stopInertia(); ui.inertia = MS.touchGesture.fling(el.scroll, samples, now); }
 
     function onPointerDown(e) {
         if (e.button !== undefined && e.button !== 0) return;
@@ -1412,12 +1417,17 @@
         var clipEl = e.target.closest('.st-clip');
         var lane = e.target.closest('.st-lane');
         var ht = lane ? null : headTrack(e.target);
-        if (!lane && ht === null) return;
+        // Spazio vuoto sotto le tracce: col dito scorre (il pizzico a due dita e' gia' partito sopra).
+        var blank = !lane && ht === null;
+        if (blank && (!isTouch(e) || (e.target.closest && e.target.closest('button, a')))) return;
         var t = lane ? Number(lane.getAttribute('data-st-lane')) : ht;
         var s = sel();
         var d0 = { x: e.clientX, y: e.clientY, t: t, lane: lane, pointerId: e.pointerId, moved: false, touch: isTouch(e),
                    startBeat: lane ? laneBeat(lane, e.clientX) : 0, sl: el.scroll.scrollLeft, st: el.scroll.scrollTop, samples: [] };
-        if (ht !== null) {
+        if (blank) {
+            d0.mode = 'pan';
+            d0.blank = true;
+        } else if (ht !== null) {
             // Intestazione: il tocco resta ai suoi pulsanti; se il dito si muove scorre, se resta premuto apre il menu traccia.
             if (!d0.touch) return;
             d0.mode = 'pan';
@@ -1443,8 +1453,8 @@
         } else {
             d0.mode = d0.touch ? 'pan' : 'range';
         }
-        try { (d0.lane || el.rows).setPointerCapture(e.pointerId); } catch (x) { /* ignore */ }
-        if (d0.touch) d0.longTimer = setTimeout(function () { onLongPress(d0); }, LONG_MS);
+        try { (d0.lane || (blank ? el.scroll : el.rows)).setPointerCapture(e.pointerId); } catch (x) { /* ignore */ }
+        if (d0.touch && !blank) d0.longTimer = setTimeout(function () { onLongPress(d0); }, LONG_MS);
         ui.drag = d0;
     }
 
@@ -1473,10 +1483,30 @@
         openCtx(d.x, d.y);
     }
 
-    // Due dita: scorrimento e pizzico (zoom sui livelli di ZOOM_LEVELS, fermo il punto sotto le dita).
+    // Due dita: scorrimento e pizzico, fermo il punto sotto le dita. Dita affiancate = zoom del tempo (livelli di
+    // ZOOM_LEVELS), una sopra l'altra = altezza delle tracce, in diagonale = entrambi (touch_gesture.pinch).
+    function touchPair() {
+        var ids = Object.keys(ui.touches);
+        return [ui.touches[ids[0]], ui.touches[ids[1]]];
+    }
     function touchCentre() {
-        var ids = Object.keys(ui.touches), a = ui.touches[ids[0]], b = ui.touches[ids[1]];
-        return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) };
+        var p = touchPair();
+        return { x: (p[0].x + p[1].x) / 2, y: (p[0].y + p[1].y) / 2 };
+    }
+    // Riga sotto il punto y dello schermo e frazione della sua altezza (lane delle automazioni compresa).
+    function rowAnchor(clientY) {
+        var g = trackLayout(), extra = laneExtra(), y = clientY - el.rows.getBoundingClientRect().top, a = null;
+        for (var t = 0; t < model.ROWS; t++) {
+            if (isHidden(t)) continue;
+            var h = g.heights[t] + (extra[t] > 0 ? extra[t] : 0);
+            a = { t: t, f: Math.max(0, Math.min(1, (y - g.tops[t]) / h)) };
+            if (y < g.tops[t] + h) break;
+        }
+        return a;
+    }
+    function rowAnchorY(a) {
+        var g = trackLayout(), extra = laneExtra();
+        return g.tops[a.t] + a.f * (g.heights[a.t] + (extra[a.t] > 0 ? extra[a.t] : 0));
     }
     function startGesture() {
         var d = ui.drag;
@@ -1488,29 +1518,34 @@
             showReason('');
         }
         closeCtx();
-        var c = touchCentre();
+        var p = touchPair(), c = touchCentre();
         var rect = el.scroll.getBoundingClientRect();
-        ui.gest = { cx: c.x, cy: c.y, dist: c.dist, sl: el.scroll.scrollLeft, st: el.scroll.scrollTop, ppb: ui.ppb,
+        ui.gest = { samples: [], a: p[0], b: p[1], ppb: ui.ppb, zoomY: ui.zoomY, row: rowAnchor(c.y),
                     beat: model.xToBeat(el.scroll.scrollLeft + c.x - rect.left - HEAD_W, ui.ppb) };
         ui.suppressClick = true;
     }
-    function moveGesture() {
-        var g = ui.gest, c = touchCentre();
-        var want = g.ppb * c.dist / g.dist, levels = model.ZOOM_LEVELS, best = ui.ppb;
-        for (var i = 0; i < levels.length; i++) if (Math.abs(Math.log(levels[i] / want)) < Math.abs(Math.log(best / want))) best = levels[i];
-        if (best !== ui.ppb) {
-            ui.ppb = best;
-            state.setPref('studio.zoom', best);
+    function moveGesture(now) {
+        var g = ui.gest, p = touchPair(), c = touchCentre();
+        var k = MS.touchGesture.pinch(g.a, g.b, p[0], p[1]);
+        var ppb = k.x === 1 ? ui.ppb : MS.touchGesture.nearest(model.ZOOM_LEVELS, g.ppb * k.x);
+        var zoomY = k.y === 1 ? ui.zoomY : model.clampZoomY(g.zoomY * k.y);
+        if (ppb !== ui.ppb || zoomY !== ui.zoomY) {
+            if (ppb !== ui.ppb) state.setPref('studio.zoom', ppb);
+            if (zoomY !== ui.zoomY) state.setPref('studio.zoomY', zoomY);
+            ui.ppb = ppb;
+            ui.zoomY = zoomY;
             renderAll();
+            g.samples.length = 0;                                       // si e' zoomato: l'inerzia riparte da qui
         }
+        MS.touchGesture.sample(g.samples, now, c.x, c.y);
         var rect = el.scroll.getBoundingClientRect();
         el.scroll.scrollLeft = Math.max(0, model.beatToX(g.beat, ui.ppb) - (c.x - rect.left - HEAD_W));
-        el.scroll.scrollTop = Math.max(0, g.st - (c.y - g.cy));
+        if (g.row) el.scroll.scrollTop += el.rows.getBoundingClientRect().top + rowAnchorY(g.row) - c.y;
     }
 
     function onPointerMove(e) {
         if (ui.touches && ui.touches[e.pointerId]) ui.touches[e.pointerId] = { x: e.clientX, y: e.clientY };
-        if (ui.gest) { moveGesture(); e.preventDefault(); return; }
+        if (ui.gest) { moveGesture(e.timeStamp); e.preventDefault(); return; }
         var d = ui.drag;
         if (!d || e.pointerId !== d.pointerId) return;
         var dx = e.clientX - d.x, dy = e.clientY - d.y;
@@ -1525,8 +1560,7 @@
         if (d.mode === 'pan') {
             el.scroll.scrollLeft = Math.max(0, d.sl - dx);
             el.scroll.scrollTop = Math.max(0, d.st - dy);
-            d.samples.push({ t: e.timeStamp, x: e.clientX, y: e.clientY });
-            if (d.samples.length > 5) d.samples.shift();
+            MS.touchGesture.sample(d.samples, e.timeStamp, e.clientX, e.clientY);
             ui.suppressClick = true;
             e.preventDefault();
             return;
@@ -1572,33 +1606,15 @@
         e.preventDefault();
     }
 
-    // Inerzia dopo uno scorrimento col dito (rallenta e si ferma; un nuovo tocco la interrompe).
-    function startInertia(d) {
-        var sm = d.samples;
-        if (sm.length < 2) return;
-        var a = sm[0], b = sm[sm.length - 1], dt = Math.max(1, b.t - a.t);
-        if (dt > 120) return;
-        var vx = (b.x - a.x) / dt, vy = (b.y - a.y) / dt;                 // px/ms
-        if (Math.abs(vx) < 0.2 && Math.abs(vy) < 0.2) return;
-        var it = ui.inertia = { stop: false }, last = null;
-        root.requestAnimationFrame(function step(ts) {
-            if (it.stop) return;
-            var ms = last === null ? 16 : Math.min(40, ts - last);
-            last = ts;
-            el.scroll.scrollLeft -= vx * ms;
-            el.scroll.scrollTop -= vy * ms;
-            var k = Math.pow(0.94, ms / 16);
-            vx *= k; vy *= k;
-            if (Math.abs(vx) < 0.02 && Math.abs(vy) < 0.02) { ui.inertia = null; return; }
-            root.requestAnimationFrame(step);
-        });
-    }
-
     function onPointerUp(e) {
         if (ui.touches && ui.touches[e.pointerId]) {
             delete ui.touches[e.pointerId];
             if (ui.gest) {
-                if (Object.keys(ui.touches).length < 2) { ui.gest = null; scheduleCanvas(); }
+                if (Object.keys(ui.touches).length < 2) {
+                    if (e.type === 'pointerup') startInertia(ui.gest.samples, e.timeStamp);
+                    ui.gest = null;
+                    scheduleCanvas();
+                }
                 setTimeout(function () { ui.suppressClick = false; }, 0);
                 return;
             }
@@ -1615,8 +1631,8 @@
         if (d.mode === 'cut') { if (!d.moved) cutAt(d.t, d.clipId, model.snapBeat(d.startBeat, ui.snap)); return; }
         if (d.mode === 'menu') return;
         if (d.mode === 'pan') {
-            if (d.moved) { startInertia(d); return; }
-            if (d.head) return;                                         // tocco sull'intestazione: i suoi pulsanti
+            if (d.moved) { startInertia(d.samples, e.timeStamp); return; }
+            if (d.head || d.blank) return;                              // tocco sull'intestazione (i suoi pulsanti) o sul vuoto
             if (d.longFired) return;
         }
         if (!d.moved) {
@@ -2371,13 +2387,13 @@
                 edit({ method: 'POST', url: '/api/daw/track/' + s.track + '/color', body: { color_index: Number(b.getAttribute('data-st-color')) } }, tx('studio.colore_impostato'));
             }
         });
-        el.rows.addEventListener('pointerdown', onPointerDown);
-        el.rows.addEventListener('pointermove', onPointerMove);
-        el.rows.addEventListener('pointerup', onPointerUp);
-        el.rows.addEventListener('pointercancel', onPointerUp);
+        el.scroll.addEventListener('pointerdown', onPointerDown);
+        el.scroll.addEventListener('pointermove', onPointerMove);
+        el.scroll.addEventListener('pointerup', onPointerUp);
+        el.scroll.addEventListener('pointercancel', onPointerUp);
         el.rows.addEventListener('contextmenu', onContextMenu);
         // dopo uno scorrimento o un gesto a due dita il "click" finale non deve premere pulsanti delle intestazioni
-        el.rows.addEventListener('click', function (e) { if (ui.suppressClick) { e.stopPropagation(); e.preventDefault(); } }, true);
+        el.scroll.addEventListener('click', function (e) { if (ui.suppressClick) { e.stopPropagation(); e.preventDefault(); } }, true);
         el.rows.addEventListener('pointermove', onCutHover);
         el.rows.addEventListener('pointerleave', function () { el.cutline.hidden = true; });
         el.rows.addEventListener('keydown', function (e) {
@@ -2577,6 +2593,10 @@
             if (!visible()) return;
             for (var t = 0; t < 16; t++) renderHeadSound(el.rowEls[t].firstChild, t);
         });
+        state.subscribe('drumkit', function () {          // nome del kit MatSynth sul canale 10
+            if (!visible()) return;
+            for (var t = 0; t < 16; t++) renderHeadSound(el.rowEls[t].firstChild, t);
+        });
         doc.addEventListener('matsynth:viewchange', function (e) {
             if (e.detail && e.detail.view === 'studio') {
                 root.requestAnimationFrame(function () {
@@ -2632,6 +2652,7 @@
         el.returnStart.checked = ui.returnToStart;
         el.root.querySelector('#st-follow').setAttribute('aria-pressed', String(ui.follow));
         buildRows();
+        if (MS.studioClick) ui.clickRow = MS.studioClick.mount(el.rows, { api: api, daw: daw, toast: toast, refresh: refreshIfNoUpdate });
         buildSwatches();
         setTool('select');
         wire();

@@ -3,7 +3,10 @@
 startfluid.sh avvia setBfree (pacchetto Debian: solo JACK MIDI) e a2jmidid. Il router scrive su ALSA, quindi
 lo strumento esce sulla porta "Midi Through", che a2jmidid porta all'ingresso JACK di setBfree.
 setBfree ascolta i canali MIDI 1 (upper), 2 (lower) e 3 (pedali). I CC 70-78 sono i drawbar: alla parte si
-concede solo il volume (CC7, pedale di espressione), cosi' attacco, filtro ecc. non spostano i drawbar.
+concede solo il volume (CC7), cosi' attacco, filtro ecc. non spostano i drawbar.
+Nel setBfree del pacchetto il CC7 e' il pedale di swell, prima dell'overdrive: cambia anche la distorsione. Quello
+compilato da MatSynth (home/matteo/setbfree, `OWN_BINARY`) ne fa il volume generale dopo il Leslie; lo swell
+(espressione) resta sul CC11. Se il nostro manca si usa quello del pacchetto.
 """
 
 import os
@@ -19,7 +22,7 @@ ORGAN_ALIAS = 'organ'
 ORGAN_DEVICE = {'label': 'Organo', 'input': None,
                 'output': {'descriptor': {'client': 'Midi Through', 'port': 'Midi Through Port-0'}},
                 'controls': ['7']}
-SHARED_CC = ('7',)        # l'espressione e' una sola per i tre manuali: le parti dell'organo hanno lo stesso volume
+SHARED_CC = ('7',)        # il volume e' uno solo per i tre manuali: le parti dell'organo hanno lo stesso volume
 
 
 def ensure_device(router):
@@ -177,6 +180,14 @@ class OrganSetup:
 # comando (al posto di "midi.port=..." restano "midi.port" e il valore separati) e rilanciata cosi' perde il MIDI.
 DEFAULT_ARGV = ['setBfree', 'midi.port=a2j:Midi Through.*capture.*',
                 'jack.out.left=system:playback_1', 'jack.out.right=system:playback_2']
+OWN_BINARY = '/home/matteo/setbfree/setBfree'
+
+
+def binary():
+    """Il setBfree di MatSynth se c'e', se no quello del pacchetto (come startfluid.sh)."""
+    return OWN_BINARY if os.access(OWN_BINARY, os.X_OK) else 'setBfree'
+
+
 MIDI_PORT_RE = r'a2j:Midi Through.*capture.*'      # = midi.port qui sopra
 MIDI_IN = 'setBfree:midi_in'
 LOG_PATH = '/tmp/setbfree.log'
@@ -236,7 +247,7 @@ class OrganProcess:
         try:
             self._on_phase('stopping', {})
             pids = self._pids()
-            argv = list(DEFAULT_ARGV)
+            argv = [binary()] + DEFAULT_ARGV[1:]
             self._stop(pids)
             self._on_phase('starting', {})
             log = open(self._log, 'ab')

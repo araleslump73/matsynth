@@ -14,7 +14,8 @@ snapshot di Annulla copiano le clip in modo superficiale).
 
 Una clip bloccata (`drums['locked']`) non si rigenera mai: le sue note restano quelle
 che c'erano quando e' stata bloccata, qualunque cosa cambi nel brano (musica, clip
-vicine, metro, tempo). Sposta, dividi, duplica, copia la trattano come una clip MIDI
+vicine, metro, tempo). Per questo le sue note si modificano a mano (piano roll, eventi,
+automazioni) come quelle di una clip MIDI; sbloccandola le modifiche si perdono. Sposta, dividi, duplica, copia la trattano come una clip MIDI
 (le note viaggiano con lei); le sue impostazioni non si cambiano finche' non la si
 sblocca, e sbloccandola torna a seguire il brano (si rigenera).
 """
@@ -29,7 +30,7 @@ import project_store
 import sound_ring
 
 MAX_DRUM_BEATS = 2048.0
-TRACK_MIX = ('cymbals', 'dynamics')   # impostazioni di tutta la traccia, non della singola clip
+TRACK_MIX = ('cymbals', 'dynamics') + tuple(drummer.VOLUME_PARTS)   # di tutta la traccia, non della singola clip
 
 
 def is_locked(clip):
@@ -195,7 +196,9 @@ class DrummerClipsMixin:
                 follow = c['drums'].get('follow', 'auto')
                 ctx = self._drum_context(follow if follow != ch else 'none', music, made, dm)
                 contexts[int(c['id'])] = ctx
-                plan[int(c['id'])] = (ch, start, end, dm, _sound(c['drums']),
+                # Il tempo all'inizio della clip: abbellimenti, tasca e umanizzazione sono in ms, quindi un
+                # cambio di tempo riscrive le note.
+                plan[int(c['id'])] = (ch, start, end, dm, float(self.tempo.bpm_at(start)), _sound(c['drums']),
                                       _sound(prev['drums']) if prev else None, _sound(nxt['drums']) if nxt else None,
                                       end_fill, ctx.signature(start / dm.scale, end / dm.scale) if ctx else None)
         self._drum_ctx = contexts
@@ -218,9 +221,9 @@ class DrummerClipsMixin:
             keep = [i for i, cid in enumerate(ids) if cid not in mine]
             new_events = [events[i] for i in keep]
             new_ids = array('H', [ids[i] for i in keep])
-            for cid, (_ch, start, end, shape, settings, prev, nxt, end_fill, _sig) in mine.items():
+            for cid, (_ch, start, end, shape, bpm, settings, prev, nxt, end_fill, _sig) in mine.items():
                 generated = drummer.generate_in(
-                    shape, settings, start, end, self.tempo.bpm_at(start), channel=ch, prev_settings=prev,
+                    shape, settings, start, end, bpm, channel=ch, prev_settings=prev,
                     next_settings=nxt, end_fill=end_fill, context=self._drum_ctx.get(cid))
                 new_events += generated
                 new_ids += array('H', [cid]) * len(generated)
@@ -253,16 +256,21 @@ class DrummerClipsMixin:
             self.router.release_tracks(channels)
 
     def _drum_clip_ids(self, channel):
-        """Gli ID delle clip batterista della traccia: le loro note non si toccano a mano."""
+        """Gli ID delle clip batterista della traccia (bloccate o no): le operazioni su tutta la traccia
+        (quantizza, trasponi, cancella intervallo) non toccano le loro note."""
         return {int(c['id']) for c in self.clips.get(channel, ()) if 'drums' in c}
+
+    def _drum_readonly_ids(self, channel):
+        """Gli ID delle clip batterista non bloccate: le loro note si rigenerano, quindi non si toccano a mano."""
+        return {int(c['id']) for c in self.clips.get(channel, ()) if 'drums' in c and not is_locked(c)}
 
     def _refuse_drum_edit(self, channel, indices):
         """True (con errore) se fra gli eventi `indices` ce n'e' di una clip batterista."""
-        drum_ids = self._drum_clip_ids(channel)
+        drum_ids = self._drum_readonly_ids(channel)
         if drum_ids:
             ids = self._ids(channel)
             if any(isinstance(i, int) and 0 <= i < len(ids) and ids[i] in drum_ids for i in indices):
-                self._nope('DRUM_CLIP', 'Note del batterista: usa "Converti in MIDI" per modificarle')
+                self._nope('DRUM_CLIP', 'Note del batterista: blocca la clip per modificarle')
                 return True
         return False
 

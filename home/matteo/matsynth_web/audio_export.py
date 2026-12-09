@@ -1,6 +1,6 @@
 """Esportazione audio del brano in WAV, registrata in tempo reale da JACK, e conversione dei WAV in MP3.
 
-Il brano suona dall'inizio (senza loop e senza metronomo) mentre `matrec` (home/matteo/mateq/matrec.c, un client
+Il brano suona dall'inizio (senza loop; il click solo se richiesto: CLICK_MODES) mentre `matrec` (home/matteo/mateq/matrec.c, un client
 JACK a parte) scrive su disco quello che esce da FluidSynth e Mug-73, passando dall'EQ quando e' in funzione.
 Mute, solo e manopole registrate valgono come nell'ascolto. Entra nel file anche quello che si suona dal vivo
 durante l'esportazione; le tracce su strumenti esterni no (il loro audio non passa dal Pi).
@@ -34,6 +34,9 @@ MAX_NAME = 60
 MP3_KBPS = 192
 BUSY = ('recording', 'converting')
 EXTENSIONS = {'.wav': 'audio/wav', '.mp3': 'audio/mpeg'}
+# Click nel file: senza, sommato su entrambi i lati, oppure solo su un lato con la musica in mono sull'altro.
+CLICK_MODES = ('none', 'mix', 'left', 'right')
+CLICK_PORT = 'matape:click'
 
 
 class ExportError(Exception):
@@ -79,6 +82,19 @@ def jack_capture(jack_factory=jack_routes.Jack):
     if not left and not right:
         raise ExportError('AUDIO_UNAVAILABLE', 'Nessun synth collegato alle uscite: non c\'e\' niente da registrare.')
     return left, right, rate
+
+
+def click_layout(mode, left, right):
+    """-> (porte a sinistra, porte a destra, guadagni) con il click come richiesto. Il lato della musica in mono
+    somma sinistra e destra: a meta' volume per non saturare."""
+    if mode == 'mix':
+        return left + [CLICK_PORT], right + [CLICK_PORT], (1.0, 1.0)
+    if mode in ('left', 'right'):
+        mono = list(dict.fromkeys(left + right))
+        if mode == 'left':
+            return [CLICK_PORT], mono, (1.0, 0.5)
+        return mono, [CLICK_PORT], (0.5, 1.0)
+    return left, right, (1.0, 1.0)
 
 
 def safe_name(name, now=None):
@@ -176,9 +192,11 @@ class AudioExporter:
 
     # ── Avvio ──
 
-    def start(self, name):
+    def start(self, name, click='none'):
         """Prepara e avvia (la registrazione prosegue in un thread). Rifiuti: ExportError."""
-        return self._begin('recording', 'export', lambda: self._launch(name), self._run)
+        if click not in CLICK_MODES:
+            raise ExportError('BAD_REQUEST', f'click: {", ".join(CLICK_MODES)}', {'field': 'click'})
+        return self._begin('recording', 'export', lambda: self._launch(name, click), self._run)
 
     def _begin(self, state, kind, launch, run):
         """Prenota l'unica operazione, la avvia con `launch()` e la segue in un thread con `run(*launch())`."""
@@ -208,7 +226,7 @@ class AudioExporter:
         if shutil.disk_usage(directory).free < need:
             raise ExportError('DISK_FULL', f'Spazio insufficiente: servono circa {need // (1024 * 1024)} MB liberi.')
 
-    def _launch(self, name):
+    def _launch(self, name, click='none'):
         daw = self.daw
         binary, directory = self._binary(), self._directory()
         if not os.path.isfile(binary):
@@ -220,8 +238,14 @@ class AudioExporter:
         left, right, rate = self._capture()
 
         proc, part, position = None, None, daw.timeline_position
-        daw.begin_export()
+        daw.begin_export(click != 'none')
         try:
+            gains = (1.0, 1.0)
+            if click != 'none':
+                engine = daw.audio_engine
+                if engine is None or not engine.click_ready():
+                    raise ExportError('AUDIO_UNAVAILABLE', 'Il click nel file richiede JACK e matape aggiornato.')
+                left, right, gains = click_layout(click, left, right)
             end = daw.song_end_seconds()
             if end is None:
                 raise ExportError('NOTHING_TO_PLAY', 'Nessuna traccia da riprodurre.')
@@ -231,7 +255,7 @@ class AudioExporter:
             self._check_space(directory, int((duration + STUCK_MARGIN) * rate * 4) + DISK_MARGIN)
             filename = free_filename(directory, safe_name(name))
             part = os.path.join(directory, filename + '.part')
-            proc = self._start_recorder(binary, part, left, right, int(duration + STUCK_MARGIN * 2))
+            proc = self._start_recorder(binary, part, left, right, int(duration + STUCK_MARGIN * 2), gains)
             daw.set_position(0)
             proc.stdin.write('go\n')
             proc.stdin.flush()
@@ -251,8 +275,10 @@ class AudioExporter:
             self._restore(position)
             raise
 
-    def _start_recorder(self, binary, part, left, right, max_seconds):
+    def _start_recorder(self, binary, part, left, right, max_seconds, gains=(1.0, 1.0)):
         cmd = [binary, '--out', part, '--max-seconds', str(max_seconds)]
+        if gains != (1.0, 1.0):
+            cmd += ['--gain-left', str(gains[0]), '--gain-right', str(gains[1])]
         for flag, ports in (('--left', left), ('--right', right)):
             for p in ports:
                 cmd += [flag, p]

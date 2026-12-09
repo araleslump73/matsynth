@@ -307,13 +307,24 @@
         function exportAudio() {
             return ui.prompt({ title: tx('library_midi.esporta_audio'), label: tx('library_midi.nome_del_file_audio'), value: current().name || '', maxLength: 60, confirmLabel: tx('library_midi.registra') }).then(function (name) {
                 if (name === null) return { ok: false, cancelled: true };
-                return api.request('POST', '/api/audio_export', { name: name }, { timeout: 30000 }).then(function (r) {
-                    if (!r.ok) return problem(tx('library_midi.audio_non_esportato'), errText(r)).then(function () { return { ok: false, error: r.error }; });
-                    myJob = r.body.export.job;
-                    ui.notify(tx('library_midi.audio_avviato'), 'ok');
-                    audioStatus(r.body.export);
-                    return { ok: true };
+                return ui.choice({ title: tx('library_midi.click_nel_file'), body: [tx('library_midi.click_nel_file_testo')], dismissId: 'cancel', actions: [
+                    { id: 'none', label: tx('library_midi.click_no'), kind: 'primary' },
+                    { id: 'mix', label: tx('library_midi.click_mix') },
+                    { id: 'left', label: tx('library_midi.click_sinistra') },
+                    { id: 'right', label: tx('library_midi.click_destra') }
+                ] }).then(function (click) {
+                    if (click === 'cancel') return { ok: false, cancelled: true };
+                    return startAudio(click === 'none' ? { name: name } : { name: name, click: click });
                 });
+            });
+        }
+        function startAudio(body) {
+            return api.request('POST', '/api/audio_export', body, { timeout: 30000 }).then(function (r) {
+                if (!r.ok) return problem(tx('library_midi.audio_non_esportato'), errText(r)).then(function () { return { ok: false, error: r.error }; });
+                myJob = r.body.export.job;
+                ui.notify(tx('library_midi.audio_avviato'), 'ok');
+                audioStatus(r.body.export);
+                return { ok: true };
             });
         }
         function cancelAudio() {

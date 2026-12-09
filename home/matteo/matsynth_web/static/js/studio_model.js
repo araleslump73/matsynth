@@ -66,12 +66,19 @@
         return TRACK_SIZE_ORDER[(i < 0 ? 0 : i + 1) % TRACK_SIZE_ORDER.length];
     }
 
-    function trackGeometry(sizes, hidden, extra) {
+    // Zoom verticale (pizzico): fattore sulle altezze delle tre misure, a passi del 5%; mai sotto la misura compatta.
+    var ZOOM_Y_MIN = 0.6, ZOOM_Y_MAX = 2.5;
+    function clampZoomY(z) {
+        z = Number(z);
+        return z > 0 ? Math.max(ZOOM_Y_MIN, Math.min(ZOOM_Y_MAX, Math.round(z * 20) / 20)) : 1;
+    }
+
+    function trackGeometry(sizes, hidden, extra, zoomY) {
         var tops = [], heights = [], totalHeight = 0;
         var rows = hidden && hidden.length > 16 ? hidden.length : 16;
         for (var t = 0; t < rows; t++) {
             var size = sizes && Object.prototype.hasOwnProperty.call(TRACK_SIZES, sizes[t]) ? sizes[t] : 'medium';
-            var height = TRACK_SIZES[size];
+            var height = Math.max(TRACK_SIZES.compact, Math.round(TRACK_SIZES[size] * clampZoomY(zoomY || 1)));
             tops[t] = totalHeight;
             heights[t] = height;
             if (!(hidden && hidden[t])) totalHeight += height + (extra && extra[t] > 0 ? extra[t] : 0);   // extra: lane delle automazioni sotto la riga
@@ -499,6 +506,7 @@
         zoomStep: zoomStep,
         nextTrackSize: nextTrackSize,
         trackGeometry: trackGeometry,
+        clampZoomY: clampZoomY,
         clipsOf: clipsOf,
         firstNoteFrom: firstNoteFrom,
         findClip: findClip,

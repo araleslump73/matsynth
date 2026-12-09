@@ -103,7 +103,15 @@ class PureTest(unittest.TestCase):
     def test_plan_and_live_pairs(self):
         self.assertEqual(jr.plan({1, 2}, {3}), ([3], [1, 2]))
         self.assertEqual(jr.live_pairs({1, 3}, {2, 4}), (['1,2', '3,4'], False))
-        self.assertEqual(jr.live_pairs({1}, {1}), ([], True))       # entrambi i canali sull'uscita 1
+        self.assertEqual(jr.live_pairs({1}, {1}), (['1'], False))   # mono sull'uscita 1
+        self.assertEqual(jr.live_pairs({1}, set()), ([], True))     # un canale solo
+        self.assertEqual(jr.live_pairs({1, 2}, {2}), (['1,2', '2'], False))   # stereo su 1-2 piu' mono sulla 2
+        self.assertEqual(jr.live_pairs({1, 3}, {2, 3}), (['1,2', '3'], False))
+        self.assertEqual(jr.wanted_channels(['1,2', '3']), ({1, 3}, {2, 3}))
+        self.assertEqual(jr.usable_pairs(['2', '5'], 4), (['2'], ['5']))
+        self.assertTrue(jr.valid_dest('18'))
+        for bad in ('0', '02', '65', '2,3', 2):
+            self.assertFalse(jr.valid_dest(bad), bad)
         self.assertEqual(jr.live_pairs(set(), set()), ([], False))
         self.assertEqual(jr.playback_index('system:playback_12'), 12)
         self.assertIsNone(jr.playback_index('system:capture_1'))

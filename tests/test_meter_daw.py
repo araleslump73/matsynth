@@ -7,6 +7,7 @@ import unittest
 import unittest.mock
 
 import helpers
+import beat_click
 import midi_router
 import project_store as ps
 from daw_recorder import MultiTrackDAW
@@ -46,31 +47,21 @@ class ClickTests(unittest.TestCase):
         self.assertEqual(self._count_in(7, 8, 3.5), [A, W, G, W, G, W, W])
         self.assertEqual(self._count_in(7, 8, 3.5, [3, 2, 2]), [A, W, W, G, W, G, W])
 
-    def _metronome_at(self, daw, seconds):
-        sent = []
-        daw.timeline_position = seconds
-        with unittest.mock.patch.object(daw.router, 'internal_available', return_value=True), \
-                unittest.mock.patch.object(daw.router, 'send_internal', side_effect=sent.append):
-            daw.metronome_stop_event.clear()
-            daw.last_beat = -1
-            th = threading.Thread(target=daw._metronome_loop)
-            th.start()
-            wait_until(lambda: sent, timeout=2)
-            daw.metronome_stop_event.set()
-            th.join(2)
-        return (sent[0].note, sent[0].velocity), daw.last_beat
+    def _metronome(self, daw, start, end):
+        """Click del trasporto con la posizione 0 all'istante 0: [((nota, velocity), pulsazione)]."""
+        got = beat_click.window(daw.tempo, daw.meter, (0.0, 0.0), None, start, end)
+        pulse = daw.meter.pulse_beats
+        return [(daw._click_of(a), int(round(daw.tempo.s2b(t) / pulse))) for t, a in got]
 
     def test_metronome_clicks_every_eighth_in_seven_eight(self):
         daw = helpers.make_daw(bpm=60)[0]                     # 1 quarto = 1 s, 1 ottavo = 0.5 s
         daw.set_time_signature(7, 8)
         expected = [A, W, G, W, G, W, W, A]                    # 2+2+3, poi la battuta dopo
-        for i, exp in enumerate(expected):
-            self.assertEqual(self._metronome_at(daw, i * 0.5 + 0.01), (exp, i), i)
+        self.assertEqual(self._metronome(daw, 0.0, 4.0), [(e, i) for i, e in enumerate(expected)])
 
     def test_metronome_four_four_is_unchanged(self):
         daw = helpers.make_daw(bpm=60)[0]
-        self.assertEqual(self._metronome_at(daw, 4.01), (A, 4))
-        self.assertEqual(self._metronome_at(daw, 5.01), (G, 5))
+        self.assertEqual(self._metronome(daw, 4.0, 6.0), [(A, 4), (G, 5)])
 
 
 class MeterDawTests(unittest.TestCase):

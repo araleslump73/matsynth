@@ -200,10 +200,15 @@ PRESETS = {
         'worn': {'osc.compartment-crosstalk': 0.05, 'osc.transformer-crosstalk': 0.02,
                  'osc.terminalstrip-crosstalk': 0.05, 'osc.wiring-crosstalk': 0.05},
     },
+    # Con il modello 'click' l'attacco e' un gradino anche a livello 0 (tonegen.c, initEnvelopes): per toglierlo
+    # serve un modello morbido.
     'click': {
-        'none': {'osc.attack.click.level': 0.0, 'osc.release.click.level': 0.0},
-        'standard': {'osc.attack.click.level': 0.5, 'osc.release.click.level': 0.25},
-        'strong': {'osc.attack.click.level': 0.9, 'osc.release.click.level': 0.6},
+        'none': {'osc.attack.model': 'cosine', 'osc.release.model': 'linear',
+                 'osc.attack.click.level': 0.0, 'osc.release.click.level': 0.0},
+        'standard': {'osc.attack.model': 'click', 'osc.release.model': 'linear',
+                     'osc.attack.click.level': 0.5, 'osc.release.click.level': 0.25},
+        'strong': {'osc.attack.model': 'click', 'osc.release.model': 'linear',
+                   'osc.attack.click.level': 0.9, 'osc.release.click.level': 0.6},
     },
 }
 

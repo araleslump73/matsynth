@@ -139,7 +139,8 @@ class ExporterTest(unittest.TestCase):
         started = self.exporter.start('Prova')
         self.assertEqual(started['state'], 'recording')
         self.assertTrue(self.daw.exporting)
-        self.assertIsNone(self.daw.metronome_thread)                # niente click nel file
+        self.assertIsNone(self.daw._click_source())                 # niente click nel file
+        self.assertFalse(self.daw._click_wanted())
         st = self.finish()
         self.assertEqual((st['state'], st['filename'], st['error']), ('done', 'Prova.wav', None))
         self.assertEqual(self.wav_files(), ['Prova.wav'])

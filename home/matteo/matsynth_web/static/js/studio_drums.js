@@ -38,7 +38,11 @@
     var PAD = { x: 'complexity', y: 'loudness' };
     // Slider sotto il pad, e quello che vale per tutta la traccia.
     var SLIDERS = [['fill', 'drummer.fill'], ['ghosts', 'drummer.ghost'], ['swing', 'drummer.swing'], ['humanizer', 'drummer.umanizza']];
-    var TRACK_SLIDERS = [['dynamics', 'drummer.dinamica'], ['cymbals', 'drummer.crash_splash']];
+    var TRACK_SLIDERS = [['dynamics', 'drummer.dinamica']];
+    // Volume di ogni pezzo del kit, anche questi per tutta la traccia (in un riquadro che si apre a richiesta).
+    var VOLUME_SLIDERS = [['vol_kick', 'drummer.vol_cassa'], ['vol_snare', 'drummer.vol_rullante'],
+        ['vol_hihat', 'drummer.vol_hihat'], ['vol_ride', 'drummer.vol_ride'], ['vol_toms', 'drummer.tom'],
+        ['cymbals', 'drummer.crash_splash'], ['vol_perc', 'drummer.percussioni']];
     // Pezzi del kit: impostazione, nome, icona.
     var KIT = [['kick_snare', 'drummer.cassa_rullante', 'fa-drum'], ['toms', 'drummer.tom', 'fa-drum-steelpan'],
         ['hats_ride', 'drummer.piatti', 'fa-compact-disc'], ['percussion', 'drummer.percussioni', 'fa-bell']];
@@ -120,6 +124,7 @@
     }
 
     var api = { PACES: PACES, STYLES: STYLES, CHARACTERS: CHARACTERS, PICKUPS: PICKUPS, SLIDERS: SLIDERS, TRACK_SLIDERS: TRACK_SLIDERS,
+        VOLUME_SLIDERS: VOLUME_SLIDERS,
         characterOptions: characterOptions, characterInfo: characterInfo, baseDrummer: baseDrummer, pickupOf: pickupOf, pickupStart: pickupStart,
         followValue: followValue, followSetting: followSetting, padValue: padValue, swingAvailable: swingAvailable, controlState: controlState };
 
@@ -403,6 +408,15 @@
 
         var trackSec = section(box, 'fa-layer-group', tx('drummer.tutta_traccia'), 'st-dr-panel');
         TRACK_SLIDERS.forEach(function (s) { sliderRow(trackSec, s[0], tx(s[1])); });
+        var volumes = el('details', { class: 'st-dr-more st-dr-volumes' });
+        var volSum = el('summary', {});
+        volSum.appendChild(el('i', { class: 'fas fa-sliders-h', 'aria-hidden': 'true' }));
+        volSum.appendChild(el('span', {}, tx('drummer.volumi_kit')));
+        volumes.appendChild(volSum);
+        var volBody = el('div', { class: 'st-dr-more-body' });
+        VOLUME_SLIDERS.forEach(function (s) { sliderRow(volBody, s[0], tx(s[1])); });
+        volumes.appendChild(volBody);
+        trackSec.appendChild(volumes);
 
         // Le scelte che si toccano di rado: chiuse, si aprono a richiesta.
         var more = el('details', { class: 'st-dr-more' });
@@ -510,7 +524,7 @@
         ui.pad.el.setAttribute('aria-disabled', String(!can.settings));
         ui.pad.el.tabIndex = can.settings ? 0 : -1;
         var noSwing = !swingAvailable(d.style);
-        SLIDERS.concat(TRACK_SLIDERS).forEach(function (s) {
+        SLIDERS.concat(TRACK_SLIDERS, VOLUME_SLIDERS).forEach(function (s) {
             var sl = ui.sliders[s[0]];
             sl.off = s[0] === 'swing' && noSwing;
             if (doc.activeElement !== sl.input) {

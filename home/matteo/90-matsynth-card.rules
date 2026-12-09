@@ -1,0 +1,3 @@
+# Scheda audio collegata: matsynth-card decide se riavviare MatSynth (vedi matsynth-card.sh).
+# controlC* compare quando la scheda e' registrata del tutto; N e' il numero della scheda.
+ACTION=="add", SUBSYSTEM=="sound", KERNEL=="controlC*", RUN+="/usr/local/sbin/matsynth-card card%n"

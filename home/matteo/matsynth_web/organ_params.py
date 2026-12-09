@@ -14,6 +14,7 @@ LESLIE_SLOW, LESLIE_STOP, LESLIE_FAST = 0, 1, 2
 _ALL, _UPPER = (0, 1, 2), (0,)
 CONTROLS = {
     'leslie':     (1, 2, LESLIE_SLOW, _ALL),
+    'expression': (11, 127, 127, _ALL),          # pedale di swell: prima dell'overdrive, cambia anche la distorsione
     'od_on':      (65, 1, 0, _ALL),
     'od_char':    (93, 127, 0, _UPPER),
     'reverb':     (91, 127, 13, _UPPER),

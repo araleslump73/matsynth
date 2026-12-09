@@ -47,7 +47,7 @@
         loaded: false, loading: false, reloadAgain: false, loadTimer: null,
         sel: [], pendingKeys: null, pendingRev: null,
         busy: false, lastDawSeq: 0,
-        drag: null, pointers: {}, raf: false,
+        drag: null, pointers: {}, inertia: null, raf: false,
         cursorBeat: null, fitPending: false,
         events: [], evRows: [], evSel: {}, evRev: null, evLoading: false, evAgain: false, evRaf: false,
         previewBusy: false, reasonTimer: null, lastPreviewPitch: -1,
@@ -679,6 +679,7 @@
 
     // Mostra il clip aperto (o tutte le note): zoom orizzontale piu' grande che ci sta, note centrate.
     function fit() {
+        stopInertia();
         var w = el.grid.clientWidth || 600, h = el.grid.clientHeight || 300;
         var c = ui.clipId !== null ? findClip(ui.clipId) : null;
         var s, e, list = ui.notes;
@@ -712,21 +713,31 @@
     }
     function selSetOf(list) { var s = {}; list.forEach(function (i) { s[i] = true; }); return s; }
 
+    // Inerzia dopo uno scorrimento col dito (touch_gesture.js). stopInertia: true se stava ancora scorrendo.
+    function stopInertia() {
+        var was = !!(ui.inertia && !ui.inertia.done);
+        if (ui.inertia) ui.inertia.stop();
+        ui.inertia = null;
+        return was;
+    }
+    function startInertia(samples, now) { stopInertia(); ui.inertia = MS.touchGesture.fling(el.scroll, samples, now); }
+
     function onDown(e) {
         if (e.button !== undefined && e.button > 0) return;
         var touch = e.pointerType === 'touch' || e.pointerType === 'pen';
+        var stopped = stopInertia();
         ui.pointers[e.pointerId] = { x: e.clientX, y: e.clientY };
         var ids = Object.keys(ui.pointers);
-        if (ids.length === 2 && ui.tool !== 'pan') {
-            // Secondo dito: annulla il gesto in corso e scorre con due dita.
-            ui.drag = { kind: 'pan2', sx: el.scroll.scrollLeft, sy: el.scroll.scrollTop, c: centroid() };
+        if (ids.length === 2) {
+            // Secondo dito: annulla il gesto in corso; due dita scorrono e fanno il pizzico.
+            startPinch();
             scheduleDraw();
             return;
         }
         if (ids.length > 2) return;
+        if (stopped && touch && ui.tool !== 'pan') return;   // il tocco che ferma lo scorrimento non disegna ne' seleziona
         if (ui.tool === 'pan') {
-            if (touch) return;   // al tocco scorre il browser (touch-action: pan-x pan-y)
-            ui.drag = { kind: 'pan', x0: e.clientX, y0: e.clientY, sx: el.scroll.scrollLeft, sy: el.scroll.scrollTop, moved: true };
+            ui.drag = { kind: 'pan', x0: e.clientX, y0: e.clientY, sx: el.scroll.scrollLeft, sy: el.scroll.scrollTop, moved: true, touch: touch, samples: [] };
             el.scroll.setPointerCapture(e.pointerId);
             return;
         }
@@ -775,6 +786,37 @@
         return { x: xs / k, y: ys / k };
     }
 
+    // Pizzico: dita affiancate = zoom del tempo, una sopra l'altra = zoom delle note, in diagonale = entrambi.
+    // Resta fermo il punto sotto le dita (beat e semitono presi all'appoggio).
+    function pair() {
+        var ids = Object.keys(ui.pointers);
+        return [ui.pointers[ids[0]], ui.pointers[ids[1]]];
+    }
+    function startPinch() {
+        var p = pair(), c = local({ clientX: centroid().x, clientY: centroid().y }, el.scroll);
+        ui.drag = { kind: 'pinch', samples: [], a: p[0], b: p[1], ppb: ui.ppb, rowH: ui.rowH,
+            beat: (el.scroll.scrollLeft + c.x) / ui.ppb, row: (el.scroll.scrollTop + c.y) / ui.rowH };
+    }
+    function movePinch(d, now) {
+        if (Object.keys(ui.pointers).length < 2) return;      // un dito alzato: si aspetta che si alzi anche l'altro
+        var p = pair(), k = MS.touchGesture.pinch(d.a, d.b, p[0], p[1]);
+        var nx = k.x === 1 ? ui.ppb : MS.touchGesture.nearest(M.ZOOM_X, d.ppb * k.x);
+        var ny = k.y === 1 ? ui.rowH : MS.touchGesture.nearest(M.ZOOM_Y, d.rowH * k.y);
+        if (nx !== ui.ppb || ny !== ui.rowH) {
+            if (nx !== ui.ppb) state.setPref('editor.zoomX', nx);
+            if (ny !== ui.rowH) state.setPref('editor.zoomY', ny);
+            ui.ppb = nx; ui.rowH = ny;
+            draw();                                           // subito: lo scroll sotto vuole le nuove dimensioni
+            d.samples.length = 0;                             // si e' zoomato: l'inerzia riparte da qui
+        }
+        var m = centroid();
+        MS.touchGesture.sample(d.samples, now, m.x, m.y);
+        var c = local({ clientX: centroid().x, clientY: centroid().y }, el.scroll);
+        el.scroll.scrollLeft = d.beat * ui.ppb - c.x;
+        el.scroll.scrollTop = d.row * ui.rowH - c.y;
+        scheduleDraw();
+    }
+
     function onMove(e) {
         if (ui.pointers[e.pointerId]) ui.pointers[e.pointerId] = { x: e.clientX, y: e.clientY };
         var d = ui.drag;
@@ -786,15 +828,11 @@
             }
             return;
         }
-        if (d.kind === 'pan2') {
-            var c = centroid();
-            el.scroll.scrollLeft = d.sx - (c.x - d.c.x);
-            el.scroll.scrollTop = d.sy - (c.y - d.c.y);
-            return;
-        }
+        if (d.kind === 'pinch') return movePinch(d, e.timeStamp);
         if (d.kind === 'pan') {
             el.scroll.scrollLeft = d.sx - (e.clientX - d.x0);
             el.scroll.scrollTop = d.sy - (e.clientY - d.y0);
+            MS.touchGesture.sample(d.samples, e.timeStamp, e.clientX, e.clientY);
             return;
         }
         var p = local(e, el.scroll), v = view();
@@ -829,10 +867,17 @@
         delete ui.pointers[e.pointerId];
         var d = ui.drag;
         if (!d) return;
-        if (d.kind === 'pan2') { if (!Object.keys(ui.pointers).length) ui.drag = null; scheduleDraw(); return; }
+        if (d.kind === 'pinch') {
+            var left = Object.keys(ui.pointers).length;
+            if (left === 1 && e.type === 'pointerup') startInertia(d.samples, e.timeStamp);   // al primo dito alzato
+            if (left < 2) d.samples.length = 0;
+            if (!left) ui.drag = null;
+            scheduleDraw();
+            return;
+        }
         ui.drag = null;
         if (e.type === 'pointercancel') { scheduleDraw(); return; }
-        if (d.kind === 'pan') return;
+        if (d.kind === 'pan') { if (d.touch) startInertia(d.samples, e.timeStamp); return; }
         var v = view();
         if (d.kind === 'move' || d.kind === 'resize') {
             if (!d.moved) {

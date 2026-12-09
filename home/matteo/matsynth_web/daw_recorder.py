@@ -20,7 +20,8 @@ import mug73_link
 import mug73_params
 import project_store
 from audio_tracks import AudioTracksMixin
-from drummer_clips import DrummerClipsMixin
+from drummer_clips import DrummerClipsMixin, is_locked
+import beat_click
 import meter
 import tempo_map
 from tempo_map import TempoMap, TempoError
@@ -161,8 +162,12 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         
         # Metronomo
         self.metronome_enabled = False
-        self.metronome_thread = None
-        self.last_beat = -1  # ultimo beat suonato (per evitare duplicati)
+        self.click_solo = False                           # traccia Click in solo: tacciono le altre
+        self.click_cfg = beat_click.settings(None)             # uscite, volume e suono (app.py le salva)
+        self.export_click = False                         # l'esportazione in corso include il click
+        self._click_ref = None                            # (istante, posizione) del trasporto in corso
+        self.click_player = beat_click.ClickPlayer(self._click_source, self._click_jack, self._click_jack_clear,
+                                              self._click_midi)
         
         # Loop points
         self.loop_enabled = False
@@ -174,7 +179,6 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         self.playback_thread = None
         self.update_thread = None  # Thread per aggiornamenti periodici via WebSocket
         self.stop_event = threading.Event()
-        self.metronome_stop_event = threading.Event()
         # D38 preconteggio: N click prima che il Record parta davvero (thread dedicato, annullabile con Stop)
         self.is_counting_in = False
         self.count_in_beats = 0
@@ -276,7 +280,8 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         return False
 
     def _update_audible(self):
-        any_solo = any(self.solo.values()) or any(t['solo'] for t in self.__dict__.get('audio_tracks', ()))
+        any_solo = any(self.solo.values()) or any(t['solo'] for t in self.__dict__.get('audio_tracks', ())) \
+            or (self.__dict__.get('click_solo', False) and not self.exporting)
         self._any_solo = any_solo
         for ch in range(16):
             audible = self.solo[ch] if any_solo else not self.muted[ch]
@@ -451,11 +456,12 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         self._next_clip_id = cid + 1
         return cid
 
-    def _clip_at(self, ch, beat):
-        """ID del clip piu' recente (ID maggiore) che contiene `beat` (6.3), o 0."""
+    def _clip_at(self, ch, beat, locked_drums=False):
+        """ID del clip piu' recente (ID maggiore) che contiene `beat` (6.3), o 0. Le clip batterista non
+        contano; con `locked_drums` (modifiche a mano) contano quelle bloccate."""
         best = 0
         for c in self.clips[ch]:
-            if 'drums' not in c and c['start_beat'] <= beat < c['end_beat'] and int(c['id']) > best:
+            if ('drums' not in c or (locked_drums and is_locked(c))) and c['start_beat'] <= beat < c['end_beat'] and int(c['id']) > best:
                 best = int(c['id'])
         return best
 
@@ -654,6 +660,9 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         
         # Rilascio delle note rimaste aperte (solo canali toccati da MatSynth)
         self._send_all_notes_off()
+        self._click_ref = None
+        if self.metronome_enabled:
+            self._audio_sync()          # matape acceso prima di fissare il tempo del take
 
         for ch in range(16):
             self.active_notes[ch] = 0
@@ -705,6 +714,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             anchor = time.monotonic() if ready_at is not None else None    # lo stesso istante, orologio monotono
             self._rec_initial_pos = initial_position
             self._rec_tracks = frozenset(recording_channels)
+        self._set_click_ref(anchor if anchor is not None else time.monotonic(), initial_position)
         
         # Thread di registrazione (registra su tutti i canali armati)
         self.record_thread = threading.Thread(
@@ -734,8 +744,8 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
     
     @staticmethod
     def _click_of(accent):
-        """(nota, velocity) del click per un livello d'accento (meter.pulse_accent): inizio battuta = nota
-        accentata, inizio gruppo = nota normale piena, altre pulsazioni = nota normale piu' piano."""
+        """(nota, velocity) della nota MIDI di riserva per un livello d'accento (meter.pulse_accent): inizio
+        battuta = nota accentata, inizio gruppo = nota normale piena, altre pulsazioni = nota normale piu' piano."""
         if accent == meter.ACCENT_BAR:
             return midi_router.CLICK_ACCENT_NOTE, midi_router.CLICK_VELOCITY
         if accent == meter.ACCENT_GROUP:
@@ -745,28 +755,29 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
     def _count_in_run(self, channel, return_to_start, n):
         """D38: un click per pulsazione del metro per `n` quarti (accento sul primo di ogni battuta e
         sugli inizi dei gruppi, contando a ritroso dalla partenza), poi il Record. Tempi assoluti da un
-        t0 unico: nessuna deriva accumulata. Click solo sulla destinazione interna."""
+        t0 unico: nessuna deriva accumulata."""
         m = self.meter
         pd = self.tempo.spb_at(self.tempo.s2b(self.timeline_position)) * m.pulse_beats   # il tempo da cui parte il Record
         pulses = int(round(n / m.pulse_beats))
-        t0 = time.time() + 0.05
-        can_click = self.router.internal_available()
+        cancel = self._count_in_cancel
         try:
-            for i in range(pulses):
-                if self._count_in_cancel.wait(max(0.0, t0 + i * pd - time.time())):
+            self.click_player.flush()
+            engine = self.audio_engine
+            ready = engine is not None and getattr(engine, 'click_ready', lambda: False)()
+            self._audio_sync()
+            # matape appena avviato: gli serve un momento per essere collegato alle uscite
+            fresh = not ready and engine is not None and getattr(engine, 'click_ready', lambda: False)()
+            t0 = time.monotonic() + (0.5 if fresh else 0.05)
+            for offset, accent in beat_click.count_in(m, pd, pulses):
+                if cancel.wait(max(0.0, t0 + offset - 0.1 - time.monotonic())):
                     return
-                if can_click:
-                    note, vel = self._click_of(m.accent(i - pulses))
-                    self.router.send_internal(mido.Message('note_on', channel=midi_router.CLICK_CHANNEL,
-                                                           note=note, velocity=vel))
-                    if self._count_in_cancel.wait(0.05):
-                        self.router.send_internal(mido.Message('note_off', channel=midi_router.CLICK_CHANNEL, note=note, velocity=0))
-                        return
-                    self.router.send_internal(mido.Message('note_off', channel=midi_router.CLICK_CHANNEL, note=note, velocity=0))
-            if self._count_in_cancel.wait(max(0.0, t0 + pulses * pd - time.time())):
+                self.click_player.emit(t0 + offset, accent)
+            if cancel.wait(max(0.0, t0 + pulses * pd - time.monotonic())):
                 return
         finally:
-            cancelled = self._count_in_cancel.is_set()
+            cancelled = cancel.is_set()
+            if cancelled:
+                self.click_player.flush()
             self.is_counting_in = False
             self.count_in_beats = 0
         if cancelled:
@@ -1042,6 +1053,9 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         self._warm_playback(self.timeline_position)
         anchor = self._audio_prepare(self.timeline_position)       # None senza audio
 
+        self._click_ref = None
+        if self.metronome_enabled:
+            self._audio_sync()
         self.is_playing = True
         self.stop_event.clear()
         # NON resettare timeline_position - riprendi da dove sei
@@ -1073,6 +1087,8 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         if self.playback_thread:
             self.playback_thread.join(timeout=1.0)
         self._audio_stop()
+        if not self.is_recording:
+            self._stop_metronome()
                 
         # Invia "All Notes Off" a tutti i canali
         self._send_all_notes_off()
@@ -1695,7 +1711,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         for l, (rel, d) in enumerate(payload):
             if l in partner:
                 continue
-            ids[l] = self._clip_at(channel, target + rel)
+            ids[l] = self._clip_at(channel, target + rel, locked_drums=True)
         for off_l, on_l in partner.items():
             ids[off_l] = ids[on_l]
         return ids
@@ -2548,20 +2564,22 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         Gli eventi sono salvati in beat, quindi cambiano velocità automaticamente.
         Emette daw_state_update (A20) e rende il progetto modificato.
         """
-        if self.is_recording or self.is_playing:
-            return False
-
-        if self.tempo_track:
-            # con la traccia Tempo il BPM del brano scala tutti i gradini (stesse proporzioni)
-            try:
-                self.tempo = self.tempo.with_base(max(30, min(300, bpm)))
-            except TempoError:
+        # Dentro _edit: all'uscita il batterista si riscrive al tempo nuovo (abbellimenti e tasca sono in ms).
+        with self._edit():
+            if self.is_recording or self.is_playing:
                 return False
-        else:
-            self.tempo = TempoMap.constant(bpm)
+
+            if self.tempo_track:
+                # con la traccia Tempo il BPM del brano scala tutti i gradini (stesse proporzioni)
+                try:
+                    self.tempo = self.tempo.with_base(max(30, min(300, bpm)))
+                except TempoError:
+                    return False
+            else:
+                self.tempo = TempoMap.constant(bpm)
+            self._emit_state_change()
+            self._content_changed()
         print(f"[DAW] BPM impostato a {self.bpm}")
-        self._emit_state_change()
-        self._content_changed()
         return True
 
     def set_time_signature(self, beats_per_measure, beat_unit=4, groups=None):
@@ -2759,15 +2777,15 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                 return None
             target = None
             if clip is not None:
-                target = next((c for c in self.clips[channel] if int(c['id']) == clip and 'drums' not in c), None)
+                target = next((c for c in self.clips[channel] if int(c['id']) == clip and ('drums' not in c or is_locked(c))), None)
                 if target is None:
                     return self._nope('NOT_FOUND', 'Clip inesistente', {'clip_id': clip}, http=404)
-            drum_ids = {int(c['id']) for c in self.clips[channel] if 'drums' in c}
+            drum_ids = self._drum_readonly_ids(channel)
 
             def owner_at(b):
                 if target is not None:
                     return clip if target['start_beat'] <= b < target['end_beat'] else 0
-                return self._clip_at(channel, b)
+                return self._clip_at(channel, b, locked_drums=True)
 
             new_pts = []
             for k, (b, v) in enumerate(parsed):
@@ -2850,6 +2868,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             'bpm': self.bpm,
             'tempo': self.tempo_points(),
             'metronome_enabled': self.metronome_enabled,
+            'click': dict(self.click_cfg, solo=self.click_solo),
             **self.meter_fields(),
             'drums_meter': self._drum_meter() is not None,     # il batterista sa suonare questo metro
             'armed': self.armed.copy(),
@@ -3073,7 +3092,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             if self._max_events_error(2, 422):
                 return False
             self._push_undo()
-            cid = self._clip_at(channel, start_beat)
+            cid = self._clip_at(channel, start_beat, locked_drums=True)
             events = list(self.tracks[channel])
             ids = array('H', self._ids(channel))
             msg_on = mido.Message('note_on', channel=channel, note=note, velocity=velocity)
@@ -3819,87 +3838,113 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         return self._density_map()[0]
 
     def toggle_metronome(self):
-        """Toggle metronomo on/off"""
-        self.metronome_enabled = not self.metronome_enabled
-        
-        # Se è attivo durante registrazione/playback, avvia il thread
-        if self.metronome_enabled and (self.is_recording or self.is_playing):
+        """Attiva/disattiva il click (e' il muto della traccia Click)."""
+        before = bytes(self._audible)
+        with self._edit():
+            self.metronome_enabled = not self.metronome_enabled
+            if not self.metronome_enabled:
+                self.click_solo = False
+                self._update_audible()
+            self._emit_state_change()
+        self._release_silenced(before)
+        self._audio_sync()
+        if self.metronome_enabled:
             self._start_metronome()
-        elif not self.metronome_enabled:
+        else:
             self._stop_metronome()
-        
-        self._emit_state_change()
+        print(f"[DAW] Metronomo: {'ON' if self.metronome_enabled else 'OFF'}")
         return self.metronome_enabled
-    
-    def _start_metronome(self):
-        """Avvia il thread del metronomo"""
-        if self.exporting:
-            return
-        if self.metronome_thread is None or not self.metronome_thread.is_alive():
-            self.metronome_stop_event.clear()
-            self.last_beat = -1
-            self.metronome_thread = threading.Thread(
-                target=self._metronome_loop,
-                daemon=True
-            )
-            self.metronome_thread.start()
-            print("[DAW] Metronomo avviato")
-    
-    def _stop_metronome(self):
-        """Ferma il thread del metronomo"""
-        if self.metronome_thread and self.metronome_thread.is_alive():
-            self.metronome_stop_event.set()
-            self.metronome_thread.join(timeout=0.5)
-            print("[DAW] Metronomo fermato")
-    
-    def _metronome_loop(self):
-        """Loop del metronomo (eseguito in thread separato). Click solo sulla
-        destinazione interna (sez. 3.5): mai registrato, mai su esterni."""
-        if not self.router.internal_available():
-            print("[DAW] Click non disponibile: destinazione interna assente")
-            return
-        
-        CLICK_CHANNEL = midi_router.CLICK_CHANNEL      # Canale 10 (drum channel, 0-indexed)
-        NOTE_DURATION = 0.05  # 50ms
-        
+
+    def set_click(self, changes):
+        """Uscite, volume, suono e solo della traccia Click: anche mentre suona, non annullabili.
+        -> True, o None (last_error)."""
+        self.last_error = None
+        if not isinstance(changes, dict) or not changes or any(
+                not (isinstance(v, bool) if k == 'solo' else beat_click.valid(k, v)) for k, v in changes.items()):
+            return self._fail('BAD_REQUEST', 'Campi ammessi: outputs, volume, sound, solo', {'field': ''}) or None
+        before = bytes(self._audible)
+        with self._edit():
+            self.click_cfg = beat_click.settings(dict(self.click_cfg, **{k: v for k, v in changes.items() if k != 'solo'}))
+            if 'solo' in changes:
+                self.click_solo = changes['solo']
+                if self.click_solo:
+                    self.metronome_enabled = True       # in solo si deve sentire
+                self._update_audible()
+            self._emit_state_change()
+        self._release_silenced(before)
+        self._audio_sync()
+        self._start_metronome()
+        return True
+
+    def preview_click(self):
+        """Una battuta di prova con suono, volume e uscite scelti, a trasporto fermo."""
+        self.last_error = None
+        if self.is_playing or self.is_recording or self.is_counting_in:
+            return self._fail('TRANSPORT_ACTIVE', 'Ferma Play/Record per provare il click')
+        self.click_player.flush()
+        engine = self.audio_engine
+        enabled, self.metronome_enabled = self.metronome_enabled, True
         try:
-            while not self.metronome_stop_event.is_set():
-                # Pulsazione corrente dalla timeline position (con la tempo map): in /4 e' il quarto,
-                # in /8 l'ottavo. La battuta dura N pulsazioni, quindi indice % N = posizione nella battuta.
-                tm, pos, m = self.tempo, self.timeline_position, self.meter
-                pulse = m.pulse_beats
-                beat_now = tm.s2b(pos)
-                current_pulse = int(math.floor(beat_now / pulse + 1e-9))
-                
-                # Se e' una nuova pulsazione, suona il click
-                if current_pulse != self.last_beat:
-                    self.last_beat = current_pulse
-                    note, velocity = self._click_of(m.accent(current_pulse))
-                    
-                    # Note ON
-                    msg_on = mido.Message('note_on', 
-                                         channel=CLICK_CHANNEL, 
-                                         note=note, 
-                                         velocity=velocity)
-                    self.router.send_internal(msg_on)
-                    
-                    # Breve durata
-                    time.sleep(NOTE_DURATION)
-                    
-                    # Note OFF
-                    msg_off = mido.Message('note_off', 
-                                          channel=CLICK_CHANNEL, 
-                                          note=note, 
-                                          velocity=0)
-                    self.router.send_internal(msg_off)
-                
-                # Sleep fino alla prossima possibile pulsazione (con margine)
-                time_to_next_beat = max(0.0, tm.b2s((current_pulse + 1) * pulse) - pos)
-                time.sleep(min(0.01, time_to_next_beat * 0.5))
-                
-        except Exception as e:
-            print(f"[DAW] Errore nel metronomo: {e}")
-    
+            ready = engine is not None and engine.click_ready()
+            self._audio_sync()
+            start = time.monotonic() + (0.1 if ready else 0.5)
+            m = self.meter
+            pd = self.tempo.spb_at(self.tempo.s2b(self.timeline_position)) * m.pulse_beats
+            for offset, accent in beat_click.count_in(m, pd, m.num):
+                self.click_player.emit(start + offset, accent)
+        finally:
+            self.metronome_enabled = enabled
+        return True
+
+    def _click_wanted(self):
+        """matape deve essere acceso per il click?"""
+        return bool(self.export_click if self.exporting else self.metronome_enabled or self.is_counting_in)
+
+    def _set_click_ref(self, anchor, position):
+        """All'istante `anchor` (time.monotonic) il trasporto suona `position`."""
+        self._click_ref = (anchor, position)
+        self.click_player.wake()
+
+    def _click_source(self):
+        ref = self._click_ref
+        if ref is None or not (self.is_playing or self.is_recording):
+            return None
+        if not (self.export_click if self.exporting else self.metronome_enabled):
+            return None
+        tempo = self.tempo
+        loop = (tempo.b2s(self.loop_start), tempo.b2s(self.loop_end)) \
+            if self.is_playing and self._loop_active() else None
+        return {'ref': ref, 'loop': loop, 'tempo': tempo, 'meter': self.meter}
+
+    def _click_jack(self, at, accent):
+        engine = self.audio_engine
+        return bool(engine is not None and getattr(engine, 'click', None) and engine.click(at, accent))
+
+    def _click_jack_clear(self):
+        engine = self.audio_engine
+        if engine is not None and getattr(engine, 'click_clear', None):
+            engine.click_clear()
+
+    def _click_midi(self, accent, on):
+        """Riserva senza matape: nota sul canale 10 di FluidSynth, mai verso esterni (e mai nell'export)."""
+        if self.exporting or not self.router.internal_available():
+            return
+        note, velocity = self._click_of(accent)
+        velocity = int(round(velocity * self.click_cfg['volume']))
+        if on and velocity:
+            self.router.send_internal(mido.Message('note_on', channel=midi_router.CLICK_CHANNEL, note=note,
+                                                   velocity=velocity))
+        elif not on:
+            self.router.send_internal(mido.Message('note_off', channel=midi_router.CLICK_CHANNEL, note=note,
+                                                   velocity=0))
+
+    def _start_metronome(self):
+        """Il click segue il trasporto (e la tempo map, il metro, il loop): vedi beat_click.py."""
+        self.click_player.wake()
+
+    def _stop_metronome(self):
+        self.click_player.flush()
+
     def _record_loop(self, recording_channels, initial_position=0.0):
         """Thread di Record: fa solo avanzare la timeline. Gli eventi MIDI
         arrivano dalla callback del router (_on_router_input)."""
@@ -4025,13 +4070,21 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         return bool(self.loop_enabled and self.loop_end > self.loop_start and not self.exporting
                     and self._audio_take is None)       # registrando audio non si torna indietro
 
-    def begin_export(self):
-        """Dal prossimo Play: niente loop e niente metronomo (vedi `exporting`)."""
+    def begin_export(self, with_click=False):
+        """Dal prossimo Play: niente loop (vedi `exporting`); il click solo se richiesto nel file."""
         self.exporting = True
-        self._stop_metronome()          # puo' girare anche a trasporto fermo: un salto a 0 darebbe un click
+        self.export_click = bool(with_click)
+        self._stop_metronome()          # niente click residuo prima del salto a 0
+        self._update_audible()          # il solo del Click non deve svuotare il file
+        self._audio_sync()
 
     def end_export(self):
+        if not self.exporting:
+            return
         self.exporting = False
+        self.export_click = False
+        self._update_audible()
+        self._audio_sync()
 
     def song_end_seconds(self):
         """Istante dell'ultimo evento del brano suonato per intero (senza loop), o None se non c'e' niente."""
@@ -4148,6 +4201,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                     if loop_key != audio_loop:              # primo giro, o il loop e' cambiato mentre suonava
                         audio_loop = loop_key
                         self.audio_engine.play(start_time, initial_position, loop_key)
+                self._set_click_ref(start_time, initial_position)
 
                 # Le manopole automatizzate partono dal valore che avevano in questo punto (Play da meta' brano,
                 # salto, giro di loop), non da quello rimasto dall'ultima volta.

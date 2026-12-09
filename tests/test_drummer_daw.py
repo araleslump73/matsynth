@@ -9,6 +9,7 @@ from helpers import make_daw, wait_until
 
 import drummer
 import project_store as ps
+from tempo_map import TempoMap
 
 CH = 9
 
@@ -135,6 +136,28 @@ class DrummerClipTest(unittest.TestCase):
         self.daw.set_drum_clip(CH, cid, reroll=True)
         mine = [n for _b, n, _v in hits(self.daw, 0)]
         self.assertEqual(sorted(mine), [60, 61])
+
+    def test_kit_volumes_apply_to_the_whole_track(self):
+        first, second = self.make(0, 16), self.make(16, 32)
+        self.daw.set_drum_clip(CH, first, drums={'vol_snare': 0.5, 'vol_kick': 0.7})
+        self.assertEqual([(c['drums']['vol_snare'], c['drums']['vol_kick'], c['drums']['vol_hihat'])
+                          for c in self.daw.get_clips(CH)], [(0.5, 0.7, 1.0), (0.5, 0.7, 1.0)])
+        self.assertEqual(clip_of(self.daw, self.make(32, 48))['drums']['vol_snare'], 0.5)
+        # Rullante a meta' su tutte e due le clip (pieno arriva fino a 127).
+        for cid in (first, second):
+            self.assertLessEqual(max(v for _b, n, v in hits(self.daw, cid) if n == drummer.SNARE), 64)
+
+    def test_tempo_change_regenerates(self):
+        cid = self.make(0, 32, complexity=1.0, ghosts=1.0)
+        self.assertEqual(self.daw.bpm, 120)
+        at_120 = list(self.daw.tracks[CH])
+        self.assertTrue(self.daw.set_bpm(50))
+        self.assertNotEqual(self.daw.tracks[CH], at_120)
+        self.assertEqual(self.daw.tracks[CH], drummer.generate(clip_of(self.daw, cid)['drums'], 0, 32, 4, 50))
+        self.assertIsNotNone(self.daw.set_tempo_map(TempoMap.constant(90)))
+        self.assertEqual(self.daw.tracks[CH], drummer.generate(clip_of(self.daw, cid)['drums'], 0, 32, 4, 90))
+        self.assertTrue(self.daw.undo())
+        self.assertEqual(self.daw.tracks[CH], drummer.generate(clip_of(self.daw, cid)['drums'], 0, 32, 4, 50))
 
     def test_time_signature_regenerates_and_unrelated_edits_do_not(self):
         cid = self.make(0, 12)
@@ -285,6 +308,8 @@ class LockedClipTest(unittest.TestCase):
         self.assertEqual(hits(self.daw, cid), kept)
         self.daw.set_time_signature(3)
         self.assertEqual(hits(self.daw, cid), kept)
+        self.daw.set_bpm(70)
+        self.assertEqual(hits(self.daw, cid), kept)
         self.lock(cid, False)                                         # sbloccata torna a seguire il brano
         self.assertNotEqual(hits(self.daw, cid), kept)
         self.assertEqual(self.daw.get_state()['undo_label'], 'Sblocca batterista')
@@ -303,6 +328,27 @@ class LockedClipTest(unittest.TestCase):
         self.assertIsNone(self.daw.set_drum_clip(CH, cid, drums={'locked': True, 'loudness': 0.2}))
         self.assertEqual(self.daw.last_error['code'], 'DRUM_LOCKED')
         self.assertFalse(clip_of(self.daw, cid)['drums']['locked'])
+
+    def test_locked_clip_notes_can_be_edited_by_hand(self):
+        cid = self.make()
+        pairs = lambda: [(on, off) for *_, on, off in self.daw._pair_notes(self.daw.tracks[CH]) if off >= 0]
+        on, off = pairs()[0]
+        self.assertFalse(self.daw.delete_note_pair(CH, on, off))
+        self.assertEqual(self.daw.last_error['code'], 'DRUM_CLIP')
+        self.lock(cid)
+        count = len(hits(self.daw, cid))
+        self.daw.delete_note_pair(CH, on, off)
+        self.assertEqual(len(hits(self.daw, cid)), count - 1, self.daw.last_error)
+        on, off = pairs()[0]
+        self.assertIsNotNone(self.daw.edit_notes_batch(CH, [{'on_idx': on, 'off_idx': off, 'velocity': 5}]),
+                             self.daw.last_error)
+        self.assertTrue(self.daw.add_note(CH, 37, 111, 1.25, 0.1))
+        self.assertIn((1.25, 37, 111), hits(self.daw, cid))             # la nota nuova e' della clip
+        kept = hits(self.daw, cid)
+        self.band()
+        self.assertEqual(hits(self.daw, cid), kept)
+        self.lock(cid, False)                                          # sbloccata si riscrive
+        self.assertNotIn((1.25, 37, 111), hits(self.daw))
 
     def test_lock_and_unlock_are_one_undo_each(self):
         cid = self.make()

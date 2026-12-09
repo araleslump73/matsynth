@@ -49,13 +49,13 @@ fi
 #    a nessuna porta (midi.autoconnect=0): la tastiera arriva a FluidSynth solo attraverso il router.
 
 # 7. JACK e synth Mug-73 (mug73d).
-#    "jack": true    FluidSynth esce tramite JACK: i collegamenti si scelgono nella matrice di
-#                    Impostazioni (audio_routes, applicati da jack_routes.py), per esempio uscite 3-4.
-#    "mug73": true   avvia anche Mug-73; richiede JACK, quindi lo accende anche senza "jack".
+#    JACK e' sempre acceso: FluidSynth esce tramite JACK e i collegamenti si scelgono nella matrice di
+#    Impostazioni (audio_routes, applicati da jack_routes.py), per esempio uscite 3-4.
+#    "mug73": true   avvia anche Mug-73.
 #    JACK serve per condividere la scheda e funziona con qualsiasi scheda (dmix di ALSA no: per esempio
 #    il Fantom accetta solo float, che dmix non sa mixare).
-#    Se JACK non parte (scheda spenta, frequenza non supportata) si torna al percorso di sempre,
-#    FluidSynth da solo su ALSA. Senza "jack" e "mug73" non cambia nulla.
+#    Se JACK non parte (scheda spenta, frequenza non supportata) si ripiega su FluidSynth da solo su ALSA
+#    e il file NO_JACK_FLAG lo segnala al server web, che avvisa nelle pagine.
 #    Chiavi facoltative (valori predefiniti tra parentesi):
 #      audio_rate (48000)   frequenza della scheda; se non la accetta si prova l'altra (44100/48000).
 #                           Con un mixer (XR18) va messa uguale a quella impostata sul mixer.
@@ -64,9 +64,8 @@ fi
 #      mug73_outputs ("1,2")   uscite della scheda per Mug-73 (FluidSynth resta su 1-2). Con un mixer
 #                           multicanale (XR18: ritorni USB 1-18) per esempio "3,4": canale suo sul mixer.
 MUG73=$(jq -r '.mug73 // false' "$STATE_FILE" 2>/dev/null)
-JACK_CFG=$(jq -r '.jack // false' "$STATE_FILE" 2>/dev/null)
 MUG73_BIN="/home/matteo/mug73/mug73d"
-# "organ": true  avvia l'organo Hammond setBfree (apt install setbfree a2jmidid); richiede e accende JACK.
+# "organ": true  avvia l'organo Hammond setBfree (apt install setbfree a2jmidid).
 ORGAN=$(jq -r '.organ // false' "$STATE_FILE" 2>/dev/null)
 command -v setBfree >/dev/null && command -v a2jmidid >/dev/null || ORGAN=false
 num_key() {  # num_key chiave default minimo massimo
@@ -83,6 +82,8 @@ MUG73_OUT=$(jq -r '.mug73_outputs // "1,2"' "$STATE_FILE" 2>/dev/null)
 JACK_IN=$(jq -r '(.audio_input // []) | max // 0' "$STATE_FILE" 2>/dev/null)
 [[ "$JACK_IN" =~ ^[0-9]+$ ]] && [ "$JACK_IN" -le 64 ] || JACK_IN=0
 USE_JACK=0
+NO_JACK_FLAG="/tmp/matsynth_no_jack"     # letto da app.py (NO_JACK_FLAG)
+rm -f "$NO_JACK_FLAG"
 
 # Pulizia preventiva
 sudo killall -9 fluidsynth 2>/dev/null
@@ -93,22 +94,22 @@ killall -9 mug73d mateq matape setBfree a2jmidid jackd 2>/dev/null
 for LOG in /tmp/jackd.log /tmp/mug73d.log /tmp/setbfree.log; do [ -s "$LOG" ] && mv -f "$LOG" "${LOG%.log}.prev.log"; done
 
 [ -x "$MUG73_BIN" ] || MUG73=false
-if { [ "$JACK_CFG" = "true" ] || [ "$MUG73" = "true" ] || [ "$ORGAN" = "true" ]; } && command -v jackd >/dev/null; then
+if command -v jackd >/dev/null; then
     export JACK_NO_AUDIO_RESERVATION=1
     JACK_DEV="${AUDIO_DEVICE#plug}"          # plughw:CARD=X -> hw:CARD=X (JACK converte il formato da se')
     JACK_SOCK="/dev/shm/jack_default_$(id -u)_0"
     if [ "$JACK_RATE" = 44100 ]; then OTHER_RATE=48000; else OTHER_RATE=44100; fi
     # Modi, in ordine. Senza ingresso scelto solo "uscita". Con l'ingresso: solo i canali che servono; se la
-    # scheda non accetta quella combinazione, tutti (servono piu' porte: 64, circa 1 MB in piu'); se non va, si
+    # scheda non accetta quella combinazione, tutti; se non va, si
     # torna alla sola uscita (si suona, non si registra).
     if [ "$JACK_IN" -gt 0 ]; then MODES="pochi tutti uscita"; else MODES="uscita"; fi
     for MODE in $MODES; do
         # -p (prima di -d): poche porte, ~70 MB di memoria condivisa in meno rispetto al default.
         # Dopo -d alsa: -p periodo, -n periodi, -P solo uscita, -i numero di ingressi (altrimenti tutti).
         case "$MODE" in
-            pochi) PORTS=32; DIR_OPTS=(-i "$JACK_IN") ;;
+            pochi) PORTS=64; DIR_OPTS=(-i "$JACK_IN") ;;
             tutti) PORTS=64; DIR_OPTS=() ;;
-            *)     PORTS=32; DIR_OPTS=(-P) ;;
+            *)     PORTS=64; DIR_OPTS=(-P) ;;    # 18 uscite (XR18) + synth, EQ, tracce e click superano 32
         esac
         [ "$ORGAN" = "true" ] && PORTS=128   # il ponte MIDI dell'organo registra una porta per ogni porta ALSA
         for RATE in "$JACK_RATE" "$OTHER_RATE"; do
@@ -135,7 +136,8 @@ if { [ "$JACK_CFG" = "true" ] || [ "$MUG73" = "true" ] || [ "$ORGAN" = "true" ];
         echo "Ingresso di registrazione non disponibile: JACK parte in sola uscita (vedi /tmp/jackd.pochi.log)"
     fi
     if [ "$USE_JACK" != 1 ]; then
-        echo "JACK non partito su $JACK_DEV: FluidSynth da solo su ALSA, Mug-73 spento (vedi /tmp/jackd.log)"
+        touch "$NO_JACK_FLAG"
+        echo "JACK non partito su $JACK_DEV: FluidSynth da solo su ALSA, Mug-73 e organo spenti (vedi /tmp/jackd.log)"
     fi
 fi
 
@@ -197,7 +199,10 @@ ROUTES_WAIT=8
 if [ "$USE_JACK" = 1 ] && [ "$ORGAN" = "true" ]; then
     a2jmidid -e > /tmp/a2jmidid.log 2>&1 &
     sleep 2
-    setBfree "midi.port=a2j:Midi Through.*capture.*" jack.out.left=system:playback_1 jack.out.right=system:playback_2 \
+    # setBfree di MatSynth (home/matteo/setbfree: CC7 = volume generale dopo il Leslie), se no quello del pacchetto
+    SETBFREE_BIN=/home/matteo/setbfree/setBfree
+    [ -x "$SETBFREE_BIN" ] || SETBFREE_BIN=setBfree
+    "$SETBFREE_BIN" "midi.port=a2j:Midi Through.*capture.*" jack.out.left=system:playback_1 jack.out.right=system:playback_2 \
         > /tmp/setbfree.log 2>&1 &
     ROUTES_WAIT=20   # setBfree impiega diversi secondi a registrare le porte
 fi

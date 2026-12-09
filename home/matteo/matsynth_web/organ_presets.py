@@ -106,9 +106,12 @@ MAX_USER = 200
 MAX_NAME = 48
 
 
+LIVE_ONLY = ('leslie', 'expression')        # si suonano dal vivo: non fanno parte di un preset
+
+
 def snapshot(settings, setup):
-    """Preset dallo stato attuale: tutti i comandi tranne il Leslie (si suona dal vivo) e l'overdrive."""
-    return ({k: v for k, v in settings.items() if k != 'leslie'}, {k: setup[k] for k in DRIVE_KEYS})
+    """Preset dallo stato attuale: tutti i comandi tranne Leslie ed espressione (si suonano dal vivo) e l'overdrive."""
+    return ({k: v for k, v in settings.items() if k not in LIVE_ONLY}, {k: setup[k] for k in DRIVE_KEYS})
 
 
 def clean_user(entry):
@@ -121,7 +124,7 @@ def clean_user(entry):
     st, su = entry.get('settings'), entry.get('setup')
     if not isinstance(st, dict) or not isinstance(su, dict):
         return None
-    settings = {k: v for k, v in st.items() if k != 'leslie' and organ_params.valid(k, v)}
+    settings = {k: v for k, v in st.items() if k not in LIVE_ONLY and organ_params.valid(k, v)}
     setup, bad = organ_setup.check({k: v for k, v in su.items() if k in DRIVE_KEYS}) if su else ({}, None)
     if bad or not settings:
         return None

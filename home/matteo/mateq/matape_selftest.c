@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "click.h"
 #include "tape.h"
 
 #define RATE 48000u
@@ -51,7 +52,37 @@ static void one(tape_t *t, int i, const char *path, int64_t start, int64_t in, i
     tape_join(t, i);
 }
 
+static void test_click(void) {
+    static click_t c;
+    static float out[4800];
+    click_init(&c);
+    assert(!click_add(&c, 1000000 + 10000, 0));                       /* 10 ms dopo l'inizio del blocco */
+    click_process(&c, out, 4800, 1000000, RATE);
+    for (int k = 0; k <= 480; k++) assert(out[k] == 0.0f);            /* il seno parte da zero al campione 480 */
+    assert(fabsf(out[485]) > 0.1f);
+    for (int k = 480 + (int)(RATE * 30 / 1000); k < 4800; k++) assert(out[k] == 0.0f);
+    for (int s = 0; s < CLICK_N_SOUNDS; s++) {                        /* ogni suono si sente e non satura */
+        atomic_store(&c.sound, s);
+        assert(!click_add(&c, 1500000, 0));
+        click_process(&c, out, 4800, 1500000, RATE);
+        float peak = 0.0f;
+        for (int k = 0; k < 4800; k++) if (fabsf(out[k]) > peak) peak = fabsf(out[k]);
+        assert(peak > 0.15f && peak <= 0.8f);
+        assert(out[4799] == 0.0f);
+    }
+    assert(!click_add(&c, 2000000, 1));                               /* in coda e poi tolto */
+    click_flush(&c);
+    click_process(&c, out, 4800, 2000000, RATE);
+    for (int k = 0; k < 4800; k++) assert(out[k] == 0.0f);
+    assert(!click_add(&c, 1000, 0));                                  /* troppo vecchio: si scarta */
+    click_process(&c, out, 480, 3000000, RATE);
+    for (int k = 0; k < 480; k++) assert(out[k] == 0.0f);
+    for (unsigned i = 0; i < CLICK_QUEUE; i++) assert(!click_add(&c, 9000000 + i, 0));
+    assert(click_add(&c, 9999999, 0) == -1);                          /* coda piena */
+}
+
 int main(void) {
+    test_click();
     tape_t *t = malloc(sizeof *t);
     assert(t && !tape_init(t));
 

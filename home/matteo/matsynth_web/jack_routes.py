@@ -3,7 +3,8 @@
 Formato salvato in last_state.json, chiave `audio_routes`:
     {"fluidsynth": ["1,2"], "mug73": ["3,4", "5,6"]}
 Una sorgente stereo puo' andare su piu' coppie (JACK duplica il segnale) e piu' sorgenti sulla stessa
-coppia (JACK le somma). Lista vuota = sorgente muta.
+coppia (JACK le somma). Un'uscita singola ("2") riceve sinistra e destra sommate (mono), per esempio per
+lasciare l'altra al click. Lista vuota = sorgente muta.
 
 Equalizzatore (mateq, client JACK stereo con porte in_L/in_R/out_L/out_R): se gira, le sorgenti instradate
 sulla coppia `eq_pair` (predefinita "1,2": l'uscita principale) passano da mateq, che esce su quella coppia.
@@ -55,8 +56,13 @@ def valid_pair(p):
     return a % 2 == 1 and 1 <= a < MAX_OUTPUTS and b == a + 1
 
 
+def valid_dest(p):
+    """Destinazione di una sorgente: coppia stereo ("3,4") o uscita singola in mono ("3")."""
+    return valid_pair(p) or (isinstance(p, str) and p.isdigit() and p[0] != '0' and int(p) <= MAX_OUTPUTS)
+
+
 def _sorted_pairs(pairs):
-    return sorted(set(pairs), key=lambda p: int(p.split(',')[0]))
+    return sorted(set(pairs), key=lambda p: (int(p.split(',')[0]), ',' not in p))
 
 
 def default_routes(state):
@@ -75,7 +81,7 @@ def routes_view(state):
     if isinstance(saved, dict):
         for k in SOURCES:
             v = saved.get(k)
-            if isinstance(v, list) and len(v) <= MAX_PAIRS_PER_SOURCE and all(valid_pair(p) for p in v):
+            if isinstance(v, list) and len(v) <= MAX_PAIRS_PER_SOURCE and all(valid_dest(p) for p in v):
                 out[k] = _sorted_pairs(v)
     return out
 
@@ -96,8 +102,8 @@ def routes_update(data):
         if not isinstance(v, list) or len(v) > MAX_PAIRS_PER_SOURCE:
             return None, f'{k}: attesa una lista di al massimo {MAX_PAIRS_PER_SOURCE} coppie'
         for p in v:
-            if not valid_pair(p):
-                return None, f'{k}: coppia non valida {p!r} (esempi: "1,2", "3,4")'
+            if not valid_dest(p):
+                return None, f'{k}: uscita non valida {p!r} (esempi: "1,2", "3,4", "2" in mono)'
         out[k] = _sorted_pairs(v)
     return out, None
 
@@ -106,9 +112,9 @@ def wanted_channels(pairs):
     """["1,2", "5,6"] -> ({1, 5}, {2, 6}): uscite del canale sinistro e del destro."""
     left, right = set(), set()
     for p in pairs:
-        a, b = p.split(',')
+        a, _, b = p.partition(',')
         left.add(int(a))
-        right.add(int(b))
+        right.add(int(b or a))
     return left, right
 
 
@@ -121,7 +127,7 @@ def usable_pairs(pairs, n_out):
     """Coppie che la scheda ha davvero -> (utilizzabili, assenti). Se le volute ci sono ma nessuna esiste
     (per esempio collegamenti preparati per l'XR18 e avvio con il Fantom) si ripiega su 1-2: un synth muto
     per una scheda diversa sarebbe peggio. Lista vuota voluta (synth muto) resta vuota."""
-    usable = [p for p in pairs if int(p.split(',')[1]) <= n_out]
+    usable = [p for p in pairs if int(p.split(',')[-1]) <= n_out]
     absent = [p for p in pairs if p not in usable]
     if pairs and not usable and n_out >= 2:
         usable = ['1,2']
@@ -130,11 +136,15 @@ def usable_pairs(pairs, n_out):
 
 def live_pairs(left, right):
     """Collegamenti letti da JACK -> (coppie, irregolare). Irregolare = qualcosa che la matrice non
-    rappresenta (un canale solo, canali incrociati, coppie pari): va mostrato, non nascosto."""
+    rappresenta (un canale solo, canali incrociati, coppie pari): va mostrato, non nascosto. Un'uscita che
+    riceve sinistra e destra senza far parte di una coppia e' un collegamento mono."""
     pairs = []
     for a in sorted(left):
         if a % 2 == 1 and a + 1 in right:
             pairs.append(f'{a},{a + 1}')
+    covered_l, covered_r = wanted_channels(pairs)
+    extra = (set(left) - covered_l) | (set(right) - covered_r)
+    pairs = _sorted_pairs(pairs + [str(n) for n in extra if n in left and n in right])
     covered_l, covered_r = wanted_channels(pairs)
     return pairs, (set(left) != covered_l or set(right) != covered_r)
 
@@ -326,6 +336,23 @@ class Jack:
             if want and want not in have:
                 r = self.lib.jack_connect(self.c, want.encode(), port.encode())
                 ok &= r in (0, _EEXIST)
+        return bool(ok)
+
+    def link_click(self, channels, port='matape:click'):
+        """Uscita del click (mono) sulle uscite scelte e su nient'altro. Se la scheda non ne ha nessuna di quelle
+        volute si ripiega su 1-2. -> True se riuscito."""
+        if not self.lib.jack_port_by_name(self.c, port.encode()):
+            return False
+        n_out = self.outputs()
+        want = {n for n in channels if n <= n_out}
+        if channels and not want:
+            want = {n for n in (1, 2) if n <= n_out}
+        add, remove = plan(self.connections(port), want)
+        ok = True
+        for n in remove:
+            ok &= self.disconnect(port, n)
+        for n in add:
+            ok &= self.connect(port, n)
         return bool(ok)
 
     def eq_present(self):

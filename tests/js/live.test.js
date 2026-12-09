@@ -122,6 +122,27 @@ test('soundTitle: l\'esterna non mostra mai nomi FluidSynth, solo il nome utente
     assert.ok(!/Piano Chorus/.test(JSON.stringify(t)));
 });
 
+test('soundTitle: sul canale 10 con un kit MatSynth attivo mostra il kit, altrove il suono della parte', () => {
+    const state = createState({});
+    const window = { MatSynth: { state, i18n: { t: key => key } } };
+    vm.runInNewContext(read('static/js/part_panel.js'), { window, Promise, setTimeout, clearTimeout, console });
+    const p = window.MatSynth.partPanel;
+    const drums = { destination: { kind: 'internal', channel: 9 }, sound: { bank: 128, program: 32, name: 'Jazz' } };
+    const piano = { destination: { kind: 'internal', channel: 0 }, sound: { bank: 0, program: 0, name: 'Piano' } };
+    const ext10 = { destination: { kind: 'external', device_alias: 'f', channel: 9 }, sound: { bank_msb: null, bank_lsb: null, program: null, name: 'Fuori' } };
+    assert.equal(p.soundTitle(drums, null).name, 'Jazz');
+    const kits = [{ id: 'pearl', name: 'Black Pearl', available: true }, { id: 'zeppelin', name: 'Red Zeppelin', available: true }];
+    state.set('drumkit', { kit: 'zeppelin', kits });
+    assert.deepEqual(JSON.parse(JSON.stringify(p.soundTitle(drums, null))), { name: 'Red Zeppelin', detail: 'part_panel.kit_dettaglio', kit: 'zeppelin' });
+    assert.equal(p.soundTitle(piano, null).name, 'Piano');
+    assert.equal(p.soundTitle(ext10, null).name, 'Fuori');
+    assert.ok(p.isDrumChannel(drums) && !p.isDrumChannel(piano) && !p.isDrumChannel(ext10));
+    assert.deepEqual(JSON.parse(JSON.stringify(p.activeKit(drums))), { id: 'zeppelin', name: 'Red Zeppelin' });
+    state.set('drumkit', { kit: null, kits });
+    assert.equal(p.soundTitle(drums, null).name, 'Jazz');
+    assert.equal(p.activeKit(drums), null);
+});
+
 test('buildRoutingPatch: solo i gruppi cambiati; interno azzera l\'alias di uscita', () => {
     const part = { input: { device_alias: 'keyboard-main', channel: 0 }, destination: { kind: 'internal', device_alias: null, channel: 0 }, monitor: true };
     const same = pp.draftFromPart(part);
