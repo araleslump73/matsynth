@@ -24,7 +24,7 @@ test('buildGraph: colonne ingressi, tracce, destinazioni e uscite audio', () => 
     assert.deepEqual(ids(g, 0), ['i:fantom', 'i:kb']);
     assert.deepEqual(ids(g, 1), ['t0', 't1', 't2']);
     assert.deepEqual(ids(g, 2), ['d:fantom', 'd:mug73', 'd:pi']);
-    assert.deepEqual(ids(g, 3), ['o:1,2', 'o:3,4']);
+    assert.deepEqual(ids(g, 5), ['o:1,2', 'o:3,4']);
     const has = (a, b, kind) => g.edges.some(e => e.from === a && e.to === b && e.kind === kind);
     assert.ok(has('i:kb', 't0', 'midi') && has('t0', 'd:pi', 'midi') && has('d:pi', 'o:1,2', 'audio') && has('d:mug73', 'o:3,4', 'audio'));
     assert.equal(g.nodes.find(n => n.id === 't1').label, '2 · Suono 1');
@@ -49,14 +49,14 @@ test('buildGraph: conflitti e sorgenti mute sono avvisi, strumenti staccati sono
     assert.ok(g.edges.find(e => e.from === 't0' && e.to === 'd:pi').warn);
     assert.ok(n('d:pi').warn && n('d:pi').sub, 'FluidSynth senza uscita');
     assert.ok(n('i:kb').off && !n('i:fantom').off);
-    assert.deepEqual(ids(g, 3), ['o:3,4']);
+    assert.deepEqual(ids(g, 5), ['o:3,4']);
 });
 
 test('buildGraph: senza dati audio niente colonna uscite; Mug-73 spento non ha uscite; coppie fuori scheda', () => {
-    assert.deepEqual(ids(R.buildGraph(base({ routes: null })), 3), []);
+    assert.deepEqual(ids(R.buildGraph(base({ routes: null })), 5), []);
     const off = R.buildGraph(base({ mug73On: false }));
     assert.ok(off.nodes.find(n => n.id === 'd:mug73').off);
-    assert.deepEqual(ids(off, 3), ['o:1,2']);
+    assert.deepEqual(ids(off, 5), ['o:1,2']);
     const small = R.buildGraph(base({ jack: { running: true, outputs: 2 } }));
     assert.ok(small.nodes.find(n => n.id === 'o:3,4').off);
     const stopped = R.buildGraph(base({ jack: { running: false, outputs: 0 } }));
@@ -97,4 +97,49 @@ test('signature: cambia solo se cambia il disegno', () => {
     const a = R.signature(R.buildGraph(base()));
     assert.equal(a, R.signature(R.buildGraph(base())));
     assert.notEqual(a, R.signature(R.buildGraph(base({ conflicts: [{ type: 'shared_input', parts: [0, 1] }] }))));
+});
+
+test('buildGraph: piano elettrico come sorgente audio', () => {
+    const g = R.buildGraph(base({ parts: [part(0, 'kb', null, external('epiano', 0))], epianoOn: true, routes: { epiano: ['5,6'] } }));
+    assert.deepEqual(ids(g, 2), ['d:epiano']);
+    assert.ok(g.edges.some(e => e.from === 'd:epiano' && e.to === 'o:5,6' && e.kind === 'audio'));
+    assert.equal(R.buildGraph(base({ parts: [part(0, 'kb', null, external('epiano', 0))], epianoOn: false })).nodes.find(n => n.id === 'd:epiano').off, true);
+});
+
+test('buildGraph: le sorgenti sulla coppia dell\'EQ passano dal nodo EQ, le altre vanno dritte', () => {
+    const eq = { enabled: true, pair: '1,2', present: true };
+    const g = R.buildGraph(base({ eq }));
+    assert.deepEqual(ids(g, 3), ['e:eq']);
+    const has = (a, b) => g.edges.some(e => e.from === a && e.to === b);
+    assert.ok(has('d:pi', 'e:eq') && has('e:eq', 'o:1,2') && !has('d:pi', 'o:1,2'));
+    assert.ok(has('d:mug73', 'o:3,4'));
+    const rel = R.related(g, 'd:pi');
+    assert.ok(rel['e:eq'] && rel['o:1,2'] && !rel['o:3,4']);
+});
+
+test('buildGraph: senza EQ (spento o non nel grafo JACK) niente nodo e collegamenti diretti', () => {
+    [null, { enabled: false, pair: '1,2', present: true }, { enabled: true, pair: '1,2', present: false }].forEach(eq => {
+        const g = R.buildGraph(base({ eq }));
+        assert.deepEqual(ids(g, 3), []);
+        assert.ok(g.edges.some(e => e.from === 'd:pi' && e.to === 'o:1,2'));
+    });
+    // JACK spento: vale l'intenzione salvata
+    assert.deepEqual(ids(R.buildGraph(base({ jack: { running: false }, eq: { enabled: true, pair: '1,2', present: false } })), 3), ['e:eq']);
+});
+
+test('buildGraph: catena EQ poi riverbero sulla stessa coppia, o riverbero da solo o su un\'altra coppia', () => {
+    const eq = { enabled: true, pair: '1,2', present: true }, rev = { enabled: true, pair: '1,2', present: true };
+    let g = R.buildGraph(base({ eq, rev }));
+    const has = (a, b) => g.edges.some(e => e.from === a && e.to === b);
+    assert.deepEqual(ids(g, 3), ['e:eq']);
+    assert.deepEqual(ids(g, 4), ['e:rev']);
+    assert.ok(has('d:pi', 'e:eq') && has('e:eq', 'e:rev') && has('e:rev', 'o:1,2') && !has('e:eq', 'o:1,2'));
+    assert.ok(has('d:mug73', 'o:3,4'));
+    g = R.buildGraph(base({ rev }));
+    assert.ok(has('d:pi', 'e:rev') && has('e:rev', 'o:1,2'));
+    g = R.buildGraph(base({ eq, rev: { enabled: true, pair: '3,4', present: true } }));
+    assert.ok(has('d:pi', 'e:eq') && has('e:eq', 'o:1,2') && has('d:mug73', 'e:rev') && has('e:rev', 'o:3,4'));
+    g = R.buildGraph(base({ eq, rev: { enabled: true, pair: '1,2', present: false } }));      // matrev non nel grafo: catena corta
+    assert.deepEqual(ids(g, 4), []);
+    assert.ok(has('e:eq', 'o:1,2'));
 });

@@ -785,6 +785,13 @@
 
 /* EQ del main nella strip master: il riquadro EQ delle tracce (audio.css) in versione compatta, nei colori del master */
 .lv-master-eq { padding-top: 6px; border-top: 1px dashed #5a4a20; }
+.lv-master-rev { margin-top: 4px; }
+.lv-rev .lv-rev-toggle { display: flex; align-items: center; gap: 6px; width: 100%; min-height: var(--ms-touch); padding: 0 4px; background: none; border: 0; color: inherit; cursor: pointer; }
+.lv-rev .lv-rev-toggle .au-eq-badge { margin-left: auto; }
+.lv-rev.is-on .au-eq-badge { color: #0b0b12; background: var(--ms-ok); }
+.lv-rev .au-eq-band .kb-dial { --ksize: 42px; }
+.lv-rev .au-eq-band .kb-val { font-size: 0.74rem; }
+.lv-rev .au-eq-band .kb-lbl { margin-top: 2px; font-size: 0.6rem; letter-spacing: 0.3px; }
 @media (max-width: 767px) {
     .lv-master { flex-wrap: wrap; }
     .lv-master-eq { flex: 1 1 100%; }

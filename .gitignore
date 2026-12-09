@@ -133,6 +133,8 @@ Thumbs.db
 # mateq: binario compilato (home/matteo/mateq/build.sh)
 home/matteo/mateq/mateq
 home/matteo/mateq/eq_selftest
+home/matteo/mateq/matrev
+home/matteo/mateq/rev_selftest
 home/matteo/mateq/matrec
 home/matteo/mateq/matrec_selftest
 home/matteo/mateq/matape

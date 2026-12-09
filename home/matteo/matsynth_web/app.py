@@ -24,6 +24,7 @@ import drum_kits
 import drum_patterns
 import drummer
 import eq_link
+import rev_link
 import jack_routes
 import mug73_link
 import epiano_link
@@ -1268,18 +1269,28 @@ def save_hardware():
 # al prossimo avvio (startfluid.sh chiama `jack_routes.py apply`). Nessun riavvio del servizio.
 JACK_LOCK = threading.Lock()
 
+def _module_pairs(state):
+    """Coppie dei moduli sul percorso del segnale (EQ, riverbero) per apply/status; None = spento."""
+    return {"eq_pair": jack_routes.eq_pair_of(state), "rev_pair": jack_routes.rev_pair_of(state)}
+
 def _routes_body(state, jack):
     return {"routes": jack_routes.routes_view(state), "saved": isinstance(state.get('audio_routes'), dict),
             "sources": [{"id": k, "label": v[0]} for k, v in jack_routes.SOURCES.items()],
             "mug73": state.get('mug73') is True, "organ": state.get('organ') is True,
-            "epiano": state.get('epiano') is True, "jack": jack}
+            "epiano": state.get('epiano') is True, "jack": jack,
+            "eq": {"enabled": jack_routes.eq_pair_of(state) is not None,
+                   "pair": jack_routes.eq_pair_of(state) or jack_routes.DEFAULT_EQ_PAIR,
+                   "present": bool(isinstance(jack, dict) and (jack.get('eq') or {}).get('present'))},
+            "rev": {"enabled": jack_routes.rev_pair_of(state) is not None,
+                    "pair": state.get('reverb_pair') if jack_routes.valid_pair(state.get('reverb_pair')) else jack_routes.DEFAULT_REV_PAIR,
+                    "present": bool(isinstance(jack, dict) and (jack.get('rev') or {}).get('present'))}}
 
 @app.route('/api/audio_routes', methods=['GET'])
 def api_audio_routes():
     with STATE_LOCK:
         state = get_last_state()
     with JACK_LOCK:
-        jack = jack_routes.status(eq_pair=jack_routes.eq_pair_of(state))
+        jack = jack_routes.status(**_module_pairs(state))
     return jsonify(ok(**_routes_body(state, jack)))
 
 @app.route('/api/audio_routes', methods=['POST'])
@@ -1298,10 +1309,10 @@ def api_audio_routes_save():
             state['mug73_outputs'] = merged['mug73'][0]
         _write_state_atomic(state)
     live = jack_routes.enabled_routes(merged, state)
-    eq_pair = jack_routes.eq_pair_of(state)
+    pairs = _module_pairs(state)
     with JACK_LOCK:
-        applied = jack_routes.apply(live, eq_pair=eq_pair)
-        jack = jack_routes.status(eq_pair=eq_pair)
+        applied = jack_routes.apply(live, **pairs)
+        jack = jack_routes.status(**pairs)
     return jsonify(ok(applied=applied, **_routes_body(state, jack)))
 
 
@@ -1354,8 +1365,60 @@ def api_eq_set():
         routes = jack_routes.routes_view(state)
         live = jack_routes.enabled_routes(routes, state)
         with JACK_LOCK:
-            jack_routes.apply(live, eq_pair=jack_routes.eq_pair_of(state))
+            jack_routes.apply(live, **_module_pairs(state))
     return jsonify(ok(**_eq_body(values, state, with_jack=toggled)))
+
+
+# Riverbero dell'uscita principale: matrev, un secondo client JACK dopo l'EQ (rev_link.py, jack_routes.py). Stessa
+# logica dell'EQ: valori con un datagramma UDP, su disco solo al valore finale (`save: false` durante il trascinamento),
+# di fabbrica spento. `pair` e' la coppia di uscite che passa dal riverbero (predefinita: quella dell'EQ, "1,2").
+_rev_live = {'view': None}
+
+def _rev_current():
+    if _rev_live['view'] is None:
+        with STATE_LOCK:
+            _rev_live['view'] = rev_link.view(get_last_state())
+    return _rev_live['view']
+
+def _rev_body(values, state, with_jack=True):
+    pair = state.get('reverb_pair')
+    body = {"reverb": values, "pair": pair if jack_routes.valid_pair(pair) else jack_routes.DEFAULT_REV_PAIR,
+            "params": list(rev_link.PARAMS)}
+    if with_jack:                     # apre un client JACK: non a ogni passo di una manopola trascinata
+        with JACK_LOCK:
+            body["available"] = jack_routes.module_available(jack_routes.REV_CLIENT)
+    return body
+
+@app.route('/api/reverb', methods=['GET'])
+def api_reverb():
+    with STATE_LOCK:
+        state = get_last_state()
+    _rev_live['view'] = rev_link.view(state)
+    return jsonify(ok(**_rev_body(_rev_live['view'], state)))
+
+@app.route('/api/reverb', methods=['POST'])
+def api_reverb_set():
+    data = request.get_json(silent=True)
+    change, bad = rev_link.update(data)
+    if bad:
+        return _respond(err('BAD_REQUEST', bad, {'field': 'reverb'}, http=400))
+    save = data.get('save', True) is not False
+    values = dict(_rev_current())
+    toggled = 'enabled' in change and change['enabled'] != values['enabled']
+    values.update(change)
+    _rev_live['view'] = values
+    rev_link.send(values)
+    with STATE_LOCK:
+        state = get_last_state()
+        if save or toggled:
+            state['reverb'] = values
+            _write_state_atomic(state)
+    if toggled:                       # acceso/spento: le sorgenti passano da matrev o tornano come prima
+        routes = jack_routes.routes_view(state)
+        live = jack_routes.enabled_routes(routes, state)
+        with JACK_LOCK:
+            jack_routes.apply(live, **_module_pairs(state))
+    return jsonify(ok(**_rev_body(values, state, with_jack=toggled)))
 
 
 # Suoni di Mug-73 per Suona: stessa numerazione di mug73d (Bank Select + Program Change, mug73_presets.py).
@@ -3248,7 +3311,7 @@ def _organ_after_restart():
         state = get_last_state()
     live = jack_routes.enabled_routes(jack_routes.routes_view(state), state)
     with JACK_LOCK:
-        jack_routes.apply(live, eq_pair=jack_routes.eq_pair_of(state))
+        jack_routes.apply(live, **_module_pairs(state))
         # di solito il MIDI lo collega setBfree (midi.port); se non l'ha fatto lo si collega qui, e senza si avvisa
         with jack_routes.Jack() as j:
             if not j.link_midi(organ_link.MIDI_PORT_RE, organ_link.MIDI_IN):
@@ -5303,9 +5366,8 @@ def _matape_connect():
     def run():
         state = _audio_state_file()
         routes = {'matape': jack_routes.routes_view(state)['matape']}
-        eq_pair = jack_routes.eq_pair_of(state)
         with JACK_LOCK:
-            res = jack_routes.apply(routes, eq_pair=eq_pair)
+            res = jack_routes.apply(routes, **_module_pairs(state))
         if res.get('errors'):
             print(f"[audio_tracks] collegamenti: {res['errors']}")
         _link_click()

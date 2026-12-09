@@ -92,7 +92,8 @@ rm -f "$NO_JACK_FLAG"
 sudo killall -9 fluidsynth 2>/dev/null
 sudo killall -9 python3 2>/dev/null
 pkill -f mateq_run.sh 2>/dev/null
-killall -9 mug73d epianod mateq matape setBfree a2jmidid jackd 2>/dev/null
+pkill -f matrev_run.sh 2>/dev/null
+killall -9 mug73d epianod mateq matrev matape setBfree a2jmidid jackd 2>/dev/null
 # i log della sessione precedente restano leggibili (xrun, limitatore di Mug-73) dopo un riavvio
 for LOG in /tmp/jackd.log /tmp/mug73d.log /tmp/epianod.log /tmp/setbfree.log; do [ -s "$LOG" ] && mv -f "$LOG" "${LOG%.log}.prev.log"; done
 
@@ -226,10 +227,20 @@ if [ "$USE_JACK" = 1 ] && [ -x "$MATEQ_DIR/mateq" ] && [ "$(jq -r 'if .eq.enable
     EQ_FLAG="--eq"
     sleep 1
 fi
+# Riverbero (matrev, stesso schema di mateq: client JACK dopo l'EQ; valori in "reverb" di last_state.json, coppia in
+# "reverb_pair"). Parte se JACK e' acceso e il programma e' installato; entra nel percorso del segnale solo se
+# "reverb.enabled" e' vero (di fabbrica e' spento). Se non gira, l'audio va come prima.
+MATREV_DIR="/home/matteo/mateq"
+REV_FLAG=""
+if [ "$USE_JACK" = 1 ] && [ -x "$MATREV_DIR/matrev" ]; then
+    bash "$MATREV_DIR/matrev_run.sh" "$STATE_FILE" > /dev/null 2>&1 &
+    REV_FLAG="--rev"
+    sleep 1
+fi
 if [ "$USE_JACK" = 1 ]; then
     # Collegamenti della matrice di Impostazioni (audio_routes). Se non riesce restano quelli qui sopra:
     # FluidSynth su 1-2 (autoconnect) e Mug-73 su MUG73_OUT.
-    /usr/bin/python3 /home/matteo/matsynth_web/jack_routes.py apply "$STATE_FILE" --wait "$ROUTES_WAIT" $EQ_FLAG \
+    /usr/bin/python3 /home/matteo/matsynth_web/jack_routes.py apply "$STATE_FILE" --wait "$ROUTES_WAIT" $EQ_FLAG $REV_FLAG \
         || echo "Collegamenti audio salvati non applicati del tutto (vedi riga [jack_routes] qui sopra)"
 fi
 

@@ -25,9 +25,9 @@
 
     /* ══════════════════ Parte pura ══════════════════ */
 
-    var MUG73_ALIAS = 'mug73', ORGAN_ALIAS = 'organ';
+    var MUG73_ALIAS = 'mug73', ORGAN_ALIAS = 'organ', EPIANO_ALIAS = 'epiano';
     var NODE_W = 170, NODE_H = 46, STEP = 58, HEAD = 34, PAD = 20, GAP_MIN = 70;
-    var COLS = ['input', 'track', 'dest', 'out'];
+    var COLS = ['input', 'track', 'dest', 'eq', 'rev', 'out'];
 
     function isObj(v) { return v !== null && typeof v === 'object' && !Array.isArray(v); }
     function pairLabel(p) { return String(p).replace(',', '–'); }
@@ -45,7 +45,7 @@
     function chText(c) { return c === null || c === undefined ? tx('routing.tutti') : String((c | 0) + 1); }
 
     // inp: { parts: [part], daw, devices: {alias: {label, input, output}} | null, routes: {fluidsynth:[], mug73:[]} | null,
-    //        mug73On, jack: {running, outputs} | null, conflicts: [], nameOf(part) }
+    //        mug73On, organOn, epianoOn, eq / rev: {enabled, pair, present} | null, jack: {running, outputs} | null, conflicts: [], nameOf(part) }
     // -> { nodes: [{id, col, kind, label, sub, warn, off, open, order}], edges: [{from, to, kind, warn}] }
     function buildGraph(inp) {
         var parts = Array.isArray(inp.parts) ? inp.parts.slice().sort(function (a, b) { return a.part_id - b.part_id; }) : [];
@@ -87,6 +87,8 @@
             var dn;
             if (d.kind === 'external' && d.device_alias === MUG73_ALIAS) {
                 dn = node('d:mug73', 2, 'mug73', 'Mug-73', { off: inp.mug73On === false, open: { type: 'settings', section: 'audio' } });
+            } else if (d.kind === 'external' && d.device_alias === EPIANO_ALIAS) {
+                dn = node('d:epiano', 2, 'epiano', tx('live.piano_elettrico'), { off: inp.epianoOn === false, open: { type: 'settings', section: 'audio' } });
             } else if (d.kind === 'external' && d.device_alias === ORGAN_ALIAS) {
                 dn = node('d:organ', 2, 'organ', tx('live.organo'), { off: inp.organOn === false, open: { type: 'settings', section: 'audio' } });
             } else if (d.kind === 'external') {
@@ -115,17 +117,28 @@
         // Audio: solo le sorgenti che qualche traccia usa davvero.
         var routes = isObj(inp.routes) ? inp.routes : null;
         if (routes) {
-            [['d:pi', 'fluidsynth'], ['d:mug73', 'mug73'], ['d:organ', 'organ'], ['d:matape', 'matape']].forEach(function (pair) {
+            // Moduli sul percorso del segnale, in ordine di catena: EQ (mateq) poi riverbero (matrev). Le sorgenti su
+            // una coppia passano dai moduli di quella coppia; un modulo spento o non nel grafo JACK si salta.
+            var mods = [['eq', 'EQ', 3], ['rev', tx('routing.riverbero'), 4]].map(function (m) {
+                var cfg = isObj(inp[m[0]]) && inp[m[0]].enabled && /^\d+,\d+$/.test(String(inp[m[0]].pair)) ? inp[m[0]] : null;
+                if (cfg && jack && jack.running && !cfg.present) cfg = null;
+                return cfg ? { id: 'e:' + m[0], label: m[1], col: m[2], pair: cfg.pair, kind: m[0] } : null;
+            }).filter(Boolean);
+            [['d:pi', 'fluidsynth'], ['d:mug73', 'mug73'], ['d:organ', 'organ'], ['d:epiano', 'epiano'], ['d:matape', 'matape']].forEach(function (pair) {
                 var src = byId[pair[0]];
                 if (!src || src.off) return;
                 var list = Array.isArray(routes[pair[1]]) ? routes[pair[1]] : [];
                 if (!list.length) { src.warn = true; src.sub = tx('routing.senza_uscita'); return; }
                 list.forEach(function (p) {
-                    var n = node('o:' + p, 3, 'out', pairLabel(p), { open: { type: 'settings', section: 'audio' }, pair: p });
+                    var n = node('o:' + p, 5, 'out', pairLabel(p), { open: { type: 'settings', section: 'audio' }, pair: p });
                     var running = !!(jack && jack.running);
                     if (running && jack.outputs && pairEnd(p) > jack.outputs) { n.off = true; n.sub = tx('routing.non_sulla_scheda'); }
                     else if (!running) n.sub = tx('routing.jack_spento');
-                    edge(src.id, n.id, 'audio', false);
+                    var chain = mods.filter(function (m) { return m.pair === p; }).map(function (m) {
+                        return node(m.id, m.col, m.kind, m.label, { sub: pairLabel(p), open: { type: 'settings', section: 'audio' } });
+                    });
+                    var prev = src;
+                    chain.concat([n]).forEach(function (next) { edge(prev.id, next.id, 'audio', false); prev = next; });
                 });
             });
         }
@@ -248,7 +261,7 @@
         function graph() {
             var ps = state.get('parts') || {};
             return buildGraph({
-                parts: ps.items, daw: state.get('daw'), devices: data.devices, routes: data.routes, mug73On: data.mug73On, organOn: data.organOn,
+                parts: ps.items, daw: state.get('daw'), devices: data.devices, routes: data.routes, mug73On: data.mug73On, organOn: data.organOn, epianoOn: data.epianoOn, eq: data.eq, rev: data.rev,
                 jack: data.jack, conflicts: ps.conflicts, nameOf: nameOf
             });
         }
@@ -293,7 +306,7 @@
             laidOut = { graph: g };
             var wrap = h('div', { class: 'rt-scroll' });
             var svg = s('svg', { viewBox: '0 0 ' + L.width + ' ' + L.height, width: L.width, height: L.height, class: 'rt-svg', role: 'group', 'aria-label': tx('routing.mappa_aria') });
-            var heads = { 0: tx('routing.ingressi'), 1: tx('routing.tracce'), 2: tx('routing.suonano_con'), 3: tx('routing.uscite_audio') };
+            var heads = { 0: tx('routing.ingressi'), 1: tx('routing.tracce'), 2: tx('routing.suonano_con'), 3: tx('routing.equalizzatore'), 4: tx('routing.riverbero'), 5: tx('routing.uscite_audio') };
             L.cols.forEach(function (c) { svg.appendChild(s('text', { x: c.x, y: 18, class: 'rt-head' }, heads[c.col])); });
             L.edges.forEach(function (e) {
                 svg.appendChild(s('path', { d: e.d, class: 'rt-edge rt-' + e.kind + (e.warn ? ' rt-warn' : ''), 'data-from': e.from, 'data-to': e.to }));
@@ -356,6 +369,11 @@
                 data.routes = r.body.routes;
                 data.mug73On = r.body.mug73 === true;
                 data.organOn = r.body.organ === true;
+                data.epianoOn = r.body.epiano === true;
+                ['eq', 'rev'].forEach(function (k) {
+                    var m = r.body[k];
+                    data[k] = isObj(m) ? { enabled: m.enabled === true, pair: m.pair, present: m.present === true } : null;
+                });
                 data.jack = isObj(r.body.jack) ? { running: r.body.jack.running === true, outputs: +r.body.jack.outputs || 0 } : null;
                 draw(false);
             });

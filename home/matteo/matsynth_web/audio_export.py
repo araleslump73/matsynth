@@ -48,26 +48,53 @@ class ExportError(Exception):
 # ══════════════════ Parte pura ══════════════════
 
 def tap_ports(jack):
-    """Porte JACK da registrare -> (sinistra, destra). Una sorgente che passa dall'EQ si prende all'uscita di
-    mateq; le altre direttamente (anche se stanno su un'altra coppia di uscite); una sorgente scollegata dalla
-    matrice (muta) non si registra."""
+    """Porte JACK da registrare -> (sinistra, destra). Una sorgente che passa dai moduli (EQ, riverbero) si prende
+    all'uscita dell'ultimo modulo della sua catena; le altre direttamente (anche se stanno su un'altra coppia di
+    uscite); una sorgente scollegata dalla matrice (muta) non si registra."""
     left, right = [], []
-    eq_ports = jack.source_ports(jack_routes.EQ_CLIENT) if jack.eq_present() else None
-    via_eq = False
+    mods = {}                                   # chiave -> (ingresso sinistro speciale, porte d'uscita)
+    for key, client, lo in jack_routes.MODULES:
+        if getattr(jack, key + '_present', lambda: False)():
+            ports = jack.source_ports(client)
+            if ports:
+                mods[key] = (lo, ports)
+
+    def entered(conns):
+        """Primo modulo a cui sono collegate queste connessioni (None se nessuno)."""
+        for key, (lo, _ports) in mods.items():
+            if any(n in (lo, lo + 1) for side in conns for n in side):
+                return key
+        return None
+
+    def end_of(key):
+        """Ultimo modulo della catena che parte da `key` (guarda dove esce ogni modulo)."""
+        seen = {key}
+        while len(mods) > 1:
+            nxt = entered([jack.connections(p) for p in mods[key][1]])
+            if nxt is None or nxt in seen:
+                break
+            seen.add(nxt)
+            key = nxt
+        return key
+
+    taps = []
     for _key, (_label, client) in jack_routes.SOURCES.items():
         ports = jack.source_ports(client)
         if not ports:
             continue
         conns = [jack.connections(p) for p in ports]
-        if eq_ports and any(n >= jack_routes.EQ_IN_L for side in conns for n in side):
-            via_eq = True
+        first = entered(conns)
+        if first:
+            end = end_of(first)
+            if end not in taps:
+                taps.append(end)
             continue
         for port, conn, side in zip(ports, conns, (left, right)):
             if conn:
                 side.append(port)
-    if via_eq:
-        left.append(eq_ports[0])
-        right.append(eq_ports[1])
+    for key in taps:
+        left.append(mods[key][1][0])
+        right.append(mods[key][1][1])
     return left, right
 
 
