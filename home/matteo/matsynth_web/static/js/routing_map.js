@@ -25,7 +25,7 @@
 
     /* ══════════════════ Parte pura ══════════════════ */
 
-    var MUG73_ALIAS = 'mug73', ORGAN_ALIAS = 'organ', EPIANO_ALIAS = 'epiano';
+    var MUG73_ALIAS = 'mug73', ORGAN_ALIAS = 'organ', EPIANO_ALIAS = 'epiano', SOLINA_ALIAS = 'solina';
     var NODE_W = 170, NODE_H = 46, STEP = 58, HEAD = 34, PAD = 20, GAP_MIN = 70;
     var COLS = ['input', 'track', 'dest', 'eq', 'rev', 'out'];
 
@@ -45,7 +45,7 @@
     function chText(c) { return c === null || c === undefined ? tx('routing.tutti') : String((c | 0) + 1); }
 
     // inp: { parts: [part], daw, devices: {alias: {label, input, output}} | null, routes: {fluidsynth:[], mug73:[]} | null,
-    //        mug73On, organOn, epianoOn, eq / rev: {enabled, pair, present} | null, jack: {running, outputs} | null, conflicts: [], nameOf(part) }
+    //        mug73On, organOn, epianoOn, solinaOn, eq / rev: {enabled, pair, present} | null, jack: {running, outputs} | null, conflicts: [], nameOf(part) }
     // -> { nodes: [{id, col, kind, label, sub, warn, off, open, order}], edges: [{from, to, kind, warn}] }
     function buildGraph(inp) {
         var parts = Array.isArray(inp.parts) ? inp.parts.slice().sort(function (a, b) { return a.part_id - b.part_id; }) : [];
@@ -89,6 +89,8 @@
                 dn = node('d:mug73', 2, 'mug73', 'Mug-73', { off: inp.mug73On === false, open: { type: 'settings', section: 'audio' } });
             } else if (d.kind === 'external' && d.device_alias === EPIANO_ALIAS) {
                 dn = node('d:epiano', 2, 'epiano', tx('live.piano_elettrico'), { off: inp.epianoOn === false, open: { type: 'settings', section: 'audio' } });
+            } else if (d.kind === 'external' && d.device_alias === SOLINA_ALIAS) {
+                dn = node('d:solina', 2, 'solina', 'Solina', { off: inp.solinaOn === false, open: { type: 'settings', section: 'audio' } });
             } else if (d.kind === 'external' && d.device_alias === ORGAN_ALIAS) {
                 dn = node('d:organ', 2, 'organ', tx('live.organo'), { off: inp.organOn === false, open: { type: 'settings', section: 'audio' } });
             } else if (d.kind === 'external') {
@@ -124,7 +126,7 @@
                 if (cfg && jack && jack.running && !cfg.present) cfg = null;
                 return cfg ? { id: 'e:' + m[0], label: m[1], col: m[2], pair: cfg.pair, kind: m[0] } : null;
             }).filter(Boolean);
-            [['d:pi', 'fluidsynth'], ['d:mug73', 'mug73'], ['d:organ', 'organ'], ['d:epiano', 'epiano'], ['d:matape', 'matape']].forEach(function (pair) {
+            [['d:pi', 'fluidsynth'], ['d:mug73', 'mug73'], ['d:organ', 'organ'], ['d:epiano', 'epiano'], ['d:solina', 'solina'], ['d:matape', 'matape']].forEach(function (pair) {
                 var src = byId[pair[0]];
                 if (!src || src.off) return;
                 var list = Array.isArray(routes[pair[1]]) ? routes[pair[1]] : [];
@@ -261,7 +263,7 @@
         function graph() {
             var ps = state.get('parts') || {};
             return buildGraph({
-                parts: ps.items, daw: state.get('daw'), devices: data.devices, routes: data.routes, mug73On: data.mug73On, organOn: data.organOn, epianoOn: data.epianoOn, eq: data.eq, rev: data.rev,
+                parts: ps.items, daw: state.get('daw'), devices: data.devices, routes: data.routes, mug73On: data.mug73On, organOn: data.organOn, epianoOn: data.epianoOn, solinaOn: data.solinaOn, eq: data.eq, rev: data.rev,
                 jack: data.jack, conflicts: ps.conflicts, nameOf: nameOf
             });
         }
@@ -370,6 +372,7 @@
                 data.mug73On = r.body.mug73 === true;
                 data.organOn = r.body.organ === true;
                 data.epianoOn = r.body.epiano === true;
+                data.solinaOn = r.body.solina === true;
                 ['eq', 'rev'].forEach(function (k) {
                     var m = r.body[k];
                     data[k] = isObj(m) ? { enabled: m.enabled === true, pair: m.pair, present: m.present === true } : null;

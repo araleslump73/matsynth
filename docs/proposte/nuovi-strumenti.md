@@ -11,7 +11,7 @@ Stato: piano approvato il 2026-12-08, da implementare.
 | 3 | Multieffetto (phaser, chorus, delay, drive) | effetti per strumenti e ingresso audio | DSP proprio, come `mateq` | basso | medio |
 | 4 | Accordatore | uso sul palco, ingresso JACK | da zero | quasi nullo | piccolo |
 | 5 | Basso TB-303 | slide e accento | Open303 | molto basso | medio |
-| 6 | String machine (Solina) | tappeti | string-machine di jpcima | basso o medio | medio |
+| 6 | String machine (Solina) | tappeti | DSP proprio (`home/matteo/solina/solinad.cpp`, scelto il 2026-12-09 al posto di jpcima: nessuna dipendenza, ~1% di un core su x86) | molto basso | fatto in locale, da provare sul Pi |
 
 Si parte dal piano elettrico, che fa da modello per gli altri strumenti.
 

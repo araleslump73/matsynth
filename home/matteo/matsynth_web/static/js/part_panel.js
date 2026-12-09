@@ -191,6 +191,8 @@
     function isOrgan(part) { return isExternal(part) && part.destination.device_alias === ORGAN_ALIAS; }
     var EPIANO_ALIAS = 'epiano';
     function isEpiano(part) { return isExternal(part) && part.destination.device_alias === EPIANO_ALIAS; }
+    var SOLINA_ALIAS = 'solina';
+    function isSolina(part) { return isExternal(part) && part.destination.device_alias === SOLINA_ALIAS; }
     // Parti con un elenco di suoni (frecce e menu): FluidSynth, Mug-73 (suoi preset), organo (preset di organ_panel.js).
     function hasSoundList(part) { return !isExternal(part) || isMug73(part) || isOrgan(part); }
     // Archivio dei preset dell'organo (organ_panel.js), se caricato.
@@ -949,6 +951,13 @@
                 else host.appendChild(note(tx('part_panel.il_suono_del_piano_elettrico')));
                 return;
             }
+            if (isSolina(part)) {                                    // il suo pannello (solina_panel.js), come il piano elettrico
+                var sl = root.MatSynth && root.MatSynth.solinaPanel;
+                if (sl && sl.mountConsole && api) epUi = sl.mountConsole(host, { api: api, createKnob: createKnob, createCoalescer: createCoalescer,
+                    say: say, errorText: errorText });
+                else host.appendChild(note(tx('part_panel.il_suono_della_solina')));
+                return;
+            }
             if (isOrgan(part)) {
                 var organ = root.MatSynth && root.MatSynth.organPanel;
                 if (organ && api) organUi = organ.mount(host, { partId: partId, channel: part.destination.channel | 0, api: api,
@@ -1055,6 +1064,8 @@
             prevBtn.disabled = nextBtn.disabled = !part;
             editBtn.hidden = !isMug73(part);
             container.classList.toggle('pp-ext', ext);
+            // Piano elettrico: niente scelta del suono dalla testata, i suoi preset sono i pulsanti del pannello (scheda Suono).
+            container.classList.toggle('pp-ep', isEpiano(part) || isSolina(part));
         }
 
         /* ── routing ── */

@@ -122,6 +122,7 @@
 }
 /* Suono: [<] nome (tocca per l'elenco) [>] come il display di una tastiera. */
 .pp-soundrow { display: flex; align-items: stretch; gap: 8px; }
+.pp-ep .pp-soundrow { display: none; }                  /* piano elettrico: i preset sono nel suo pannello, non in un menu */
 .pp-step { flex: 0 0 56px; min-height: 64px; padding: 0; font-size: 1.15rem; }
 .pp-soundbtn {
     flex: 1 1 0; min-width: 0; min-height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -443,6 +444,15 @@
     .ep .kb-val { font-size: 0.66rem; }
     .ep-group:nth-child(2) .og-row-knobs { gap: 4px 22px; }       /* "Autopan 100%" sotto il tremolo */
 }
+/* Solina (solina_panel.js): stesso pannello del piano elettrico (.ep), ma legno scuro, listello ottone e spia ambra */
+.ep.sl .ep-rail {
+    background: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.08) 0 1px, rgba(0, 0, 0, 0.05) 1px 3px),
+        linear-gradient(180deg, #e8d9a8 0%, #c2a95f 45%, #d8c27e 55%, #a98d44 100%);
+}
+.ep.sl .ep-lamp { background: radial-gradient(circle at 35% 35%, #ffe6a8, #f0a020 45%, #7a4306 100%); box-shadow: 0 0 8px 2px rgba(255, 170, 40, 0.55), inset 0 0 0 1px #3a2002; }
+.ep.sl .ep-face { background: linear-gradient(180deg, #2a1d14, #1a120c); }
+.ep.sl .ep-group > .pp-kg-title { background: #231810; }
+.ep.sl .ep-felt { height: 8px; background: linear-gradient(180deg, #6b4a2c, #3d2814); }
 /* Pannello di Mug-73 (live.js drawMug73): l'iframe prende l'altezza del contenuto (mug73_embed.js), si scorre la vista;
  * le linguette restano in alto mentre si scorre la sezione. */
 .lv-mug73 { grid-area: mug73; min-width: 0; }
