@@ -2,7 +2,7 @@
 # Supervisore di matrev (riverbero dell'uscita principale). Lo avvia startfluid.sh quando JACK e' acceso.
 #   matrev_run.sh <last_state.json>
 #
-# Avvia matrev con i valori salvati (chiave "reverb" in last_state.json: mix, decay, damp da 0 a 1). Resta in
+# Avvia matrev con i valori salvati (chiave "reverb" in last_state.json: mix, decay, damp, pre da 0 a 1). Resta in
 # esecuzione anche a riverbero spento (a mix 0 non costa niente e si puo' accendere dal vivo): il riverbero entra
 # nel percorso del segnale solo se "reverb.enabled" e' vero. Se matrev termina (guasto, JACK riavviato) rimette
 # SUBITO le sorgenti sul percorso senza di lui (jack_routes.py apply --no-rev: un guasto del riverbero non deve
@@ -24,7 +24,7 @@ first=1
 fails=0
 while [ "$fails" -lt 3 ]; do
     started=$(date +%s)
-    "$DIR/matrev" --mix "$(val mix 0.15)" --decay "$(val decay 0.5)" --damp "$(val damp 0.5)" --port 7392 >> "$LOG" 2>&1 &
+    "$DIR/matrev" --mix "$(val mix 0.15)" --decay "$(val decay 0.5)" --damp "$(val damp 0.5)" --pre "$(val pre 0.25)" --port 7392 >> "$LOG" 2>&1 &
     pid=$!
     if [ "$first" = 1 ]; then
         first=0                       # la prima volta i collegamenti li applica startfluid.sh

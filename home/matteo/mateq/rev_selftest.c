@@ -4,6 +4,7 @@
  *   - livello: con rumore a mix 1 la coda ha un'energia dello stesso ordine dell'ingresso
  *   - NaN/Inf/denormali: silenzio, impulso, gradino, Nyquist e rumore a fondo scala, poi code che muoiono
  *   - un cambio di mix durante un suono continuo non produce scatti
+ *   - pre-delay: la coda parte dopo il ritardo scelto, il diretto non cala sotto il 70%, nessuno scatto
  *   - 44.1 e 48 kHz, costo in CPU (indicativo)
  */
 #include <stdio.h>
@@ -39,7 +40,7 @@ static void impulse(rev_t *r, double fs, double secs, double *energy, int nwin, 
 
 static void test_bypass(void) {
     rev_t r;
-    CHECK(rev_init(&r, 48000, 0, 0.5, 0.5) == 0, "init");
+    CHECK(rev_init(&r, 48000, 0, 0.5, 0.5, 0) == 0, "init");
     float inL[N], inR[N], oL[N], oR[N];
     srand(1);
     for (int p = 0; p < 50; p++) {
@@ -47,9 +48,9 @@ static void test_bypass(void) {
         rev_process(&r, inL, inR, oL, oR, N);
         CHECK(!memcmp(inL, oL, sizeof inL) && !memcmp(inR, oR, sizeof inR), "mix 0: uscita diversa dall'ingresso (periodo %d)", p);
     }
-    rev_set(&r, 0.8, 0.9, 0.2);
+    rev_set(&r, 0.8, 0.9, 0.2, 0);
     for (int p = 0; p < 100; p++) { for (int i = 0; i < N; i++) inL[i] = inR[i] = (float)(0.3 * sin(0.05 * (p * N + i))); rev_process(&r, inL, inR, oL, oR, N); }
-    rev_set(&r, 0, 0.9, 0.2);
+    rev_set(&r, 0, 0.9, 0.2, 0);
     for (int p = 0; p < 4; p++) { for (int i = 0; i < N; i++) inL[i] = inR[i] = (float)frand() * 0.3f; rev_process(&r, inL, inR, oL, oR, N); }
     for (int p = 0; p < 20; p++) {
         for (int i = 0; i < N; i++) { inL[i] = (float)frand(); inR[i] = (float)frand(); }
@@ -57,13 +58,13 @@ static void test_bypass(void) {
         CHECK(!memcmp(inL, oL, sizeof inL) && !memcmp(inR, oR, sizeof inR), "riportato a 0: non e' una copia esatta (periodo %d)", p);
     }
     /* riacceso: nessun residuo della coda di prima (la memoria e' stata azzerata) */
-    rev_set(&r, 1, 0.5, 0.5);
+    rev_set(&r, 1, 0.5, 0.5, 0);
     for (int i = 0; i < N; i++) inL[i] = inR[i] = 0;
     rev_process(&r, inL, inR, oL, oR, N);
     int nz = 0; for (int i = 0; i < N; i++) if (oL[i] != 0 || oR[i] != 0) nz++;
     CHECK(nz == 0, "riacceso dopo lo 0: %d campioni non nulli con ingresso muto", nz);
     float buf[N]; for (int i = 0; i < N; i++) buf[i] = (float)i / N;
-    rev_t q; rev_init(&q, 48000, 0, 0.5, 0.5);
+    rev_t q; rev_init(&q, 48000, 0, 0.5, 0.5, 0);
     float ref[N]; memcpy(ref, buf, sizeof buf);
     rev_process(&q, buf, buf, buf, buf, N);
     CHECK(!memcmp(ref, buf, sizeof buf), "in place a mix 0: buffer cambiato");
@@ -75,7 +76,7 @@ static void test_tail(double fs) {
     double e[W], b[W];
     float fL[N], fR[N];
     rev_t r;
-    rev_init(&r, fs, 1.0, 0.5, 0.5);
+    rev_init(&r, fs, 1.0, 0.5, 0.5, 0);
     impulse(&r, fs, 4.0, e, W, b, fL, fR);
     CHECK(e[0] > 0, "%.0f Hz: nessuna coda", fs);
     CHECK(e[W - 1] < e[1] * 0.05, "%.0f Hz: la coda non decade (%.3g contro %.3g)", fs, e[W - 1], e[1]);
@@ -83,7 +84,7 @@ static void test_tail(double fs) {
     rev_free(&r);
 
     /* canali diversi: dopo il primo periodo L e R non coincidono (spread stereo) */
-    rev_init(&r, fs, 1.0, 0.5, 0.5);
+    rev_init(&r, fs, 1.0, 0.5, 0.5, 0);
     float inL[N], inR[N], oL[N], oR[N];
     for (int p = 0; p < 60; p++) { for (int i = 0; i < N; i++) inL[i] = inR[i] = (p == 0 && i == 0) ? 1.0f : 0.0f; rev_process(&r, inL, inR, oL, oR, N); }
     diff = 0; for (int i = 0; i < N; i++) if (fabsf(oL[i] - oR[i]) > 1e-9f) diff++;
@@ -92,17 +93,17 @@ static void test_tail(double fs) {
 
     /* decay alto = coda piu' lunga; damp alto = coda piu' scura */
     double lo[W], hi[W], dk[W], bl[W], bd[W];
-    rev_init(&r, fs, 1.0, 0.1, 0.5); impulse(&r, fs, 4.0, lo, W, NULL, NULL, NULL); rev_free(&r);
-    rev_init(&r, fs, 1.0, 0.9, 0.5); impulse(&r, fs, 4.0, hi, W, NULL, NULL, NULL); rev_free(&r);
+    rev_init(&r, fs, 1.0, 0.1, 0.5, 0); impulse(&r, fs, 4.0, lo, W, NULL, NULL, NULL); rev_free(&r);
+    rev_init(&r, fs, 1.0, 0.9, 0.5, 0); impulse(&r, fs, 4.0, hi, W, NULL, NULL, NULL); rev_free(&r);
     CHECK(hi[5] > lo[5] * 3, "%.0f Hz: decay 0.9 non piu' lungo di 0.1 (%.3g contro %.3g)", fs, hi[5], lo[5]);
-    rev_init(&r, fs, 1.0, 0.5, 0.0); impulse(&r, fs, 2.0, dk, W, bl, NULL, NULL); rev_free(&r);
-    rev_init(&r, fs, 1.0, 0.5, 1.0); impulse(&r, fs, 2.0, dk, W, bd, NULL, NULL); rev_free(&r);
+    rev_init(&r, fs, 1.0, 0.5, 0.0, 0); impulse(&r, fs, 2.0, dk, W, bl, NULL, NULL); rev_free(&r);
+    rev_init(&r, fs, 1.0, 0.5, 1.0, 0); impulse(&r, fs, 2.0, dk, W, bd, NULL, NULL); rev_free(&r);
     CHECK(bd[3] < bl[3] * 0.7, "%.0f Hz: damp 1 non piu' scuro di damp 0 (alti %.3g contro %.3g)", fs, bd[3], bl[3]);
 }
 
 static void test_level(void) {
     rev_t r;
-    rev_init(&r, 48000, 1.0, 0.5, 0.5);
+    rev_init(&r, 48000, 1.0, 0.5, 0.5, 0);
     float inL[N], inR[N], oL[N], oR[N];
     double ein = 0, eout = 0;
     srand(2);
@@ -123,7 +124,7 @@ static void test_finite(void) {
     const double sets[][3] = { {1, 1, 0}, {1, 1, 1}, {1, 0, 0}, {0.5, 0.5, 0.5} };
     float inL[N], inR[N], oL[N], oR[N];
     for (unsigned s = 0; s < sizeof sets / sizeof sets[0]; s++) {
-        rev_t r; rev_init(&r, 48000, sets[s][0], sets[s][1], sets[s][2]);
+        rev_t r; rev_init(&r, 48000, sets[s][0], sets[s][1], sets[s][2], 0);
         int bad = 0; float peak = 0;
         for (int p = 0; p < 6000; p++) {
             for (int i = 0; i < N; i++) {
@@ -150,12 +151,12 @@ static void test_finite(void) {
 static void test_no_clicks(void) {
     /* sinusoide a 200 Hz: mix da 0 a 100% e di nuovo a 0 in mezzo al suono. Il salto massimo fra campioni
      * durante i due cambi non deve superare quello del suono a regime (a mix 1 con la coda) di piu' del 20%. */
-    rev_t r; rev_init(&r, 48000, 0, 0.5, 0.5);
+    rev_t r; rev_init(&r, 48000, 0, 0.5, 0.5, 0);
     float inL[N], inR[N], oL[N], oR[N];
     double ph = 0, w = 2 * 3.14159265358979323846 * 200 / 48000.0, prev = 0, steady = 0, change = 0;
     for (int p = 0; p < 600; p++) {
-        if (p == 200) rev_set(&r, 1.0, 0.5, 0.5);
-        if (p == 400) rev_set(&r, 0.0, 0.5, 0.5);
+        if (p == 200) rev_set(&r, 1.0, 0.5, 0.5, 0);
+        if (p == 400) rev_set(&r, 0.0, 0.5, 0.5, 0);
         for (int i = 0; i < N; i++) { inL[i] = inR[i] = (float)(0.25 * sin(ph)); ph += w; }
         rev_process(&r, inL, inR, oL, oR, N);
         for (int i = 0; i < N; i++) {
@@ -169,8 +170,58 @@ static void test_no_clicks(void) {
     rev_free(&r);
 }
 
+/* Primo campione (dopo il diretto) in cui la coda e' udibile, con pre-delay `pre`. */
+static int first_wet(double fs, double pre) {
+    rev_t r; rev_init(&r, fs, 1.0, 0.5, 0.5, pre);
+    float inL[N], inR[N], oL[N], oR[N];
+    int found = -1;
+    for (int p = 0; p < 200 && found < 0; p++) {
+        for (int i = 0; i < N; i++) inL[i] = inR[i] = (p == 0 && i == 0) ? 1.0f : 0.0f;
+        rev_process(&r, inL, inR, oL, oR, N);
+        for (int i = (p == 0 ? 1 : 0); i < N; i++) if (fabsf(oL[i]) > 1e-7f) { found = p * N + i; break; }
+    }
+    rev_free(&r);
+    return found;
+}
+
+static void test_predelay(void) {
+    for (int k = 0; k < 2; k++) {
+        double fs = k ? 44100 : 48000;
+        int a = first_wet(fs, 0), b = first_wet(fs, 0.5), c = first_wet(fs, 1.0);
+        printf("pre-delay a %.0f Hz: primo campione della coda a %d / %d / %d (pre 0 / 50 / 100 ms)\n", fs, a, b, c);
+        CHECK(a > 0 && b > 0 && c > 0, "%.0f Hz: nessuna coda", fs);
+        CHECK(abs((b - a) - (int)(0.05 * fs)) <= 3, "%.0f Hz: 50 ms attesi, misurati %d campioni", fs, b - a);
+        CHECK(abs((c - a) - (int)(0.1 * fs)) <= 3, "%.0f Hz: 100 ms attesi, misurati %d campioni", fs, c - a);
+    }
+    /* il diretto non e' toccato dal pre-delay e resta quasi pieno: a mix 1 cala al massimo del 30% */
+    rev_t r; rev_init(&r, 48000, 1.0, 0.5, 0.5, 1.0);
+    float inL[N], inR[N], oL[N], oR[N];
+    for (int p = 0; p < 4; p++) {
+        for (int i = 0; i < N; i++) inL[i] = inR[i] = (p == 2 && i == 0) ? 1.0f : 0.0f;   /* dopo la rampa del mix */
+        rev_process(&r, inL, inR, oL, oR, N);
+        if (p == 2) CHECK(fabsf(oL[0] - 0.7f) < 0.01f, "diretto a mix 1: %.3f invece di 0.7", oL[0]);
+    }
+    rev_free(&r);
+    /* cambio di pre-delay durante un suono continuo: nessuno scatto oltre la pendenza del suono stesso */
+    rev_init(&r, 48000, 1.0, 0.5, 0.5, 0.0);
+    double ph = 0, w = 2 * 3.14159265358979323846 * 200 / 48000.0, prev = 0, steady = 0, change = 0;
+    for (int p = 0; p < 500; p++) {
+        if (p == 250) rev_set(&r, 1.0, 0.5, 0.5, 1.0);
+        for (int i = 0; i < N; i++) { inL[i] = inR[i] = (float)(0.25 * sin(ph)); ph += w; }
+        rev_process(&r, inL, inR, oL, oR, N);
+        for (int i = 0; i < N; i++) {
+            double j = fabs(oL[i] - prev); prev = oL[i];
+            if (p >= 150 && p < 250 && j > steady) steady = j;
+            if (p >= 250 && p < 500 && j > change) change = j;
+        }
+    }
+    /* uno spostamento istantaneo darebbe un salto di circa 12 volte quello a regime; con la rampa resta sotto le 2 */
+    CHECK(change < steady * 4, "scatto durante il cambio di pre-delay: salto %.4f contro %.4f a regime", change, steady);
+    rev_free(&r);
+}
+
 static void bench(void) {
-    rev_t r; rev_init(&r, 48000, 0.2, 0.5, 0.5);
+    rev_t r; rev_init(&r, 48000, 0.2, 0.5, 0.5, 0);
     float inL[N], inR[N], oL[N], oR[N];
     for (int i = 0; i < N; i++) inL[i] = inR[i] = (float)sin(0.1 * i) * 0.5f;
     for (int p = 0; p < 50; p++) rev_process(&r, inL, inR, oL, oR, N);
@@ -191,6 +242,7 @@ int main(void) {
     test_level();
     test_finite();
     test_no_clicks();
+    test_predelay();
     bench();
     if (fails) { printf("%d controlli falliti\n", fails); return 1; }
     printf("rev_selftest: tutto ok\n");

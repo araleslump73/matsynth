@@ -2,21 +2,22 @@
 
 matrev (home/matteo/mateq) e' un client JACK stereo come mateq (vedi eq_link.py): jack_routes.py lo mette sul
 percorso del segnale dopo l'EQ, sulla coppia `reverb_pair` (predefinita "1,2"). Si controlla con un datagramma UDP
-su 127.0.0.1: tre numeri da 0 a 1, mix, decay e damp. Nessuna risposta, nessuna connessione: un datagramma perso lo
+su 127.0.0.1: quattro numeri da 0 a 1: mix, decay, damp e pre (pre-delay, da 0 a 100 ms). Nessuna risposta, nessuna connessione: un datagramma perso lo
 corregge il successivo, e a ogni avvio startfluid.sh passa a matrev i valori salvati.
 
-Salvataggio in last_state.json, chiave `reverb`: {"enabled": false, "mix": 0.15, "decay": 0.5, "damp": 0.5}.
+Salvataggio in last_state.json, chiave `reverb`: {"enabled": false, "mix": 0.15, "decay": 0.5, "damp": 0.5, "pre": 0.25}.
 Spento di fabbrica. E' dell'impianto (sala, amplificazione), non del brano: niente progetti ne' scene.
 Parte pura provata in tests/test_rev_link.py.
 """
 
 import socket
 
-PARAMS = ('mix', 'decay', 'damp')
+PARAMS = ('mix', 'decay', 'damp', 'pre')
+PRE_MAX_MS = 100
 UDP_HOST = '127.0.0.1'
 UDP_PORT = 7392
 
-DEFAULT = {'enabled': False, 'mix': 0.15, 'decay': 0.5, 'damp': 0.5}
+DEFAULT = {'enabled': False, 'mix': 0.15, 'decay': 0.5, 'damp': 0.5, 'pre': 0.25}
 
 
 def _unit(v):
@@ -66,8 +67,8 @@ def update(data):
 
 
 def message(values):
-    """Datagramma per matrev: "mix decay damp\\n"."""
-    return ('%g %g %g\n' % tuple(values.get(k, DEFAULT[k]) for k in PARAMS)).encode('ascii')
+    """Datagramma per matrev: "mix decay damp pre\\n"."""
+    return ('%g %g %g %g\n' % tuple(values.get(k, DEFAULT[k]) for k in PARAMS)).encode('ascii')
 
 
 def send(values, port=UDP_PORT, sock_factory=socket.socket):

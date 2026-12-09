@@ -14,30 +14,31 @@ import rev_link  # noqa: E402  (helpers mette home/matteo/matsynth_web in sys.pa
 
 class PureTest(unittest.TestCase):
     def test_view_defaults_and_cleaning(self):
-        self.assertEqual(rev_link.view({}), {'enabled': False, 'mix': 0.15, 'decay': 0.5, 'damp': 0.5})   # spento di fabbrica
+        self.assertEqual(rev_link.view({}), {'enabled': False, 'mix': 0.15, 'decay': 0.5, 'damp': 0.5, 'pre': 0.25})   # spento di fabbrica
         v = rev_link.view({'reverb': {'mix': 0.3, 'decay': 'x', 'damp': 7, 'enabled': True}})
-        self.assertEqual(v, {'enabled': True, 'mix': 0.3, 'decay': 0.5, 'damp': 0.5})                    # non valido -> predefinito
+        self.assertEqual(v, {'enabled': True, 'mix': 0.3, 'decay': 0.5, 'damp': 0.5, 'pre': 0.25})       # non valido -> predefinito
         self.assertEqual(rev_link.view({'reverb': 'boh'}), rev_link.DEFAULT)
 
     def test_update_validation(self):
         self.assertEqual(rev_link.update({'mix': 0.2, 'decay': 1, 'damp': 0, 'save': False}),
                          ({'mix': 0.2, 'decay': 1.0, 'damp': 0.0}, None))
-        for bad in ({}, [], {'mix': 1.1}, {'mix': -0.1}, {'mix': True}, {'decay': None}, {'damp': 'a'}, {'enabled': 1}, {'foo': 1}, {'save': True}):
+        self.assertEqual(rev_link.update({'pre': 0.5}), ({'pre': 0.5}, None))
+        for bad in ({}, [], {'mix': 1.1}, {'mix': -0.1}, {'mix': True}, {'decay': None}, {'damp': 'a'}, {'pre': 2}, {'enabled': 1}, {'foo': 1}, {'save': True}):
             val, msg = rev_link.update(bad)
             self.assertIsNone(val, bad)
             self.assertTrue(msg)
         self.assertEqual(rev_link.update({'enabled': True}), ({'enabled': True}, None))
 
     def test_message(self):
-        self.assertEqual(rev_link.message({'mix': 0.15, 'decay': 0.5, 'damp': 1}), b'0.15 0.5 1\n')
+        self.assertEqual(rev_link.message({'mix': 0.15, 'decay': 0.5, 'damp': 1, 'pre': 0.25}), b'0.15 0.5 1 0.25\n')
 
     def test_send_udp_to_localhost_and_swallow_errors(self):
         rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.addCleanup(rx.close)
         rx.bind(('127.0.0.1', 0))
         rx.settimeout(2)
-        self.assertTrue(rev_link.send({'mix': 0.1, 'decay': 0.2, 'damp': 0.3}, port=rx.getsockname()[1]))
-        self.assertEqual(rx.recv(64), b'0.1 0.2 0.3\n')
+        self.assertTrue(rev_link.send({'mix': 0.1, 'decay': 0.2, 'damp': 0.3, 'pre': 0.4}, port=rx.getsockname()[1]))
+        self.assertEqual(rx.recv(64), b'0.1 0.2 0.3 0.4\n')
 
         def boom(*a):
             raise OSError('rete')
@@ -73,7 +74,7 @@ class ReverbApiTest(unittest.TestCase):
 
     def test_get_defaults_and_saved(self):
         b = self.client.get('/api/reverb').get_json()
-        self.assertEqual(b['reverb'], {'enabled': False, 'mix': 0.15, 'decay': 0.5, 'damp': 0.5})
+        self.assertEqual(b['reverb'], {'enabled': False, 'mix': 0.15, 'decay': 0.5, 'damp': 0.5, 'pre': 0.25})
         self.assertEqual((b['pair'], b['available']), ('1,2', True))
         self._write({'reverb': {'mix': 0.4, 'enabled': True}, 'reverb_pair': '3,4'})
         b = self.client.get('/api/reverb').get_json()
@@ -83,11 +84,11 @@ class ReverbApiTest(unittest.TestCase):
         self._write({'mug73': False})
         r = self.client.post('/api/reverb', json={'mix': 0.3, 'save': False})
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(self.sent[-1], {'enabled': False, 'mix': 0.3, 'decay': 0.5, 'damp': 0.5})
+        self.assertEqual(self.sent[-1], {'enabled': False, 'mix': 0.3, 'decay': 0.5, 'damp': 0.5, 'pre': 0.25})
         self.assertNotIn('reverb', self._state())
         self.assertNotIn('available', r.get_json())
         self.client.post('/api/reverb', json={'decay': 0.8})
-        self.assertEqual(self._state()['reverb'], {'enabled': False, 'mix': 0.3, 'decay': 0.8, 'damp': 0.5})
+        self.assertEqual(self._state()['reverb'], {'enabled': False, 'mix': 0.3, 'decay': 0.8, 'damp': 0.5, 'pre': 0.25})
         self.assertEqual(self.applied, [])
 
     def test_toggle_enabled_reroutes_live(self):

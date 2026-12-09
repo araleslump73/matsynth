@@ -3,11 +3,11 @@
  *   sorgenti (o mateq) -> matrev:in_L/in_R -> matrev:out_L/out_R -> uscite della scheda (o un altro modulo)
  *
  * Porte: in_L, in_R, out_L, out_R. I collegamenti li fa jack_routes.py (matrice audio di MatSynth).
- * Controllo: un datagramma UDP su 127.0.0.1:<porta> con tre numeri da 0 a 1: mix, decay, damp
- * ("0.15 0.5 0.5\n"). Niente connessione, niente risposta: se un datagramma va perso il successivo lo corregge.
+ * Controllo: un datagramma UDP su 127.0.0.1:<porta> con quattro numeri da 0 a 1: mix, decay, damp, pre
+ * ("0.15 0.5 0.5 0.25\n"; pre = pre-delay, 0 - 100 ms; con tre numeri il pre-delay resta com'e'). Niente connessione, niente risposta: se un datagramma va perso il successivo lo corregge.
  * Se JACK si ferma o arriva SIGTERM esce (il supervisore di startfluid.sh ricollega le sorgenti).
  *
- *   matrev [--mix 0.15] [--decay 0.5] [--damp 0.5] [--port 7392] [--name matrev]
+ *   matrev [--mix 0.15] [--decay 0.5] [--damp 0.5] [--pre 0.25] [--port 7392] [--name matrev]
  *
  * Il DSP sta in rev.h (provato offline da rev_selftest.c senza JACK).
  */
@@ -42,13 +42,14 @@ static void on_shutdown(void *arg) { (void)arg; g_quit = 1; }
 static void on_signal(int s) { (void)s; g_quit = 1; }
 
 int main(int argc, char **argv) {
-    double mix = 0.15, decay = 0.5, damp = 0.5;
+    double mix = 0.15, decay = 0.5, damp = 0.5, pre = 0.25;
     int port = 7392;
     const char *name = "matrev";
     for (int i = 1; i + 1 < argc; i += 2) {
         if (!strcmp(argv[i], "--mix")) mix = atof(argv[i + 1]);
         else if (!strcmp(argv[i], "--decay")) decay = atof(argv[i + 1]);
         else if (!strcmp(argv[i], "--damp")) damp = atof(argv[i + 1]);
+        else if (!strcmp(argv[i], "--pre")) pre = atof(argv[i + 1]);
         else if (!strcmp(argv[i], "--port")) port = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--name")) name = argv[i + 1];
         else { fprintf(stderr, "argomento sconosciuto: %s\n", argv[i]); return 2; }
@@ -60,7 +61,7 @@ int main(int argc, char **argv) {
     g_client = jack_client_open(name, JackNoStartServer, &st);
     if (!g_client) { fprintf(stderr, "matrev: JACK non raggiungibile (stato %d)\n", (int)st); return 1; }
     double fs = jack_get_sample_rate(g_client);
-    if (rev_init(&g_rev, fs, mix, decay, damp)) { fprintf(stderr, "matrev: memoria esaurita\n"); return 1; }
+    if (rev_init(&g_rev, fs, mix, decay, damp, pre)) { fprintf(stderr, "matrev: memoria esaurita\n"); return 1; }
 
     g_in[0] = jack_port_register(g_client, "in_L", JACK_DEFAULT_AUDIO_TYPE, JackPortIsInput, 0);
     g_in[1] = jack_port_register(g_client, "in_R", JACK_DEFAULT_AUDIO_TYPE, JackPortIsInput, 0);
@@ -84,7 +85,7 @@ int main(int argc, char **argv) {
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
 
     if (jack_activate(g_client)) { fprintf(stderr, "matrev: attivazione fallita\n"); return 1; }
-    printf("matrev: %s a %.0f Hz, mix %.2f decay %.2f damp %.2f, UDP %d\n", name, fs, mix, decay, damp, port);
+    printf("matrev: %s a %.0f Hz, mix %.2f decay %.2f damp %.2f pre %.2f, UDP %d\n", name, fs, mix, decay, damp, pre, port);
     fflush(stdout);
 
     char buf[128];
@@ -92,15 +93,18 @@ int main(int argc, char **argv) {
         ssize_t r = recv(sock, buf, sizeof buf - 1, 0);
         if (r <= 0) continue;                                   /* timeout o segnale */
         buf[r] = 0;
-        double v[3];
+        double v[4] = { 0, 0, 0, pre };
         char *p = buf, *end;
         int k = 0;
-        for (; k < 3; k++) {
+        for (; k < 4; k++) {
             v[k] = strtod(p, &end);
             if (end == p) break;
             p = end;
         }
-        if (k == 3) rev_set(&g_rev, v[0], v[1], v[2]);          /* messaggi incompleti si scartano */
+        if (k >= 3) {                                           /* messaggi incompleti si scartano */
+            if (k == 4) pre = v[3];
+            rev_set(&g_rev, v[0], v[1], v[2], pre);
+        }
     }
     jack_client_close(g_client);
     rev_free(&g_rev);
