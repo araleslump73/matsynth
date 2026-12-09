@@ -29,6 +29,7 @@ import jack_routes
 import mug73_link
 import epiano_link
 import epiano_params
+import epiano_presets
 import organ_link
 import organ_params
 import organ_presets
@@ -3172,10 +3173,20 @@ if organ_enabled:
     router.call_later(2.0, _organ_send_all, key='organ_boot')
 
 
+EPIANO_PRESETS_FILE = '/home/matteo/matsynth_web/epiano_presets.json'   # i tuoi preset del piano elettrico
+_epiano_presets_lock = threading.Lock()
+
+
+def _epiano_presets_body(user=None):
+    """Elenco (di fabbrica e tuoi) e preset in uso."""
+    if user is None:
+        user, _n = epiano_presets.read_user(EPIANO_PRESETS_FILE)
+    return dict(presets=epiano_presets.listing(user), preset=epiano_presets.current(epiano_state.values(), user))
+
+
 @app.route('/api/epiano')
 def api_epiano():
-    return jsonify(ok(enabled=epiano_enabled, values=epiano_state.values(), presets=epiano_params.PRESETS,
-                      preset=epiano_params.current_preset(epiano_state.values())))
+    return jsonify(ok(enabled=epiano_enabled, values=epiano_state.values(), **_epiano_presets_body()))
 
 
 @app.route('/api/epiano', methods=['POST'])
@@ -3185,7 +3196,8 @@ def api_epiano_set():
     if not isinstance(data, dict):
         return _respond(err('BAD_REQUEST', 'corpo JSON atteso', {'field': ''}))
     if 'preset' in data:
-        p = epiano_params.preset(data['preset'])
+        user, _n = epiano_presets.read_user(EPIANO_PRESETS_FILE)
+        p = epiano_presets.resolve(data['preset'], user)
         if p is None:
             return _respond(err('BAD_REQUEST', 'preset sconosciuto', {'field': 'preset'}))
         changes = dict(p['values'])
@@ -3202,7 +3214,44 @@ def api_epiano_set():
     if changed:
         origin = data.get('origin')
         _epiano_changed(changed, origin[:40] if isinstance(origin, str) else '')
-    return jsonify(ok(values=epiano_state.values(), preset=epiano_params.current_preset(epiano_state.values())))
+    return jsonify(ok(values=epiano_state.values(), **_epiano_presets_body()))
+
+
+@app.route('/api/epiano/presets', methods=['POST'])
+def api_epiano_preset_save():
+    """{name}: salva le manopole del piano elettrico come preset tuo. Un nome gia' usato (maiuscole a parte)
+    sostituisce quel preset."""
+    data = request.get_json(silent=True)
+    name = data.get('name') if isinstance(data, dict) else None
+    with _epiano_presets_lock:
+        user, nxt = epiano_presets.read_user(EPIANO_PRESETS_FILE)
+        user, nxt, entry, bad = epiano_presets.save_user(user, nxt, name, epiano_state.values())
+        if bad:
+            return _respond(err('BAD_REQUEST', bad, {'field': 'name'}))
+        try:
+            epiano_presets.write_user(EPIANO_PRESETS_FILE, user, nxt)
+        except OSError as e:
+            return _respond(err('DISK_ERROR', 'preset non salvato: %s' % e))
+    body = _epiano_presets_body(user)
+    socketio.emit('epiano_presets', body)
+    return jsonify(ok(id='u:%d' % entry['id'], **body))
+
+
+@app.route('/api/epiano/presets/<pid>', methods=['DELETE'])
+def api_epiano_preset_delete(pid):
+    """Cancella uno dei tuoi ("u:<n>"); il numero non torna in uso."""
+    with _epiano_presets_lock:
+        user, nxt = epiano_presets.read_user(EPIANO_PRESETS_FILE)
+        keep = epiano_presets.delete_user(user, pid)
+        if keep is None:
+            return _respond(err('NOT_FOUND', 'preset sconosciuto', {'field': 'id'}))
+        try:
+            epiano_presets.write_user(EPIANO_PRESETS_FILE, keep, nxt)
+        except OSError as e:
+            return _respond(err('DISK_ERROR', 'preset non cancellato: %s' % e))
+    body = _epiano_presets_body(keep)
+    socketio.emit('epiano_presets', body)
+    return jsonify(ok(**body))
 
 
 if epiano_enabled:

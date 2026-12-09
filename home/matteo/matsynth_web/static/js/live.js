@@ -69,7 +69,7 @@
         else if (part.destination.kind === 'external') dest = (part.destination.device_alias || tx('live.esterno')) + tx('live.ch') + ((part.destination.channel | 0) + 1);
         else dest = tx('live.interno_ch') + ((part.destination.channel | 0) + 1);
         var notes = part ? pp.describeNotes(id, conflicts || [], runtime, part).filter(function (n) { return n.level === 'warn'; }).length : 0;
-        return { name: t.name, dest: dest, warn: notes };
+        return { name: t.name, dest: dest, warn: notes, kit: t.kit || null };
     }
 
     // Tracce in uso (aggiungi/togli traccia): `daw.track_active`; senza il campo (server vecchio) sono tutte attive.
@@ -860,6 +860,8 @@
                 var r = strips[k];
                 setText(r.name, info.name);
                 r.flag.hidden = info.warn === 0;
+                // batteria MatSynth: la striscia prende i colori del kit (live.css, come nel pannello di Suona)
+                if (r.li.getAttribute('data-kit') !== info.kit) { if (info.kit) r.li.setAttribute('data-kit', info.kit); else r.li.removeAttribute('data-kit'); }
                 var on = k === selected && !(audio && audio.selected() !== null);
                 if (r.sel.getAttribute('aria-pressed') !== (on ? 'true' : 'false')) {
                     setPressed(r.sel, on);

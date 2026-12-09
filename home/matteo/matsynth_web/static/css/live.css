@@ -381,6 +381,21 @@
 .ep-preset[aria-pressed="true"] { transform: translateY(3px); box-shadow: 0 1px 0 #8f856c, 0 2px 0 #0a0908, inset 0 1px 0 rgba(255, 255, 255, 0.5); background: linear-gradient(180deg, #ebe2c9, #d2c6a8); }
 .ep-preset[aria-pressed="true"]::before { background: #ff3b2b; box-shadow: 0 0 6px 1px rgba(255, 60, 40, 0.8); }
 .ep-preset:focus-visible { outline: 2px solid #f2ead5; outline-offset: 3px; }
+.ep-pwrap { position: relative; display: inline-flex; }     /* preset tuo: la x in alto a destra */
+.ep-pdel {
+    position: absolute; top: -7px; right: -7px; width: 18px; height: 18px; padding: 0; border-radius: 50%; cursor: pointer;
+    font: inherit; font-size: 0.8rem; line-height: 16px; color: #ece6d6; background: #3a2e26; border: 1px solid #0a0908;
+}
+.ep-pdel:hover, .ep-pdel:focus-visible { background: #6a2a22; outline: none; }
+.ep-save { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+.ep-save-name {
+    flex: 1; min-width: 0; max-width: 240px; padding: 6px 8px; font: inherit; font-size: 0.8rem; color: #2a2419;
+    background: #f6efdc; border: 1px solid #0a0908; border-radius: 2px;
+}
+.ep-save-btn {
+    padding: 6px 14px; font: inherit; font-size: 0.7rem; font-weight: 800; letter-spacing: 1.2px; text-transform: uppercase;
+    color: #2a2419; background: linear-gradient(180deg, #f6efdc, #ddd2b6); border: 1px solid #0a0908; border-radius: 3px; cursor: pointer;
+}
 .ep-groups { display: flex; flex-wrap: wrap; gap: 18px 14px; }
 .ep-group { position: relative; padding: 16px 14px 10px; border: 1px solid rgba(236, 230, 214, 0.55); border-radius: 2px; }
 .ep-group > .pp-kg-title {                               /* titolo nel filo del riquadro, come la serigrafia */
@@ -868,6 +883,18 @@
     color: var(--ms-text-dim); cursor: pointer;
 }
 .pp-inst-del:hover { color: #ff8a80; }
+
+/* ── Batteria MatSynth (drum_kits) nel mixer: la striscia della traccia prende il colore del kit ── */
+.lv-strip[data-kit] { border-color: #0b1224; }
+.lv-strip[data-kit="pearl"] { background: radial-gradient(120% 60% at 100% 0%, rgba(220, 232, 255, 0.16), transparent 70%), linear-gradient(180deg, #3a5296 0%, #141d42 100%); }
+.lv-strip[data-kit="zeppelin"] { border-color: #2a0808; background: radial-gradient(120% 60% at 100% 0%, rgba(255, 168, 76, 0.18), transparent 70%), linear-gradient(180deg, #8e2c12 0%, #320b0b 100%); }
+.lv-strip[data-kit] .lv-strip-name { color: #f3f6ff; text-shadow: 0 1px 0 #000; }
+.lv-strip[data-kit] .lv-strip-name::before { content: "\f569"; font-family: "Font Awesome 6 Free"; font-weight: 900; margin-right: 5px; color: var(--kit-accent, #d6e4ff); }
+.lv-strip[data-kit="zeppelin"] .lv-strip-name::before { color: #ffc27a; }
+.lv-strip[data-kit="pearl"] .lv-strip-name::before { color: #d6e4ff; }
+.lv-strip[data-kit] .lv-strip-n { border-color: #c9d6f2; color: #f3f6ff; }
+.lv-strip[data-kit] .lv-strip-sel:hover { background: rgba(255, 255, 255, 0.06); }
+.lv-strip.is-selected[data-kit] { border-color: var(--ms-accent); }
 
 /* ── Il mobile dell'organo nel mixer (live.js drawOrganRuns): tracce vicine dell'organo = un mobile di noce con
  *    giunte scure tra i pannelli, drawbar in miniatura e targhetta d'ottone con il Leslie che gira. ── */

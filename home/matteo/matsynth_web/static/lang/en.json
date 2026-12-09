@@ -2002,5 +2002,9 @@
  "epiano.c_rate": "Rate",
  "epiano.c_touch": "Touch",
  "epiano.c_width": "Stereo",
- "epiano.c_drive": "Overdrive"
+ "epiano.c_drive": "Overdrive",
+"epiano.nome_preset": "Preset name",
+"epiano.salva": "Save",
+"epiano.cancella": "Delete preset",
+"epiano.confirm_del": "Delete preset"
 }

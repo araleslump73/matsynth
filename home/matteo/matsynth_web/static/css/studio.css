@@ -379,6 +379,22 @@
 .st-head[data-inst="epiano"] .st-head-label, .st-head[data-inst="epiano"] .st-head-snd { color: #ece6d6; text-shadow: 0 1px 0 #000; }
 .st-head[data-inst="epiano"] .st-head-num { color: #d9d4c8; }
 .st-head[data-inst="epiano"] .st-head-sound:hover { background: rgba(236, 230, 214, 0.06); }
+/* Batteria MatSynth (drum_kits): l'intestazione prende il colore del kit, come il pannello di Suona (live.css .pp-kit). */
+.st-head[data-kit="pearl"] {
+    background: radial-gradient(120% 140% at 100% 0%, rgba(220, 232, 255, 0.22), transparent 60%), linear-gradient(135deg, #141d42, #3a5296);
+    border-right: 4px solid #3a5296; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), inset 0 -1px 0 rgba(0, 0, 0, 0.45);
+}
+.st-head[data-kit="zeppelin"] {
+    background: radial-gradient(120% 140% at 100% 0%, rgba(255, 168, 76, 0.24), transparent 60%), linear-gradient(135deg, #320b0b, #8e2c12);
+    border-right: 4px solid #8e2c12; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), inset 0 -1px 0 rgba(0, 0, 0, 0.45);
+}
+.st-row.is-selected .st-head[data-kit="pearl"] { background: linear-gradient(135deg, #1b2550, #4a64a8); }
+.st-row.is-selected .st-head[data-kit="zeppelin"] { background: linear-gradient(135deg, #3f0f0f, #a8381a); }
+.st-head[data-kit="pearl"] .st-head-label, .st-head[data-kit="pearl"] .st-head-snd { color: #d6e4ff; text-shadow: 0 1px 0 #000; }
+.st-head[data-kit="zeppelin"] .st-head-label, .st-head[data-kit="zeppelin"] .st-head-snd { color: #ffc27a; text-shadow: 0 1px 0 #000; }
+.st-head[data-kit] .st-head-num { color: #f3f6ff; }
+.st-head[data-kit] .st-head-sound:hover { background: rgba(255, 255, 255, 0.08); }
+.st-head[data-kit] .st-head-snd::before { content: "\f569"; font-family: "Font Awesome 6 Free"; font-weight: 900; margin-right: 5px; }
 .st-head-src[data-src="epiano"] {
     border-color: #2b2b2a; border-radius: 3px; color: #1b1b1b; font-family: Georgia, "Times New Roman", serif; font-style: italic; font-size: 0.72rem;
     background: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.07) 0 1px, rgba(0, 0, 0, 0.05) 1px 3px),

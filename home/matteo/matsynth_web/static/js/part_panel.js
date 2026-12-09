@@ -788,6 +788,7 @@
         var statusTimer = null;
         var dead = false;
         var organUi = null;                 // pannello dell'organo montato nella scheda Suono
+        var epUi = null;                    // pannello del piano elettrico montato nella scheda Suono
 
         /* ── scheletro fisso ── */
         var titleEl = el('span', { class: 'pp-title' });
@@ -934,14 +935,18 @@
         function buildSoundPane(part, allowed) {
             var host = panes.sound;
             if (organUi) { organUi.destroy(); organUi = null; }
+            if (epUi) { epUi.destroy(); epUi = null; }
             host.textContent = '';
             if (!part) { host.appendChild(note(tx('part_panel.parti_non_ancora_lette_dal'))); return; }
             if (isMug73(part)) {
                 host.appendChild(note(tx('part_panel.i_suoni_di_mug_73')));
                 return;
             }
-            if (isEpiano(part)) {                                    // si regola dal suo pannello in fondo a Suona
-                host.appendChild(note(tx('part_panel.il_suono_del_piano_elettrico')));
+            if (isEpiano(part)) {                                    // il suo pannello (epiano_panel.js), come la console dell'organo
+                var ep = root.MatSynth && root.MatSynth.epianoPanel;
+                if (ep && ep.mountConsole && api) epUi = ep.mountConsole(host, { api: api, createKnob: createKnob, createCoalescer: createCoalescer,
+                    say: say, errorText: errorText });
+                else host.appendChild(note(tx('part_panel.il_suono_del_piano_elettrico')));
                 return;
             }
             if (isOrgan(part)) {
@@ -1930,6 +1935,7 @@
                 container.removeEventListener('click', onClick);
                 container.removeEventListener('keydown', onKey);
                 unsub(); unsubInst(); unsubDev(); unsubMug(); unsubOrgan(); unsubKit();
+                if (epUi) { epUi.destroy(); epUi = null; }
                 mountedCount = Math.max(0, mountedCount - 1);
                 clearTimeout(statusTimer);
                 container.textContent = '';

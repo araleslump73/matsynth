@@ -113,10 +113,48 @@
                         if (!r.ok) fail(r); else take(r.body);
                     });
                 });
-                presetRow.appendChild(b);
                 presetBtns[p.id] = b;
+                if (!p.user) { presetRow.appendChild(b); return; }
+                // i tuoi: con la x per cancellarli (solo i tuoi, quelli di fabbrica restano)
+                var wrap = el('div', 'ep-pwrap');
+                wrap.appendChild(b);
+                var x = el('button', 'ep-pdel', '×');
+                x.type = 'button';
+                x.setAttribute('aria-label', tx('epiano.cancella') + ': ' + p.name);
+                x.title = tx('epiano.cancella');
+                x.addEventListener('click', function () {
+                    if (root.confirm && !root.confirm(tx('epiano.confirm_del') + ' ' + p.name + '?')) return;
+                    api.request('DELETE', '/api/epiano/presets/' + encodeURIComponent(p.id)).then(function (r) {
+                        if (!r.ok) fail(r); else take(r.body);
+                    });
+                });
+                wrap.appendChild(x);
+                presetRow.appendChild(wrap);
             });
         }
+
+        // salva le manopole attuali come preset tuo, col nome scritto
+        var saveRow = el('div', 'ep-save');
+        var nameIn = el('input', 'ep-save-name');
+        nameIn.type = 'text';
+        nameIn.maxLength = 32;
+        nameIn.placeholder = tx('epiano.nome_preset');
+        nameIn.setAttribute('aria-label', tx('epiano.nome_preset'));
+        var saveBtn = el('button', 'ep-save-btn', tx('epiano.salva'));
+        saveBtn.type = 'button';
+        function save() {
+            var name = nameIn.value.trim();
+            if (!name) { nameIn.focus(); return; }
+            api.request('POST', '/api/epiano/presets', { name: name }).then(function (r) {
+                if (!r.ok) { fail(r); return; }
+                if (!dead) { nameIn.value = ''; take(r.body); }
+            });
+        }
+        saveBtn.addEventListener('click', save);
+        nameIn.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); save(); } });
+        saveRow.appendChild(nameIn);
+        saveRow.appendChild(saveBtn);
+        face.appendChild(saveRow);
 
         var groupsEl = el('div', 'ep-groups');
         face.appendChild(groupsEl);
@@ -154,12 +192,14 @@
             api.request('GET', '/api/epiano').then(function (r) { if (r.ok && !dead) take(r.body); });
             paint();
         }) : function () {};
+        // elenco dei preset cambiato (salvato o cancellato da un altro pannello, o da questo)
+        var unsubPresets = api.on ? api.on('epiano_presets', function (m) { if (!dead) take(m); }) : function () {};
         api.request('GET', '/api/epiano').then(function (r) {
             if (!r.ok) { fail(r); return; }
             if (!dead) take(r.body);
         });
 
-        return { destroy: function () { dead = true; unsub(); coal.flush(); box.remove(); } };
+        return { destroy: function () { dead = true; unsub(); unsubPresets(); coal.flush(); box.remove(); } };
     }
 
     return { knobText: knobText, presetLabel: presetLabel, mountConsole: mountConsole, GROUPS: GROUPS, DEFAULTS: DEFAULTS };

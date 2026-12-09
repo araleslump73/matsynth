@@ -2002,5 +2002,9 @@
  "epiano.c_rate": "Velocità",
  "epiano.c_touch": "Tocco",
  "epiano.c_width": "Stereo",
- "epiano.c_drive": "Overdrive"
+ "epiano.c_drive": "Overdrive",
+"epiano.nome_preset": "Nome del preset",
+"epiano.salva": "Salva",
+"epiano.cancella": "Cancella preset",
+"epiano.confirm_del": "Cancellare il preset"
 }
