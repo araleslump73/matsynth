@@ -6,7 +6,7 @@ su 127.0.0.1: quattro numeri da 0 a 1: mix, decay, damp e pre (pre-delay, da 0 a
 corregge il successivo, e a ogni avvio startfluid.sh passa a matrev i valori salvati.
 
 Salvataggio in last_state.json, chiave `reverb`: {"enabled": false, "mix": 0.15, "decay": 0.5, "damp": 0.5, "pre": 0.25}.
-Spento di fabbrica. E' dell'impianto (sala, amplificazione), non del brano: niente progetti ne' scene.
+Spento di fabbrica. Il progetto lo salva nel suo blocco `sound.fx.reverb` e lo riapplica all'apertura; le scene non lo toccano.
 Parte pura provata in tests/test_rev_link.py.
 """
 

@@ -786,6 +786,11 @@
 /* EQ del main nella strip master: il riquadro EQ delle tracce (audio.css) in versione compatta, nei colori del master */
 .lv-master-eq { padding-top: 6px; border-top: 1px dashed #5a4a20; }
 .lv-master-rev { margin-top: 4px; }
+/* EQ e riverbero del main: in alto nella strip, con un bordo proprio: globali, separati dai fader di FluidSynth */
+.lv-master-isolato { padding: 6px; border: 1px solid #5a4a20; border-radius: 8px; background: rgba(0, 0, 0, 0.18); }
+/* Blocco FluidSynth: staccato dal blocco sopra, con la scritta ben visibile */
+.lv-master-fs { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; padding-top: 8px; border-top: 2px solid #e0c46a; }
+.lv-master-fs-title { margin: 0; text-align: center; font-size: 0.8rem; font-weight: 800; letter-spacing: 0.8px; text-transform: uppercase; color: #0b0b12; background: #e0c46a; border-radius: 6px; padding: 3px 6px; }
 .lv-rev .lv-rev-toggle { display: flex; align-items: center; gap: 6px; width: 100%; min-height: var(--ms-touch); padding: 0 4px; background: none; border: 0; color: inherit; cursor: pointer; }
 .lv-rev .lv-rev-toggle .au-eq-badge { margin-left: auto; }
 .lv-rev.is-on .au-eq-badge { color: #0b0b12; background: var(--ms-ok); }
@@ -795,6 +800,7 @@
 @media (max-width: 767px) {
     .lv-master { flex-wrap: wrap; }
     .lv-master-eq { flex: 1 1 100%; }
+    .lv-master-fs { flex: 1 1 100%; }
 }
 
 /* ── Organo (organ_panel.js), in Suona e in Studio ─────────────────── */

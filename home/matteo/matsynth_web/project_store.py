@@ -30,7 +30,9 @@ from array import array
 import audio_tracks
 import drum_kits
 import drummer
+import eq_link
 import meter
+import rev_link
 import tempo_map
 
 # ── Costanti di contratto ────────────────────────────────────────────────
@@ -270,7 +272,24 @@ def validate_organ(o, path='organ'):
             _fail(_join(path, k), 'comando o valore non valido')
 
 
+def validate_fx(fx, path):
+    """Equalizzatore e riverbero dell'uscita principale nel progetto (`sound.fx`): stessi limiti di /api/eq e
+    /api/reverb (eq_link.update, rev_link.update). Tutti i campi presenti: il richiamo li applica."""
+    _keys(fx, path, ('eq', 'reverb'))
+    eqp, rvp = _join(path, 'eq'), _join(path, 'reverb')
+    _keys(fx['eq'], eqp, ('enabled',) + eq_link.BANDS)
+    _keys(fx['reverb'], rvp, ('enabled',) + rev_link.PARAMS)
+    for p, body, mod in ((eqp, fx['eq'], eq_link), (rvp, fx['reverb'], rev_link)):
+        if not isinstance(body['enabled'], bool):
+            _fail(_join(p, 'enabled'), 'bool atteso')
+        _, bad = mod.update(body)
+        if bad:
+            _fail(p, bad)
+
+
 def _validate_sound_body(doc, path):
+    if 'fx' in doc:
+        validate_fx(doc['fx'], _join(path, 'fx'))
     if 'drum_kit' in doc:
         kit = doc['drum_kit']
         # La forma basta: un kit che questa versione non conosce si segnala al richiamo, non rende illeggibile il file.
@@ -580,7 +599,7 @@ def validate_project(doc):
     if lp['enabled'] and lp['end_beat'] <= lp['start_beat']:
         _fail('transport.loop.end_beat', 'end_beat > start_beat con loop attivo')
 
-    _keys(doc['sound'], 'sound', ('soundfont', 'globals', 'parts'), ('mug73', 'organ', 'drum_kit'))
+    _keys(doc['sound'], 'sound', ('soundfont', 'globals', 'parts'), ('mug73', 'organ', 'drum_kit', 'fx'))
     _validate_sound_body(doc['sound'], 'sound')
 
     src = doc.get('source_scene')

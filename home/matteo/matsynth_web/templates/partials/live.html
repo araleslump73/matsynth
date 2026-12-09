@@ -57,9 +57,12 @@
                 {# Strip master (F5): sempre visibile a destra delle parti (sotto, sul telefono). Vale solo per FluidSynth. #}
                 <div class="lv-master" role="group" aria-labelledby="lv-master-title">
                     <h3 id="lv-master-title" class="lv-master-title" title="{{ t('live.vale_solo_per_fluidsynth_non') }}">{{ t('live.master_pi') }}</h3>
-                    <div id="lv-master-rows" class="lv-master-rows"></div>
-                    <div id="lv-master-eq" class="lv-master-eq" role="group" aria-label="{{ t('live.eq_aiuto') }}"></div>
-                    <div id="lv-master-rev" class="lv-master-eq lv-master-rev"></div>
+                    <div id="lv-master-eq" class="lv-master-eq lv-master-isolato" role="group" aria-label="{{ t('live.eq_aiuto') }}"></div>
+                    <div id="lv-master-rev" class="lv-master-eq lv-master-rev lv-master-isolato"></div>
+                    <div class="lv-master-fs" role="group" aria-labelledby="lv-master-fs-title">
+                        <h4 id="lv-master-fs-title" class="lv-master-fs-title">{{ t('live.fluidsynth_titolo') }}</h4>
+                        <div id="lv-master-rows" class="lv-master-rows"></div>
+                    </div>
                     <p id="lv-master-status" class="pp-status lv-master-status" role="status" aria-live="polite"></p>
                 </div>
             </div>

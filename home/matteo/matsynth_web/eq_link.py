@@ -5,8 +5,9 @@ mateq (home/matteo/mateq) e' un client JACK che sta tra le sorgenti (FluidSynth,
 i dB di basso (shelf 100 Hz), medio (campana 1 kHz) e alto (shelf 8 kHz). Nessuna risposta, nessuna connessione:
 un datagramma perso lo corregge il successivo, e a ogni avvio startfluid.sh passa a mateq i valori salvati.
 
-Salvataggio in last_state.json, chiave `eq`: {"enabled": true, "low": 0, "mid": 0, "high": 0}. E' dell'impianto
-(sala, amplificazione), non del brano: niente progetti ne' scene. Parte pura provata in tests/test_eq_link.py.
+Salvataggio in last_state.json, chiave `eq`: {"enabled": true, "low": 0, "mid": 0, "high": 0}. Il progetto lo
+salva nel suo blocco `sound.fx.eq` e lo riapplica all'apertura; le scene non lo toccano. Parte pura provata in
+tests/test_eq_link.py.
 """
 
 import socket

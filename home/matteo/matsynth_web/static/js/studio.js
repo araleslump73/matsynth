@@ -170,11 +170,11 @@
         var d = part.destination || {};
         var inAlias = part.input ? part.input.device_alias : null;
         var kind = d.kind !== 'external' ? 'pi' : d.device_alias === 'organ' ? 'organ' : d.device_alias === 'mug73' ? 'mug73'
-            : (inAlias && d.device_alias === inAlias ? 'keyboard' : 'external');
+            : d.device_alias === 'epiano' ? 'epiano' : (inAlias && d.device_alias === inAlias ? 'keyboard' : 'external');
         // organo: il legno dice gia' "organo", la pillola nomina solo la tastiera (come nel mobile di Suona)
         var manual = ['live.organo_man_sup', 'live.organo_man_inf', 'live.organo_man_ped'][d.channel];
         var src = kind === 'pi' ? 'Pi' : kind === 'keyboard' ? tx('studio.tastiera_2') : kind === 'mug73' ? 'Mug-73'
-            : kind === 'organ' ? tx(manual || 'live.organo') : (d.device_alias || tx('studio.esterno'));
+            : kind === 'organ' ? tx(manual || 'live.organo') : kind === 'epiano' ? 'E-Piano' : (d.device_alias || tx('studio.esterno'));
         var snd = pp.soundTitle(part, pp.instruments && pp.instruments.loaded ? pp.instruments.list : null).name;
         return { src: src, snd: snd, kind: kind };
     }
@@ -183,10 +183,10 @@
         var srcEl = head.querySelector('.st-head-src');
         setText(srcEl, hs.src);
         if (srcEl.getAttribute('data-src') !== hs.kind) srcEl.setAttribute('data-src', hs.kind);
-        // organo e Mug-73: l'intestazione prende il "mobile" dello strumento (studio.css, come nel mixer di Suona)
-        var inst = hs.kind === 'organ' || hs.kind === 'mug73' ? hs.kind : null;
+        // organo, Mug-73 e piano elettrico: l'intestazione prende il "mobile" dello strumento (studio.css, come nel mixer di Suona)
+        var inst = hs.kind === 'organ' || hs.kind === 'mug73' || hs.kind === 'epiano' ? hs.kind : null;
         if (head.getAttribute('data-inst') !== inst) { if (inst) head.setAttribute('data-inst', inst); else head.removeAttribute('data-inst'); }
-        setText(head.querySelector('.st-head-snd'), hs.kind === 'keyboard' ? '' : hs.snd);
+        setText(head.querySelector('.st-head-snd'), hs.kind === 'keyboard' || hs.kind === 'epiano' ? '' : hs.snd);
         var vol = head.querySelector('.st-head-vol');
         if (doc.activeElement !== vol && !ui.ccTimers[t]) {
             var p = state.getPart ? state.getPart(t) : null;

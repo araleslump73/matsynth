@@ -1319,7 +1319,7 @@ def api_audio_routes_save():
 # Equalizzatore a 3 bande dell'uscita principale (Suona > Master): mateq, un client JACK tra le sorgenti e la scheda
 # (eq_link.py, jack_routes.py). I valori viaggiano a mateq con un datagramma UDP; a ogni trascinamento della manopola
 # non si scrive su disco (`save: false`), solo al valore finale. L'EQ fa parte dell'impianto: sta in last_state.json,
-# non nei progetti ne' nelle scene.
+# nel progetto (`sound.fx`), non nelle scene.
 _eq_live = {'view': None}
 
 def _eq_current():
@@ -3599,6 +3599,32 @@ def _store_error(e, doc=None, supported=1):
     return err('INTERNAL', str(e))
 
 
+def _fx_current():
+    """EQ e riverbero correnti per il blocco `sound.fx` del progetto (solo le chiavi che il progetto valida)."""
+    eq, rv = _eq_current(), _rev_current()
+    return {'eq': {'enabled': eq['enabled'], **{b: eq[b] for b in eq_link.BANDS}},
+            'reverb': {'enabled': rv['enabled'], **{k: rv[k] for k in rev_link.PARAMS}}}
+
+def _apply_fx(fx):
+    """EQ e riverbero di un progetto aperto: valori a mateq e matrev, salvati in last_state come quando li si
+    regola a mano. Progetto senza `fx` (progetti precedenti): nessun cambio, come per Mug-73 e organo."""
+    if not isinstance(fx, dict):
+        return
+    eq, rv = dict(fx['eq']), dict(fx['reverb'])
+    with STATE_LOCK:
+        state = get_last_state()
+        before = (jack_routes.eq_pair_of(state), jack_routes.rev_pair_of(state))
+        state['eq'], state['reverb'] = eq, rv
+        _write_state_atomic(state)
+        after = (jack_routes.eq_pair_of(state), jack_routes.rev_pair_of(state))
+        live = jack_routes.enabled_routes(jack_routes.routes_view(state), state) if before != after else None
+    _eq_live['view'], _rev_live['view'] = eq, rv
+    eq_link.send(eq)
+    rev_link.send(rv)
+    if live is not None:              # un modulo acceso/spento cambia il percorso del segnale
+        with JACK_LOCK:
+            jack_routes.apply(live, **_module_pairs(state))
+
 def _bool_field(data, key, default=False):
     v = data.get(key, default)
     if not isinstance(v, bool):
@@ -4714,6 +4740,7 @@ def _build_current_project_doc(pid, name, created, source_scene, previous_pid=No
     organ = organ_state.values() if organ_enabled else _stored_organ(previous_pid)
     if organ:
         sound['organ'] = organ
+    sound['fx'] = _fx_current()       # EQ e riverbero: sono del brano (progetto), non della scena
     cur_scene = scene_state.public()
     if cur_scene['scene_id'] and cur_scene['name']:
         source_scene = {'id': cur_scene['scene_id'], 'name': cur_scene['name'][:64]}
@@ -4840,6 +4867,7 @@ def api_project_open():
     # 5. Applicazione del suono (fuori dal lock DAW).
     results, globals_ok, disk, applied_warnings = _apply_sound(
         doc['sound'], pre, scene={'scene_id': None, 'name': None, 'dirty': False}, reset_controllers=True)
+    _apply_fx(doc['sound'].get('fx'))
     warnings += applied_warnings
     partial = _partial_error(results, globals_ok, 'Suono del progetto') or disk
     # 6. Stato del progetto e della scena.

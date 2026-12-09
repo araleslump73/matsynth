@@ -367,6 +367,25 @@
 .st-head[data-inst] .st-head-sound:hover { background: rgba(255, 230, 190, 0.08); }
 .st-head-src[data-src="organ"] { border-color: #b98a52; background: linear-gradient(180deg, #e9c77d, #b8893d); color: #2a1608; }
 .st-head-src[data-src="mug73"] { border-color: #3b4d4b; background: #121a19; color: #f0a43a; font-family: "Barlow Condensed", "Arial Narrow", sans-serif; letter-spacing: 0.06em; }
+/* Piano elettrico: l'intestazione veste il suo mobile da palco (tolex nero, feltro rosso sotto, listello d'alluminio
+ * con la spia), come il pannello di Suona (live.css .ep / .lv-ep-plate). */
+.st-head[data-inst="epiano"] {
+    background:
+        repeating-radial-gradient(circle at 2px 3px, rgba(255, 255, 255, 0.05) 0 1px, transparent 1px 5px),
+        linear-gradient(180deg, #1d1b1a 0%, #121110 100%);
+    border-right: 4px solid #7c140e; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), inset 0 -3px 0 #7c140e;
+}
+.st-row.is-selected .st-head[data-inst="epiano"] { background: linear-gradient(180deg, #2a2725 0%, #1c1a19 100%); }
+.st-head[data-inst="epiano"] .st-head-label, .st-head[data-inst="epiano"] .st-head-snd { color: #ece6d6; text-shadow: 0 1px 0 #000; }
+.st-head[data-inst="epiano"] .st-head-num { color: #d9d4c8; }
+.st-head[data-inst="epiano"] .st-head-sound:hover { background: rgba(236, 230, 214, 0.06); }
+.st-head-src[data-src="epiano"] {
+    border-color: #2b2b2a; border-radius: 3px; color: #1b1b1b; font-family: Georgia, "Times New Roman", serif; font-style: italic; font-size: 0.72rem;
+    background: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.07) 0 1px, rgba(0, 0, 0, 0.05) 1px 3px),
+        linear-gradient(180deg, #e4e4e0 0%, #b9bab6 45%, #cfd0cc 55%, #9d9e9a 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 1px 3px rgba(0, 0, 0, 0.6);
+    text-shadow: 0 1px 0 rgba(255, 255, 255, 0.6);
+}
 .st-head-snd { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-head-vol { display: none; width: 100%; height: 28px; margin: 2px 0 0; touch-action: pan-y; }
 .st-row[data-size="large"] .st-head-vol { display: block; }
