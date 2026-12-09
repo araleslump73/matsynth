@@ -84,6 +84,14 @@
         </div>
     </section>
 
+    {# Pannello del piano elettrico (epiano_panel.js mountConsole): a tutta larghezza in fondo, solo se una traccia lo suona. #}
+    <section class="lv-epiano" id="lv-epiano" aria-labelledby="lv-epiano-title" hidden>
+        <div class="ms-card lv-card lv-epiano-card">
+            <h2 id="lv-epiano-title" class="ms-card-title"><i class="fas fa-keyboard" aria-hidden="true"></i> {{ t('epiano.titolo') }}</h2>
+            <div id="lv-epiano-host"></div>
+        </div>
+    </section>
+
     {# Pannello di Mug-73 (la sua pagina in /mug73/panel?embed=1, iframe creato da live.js): a tutta larghezza in fondo,
        solo se la traccia selezionata suona con Mug-73. Linguette appiccicate in alto, il pannello si allunga verso il basso. #}
     <section class="lv-mug73" id="lv-mug73" aria-labelledby="lv-mug73-title" hidden>

@@ -65,6 +65,9 @@ fi
 #                           multicanale (XR18: ritorni USB 1-18) per esempio "3,4": canale suo sul mixer.
 MUG73=$(jq -r '.mug73 // false' "$STATE_FILE" 2>/dev/null)
 MUG73_BIN="/home/matteo/mug73/mug73d"
+# "epiano": true  avvia il piano elettrico epianod (home/matteo/epiano, mda ePiano).
+EPIANO=$(jq -r '.epiano // false' "$STATE_FILE" 2>/dev/null)
+EPIANO_BIN="/home/matteo/epiano/epianod"
 # "organ": true  avvia l'organo Hammond setBfree (apt install setbfree a2jmidid).
 ORGAN=$(jq -r '.organ // false' "$STATE_FILE" 2>/dev/null)
 command -v setBfree >/dev/null && command -v a2jmidid >/dev/null || ORGAN=false
@@ -89,11 +92,12 @@ rm -f "$NO_JACK_FLAG"
 sudo killall -9 fluidsynth 2>/dev/null
 sudo killall -9 python3 2>/dev/null
 pkill -f mateq_run.sh 2>/dev/null
-killall -9 mug73d mateq matape setBfree a2jmidid jackd 2>/dev/null
+killall -9 mug73d epianod mateq matape setBfree a2jmidid jackd 2>/dev/null
 # i log della sessione precedente restano leggibili (xrun, limitatore di Mug-73) dopo un riavvio
-for LOG in /tmp/jackd.log /tmp/mug73d.log /tmp/setbfree.log; do [ -s "$LOG" ] && mv -f "$LOG" "${LOG%.log}.prev.log"; done
+for LOG in /tmp/jackd.log /tmp/mug73d.log /tmp/epianod.log /tmp/setbfree.log; do [ -s "$LOG" ] && mv -f "$LOG" "${LOG%.log}.prev.log"; done
 
 [ -x "$MUG73_BIN" ] || MUG73=false
+[ -x "$EPIANO_BIN" ] || EPIANO=false
 if command -v jackd >/dev/null; then
     export JACK_NO_AUDIO_RESERVATION=1
     JACK_DEV="${AUDIO_DEVICE#plug}"          # plughw:CARD=X -> hw:CARD=X (JACK converte il formato da se')
@@ -191,6 +195,11 @@ sleep 2
 if [ "$USE_JACK" = 1 ] && [ "$MUG73" = "true" ]; then
     # preset: Bank Select + Program Change (0 = fabbrica, 1 = i tuoi, mug73_presets.py)
     "$MUG73_BIN" --backend jack --jack-connect "system:playback_${MUG73_OUT%,*},system:playback_${MUG73_OUT#*,}"         --presets /home/matteo/mug73/mug73-presets.json --user-presets /home/matteo/mug73/mug73-user.json         > /tmp/mug73d.log 2>&1 &
+    sleep 1
+fi
+# Piano elettrico: porta MIDI ALSA "EPiano" (destinazione per il router), uscita JACK; le note arrivano dal router.
+if [ "$USE_JACK" = 1 ] && [ "$EPIANO" = "true" ]; then
+    "$EPIANO_BIN" --jack-connect "system:playback_1,system:playback_2" > /tmp/epianod.log 2>&1 &
     sleep 1
 fi
 # Organo setBfree: il pacchetto Debian ha solo JACK MIDI. a2jmidid (-e: anche le porte del kernel) porta in

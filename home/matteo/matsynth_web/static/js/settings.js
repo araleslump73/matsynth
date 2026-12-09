@@ -195,7 +195,7 @@
 
     // Synth Mug-73 e JACK (campo `engine` di /api/audio_devices; letti da startfluid.sh, sez. 8).
     var ENGINE_RATES = [44100, 48000], ENGINE_PERIODS = [64, 128, 256, 512, 1024], ENGINE_NPERIODS = [2, 3, 4];
-    var ENGINE_DEFAULTS = { available: false, mug73_available: false, organ_available: false, fallback: false, mug73: false, organ: false, audio_rate: 48000, jack_period: 128, jack_periods: 3, mug73_outputs: '1,2', mug73_level_db: 0 };
+    var ENGINE_DEFAULTS = { available: false, mug73_available: false, organ_available: false, epiano_available: false, fallback: false, mug73: false, organ: false, epiano: false, audio_rate: 48000, jack_period: 128, jack_periods: 3, mug73_outputs: '1,2', mug73_level_db: 0 };
 
     function engineView(body) {
         var e = isObj(body) && isObj(body.engine) ? body.engine : {};
@@ -206,6 +206,8 @@
         v.mug73 = e.mug73 === true;
         v.organ_available = v.available && e.organ_available === true;
         v.organ = e.organ === true;
+        v.epiano_available = v.available && e.epiano_available === true;
+        v.epiano = e.epiano === true;
         v.fallback = e.fallback === true;
         if (ENGINE_RATES.indexOf(e.audio_rate) >= 0) v.audio_rate = e.audio_rate;
         if (ENGINE_PERIODS.indexOf(e.jack_period) >= 0) v.jack_period = e.jack_period;
@@ -235,7 +237,7 @@
     function engineChanges(view, form) {
         var body = {};
         if (!view || !form) return body;
-        ['mug73', 'organ', 'audio_rate', 'jack_period', 'jack_periods', 'mug73_outputs'].forEach(function (k) {
+        ['mug73', 'organ', 'epiano', 'audio_rate', 'jack_period', 'jack_periods', 'mug73_outputs'].forEach(function (k) {
             if (form[k] !== undefined && form[k] !== view[k]) body[k] = form[k];
         });
         return body;
@@ -244,7 +246,7 @@
     // Matrice dei collegamenti audio (GET/POST /api/audio_routes, jack_routes.py). Una riga per coppia di
     // uscite, una colonna per sorgente; {fluidsynth: ["1,2"], mug73: ["3,4"]}.
     var ROUTE_SOURCES = [{ id: 'fluidsynth', label: 'FluidSynth' }, { id: 'mug73', label: 'Mug-73' },
-        { id: 'organ', label: tx('live.organo') }, { id: 'matape', label: tx('audio.tracce_audio') }];
+        { id: 'organ', label: tx('live.organo') }, { id: 'epiano', label: tx('live.piano_elettrico') }, { id: 'matape', label: tx('audio.tracce_audio') }];
     var PAIR_RE = /^(\d{1,2}),(\d{1,2})$/;
 
     function validPair(p) {
@@ -274,7 +276,7 @@
                      live: Array.isArray(l.pairs) ? sortPairs(l.pairs.filter(validDest)) : [], irregular: l.irregular === true };
         });
         return {
-            routes: routes, sources: sources, mug73: b.mug73 === true, organ: b.organ === true,
+            routes: routes, sources: sources, mug73: b.mug73 === true, organ: b.organ === true, epiano: b.epiano === true,
             jack: { running: j.running === true, rate: +j.rate || 0, buffer: +j.buffer || 0, outputs: +j.outputs || 0 }
         };
     }
@@ -743,7 +745,7 @@
                 var table = h('table', { class: 'st-matrix' });
                 var hr = h('tr', null, [h('th', { scope: 'col', class: 'st-mx-corner', text: tx('settings.uscite') })]);
                 view.sources.forEach(function (s) {
-                    var off = (s.id === 'mug73' && !view.mug73) || (s.id === 'organ' && !view.organ);
+                    var off = (s.id === 'mug73' && !view.mug73) || (s.id === 'organ' && !view.organ) || (s.id === 'epiano' && !view.epiano);
                     var idle = s.id === 'matape' && !s.present;       // gira solo con le tracce audio: assente e' normale
                     var sub = !j.running || idle ? '' : off ? tx('settings.spento') : !s.present ? tx('settings.non_avviato') : mism.indexOf(s.id) >= 0
                         ? tx('settings.in_uso_3') + (s.live.map(pairLabel).join(', ') || tx('settings.nessuna')) + (s.irregular ? tx('settings.altri') : '') : '';
@@ -888,6 +890,7 @@
             var engState = null, channelsOf = {};
             var engOn = h('input', { type: 'checkbox', id: 'st-mug73', disabled: true });
             var organOn = h('input', { type: 'checkbox', id: 'st-organ', disabled: true });
+            var epianoOn = h('input', { type: 'checkbox', id: 'st-epiano', disabled: true });
             function numSelect(id, values, fmt) {
                 return h('select', { id: id, class: 'ms-select', disabled: true },
                     values.map(function (v) { return h('option', { value: String(v), text: fmt(v) }); }));
@@ -906,6 +909,7 @@
             function drawSwitches() {
                 if (!engState) return;
                 organOn.disabled = !engState.organ_available;
+                epianoOn.disabled = !engState.epiano_available;
                 engOn.disabled = !engState.mug73_available;
                 [rateSel, periodSel, nperSel].forEach(function (c) { c.disabled = !engState.available; });
             }
@@ -946,6 +950,9 @@
             host.appendChild(card(tx('live.organo'), [
                 note(tx('settings.organo_nota')),
                 h('label', { class: 'st-check', for: 'st-organ' }, [organOn, h('span', { text: tx('settings.attiva_organo') })])]));
+            host.appendChild(card(tx('live.piano_elettrico'), [
+                note(tx('settings.piano_elettrico_nota')),
+                h('label', { class: 'st-check', for: 'st-epiano' }, [epianoOn, h('span', { text: tx('settings.attiva_piano_elettrico') })])]));
             var matrix = routesCard(host, gen);
             host.appendChild(card(tx('settings.riavvio'), [
                 note(tx('settings.salvare_riavvia_il_servizio_matsyn')),
@@ -976,6 +983,7 @@
                     jackWarn.hidden = !engState.fallback;
                     engOn.checked = engState.mug73;
                     organOn.checked = engState.organ;
+                    epianoOn.checked = engState.epiano;
                     lvSel.value = String(Math.round(engState.mug73_level_db / 2) * 2);
                     lvSel.disabled = !engState.mug73_available;
                     rateSel.value = String(engState.audio_rate);
@@ -1000,7 +1008,7 @@
                 var body = {};
                 if (audioState && audioSel.value && audioSel.value !== audioState.current) body.audio = audioSel.value;
                 if (engState && engState.available) {
-                    var eb = engineChanges(engState, { mug73: engOn.checked, organ: organOn.checked, audio_rate: +rateSel.value, jack_period: +periodSel.value,
+                    var eb = engineChanges(engState, { mug73: engOn.checked, organ: organOn.checked, epiano: epianoOn.checked, audio_rate: +rateSel.value, jack_period: +periodSel.value,
                                                       jack_periods: +nperSel.value });
                     Object.keys(eb).forEach(function (k) { body[k] = eb[k]; });
                 }

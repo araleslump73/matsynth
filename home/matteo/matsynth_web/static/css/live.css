@@ -333,11 +333,101 @@
 /* ── Layout a aree (redesign Suona) ───────────────────────────────────────────────────────────
  * Sempre: barra scena, mixer. Sotto i 1180 px la parte selezionata a tutta larghezza (browser = foglio);
  * da 1180 px parte | browser suoni affiancati. */
-.lv-root { grid-template-areas: "scenes" "mixer" "detail" "browser" "organ" "mug73"; }
+.lv-root { grid-template-areas: "scenes" "mixer" "detail" "browser" "organ" "epiano" "mug73"; }
 .lv-organ { grid-area: organ; min-width: 0; }
 .lv-organ[hidden] { display: none; }
 .lv-organ-card { background: #120d09; border-color: #3d2a18; }
 .lv-organ-card > .ms-card-title .fas { color: #f0b35e; margin-right: 6px; }
+/* Piano elettrico (epiano_panel.js): aspetto da piano elettrico da palco anni '70. Tolex nero, listello in alluminio
+ * spazzolato col nome, pannello serigrafato (scritte bianche maiuscole, riquadri a filo), manopole cromate zigrinate
+ * con scala 0-10 e tacca bianca (--kr = angolo, da createKnob), preset a pulsanti avorio con spia rossa, feltro rosso
+ * sotto. Il valore resta scritto sotto la manopola. */
+.lv-epiano { grid-area: epiano; min-width: 0; }
+.lv-epiano[hidden] { display: none; }
+.lv-epiano-card {
+    border-color: #050505; border-width: 2px;
+    background-color: #161414;
+    background-image: radial-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1.4px), radial-gradient(rgba(0, 0, 0, 0.45) 1px, transparent 1.6px);
+    background-size: 5px 5px, 7px 7px; background-position: 0 0, 2px 3px;
+    box-shadow: inset 0 0 0 1px #2a2626, inset 0 10px 18px rgba(0, 0, 0, 0.6);
+}
+.lv-epiano-card > .ms-card-title { color: #d9d4c8; }
+.lv-epiano-card > .ms-card-title .fas { color: #c8352b; margin-right: 6px; }
+.ep { display: flex; flex-direction: column; min-width: 0; border-radius: 6px; overflow: hidden; box-shadow: 0 2px 0 #000, 0 6px 14px rgba(0, 0, 0, 0.55); }
+/* listello in alluminio spazzolato */
+.ep-rail {
+    display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 6px 14px;
+    background: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.07) 0 1px, rgba(0, 0, 0, 0.05) 1px 3px),
+        linear-gradient(180deg, #e4e4e0 0%, #b9bab6 45%, #cfd0cc 55%, #9d9e9a 100%);
+    border-bottom: 2px solid #3b3b39; color: #1b1b1b;
+}
+.ep-logo { font-family: Georgia, "Times New Roman", serif; font-style: italic; font-weight: 700; font-size: 1.25rem; letter-spacing: 0.5px; text-shadow: 0 1px 0 rgba(255, 255, 255, 0.6); }
+.ep-model { font-size: 0.72rem; font-weight: 800; letter-spacing: 3px; text-transform: uppercase; color: #3a3a38; }
+.ep-lamp { margin-left: auto; width: 14px; height: 14px; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #ffb4a8, #e0241a 45%, #6d0b06 100%); box-shadow: 0 0 8px 2px rgba(255, 50, 30, 0.55), inset 0 0 0 1px #3a0402; }
+/* pannello serigrafato */
+.ep-face { display: flex; flex-direction: column; gap: 16px; padding: 16px 14px 18px; background: linear-gradient(180deg, #1d1b1a, #121110); }
+.ep-presets { display: flex; flex-wrap: wrap; gap: 8px; }
+.ep-preset {
+    position: relative; min-height: 48px; min-width: 88px; padding: 16px 12px 6px; border-radius: 3px; cursor: pointer;
+    font: inherit; font-size: 0.7rem; font-weight: 800; letter-spacing: 1.2px; text-transform: uppercase; color: #2a2419;
+    background: linear-gradient(180deg, #f6efdc, #ddd2b6); border: 1px solid #0a0908;
+    box-shadow: 0 4px 0 #8f856c, 0 5px 0 #0a0908, inset 0 1px 0 rgba(255, 255, 255, 0.7);
+    transition: transform 0.06s, box-shadow 0.06s;
+}
+.ep-preset::before {                                     /* spia: spenta, rossa quando il preset e' quello in uso */
+    content: ""; position: absolute; top: 6px; left: 50%; width: 18px; height: 5px; margin-left: -9px; border-radius: 2px;
+    background: #4a1512; box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.6);
+}
+.ep-preset[aria-pressed="true"] { transform: translateY(3px); box-shadow: 0 1px 0 #8f856c, 0 2px 0 #0a0908, inset 0 1px 0 rgba(255, 255, 255, 0.5); background: linear-gradient(180deg, #ebe2c9, #d2c6a8); }
+.ep-preset[aria-pressed="true"]::before { background: #ff3b2b; box-shadow: 0 0 6px 1px rgba(255, 60, 40, 0.8); }
+.ep-preset:focus-visible { outline: 2px solid #f2ead5; outline-offset: 3px; }
+.ep-groups { display: flex; flex-wrap: wrap; gap: 18px 14px; }
+.ep-group { position: relative; padding: 16px 14px 10px; border: 1px solid rgba(236, 230, 214, 0.55); border-radius: 2px; }
+.ep-group > .pp-kg-title {                               /* titolo nel filo del riquadro, come la serigrafia */
+    position: absolute; top: -0.6em; left: 10px; padding: 0 6px; background: #1a1817;
+    font-size: 0.7rem; letter-spacing: 2.5px; color: #ece6d6;
+}
+.ep .og-row-knobs { gap: 6px 18px; }
+.ep .kb { padding-bottom: 22px; min-width: 78px; }
+.ep .kb-lbl { font-size: 0.66rem; letter-spacing: 1.6px; text-transform: uppercase; color: #ece6d6; margin-bottom: 2px; }
+.ep .kb-dial {
+    --kr: -135deg; --ksize: 80px;
+    background:
+        conic-gradient(from 135deg, transparent 0 2deg, #1a1817 2deg 88deg, transparent 88deg),      /* niente tacche in basso */
+        repeating-conic-gradient(from -136deg, #ece6d6 0 2deg, transparent 2deg 27deg);              /* scala 0-10 */
+}
+.ep .kb-dial::before {                                   /* gonna cromata zigrinata */
+    inset: 11px; border: 0;
+    background: radial-gradient(circle at 40% 30%, rgba(255, 255, 255, 0.55), transparent 55%),
+        repeating-conic-gradient(#7d7f80 0 5deg, #eef0f0 5deg 10deg);
+    box-shadow: 0 3px 4px rgba(0, 0, 0, 0.8), 0 0 0 1px #050505;
+}
+.ep .kb-dial::after {                                    /* cappello nero con la tacca, gira col valore */
+    content: ""; position: absolute; inset: 18px; border-radius: 50%; transform: rotate(var(--kr));
+    background: linear-gradient(#f4f0e4, #f4f0e4) 50% 3px / 3px 38% no-repeat,
+        radial-gradient(circle at 50% 30%, #3a3a3a, #0b0b0b 70%);
+    box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.25), 0 0 0 1px #000;
+}
+.ep .kb-val {
+    position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); white-space: nowrap;
+    font-size: 0.72rem; font-weight: 700; color: #b9b2a2;
+}
+.ep .kb-dial:focus-visible { box-shadow: 0 0 0 2px #f2ead5; }
+/* feltro rosso sopra i tasti */
+.ep-felt { height: 12px; background: repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.12) 0 1px, transparent 1px 4px), linear-gradient(180deg, #b3241c, #7c140e); border-top: 1px solid #000; }
+@media (max-width: 600px) {
+    .ep-model { display: none; }
+    .ep-face { padding: 14px 8px 16px; }
+    .ep-group { padding: 16px 6px 8px; }
+    .ep .og-row-knobs { gap: 4px 6px; flex-wrap: nowrap; }
+    .ep .kb { min-width: 66px; flex: 0 1 auto; }
+    .ep .kb-lbl { letter-spacing: 0.4px; font-size: 0.6rem; }
+    .ep .kb-dial { --ksize: 62px; }
+    .ep .kb-dial::before { inset: 8px; }
+    .ep .kb-dial::after { inset: 13px; }
+    .ep .kb-val { font-size: 0.66rem; }
+    .ep-group:nth-child(2) .og-row-knobs { gap: 4px 22px; }       /* "Autopan 100%" sotto il tremolo */
+}
 /* Pannello di Mug-73 (live.js drawMug73): l'iframe prende l'altezza del contenuto (mug73_embed.js), si scorre la vista;
  * le linguette restano in alto mentre si scorre la sezione. */
 .lv-mug73 { grid-area: mug73; min-width: 0; }
@@ -368,7 +458,7 @@
     .lv-root { max-width: none; align-items: start; }
 }
 @media (min-width: 1180px) {
-    .lv-root { grid-template-columns: minmax(0, 1fr) minmax(340px, 1fr); grid-template-areas: "scenes scenes" "mixer mixer" "detail browser" "organ organ" "mug73 mug73"; }
+    .lv-root { grid-template-columns: minmax(0, 1fr) minmax(340px, 1fr); grid-template-areas: "scenes scenes" "mixer mixer" "detail browser" "organ organ" "epiano epiano" "mug73 mug73"; }
 }
 @media (min-width: 1440px) {
     .lv-root { grid-template-columns: minmax(0, 1.1fr) minmax(400px, 1fr); }
@@ -600,7 +690,7 @@
  * come pannello a destra, sul telefono a tutto schermo; si chiude scelto un suono o con un tocco fuori. Per provare
  * suoni di fila restano le frecce accanto al nome. La parte selezionata prende tutta la larghezza. */
 @media (min-width: 1180px) {
-    .lv-root { grid-template-columns: minmax(0, 1fr); grid-template-areas: "scenes" "mixer" "detail" "organ" "mug73"; }
+    .lv-root { grid-template-columns: minmax(0, 1fr); grid-template-areas: "scenes" "mixer" "detail" "organ" "epiano" "mug73"; }
     .lv-browser-card:not(.is-open) { display: none; }
     .lv-browser-card.is-open {
         position: fixed; top: 0; right: 0; bottom: 0; left: auto; z-index: 4500; margin: 0; width: min(480px, 92vw);
@@ -908,6 +998,53 @@
 .lv-strip.mg-solo .lv-mg-plate { justify-content: center; padding: 0 3px; }
 .lv-strip.mg-solo .lv-mg-logo { display: none; }
 .lv-strip.mg-solo .lv-mg-scope { flex-basis: 100%; width: 100%; }
+
+/* ── Il mobile del piano elettrico (live.js applyRuns 'ep'): come il suo pannello - tolex nero, listello d'alluminio
+ *    spazzolato con la spia rossa (--glow 0..1, si accende con le note), feltro rosso lungo il fondo. ── */
+.lv-ep-plate { display: none; }
+.lv-strip.ep-run {
+    --ep-joint: 0 0 transparent; --ep-sel: 0 0 transparent;
+    position: relative; padding: 5px 5px 50px; border: 2px solid #050505; border-bottom: 0; border-radius: 0;
+    background:
+        linear-gradient(180deg, #b3241c, #7c140e) bottom / 100% 6px no-repeat,
+        radial-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1.4px) 0 0 / 5px 5px,
+        radial-gradient(rgba(0, 0, 0, 0.45) 1px, transparent 1.6px) 2px 3px / 7px 7px,
+        #171515;
+    box-shadow: var(--ep-joint), var(--ep-sel), inset 0 1px 0 rgba(255, 255, 255, 0.06), inset 0 -18px 22px rgba(0, 0, 0, 0.45);
+}
+.lv-strip.ep-run:not(.ep-last) { --ep-joint: 6px 0 0 #0b0a0a; border-right-width: 0; }   /* il mobile continua tra le strisce */
+.lv-strip.ep-run:not(.ep-first) { border-left-width: 0; }
+.lv-strip.ep-first { z-index: 1; border-top-left-radius: 8px; border-bottom-left-radius: 4px; }
+.lv-strip.ep-last { border-top-right-radius: 8px; border-bottom-right-radius: 4px; }
+.lv-strip.ep-run.is-selected { --ep-sel: inset 0 0 0 2px var(--ms-accent); }
+.lv-strip.ep-run .lv-strip-sel:hover { background: rgba(236, 230, 214, 0.06); }
+.lv-strip.ep-run .lv-strip-n { border-color: #a9aaa6; color: #ece6d6; }
+.lv-strip.ep-run .lv-strip-name { color: #ece6d6; }
+.lv-strip.ep-run .lv-fader-val { color: #e3ddd0; }
+.lv-strip.ep-run .lv-fader-fill { background: #c8352b; }
+/* listello d'alluminio sopra il feltro */
+.lv-strip.ep-first .lv-ep-plate {
+    --glow: 0;
+    display: flex; align-items: center; gap: 7px; position: absolute; left: 6px; bottom: 11px; z-index: 2; height: 32px; width: 88px;
+    padding: 0 8px; border: 1px solid #2b2b2a; border-radius: 3px; cursor: pointer; overflow: hidden; text-align: left; color: #1b1b1b;
+    background: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.07) 0 1px, rgba(0, 0, 0, 0.05) 1px 3px),
+        linear-gradient(180deg, #e4e4e0 0%, #b9bab6 45%, #cfd0cc 55%, #9d9e9a 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 2px 5px rgba(0, 0, 0, 0.6);
+}
+.lv-strip.ep-first .lv-ep-plate:hover { border-color: #c8352b; }
+.lv-strip.ep-first .lv-ep-plate:focus-visible { outline: 2px solid #f2ead5; outline-offset: 2px; }
+.lv-ep-lamp {
+    flex: 0 0 11px; width: 11px; height: 11px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #ffb4a8, #e0241a 45%, #6d0b06 100%);
+    box-shadow: inset 0 0 0 1px #3a0402, 0 0 calc(2px + var(--glow) * 9px) calc(var(--glow) * 3px) rgba(255, 50, 30, calc(0.25 + var(--glow) * 0.6));
+    filter: brightness(calc(0.75 + var(--glow) * 0.55));
+}
+.lv-ep-logo {
+    font-family: Georgia, "Times New Roman", serif; font-style: italic; font-weight: 700; font-size: 0.9rem; white-space: nowrap;
+    text-shadow: 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+.lv-strip.ep-solo .lv-ep-plate { justify-content: center; padding: 0 4px; gap: 4px; }
+.lv-strip.ep-solo .lv-ep-logo { font-size: 0.74rem; }
 
 /* ── Console dell'organo (organ_panel.js openConsole, #ms-panel-organ-console): tre tastiere e comandi comuni ── */
 #ms-panel-organ-console .ms-panel-sheet { max-width: 1280px; height: 94vh; height: 94dvh; background: #120d09; }

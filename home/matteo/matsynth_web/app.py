@@ -26,6 +26,8 @@ import drummer
 import eq_link
 import jack_routes
 import mug73_link
+import epiano_link
+import epiano_params
 import organ_link
 import organ_params
 import organ_presets
@@ -52,6 +54,7 @@ FLUID_HOST = "127.0.0.1"
 FLUID_PORT = 9800
 STATE_FILE = '/home/matteo/matsynth_web/last_state.json'
 NO_JACK_FLAG = '/tmp/matsynth_no_jack'     # creato da startfluid.sh quando JACK non parte
+EPIANO_BIN = '/home/matteo/epiano/epianod'   # piano elettrico (mda ePiano), avviato da startfluid.sh
 MUG73_BIN = '/home/matteo/mug73/mug73d'   # synth Mug-73, avviato da startfluid.sh insieme a JACK
 PRESETS_DIR = '/home/matteo/matsynth_web/presets/'  # Directory per i preset salvati
 MIDI_DIR = '/home/matteo/matsynth_web/midi/'  # Directory per i file MIDI salvati
@@ -301,6 +304,27 @@ if get_last_state().get('mug73') is True:
                                  get_out=_mug73_out, interval=0.3,
                                  get_beat=_mug73_beat)
     mug73.start()
+
+epiano_enabled = get_last_state().get('epiano') is True
+epiano_state = epiano_link.EpianoState(get_last_state().get('epiano_settings'))
+
+def _epiano_send_all():
+    """Comandi di un epianod appena avviato (non conserva nulla)."""
+    for cc, val in epiano_params.all_messages(epiano_state.values()):
+        if not router.send_device(epiano_link.EPIANO_ALIAS, mido.Message('control_change', channel=0, control=cc, value=val)):
+            return False
+    return True
+
+def _epiano_changed(changes, origin=''):
+    router.call_later(1.0, lambda: save_state('epiano_settings', epiano_state.values()), key='epiano_save')
+    socketio.emit('epiano_changed', {'values': changes, 'origin': origin})
+
+if epiano_enabled:
+    try:
+        if epiano_link.ensure_device(router):
+            print("[EPiano] Strumento 'epiano' aggiunto ai dispositivi MIDI")
+    except Exception as e:
+        print(f"[EPiano] Registrazione dello strumento non riuscita: {e}")
 
 # Organo (startfluid.sh): strumento "organ" nel registro, destinazione delle parti. setBfree non conserva i
 # comandi: li tiene MatSynth (`organ_settings` in last_state.json) e glieli rimanda all'avvio.
@@ -1178,6 +1202,7 @@ def api_audio():
     engine = audio_cards.engine_view(state)
     engine['available'] = shutil.which('jackd') is not None           # JACK installato
     engine['mug73_available'] = engine['available'] and os.access(MUG73_BIN, os.X_OK)
+    engine['epiano_available'] = engine['available'] and os.access(EPIANO_BIN, os.X_OK)
     engine['organ_available'] = engine['available'] and bool(shutil.which('setBfree') and shutil.which('a2jmidid'))
     engine['fallback'] = os.path.exists(NO_JACK_FLAG)                 # ripiego: solo FluidSynth su ALSA
     return jsonify({"devices": devices, "current": current, "engine": engine})
@@ -1246,7 +1271,8 @@ JACK_LOCK = threading.Lock()
 def _routes_body(state, jack):
     return {"routes": jack_routes.routes_view(state), "saved": isinstance(state.get('audio_routes'), dict),
             "sources": [{"id": k, "label": v[0]} for k, v in jack_routes.SOURCES.items()],
-            "mug73": state.get('mug73') is True, "organ": state.get('organ') is True, "jack": jack}
+            "mug73": state.get('mug73') is True, "organ": state.get('organ') is True,
+            "epiano": state.get('epiano') is True, "jack": jack}
 
 @app.route('/api/audio_routes', methods=['GET'])
 def api_audio_routes():
@@ -3081,6 +3107,43 @@ router.set_input_state_listener(_on_input_state)
 
 if organ_enabled:
     router.call_later(2.0, _organ_send_all, key='organ_boot')
+
+
+@app.route('/api/epiano')
+def api_epiano():
+    return jsonify(ok(enabled=epiano_enabled, values=epiano_state.values(), presets=epiano_params.PRESETS,
+                      preset=epiano_params.current_preset(epiano_state.values())))
+
+
+@app.route('/api/epiano', methods=['POST'])
+def api_epiano_set():
+    """{changes: {comando: 0..127}} oppure {preset: id}; origin facoltativo (il pannello che ha mosso)."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _respond(err('BAD_REQUEST', 'corpo JSON atteso', {'field': ''}))
+    if 'preset' in data:
+        p = epiano_params.preset(data['preset'])
+        if p is None:
+            return _respond(err('BAD_REQUEST', 'preset sconosciuto', {'field': 'preset'}))
+        changes = dict(p['values'])
+    else:
+        changes = data.get('changes')
+        bad = epiano_params.check_changes(changes)
+        if bad:
+            return _respond(err('BAD_REQUEST', bad, {'field': 'changes'}))
+    for name, value in changes.items():
+        cc, val = epiano_params.message(name, value)
+        if not router.send_device(epiano_link.EPIANO_ALIAS, mido.Message('control_change', channel=0, control=cc, value=val)):
+            return _respond(err('SYNTH_UNAVAILABLE', 'piano elettrico non raggiungibile'))
+    changed = epiano_state.update(changes)
+    if changed:
+        origin = data.get('origin')
+        _epiano_changed(changed, origin[:40] if isinstance(origin, str) else '')
+    return jsonify(ok(values=epiano_state.values(), preset=epiano_params.current_preset(epiano_state.values())))
+
+
+if epiano_enabled:
+    router.call_later(2.0, _epiano_send_all, key='epiano_boot')
 
 
 @app.route('/api/organ')

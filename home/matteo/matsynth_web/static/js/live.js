@@ -107,12 +107,13 @@
     // Sorgente del suono di una parte: 'pi' (FluidSynth), 'keyboard' (la stessa tastiera da cui suona: destinazione =
     // alias d'ingresso), 'mug73' (il synth Mug-73 sul Pi, alias MUG73_ALIAS), 'external' (altro strumento esterno).
     // `label` e' il testo breve della strip.
-    var MUG73_ALIAS = 'mug73', ORGAN_ALIAS = 'organ';
+    var MUG73_ALIAS = 'mug73', ORGAN_ALIAS = 'organ', EPIANO_ALIAS = 'epiano';
     function sourceOf(part) {
         if (!part || !part.destination) return { kind: 'pi', label: 'Pi' };
         var d = part.destination;
         if (d.kind !== 'external') return { kind: 'pi', label: 'Pi' };
         if (d.device_alias === MUG73_ALIAS) return { kind: 'mug73', label: 'Mug-73' };
+        if (d.device_alias === EPIANO_ALIAS) return { kind: 'epiano', label: tx('live.piano_elettrico') };
         if (d.device_alias === ORGAN_ALIAS) {
             // un solo organo, tre tastiere: il nome dice quale (canali 1-3)
             var manual = ['live.organo_sup', 'live.organo_inf', 'live.organo_ped'][d.channel];
@@ -159,6 +160,7 @@
         // il canale dell'organo dice la tastiera: lasciandolo non vale per il nuovo strumento
         if (part.destination.device_alias === ORGAN_ALIAS) ch = own;
         if (target === 'mug73') return { patch: { destination: { kind: 'external', device_alias: MUG73_ALIAS, channel: ch }, monitor: true } };
+        if (target === 'epiano') return { patch: { destination: { kind: 'external', device_alias: EPIANO_ALIAS, channel: ch }, monitor: true } };
         // l'organo ascolta solo i canali 1-3 (upper, lower, pedali): la parte va sulla prima tastiera libera
         if (target === 'organ') return { patch: { destination: { kind: 'external', device_alias: ORGAN_ALIAS, channel: freeManual(others) || 0 }, monitor: true } };
         if (target === 'keyboard') {
@@ -180,7 +182,7 @@
     // Prossima sorgente al tocco: Pi -> Tastiera -> Mug-73 -> Pi, saltando quelle non disponibili. Se oltre al Pi non
     // c'e' nulla si propone la tastiera, cosi' sourcePatch spiega cosa manca.
     function nextSource(cur, ok) {
-        var order = ['pi', 'keyboard', 'mug73', 'organ'];
+        var order = ['pi', 'keyboard', 'mug73', 'organ', 'epiano'];
         var i = order.indexOf(cur);
         if (i < 0) i = order.length - 1;       // da un altro strumento esterno si torna al Pi
         for (var k = 1; k <= order.length; k++) {
@@ -547,12 +549,15 @@
             // Mug-73: targhetta col logo e l'oscilloscopio ambra del suo pannello, che si accende quando la traccia suona
             var mgPlate = h('button', { type: 'button', class: 'lv-mg-plate', 'data-act': 'mug73', tabindex: '-1', 'aria-label': tx('part_panel.pannello_di_mug_73') });
             mgPlate.innerHTML = SCOPE_SVG + '<span class="lv-mg-logo" aria-hidden="true">MUG<b>-73</b></span>';
+            // piano elettrico: listello d'alluminio con la spia rossa (si accende quando la traccia suona), sopra il feltro
+            var epPlate = h('button', { type: 'button', class: 'lv-ep-plate', 'data-act': 'epiano', tabindex: '-1', 'aria-label': tx('epiano.titolo') }, [
+                h('span', { class: 'lv-ep-lamp', 'aria-hidden': 'true' }), h('span', { class: 'lv-ep-logo', 'aria-hidden': 'true', text: 'E-Piano' })]);
             var li = h('li', { class: 'lv-strip', 'data-part': i }, [sel, src, pan.el, h('div', { class: 'lv-fader-wrap' }, [fader, val]),
-                h('div', { class: 'lv-strip-ms' }, [mute, solo]), arm, h('div', { class: 'lv-og-bars', 'aria-hidden': 'true' }, ogBars), ogPlate, mgPlate]);
+                h('div', { class: 'lv-strip-ms' }, [mute, solo]), arm, h('div', { class: 'lv-og-bars', 'aria-hidden': 'true' }, ogBars), ogPlate, mgPlate, epPlate]);
             stripList.appendChild(li);
             strips.push({ li: li, sel: sel, name: sName, flag: sFlag, led: sLed, src: src, fader: fader, val: val, mute: mute, solo: solo, arm: arm, pan: pan,
                 v: -1, srcKey: '', ledTimer: null, ogBars: ogBars, ogPlate: ogPlate, ogState: ogState,
-                mgPlate: mgPlate, trace: mgPlate.querySelector('.lv-mg-trace'), env: 0,
+                mgPlate: mgPlate, trace: mgPlate.querySelector('.lv-mg-trace'), env: 0, epPlate: epPlate,
                 horn: ogPlate.querySelector('.lv-rotor-horn'), drum: ogPlate.querySelector('.lv-rotor-drum') });
         }
 
@@ -581,7 +586,7 @@
 
         /* ── Il mobile dell'organo nel mixer: tracce vicine dell'organo in un unico mobile di noce, drawbar in
          *    miniatura e targhetta d'ottone con il Leslie che gira (e accelera) come quello vero. ── */
-        var mgRuns = [];
+        var mgRuns = [], epRuns = [];
         var ogVals = null, ogRuns = [], ogRot = { horn: 0, drum: 0, ha: 0, da: 0, last: 0, raf: 0 };
         var ogStill = root.matchMedia ? root.matchMedia('(prefers-reduced-motion: reduce)') : null;
         var LESLIE_KEYS = ['organ.lento', 'organ.fermo', 'organ.veloce'];
@@ -621,6 +626,7 @@
             var wasOrgan = strips.map(function (r) { return r.li.classList.contains('og-run'); });
             ogRuns = applyRuns(vis, 'organ', 'og', function (r) { return r.ogPlate; }, 12);
             mgRuns = applyRuns(vis, 'mug73', 'mg', function (r) { return r.mgPlate; }, 24);   // dentro i due fianchi
+            epRuns = applyRuns(vis, 'epiano', 'ep', function (r) { return r.epPlate; }, 12);
             for (var t = 0; t < 16; t++) {
                 var inRun = strips[t].li.classList.contains('og-run');
                 if (wasOrgan[t] && !inRun) {                              // uscita dal mobile: torna il nome lungo
@@ -640,7 +646,7 @@
         }
         // La targhetta va dalla prima all'ultima striscia del mobile (larghezze diverse secondo lo schermo).
         function sizePlates() {
-            ogRuns.concat(mgRuns).forEach(function (r) {
+            ogRuns.concat(mgRuns, epRuns).forEach(function (r) {
                 var a = r.first.li.getBoundingClientRect(), b = r.last.li.getBoundingClientRect();
                 if (!a.width) return;                       // vista nascosta: si misura quando torna
                 var w = Math.round(b.right - a.left - r.inset) + 'px', pl = r.plate(r.first);
@@ -717,6 +723,12 @@
                 if (tr) tr.setAttribute('d', scopePath(env, phase));
                 run.first.mgPlate.classList.toggle('is-live', env > 0.05);
             });
+            epRuns.forEach(function (run) {                       // spia del piano elettrico: piena con la nota, poi cala
+                var env = 0;
+                run.members.forEach(function (t) { if (strips[t].env > env) env = strips[t].env; });
+                var pl = run.first.epPlate, g = env.toFixed(2);
+                if (pl.style.getPropertyValue('--glow') !== g) pl.style.setProperty('--glow', g);
+            });
         }
 
         if (OG.watch) OG.watch(function (v) { ogVals = v; if (visible()) { paintOrgan(); rotorKick(); } });
@@ -742,6 +754,26 @@
             }
         }
 
+        // Pannello del piano elettrico (epiano_panel.js): in fondo a Suona quando la traccia selezionata suona il piano
+        // elettrico; resta montato finche' c'e' una traccia che lo suona (non perde la sua posizione di lettura).
+        var epSec = $('lv-epiano'), epHost = $('lv-epiano-host'), epUi = null;
+        function isEpianoTrack(daw, k) { return trackActive(daw, k) && sourceOf(state.getPart(k)).kind === 'epiano'; }
+        function drawEpiano(daw) {
+            var EP = MS.epianoPanel;
+            if (!EP || !EP.mountConsole || !epSec || !epHost) return;
+            var any = false;
+            for (var k = 0; k < 16 && !any; k++) any = isEpianoTrack(daw, k);
+            var show = any && isEpianoTrack(daw, selected) && !(audio && audio.selected() !== null);
+            if (epSec.hidden === show) epSec.hidden = !show;
+            if (any && !epUi) {
+                epUi = EP.mountConsole(epHost, { api: api, createKnob: pp.createKnob, createCoalescer: pp.createCoalescer,
+                    say: mixSay, errorText: pp.errorText });
+            } else if (!any && epUi) {
+                epUi.destroy();
+                epUi = null;
+                epHost.textContent = '';
+            }
+        }
         // Pannello di Mug-73 in fondo alla vista (stessa pagina del pannello a tutto schermo, /mug73/panel?embed=1):
         // linguette qui, moduli e scala adatta al dito dentro (mug73_embed.js). L'iframe prende l'altezza del contenuto:
         // si scorre la vista, non il pannello.
@@ -864,6 +896,7 @@
                 if (r.li.classList.contains('is-muted') !== muted) r.li.classList.toggle('is-muted', muted);
             }
             drawOrgan(daw);
+            drawEpiano(daw);
             drawMug73(daw);
             drawOrganRuns();
             if (audio) audio.draw();
@@ -974,6 +1007,7 @@
                 var daw = state.get('daw'), others = [];
                 for (var k = 0; k < 16; k++) if (k !== t && trackActive(daw, k)) others.push(state.getPart(k));
                 target = nextSource(cur, { keyboard: deviceReady(kbDev), mug73: deviceReady(pp.devices.get(MUG73_ALIAS)),
+                    epiano: deviceReady(pp.devices.get(EPIANO_ALIAS)),
                     // tre tastiere, tre tracce al massimo: oltre, l'organo non si propone
                     organ: deviceReady(pp.devices.get(ORGAN_ALIAS)) && freeManual(others) !== null });
                 var plan = sourcePatch(part, target, inAlias && pp.devices.loaded ? kbDev : undefined, mem[t], others);
@@ -993,6 +1027,7 @@
                     var dch = plan.patch.destination.channel + 1;
                     mixSay(target === 'keyboard' ? tx('live.parte') + (t + 1) + tx('live.suona_con_la_tastiera_canale') + dch + tx('live.il_pi_registra_e_in')
                         : target === 'organ' ? tx('live.parte') + (t + 1) + tx('live.suona_con_l_organo') + dch + ').'
+                        : target === 'epiano' ? tx('live.parte') + (t + 1) + tx('live.suona_con_il_piano_elettrico') + dch + ').'
                         : target === 'mug73' ? tx('live.parte') + (t + 1) + tx('live.suona_con_mug_73_canale') + dch + ').'
                         : tx('live.parte') + (t + 1) + tx('live.suona_con_il_pi'), 'ok');
                     // prima traccia dell'organo: una, due tastiere o l'organo completo (organ_panel.js)
@@ -1010,7 +1045,7 @@
             d.parts.forEach(function (t) {
                 var r = strips[t];
                 if (!r) return;
-                if (r.li.classList.contains('mg-run')) scopeHit(t);
+                if (r.li.classList.contains('mg-run') || r.li.classList.contains('ep-run')) scopeHit(t);
                 r.led.classList.add('is-on');
                 root.clearTimeout(r.ledTimer);
                 r.ledTimer = root.setTimeout(function () { r.led.classList.remove('is-on'); }, 150);
@@ -1101,6 +1136,13 @@
             if (act === 'mug73') {
                 if (sourceOf(state.getPart(selected)).kind !== 'mug73' || (audio && audio.selected() !== null)) selectPart(t);
                 if (pp.openMug73Panel) pp.openMug73Panel();
+                return;
+            }
+            // il listello porta al pannello del piano elettrico in fondo alla vista (si vede con una traccia del piano selezionata)
+            if (act === 'epiano') {
+                if (!isEpianoTrack(state.get('daw'), selected) || (audio && audio.selected() !== null)) selectPart(t);
+                var epSecEl = $('lv-epiano');
+                if (epSecEl && !epSecEl.hidden && epSecEl.scrollIntoView) epSecEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 return;
             }
             // la targhetta porta alla console: prima si seleziona una traccia dell'organo, cosi' la console e' in pagina

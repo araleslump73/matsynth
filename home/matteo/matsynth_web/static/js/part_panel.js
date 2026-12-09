@@ -189,6 +189,8 @@
     function isMug73(part) { return isExternal(part) && part.destination.device_alias === MUG73_ALIAS; }
     var ORGAN_ALIAS = 'organ';
     function isOrgan(part) { return isExternal(part) && part.destination.device_alias === ORGAN_ALIAS; }
+    var EPIANO_ALIAS = 'epiano';
+    function isEpiano(part) { return isExternal(part) && part.destination.device_alias === EPIANO_ALIAS; }
     // Parti con un elenco di suoni (frecce e menu): FluidSynth, Mug-73 (suoi preset), organo (preset di organ_panel.js).
     function hasSoundList(part) { return !isExternal(part) || isMug73(part) || isOrgan(part); }
     // Archivio dei preset dell'organo (organ_panel.js), se caricato.
@@ -477,6 +479,7 @@
             var a = knobArc(v, min, max, !!opts.bipolar, def);
             dial.style.setProperty('--ka', a.from.toFixed(1) + 'deg');
             dial.style.setProperty('--kb', a.to.toFixed(1) + 'deg');
+            dial.style.setProperty('--kr', a.angle.toFixed(1) + 'deg');            // angolo dell'indice (manopole disegnate con la tacca)
             dial.setAttribute('aria-valuenow', String(v));
             var t = fmt(v);
             dial.setAttribute('aria-valuetext', t);
@@ -935,6 +938,10 @@
             if (!part) { host.appendChild(note(tx('part_panel.parti_non_ancora_lette_dal'))); return; }
             if (isMug73(part)) {
                 host.appendChild(note(tx('part_panel.i_suoni_di_mug_73')));
+                return;
+            }
+            if (isEpiano(part)) {                                    // si regola dal suo pannello in fondo a Suona
+                host.appendChild(note(tx('part_panel.il_suono_del_piano_elettrico')));
                 return;
             }
             if (isOrgan(part)) {
