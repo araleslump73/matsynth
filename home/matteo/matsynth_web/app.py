@@ -3238,6 +3238,8 @@ def api_epiano_set():
             return _respond(err('SYNTH_UNAVAILABLE', 'piano elettrico non raggiungibile'))
     changed = epiano_state.update(changes)
     if changed:
+        daw.record_device_cc(epiano_link.EPIANO_ALIAS, [(epiano_params.message(k, v)) for k, v in changed.items()])
+        _sound_changed()                       # le manopole si salvano con scene e brani
         origin = data.get('origin')
         _epiano_changed(changed, origin[:40] if isinstance(origin, str) else '')
     return jsonify(ok(values=epiano_state.values(), **_epiano_presets_body()))
@@ -3323,6 +3325,8 @@ def api_solina_set():
             return _respond(err('SYNTH_UNAVAILABLE', 'Solina non raggiungibile'))
     changed = solina_state.update(changes)
     if changed:
+        daw.record_device_cc(solina_link.SOLINA_ALIAS, [(solina_params.message(k, v)) for k, v in changed.items()])
+        _sound_changed()                       # le manopole si salvano con scene e brani
         origin = data.get('origin')
         _solina_changed(changed, origin[:40] if isinstance(origin, str) else '')
     return jsonify(ok(values=solina_state.values(), **_solina_presets_body()))
@@ -4355,6 +4359,28 @@ def _apply_organ(block):
             'details': {}}
 
 
+def _apply_instrument_block(block, enabled, state, params, changed_fn, send_all, code, label):
+    """Manopole di epiano/Solina salvate in una scena o in un brano. Ritorna un warning o None."""
+    if not block:
+        return None
+    changes = state.update(params.normalize(block))
+    if changes:
+        changed_fn(changes)
+    if enabled and send_all():
+        return None
+    return {'code': code, 'message': f'{label} non attivo: le sue manopole salvate non sono applicate.', 'details': {}}
+
+
+def _apply_epiano(block):
+    return _apply_instrument_block(block, epiano_enabled, epiano_state, epiano_params, _epiano_changed,
+                                   _epiano_send_all, 'EPIANO_NOT_APPLIED', 'Piano elettrico')
+
+
+def _apply_solina(block):
+    return _apply_instrument_block(block, solina_enabled, solina_state, solina_params, _solina_changed,
+                                   _solina_send_all, 'SOLINA_NOT_APPLIED', 'Solina')
+
+
 def _apply_internal_part(part, reset_controllers=False):
     """Suono e controlli di una parte FluidSynth salvata. Le mandate reverb/chorus che il file non ha tornano
     a 0 (valore di un canale FluidSynth appena avviato), altrimenti resterebbero quelle di prima.
@@ -4391,6 +4417,11 @@ def _capture_scene(scene_id, name, created=None, previous=None):
         extras['organ'] = organ_state.values()
     elif (previous or {}).get('organ'):
         extras['organ'] = previous['organ']       # salvando a organo spento il suo suono resta
+    for key, enabled, state in (('epiano', epiano_enabled, epiano_state), ('solina', solina_enabled, solina_state)):
+        if enabled:
+            extras[key] = state.values()
+        elif (previous or {}).get(key):
+            extras[key] = previous[key]           # strumento spento: il suo suono salvato resta
     if snd.get('drum_kit'):
         extras['drum_kit'] = snd['drum_kit']
     scene = ps.make_scene(scene_id, name, snd['parts'],
@@ -4679,7 +4710,8 @@ def _apply_sound(sound, preflight, scene=None, reset_controllers=False):
         results.append({'part_id': p['part_id'], 'result': 'failed' if delivery == 'failed' else 'sent',
                         'delivery': delivery})
     warnings = [w for w in (kit_warning, _apply_mug73(sound.get('mug73'), sound['parts']),
-                            _apply_organ(sound.get('organ'))) if w]
+                            _apply_organ(sound.get('organ')), _apply_epiano(sound.get('epiano')),
+                            _apply_solina(sound.get('solina'))) if w]
     disk = None
     try:
         _persist_sound(parts=sound['parts'], globals_=g, scene=scene)
@@ -4800,6 +4832,18 @@ def _stored_organ(pid):
         return None
 
 
+def _stored_sound_block(pid, key):
+    """Manopole di epiano/Solina gia' nel file del brano: a strumento spento un salvataggio non le cancella."""
+    if not pid:
+        return None
+    try:
+        block = ps.read_json_file(_project_file(pid), ps.MAX_PROJECT_BYTES)['sound'][key]
+        {'epiano': ps.validate_epiano, 'solina': ps.validate_solina}[key](block)
+        return block
+    except (ps.ContractError, ps.StoreError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def _stored_mug73(pid):
     """Blocco `mug73` del brano gia' su disco (None se non c'e' o non e' leggibile)."""
     if not _project_exists(pid):
@@ -4900,6 +4944,10 @@ def _build_current_project_doc(pid, name, created, source_scene, previous_pid=No
     organ = organ_state.values() if organ_enabled else _stored_organ(previous_pid)
     if organ:
         sound['organ'] = organ
+    for key, enabled, state in (('epiano', epiano_enabled, epiano_state), ('solina', solina_enabled, solina_state)):
+        block = state.values() if enabled else _stored_sound_block(previous_pid, key)
+        if block:
+            sound[key] = block
     sound['fx'] = _fx_current()       # EQ e riverbero: sono del brano (progetto), non della scena
     cur_scene = scene_state.public()
     if cur_scene['scene_id'] and cur_scene['name']:

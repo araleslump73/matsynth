@@ -51,7 +51,7 @@
     function mountConsole(host, opts) {
         var d = root.document, api = opts.api, me = 'solina' + (++uid), dead = false;
         var values = Object.assign({}, DEFAULTS), presets = [], current = null;
-        var dragging = {}, knobs = {}, presetBtns = {};
+        var dragging = {}, knobs = {}, presetBtns = {}, switches = {};
         function el(tag, cls, text) {
             var n = d.createElement(tag);
             if (cls) n.className = cls;
@@ -73,6 +73,7 @@
         function paint() {
             Object.keys(knobs).forEach(function (k) { if (!dragging[k]) knobs[k].set(values[k]); });
             Object.keys(presetBtns).forEach(function (id) { presetBtns[id].setAttribute('aria-pressed', id === current ? 'true' : 'false'); });
+            Object.keys(switches).forEach(function (k) { switches[k].setAttribute('aria-pressed', values[k] >= 64 ? 'true' : 'false'); });
         }
         function take(body) {
             if (!body) return;
@@ -158,6 +159,19 @@
             grp.appendChild(row);
             g[1].forEach(function (name) {
                 var label = tx(CONTROL_KEYS[name]);
+                if (name === 'ensemble') {           // acceso/spento: un tasto con la spia, non una manopola
+                    var sw = el('button', 'ep-preset ep-switch', label);
+                    sw.type = 'button';
+                    sw.addEventListener('click', function () {
+                        values[name] = values[name] >= 64 ? 0 : 127;
+                        current = null;
+                        paint();
+                        coal.push(name, values[name], null, true);
+                    });
+                    switches[name] = sw;
+                    row.appendChild(sw);
+                    return;
+                }
                 var k = opts.createKnob({ label: label, ariaLabel: label, min: 0, max: 127, def: DEFAULTS[name],
                     bipolar: false, color: '#5fc4b8', size: 'lg',
                     format: function (v) { return knobText(name, v); },

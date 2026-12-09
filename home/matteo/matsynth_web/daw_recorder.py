@@ -16,7 +16,9 @@ from collections import defaultdict, namedtuple
 from contextlib import contextmanager
 
 import midi_router
+import epiano_link
 import mug73_link
+import solina_link
 import mug73_params
 import project_store
 from audio_tracks import AudioTracksMixin
@@ -138,6 +140,8 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         # ultimo valore registrato per parametro, parti Mug-73 durante il playback e dove mandarne i valori.
         self._rec_mug73_part = None
         self._rec_mug73_last = {}
+        # epiano e Solina: come Mug-73, una sola traccia in registrazione per strumento (alias -> parte)
+        self._rec_device_part = {}
         self._mug73_parts = frozenset()
         self.mug73_sink = None           # fn({id: valore}) -> mug73d (impostata da app.py); None = nessun Mug-73
 
@@ -702,6 +706,8 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             self._rec_touched = {}
             self._rec_mug73_last = {}
             self._rec_mug73_part = self._first_mug73_part(recording_channels)
+            self._rec_device_part = {a: self._first_device_part(recording_channels, a)
+                                     for a in (epiano_link.EPIANO_ALIAS, solina_link.SOLINA_ALIAS)}
             self.is_recording = True
             self.stop_event.clear()
             self._record_take_start_beat = max(0.0, self.tempo.s2b(initial_position))
@@ -3979,6 +3985,25 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             if d['kind'] == 'external' and d['device_alias'] == mug73_link.MUG73_ALIAS:
                 return ch
         return None
+
+    def _first_device_part(self, channels, alias):
+        """La prima traccia (tra `channels`) che suona con lo strumento `alias`, o None."""
+        try:
+            parts = self.router.get_parts()
+        except Exception:
+            return None
+        for ch in sorted(channels):
+            d = parts[ch]['destination']
+            if d['kind'] == 'external' and d['device_alias'] == alias:
+                return ch
+        return None
+
+    def record_device_cc(self, alias, messages):
+        """Manopole di epiano/Solina mosse dal pannello durante il Record: [(cc, valore)] sulla prima traccia in
+        registrazione che suona con quello strumento (e' uno solo). Sono CC normali: la riproduzione li rimanda."""
+        ch = self._rec_device_part.get(alias)
+        if ch is not None:
+            self.record_organ_cc(ch, messages)
 
     def record_mug73_params(self, values):
         """Manopole del pannello di Mug-73 mosse durante il Record: {id: valore} in unita' della pagina.
