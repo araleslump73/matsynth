@@ -7,6 +7,9 @@
  * resta quasi pieno (cala al massimo di 3 dB a mix 1): il riverbero si aggiunge sotto, come un sottofondo. Con mix = 0 l'uscita e' una copia dell'ingresso (bit per bit) e il
  * riverbero non costa niente. Un cambio di mix si distribuisce su un periodo, cosi' girare la manopola non scatta.
  *
+ * La coda ha un high-pass in ingresso, `lowcut` (da 0 a 1 = 20 - 500 Hz, logaritmico, rev_set_lowcut): toglie i bassi dal
+ * riverbero senza toccare il diretto. Se non lo imposti vale REV_HP_DEFAULT.
+ *
  * Parametri dal thread di controllo al ciclo audio: float atomici (relaxed); il ciclo audio non aspetta mai.
  */
 #ifndef MATREV_REV_H
@@ -30,6 +33,9 @@
 #define REV_PRE_MAX_S 0.1                  /* pre-delay massimo: 100 ms */
 #define REV_PRE_SLEW 0.02f                 /* al massimo quanti campioni di ritardo cambiano per campione */
 #define REV_ALLPASS_FB 0.5f
+#define REV_HP_MIN_HZ 20.0                 /* high-pass sull'ingresso della coda (`lowcut` 0 - 1, scala logaritmica) */
+#define REV_HP_MAX_HZ 500.0
+#define REV_HP_DEFAULT 0.55f               /* circa 117 Hz */
 #define REV_IDLE_MIX 0.0005f               /* sotto questa soglia il riverbero e' spento */
 
 static const int REV_COMB_LEN[REV_COMBS] = { 1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617 };      /* a 44.1 kHz */
@@ -49,9 +55,10 @@ typedef struct {
     int pre_len, pre_idx;
     float pre_cur;                         /* ritardo in uso, in campioni (si avvicina al voluto senza salti) */
     double fs;
+    float hp_lp;                           /* high-pass d'ingresso: stato del passa-basso */
     float cur_mix;                         /* thread audio */
     int idle;                              /* uscita = copia dell'ingresso e memoria azzerata */
-    _Atomic float mix, decay, damp, pre;   /* voluti, dal thread di controllo */
+    _Atomic float mix, decay, damp, pre, lowcut;   /* voluti, dal thread di controllo */
 } rev_t;
 
 static inline void rev_set_ftz(void) {
@@ -77,6 +84,10 @@ static void rev_set(rev_t *r, double mix, double decay, double damp, double pre)
     atomic_store_explicit(&r->decay, rev_clamp01(decay), memory_order_relaxed);
     atomic_store_explicit(&r->damp, rev_clamp01(damp), memory_order_relaxed);
     atomic_store_explicit(&r->pre, rev_clamp01(pre), memory_order_relaxed);
+}
+
+static void rev_set_lowcut(rev_t *r, double lowcut) {
+    atomic_store_explicit(&r->lowcut, rev_clamp01(lowcut), memory_order_relaxed);
 }
 
 /* Prepara le linee di ritardo per la frequenza di campionamento `fs`. 0 = ok, -1 = memoria esaurita. */
@@ -106,6 +117,7 @@ static int rev_init(rev_t *r, double fs, double mix, double decay, double damp, 
         }
     rev_set(r, mix, decay, damp, pre);
     r->pre_cur = (float)(rev_clamp01(pre) * REV_PRE_MAX_S * fs);
+    rev_set_lowcut(r, REV_HP_DEFAULT);
     r->cur_mix = 0;
     r->idle = 1;
     return 0;
@@ -116,6 +128,7 @@ static void rev_free(rev_t *r) { free(r->mem); free(r->pre_buf); r->mem = r->pre
 static void rev_clear(rev_t *r) {
     memset(r->pre_buf, 0, sizeof(float) * (size_t)r->pre_len);
     r->pre_idx = 0;
+    r->hp_lp = 0;
     for (int c = 0; c < 2; c++) {
         for (int i = 0; i < REV_COMBS; i++) { memset(r->comb[c][i].buf, 0, sizeof(float) * (size_t)r->comb[c][i].len); r->comb[c][i].store = 0; r->comb[c][i].idx = 0; }
         for (int i = 0; i < REV_ALLPASS; i++) { memset(r->ap[c][i].buf, 0, sizeof(float) * (size_t)r->ap[c][i].len); r->ap[c][i].idx = 0; }
@@ -158,11 +171,15 @@ static void rev_process(rev_t *r, const float *inL, const float *inR, float *out
     float damp = atomic_load_explicit(&r->damp, memory_order_relaxed);
     float fb = 0.7f + 0.28f * decay;
     float d1 = 0.4f * damp, d2 = 1.0f - d1;
+    float lc = atomic_load_explicit(&r->lowcut, memory_order_relaxed);
+    float hp_a = (float)(1.0 - exp(-6.283185307179586 * REV_HP_MIN_HZ * pow(REV_HP_MAX_HZ / REV_HP_MIN_HZ, lc) / r->fs));
     float pre_t = atomic_load_explicit(&r->pre, memory_order_relaxed) * (float)(REV_PRE_MAX_S * r->fs);
     float m = r->cur_mix, dm = n ? (target - m) / (float)n : 0;
     for (uint32_t i = 0; i < n; i++) {
         float l = inL[i], rr = inR[i];
         float in = (l + rr) * REV_INPUT_GAIN;
+        r->hp_lp += hp_a * (in - r->hp_lp);                       /* solo la coda: il diretto resta intero */
+        in -= r->hp_lp;
         if (r->pre_cur != pre_t) {                                   /* il ritardo si sposta piano: niente scatti */
             float d = pre_t - r->pre_cur;
             r->pre_cur += d > REV_PRE_SLEW ? REV_PRE_SLEW : d < -REV_PRE_SLEW ? -REV_PRE_SLEW : d;

@@ -1263,7 +1263,7 @@
          * Come l'EQ: il valore parte a ogni passo (una richiesta alla volta, l'ultimo valore vince) e si salva solo a
          * manopola rilasciata. Senza matrev (JACK spento, non installato) resta spento e dice perche'. */
         var revHost = $('lv-master-rev');
-        var rev = { values: { mix: 0.15, decay: 0.5, damp: 0.5, pre: 0.25 }, on: false, available: false, busy: false, pending: null, knobs: {} };
+        var rev = { values: { mix: 0.15, decay: 0.5, damp: 0.5, pre: 0.25, lowcut: 0.55 }, on: false, available: false, busy: false, pending: null, knobs: {} };
         var revCard = h('div', { class: 'au-eq au-eq-compact lv-rev', role: 'group', 'aria-label': tx('live.rev_titolo'), title: tx('live.rev_aiuto') });
         var revBtn = h('button', { type: 'button', class: 'lv-rev-toggle', 'aria-pressed': 'false' }, [
             h('i', { class: 'fas fa-water', 'aria-hidden': 'true' }), h('span', { class: 'au-eq-title', text: tx('live.rev_titolo') }),
@@ -1289,9 +1289,13 @@
                 if (next) revPush(next);
             });
         }
-        [['mix', tx('live.rev_mix'), '#6fb6ff'], ['decay', tx('live.rev_durata'), '#b794ff'], ['damp', tx('live.rev_scuro'), '#ff9f43'], ['pre', tx('live.rev_pre'), '#4cd99a']].forEach(function (d) {
+        [['mix', tx('live.rev_mix'), '#6fb6ff'], ['decay', tx('live.rev_durata'), '#b794ff'], ['damp', tx('live.rev_scuro'), '#ff9f43'], ['pre', tx('live.rev_pre'), '#4cd99a'], ['lowcut', tx('live.rev_lowcut'), '#ff6b9d']].forEach(function (d) {
             var k = pp.createKnob({ label: d[1], ariaLabel: tx('live.rev_titolo') + ' ' + d[1], min: 0, max: 100, def: Math.round(rev.values[d[0]] * 100),
-                color: d[2], format: function (v) { return d[0] === 'pre' ? Math.round(v) + ' ms' : Math.round(v) + '%'; },
+                color: d[2], format: function (v) {
+                    if (d[0] === 'pre') return Math.round(v) + ' ms';
+                    if (d[0] === 'lowcut') return Math.round(20 * Math.pow(25, v / 100)) + ' Hz';
+                    return Math.round(v) + '%';
+                },
                 onChange: function (v, final) {
                     rev.values[d[0]] = v / 100;
                     var body = { save: !!final };
@@ -1317,7 +1321,7 @@
                 var b = r.ok && r.body && typeof r.body === 'object' && r.body.reverb ? r.body : null;
                 rev.available = !!(b && b.available);
                 rev.on = !!(b && b.reverb.enabled === true);
-                ['mix', 'decay', 'damp', 'pre'].forEach(function (k) {
+                ['mix', 'decay', 'damp', 'pre', 'lowcut'].forEach(function (k) {
                     if (b && !rev.knobs[k].dragging()) { rev.values[k] = b.reverb[k]; rev.knobs[k].set(Math.round(pp.knobClamp(b.reverb[k], 0, 1) * 100)); }
                 });
                 revPaint();

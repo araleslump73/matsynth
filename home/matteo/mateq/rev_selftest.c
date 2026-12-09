@@ -234,8 +234,31 @@ static void bench(void) {
     rev_free(&r);
 }
 
+/* lowcut: un basso a 40 Hz nella coda cala molto con il taglio alto, un tono a 2 kHz no */
+static double tone_rms(double hz, double lowcut) {
+    rev_t r; rev_init(&r, 48000, 1.0, 0.5, 0.5, 0);
+    rev_set_lowcut(&r, lowcut);
+    float inL[N], inR[N], oL[N], oR[N];
+    double acc = 0; long cnt = 0;
+    for (int p = 0; p < 400; p++) {
+        for (int i = 0; i < N; i++) inL[i] = inR[i] = (float)(0.3 * sin(6.283185307179586 * hz * (double)(p * N + i) / 48000.0));
+        rev_process(&r, inL, inR, oL, oR, N);
+        if (p >= 200) for (int i = 0; i < N; i++) { double d = (double)oL[i] - (double)inL[i]; acc += d * d; cnt++; }   /* solo la parte aggiunta: la coda */
+    }
+    rev_free(&r);
+    return sqrt(acc / (double)cnt);
+}
+
+static void test_lowcut(void) {
+    double b0 = tone_rms(40, 0.0), b1 = tone_rms(40, 1.0), h0 = tone_rms(2000, 0.0), h1 = tone_rms(2000, 1.0);
+    printf("lowcut: coda a 40 Hz %.4f -> %.4f, a 2 kHz %.4f -> %.4f (taglio 20 -> 500 Hz)\n", b0, b1, h0, h1);
+    CHECK(b1 < b0 * 0.3, "lowcut: il basso non cala (%.4f contro %.4f)", b1, b0);
+    CHECK(h1 > h0 * 0.8, "lowcut: anche gli acuti calano (%.4f contro %.4f)", h1, h0);
+}
+
 int main(void) {
     rev_set_ftz();
+    test_lowcut();
     test_bypass();
     test_tail(48000);
     test_tail(44100);

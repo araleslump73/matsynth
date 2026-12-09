@@ -2,22 +2,23 @@
 
 matrev (home/matteo/mateq) e' un client JACK stereo come mateq (vedi eq_link.py): jack_routes.py lo mette sul
 percorso del segnale dopo l'EQ, sulla coppia `reverb_pair` (predefinita "1,2"). Si controlla con un datagramma UDP
-su 127.0.0.1: quattro numeri da 0 a 1: mix, decay, damp e pre (pre-delay, da 0 a 100 ms). Nessuna risposta, nessuna connessione: un datagramma perso lo
+su 127.0.0.1: cinque numeri da 0 a 1: mix, decay, damp, pre (pre-delay, da 0 a 100 ms) e lowcut (taglio dei bassi della coda, da 20 a 500 Hz). Nessuna risposta, nessuna connessione: un datagramma perso lo
 corregge il successivo, e a ogni avvio startfluid.sh passa a matrev i valori salvati.
 
-Salvataggio in last_state.json, chiave `reverb`: {"enabled": false, "mix": 0.15, "decay": 0.5, "damp": 0.5, "pre": 0.25}.
+Salvataggio in last_state.json, chiave `reverb`: {"enabled": false, "mix": 0.15, "decay": 0.5, "damp": 0.5, "pre": 0.25, "lowcut": 0.55}.
 Spento di fabbrica. Il progetto lo salva nel suo blocco `sound.fx.reverb` e lo riapplica all'apertura; le scene non lo toccano.
 Parte pura provata in tests/test_rev_link.py.
 """
 
 import socket
 
-PARAMS = ('mix', 'decay', 'damp', 'pre')
+PARAMS = ('mix', 'decay', 'damp', 'pre', 'lowcut')
 PRE_MAX_MS = 100
+LOWCUT_MIN_HZ, LOWCUT_MAX_HZ = 20, 500     # lowcut 0 - 1 = taglio dei bassi della coda, scala logaritmica
 UDP_HOST = '127.0.0.1'
 UDP_PORT = 7392
 
-DEFAULT = {'enabled': False, 'mix': 0.15, 'decay': 0.5, 'damp': 0.5, 'pre': 0.25}
+DEFAULT = {'enabled': False, 'mix': 0.15, 'decay': 0.5, 'damp': 0.5, 'pre': 0.25, 'lowcut': 0.55}
 
 
 def _unit(v):
@@ -67,8 +68,8 @@ def update(data):
 
 
 def message(values):
-    """Datagramma per matrev: "mix decay damp pre\\n"."""
-    return ('%g %g %g %g\n' % tuple(values.get(k, DEFAULT[k]) for k in PARAMS)).encode('ascii')
+    """Datagramma per matrev: "mix decay damp pre lowcut\\n"."""
+    return ('%g %g %g %g %g\n' % tuple(values.get(k, DEFAULT[k]) for k in PARAMS)).encode('ascii')
 
 
 def send(values, port=UDP_PORT, sock_factory=socket.socket):
