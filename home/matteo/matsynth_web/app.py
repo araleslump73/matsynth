@@ -36,6 +36,9 @@ import fx_presets
 import solina_link
 import solina_params
 import solina_presets
+import dx7_banks
+import dx7_link
+import dx7_params
 import organ_link
 import organ_params
 import organ_presets
@@ -64,6 +67,7 @@ STATE_FILE = '/home/matteo/matsynth_web/last_state.json'
 NO_JACK_FLAG = '/tmp/matsynth_no_jack'     # creato da startfluid.sh quando JACK non parte
 EPIANO_BIN = '/home/matteo/epiano/epianod'   # piano elettrico (mda ePiano), avviato da startfluid.sh
 SOLINA_BIN = '/home/matteo/solina/solinad'   # Solina (string machine), avviato da startfluid.sh
+DX7_BIN = '/home/matteo/dx7/dx7d'   # DX7 (motore FM di Dexed), avviato da startfluid.sh
 MUG73_BIN = '/home/matteo/mug73/mug73d'   # synth Mug-73, avviato da startfluid.sh insieme a JACK
 PRESETS_DIR = '/home/matteo/matsynth_web/presets/'  # Directory per i preset salvati
 MIDI_DIR = '/home/matteo/matsynth_web/midi/'  # Directory per i file MIDI salvati
@@ -355,6 +359,37 @@ if solina_enabled:
             print("[Solina] Strumento 'solina' aggiunto ai dispositivi MIDI")
     except Exception as e:
         print(f"[Solina] Registrazione dello strumento non riuscita: {e}")
+
+# DX7 (startfluid.sh): voce scelta e manopole li tiene MatSynth (`dx7_settings`); la voce va a dx7d come SysEx
+dx7_enabled = get_last_state().get('dx7') is True
+dx7_state = dx7_link.DX7State(get_last_state().get('dx7_settings'))
+dx7_banks_store = dx7_banks.Banks()
+
+def _dx7_send_voice(values):
+    """Voce (banco, numero) -> dx7d come SysEx. False se il banco non c'e' o dx7d non e' raggiungibile."""
+    voice = dx7_banks_store.voice(values.get('bank'), values.get('voice'))
+    if voice is None:
+        return False
+    return router.send_device(dx7_link.DX7_ALIAS, mido.Message('sysex', data=dx7_banks.voice_sysex_data(voice)))
+
+def _dx7_send_all():
+    """Voce e manopole di un dx7d appena avviato (non conserva nulla)."""
+    values = dx7_state.values()
+    for cc, val in dx7_params.all_messages(values):
+        if not router.send_device(dx7_link.DX7_ALIAS, mido.Message('control_change', channel=0, control=cc, value=val)):
+            return False
+    return _dx7_send_voice(values)
+
+def _dx7_changed(changes, origin=''):
+    router.call_later(1.0, lambda: save_state('dx7_settings', dx7_state.values()), key='dx7_save')
+    socketio.emit('dx7_changed', {'values': changes, 'origin': origin})
+
+if dx7_enabled:
+    try:
+        if dx7_link.ensure_device(router):
+            print("[DX7] Strumento 'dx7' aggiunto ai dispositivi MIDI")
+    except Exception as e:
+        print(f"[DX7] Registrazione dello strumento non riuscita: {e}")
 
 # Organo (startfluid.sh): strumento "organ" nel registro, destinazione delle parti. setBfree non conserva i
 # comandi: li tiene MatSynth (`organ_settings` in last_state.json) e glieli rimanda all'avvio.
@@ -1232,6 +1267,7 @@ def api_audio():
     engine['mug73_available'] = engine['available'] and os.access(MUG73_BIN, os.X_OK)
     engine['epiano_available'] = engine['available'] and os.access(EPIANO_BIN, os.X_OK)
     engine['solina_available'] = engine['available'] and os.access(SOLINA_BIN, os.X_OK)
+    engine['dx7_available'] = engine['available'] and os.access(DX7_BIN, os.X_OK)
     engine['organ_available'] = engine['available'] and bool(shutil.which('setBfree') and shutil.which('a2jmidid'))
     engine['fallback'] = os.path.exists(NO_JACK_FLAG)                 # ripiego: solo FluidSynth su ALSA
     return jsonify({"devices": devices, "current": current, "engine": engine})
@@ -1305,7 +1341,8 @@ def _routes_body(state, jack):
     return {"routes": jack_routes.routes_view(state), "saved": isinstance(state.get('audio_routes'), dict),
             "sources": [{"id": k, "label": v[0]} for k, v in jack_routes.SOURCES.items()],
             "mug73": state.get('mug73') is True, "organ": state.get('organ') is True,
-            "epiano": state.get('epiano') is True, "solina": state.get('solina') is True, "jack": jack,
+            "epiano": state.get('epiano') is True, "solina": state.get('solina') is True,
+            "dx7": state.get('dx7') is True, "jack": jack,
             "fx": {"instances": jack_routes.fx_of(state), "max": fx_link.MAX_INSTANCES, "max_rev": fx_link.MAX_REV,
                    "present": bool(isinstance(jack, dict) and (jack.get('fx') or {}).get('present'))}}
 
@@ -3442,6 +3479,52 @@ if solina_enabled:
     router.call_later(2.0, _solina_send_all, key='solina_boot')
 
 
+def _dx7_body():
+    values = dx7_state.values()
+    return dict(values=values, name=dx7_banks_store.voice_name(values['bank'], values['voice']))
+
+
+@app.route('/api/dx7')
+def api_dx7():
+    """Stato del DX7 e banchi (id, nome, gruppo, titolo, 32 nomi di voce ciascuno)."""
+    return jsonify(ok(enabled=dx7_enabled, banks=dx7_banks_store.listing(), **_dx7_body()))
+
+
+@app.route('/api/dx7', methods=['POST'])
+def api_dx7_set():
+    """{changes: {bank?, voice?, cutoff?, resonance?, mono?}}; origin facoltativo (il pannello che ha mosso)."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _respond(err('BAD_REQUEST', 'corpo JSON atteso', {'field': ''}))
+    changes = data.get('changes')
+    bad = dx7_params.check_changes(changes)
+    if bad:
+        return _respond(err('BAD_REQUEST', bad, {'field': 'changes'}))
+    target = dict(dx7_state.values(), **changes)
+    if ('bank' in changes or 'voice' in changes) and dx7_banks_store.get(target['bank']) is None:
+        return _respond(err('BAD_REQUEST', 'banco sconosciuto', {'field': 'changes.bank'}))
+    for name in dx7_params.KNOBS:
+        if name in changes:
+            cc, val = dx7_params.message(name, changes[name])
+            if not router.send_device(dx7_link.DX7_ALIAS, mido.Message('control_change', channel=0, control=cc, value=val)):
+                return _respond(err('SYNTH_UNAVAILABLE', 'DX7 non raggiungibile'))
+    if ('bank' in changes or 'voice' in changes) and not _dx7_send_voice(target):
+        return _respond(err('SYNTH_UNAVAILABLE', 'DX7 non raggiungibile'))
+    changed = dx7_state.update(changes)
+    if changed:
+        knobs = [dx7_params.message(k, v) for k, v in changed.items() if k in dx7_params.KNOBS]
+        if knobs:
+            daw.record_device_cc(dx7_link.DX7_ALIAS, knobs)
+        _sound_changed()                       # voce e manopole si salvano con scene e brani
+        origin = data.get('origin')
+        _dx7_changed(changed, origin[:40] if isinstance(origin, str) else '')
+    return jsonify(ok(**_dx7_body()))
+
+
+if dx7_enabled:
+    router.call_later(2.5, _dx7_send_all, key='dx7_boot')
+
+
 @app.route('/api/organ')
 def api_organ():
     return jsonify(ok(enabled=organ_enabled, values=organ_state.values(), **_organ_midi_view()))
@@ -4435,7 +4518,7 @@ def _apply_organ(block):
 
 
 def _apply_instrument_block(block, enabled, state, params, changed_fn, send_all, code, label):
-    """Manopole di epiano/Solina salvate in una scena o in un brano. Ritorna un warning o None."""
+    """Manopole di epiano/Solina (e voce del DX7) salvate in una scena o in un brano. Ritorna un warning o None."""
     if not block:
         return None
     changes = state.update(params.normalize(block))
@@ -4454,6 +4537,11 @@ def _apply_epiano(block):
 def _apply_solina(block):
     return _apply_instrument_block(block, solina_enabled, solina_state, solina_params, _solina_changed,
                                    _solina_send_all, 'SOLINA_NOT_APPLIED', 'Solina')
+
+
+def _apply_dx7(block):
+    return _apply_instrument_block(block, dx7_enabled, dx7_state, dx7_params, _dx7_changed,
+                                   _dx7_send_all, 'DX7_NOT_APPLIED', 'DX7')
 
 
 def _apply_internal_part(part, reset_controllers=False):
@@ -4492,7 +4580,8 @@ def _capture_scene(scene_id, name, created=None, previous=None):
         extras['organ'] = organ_state.values()
     elif (previous or {}).get('organ'):
         extras['organ'] = previous['organ']       # salvando a organo spento il suo suono resta
-    for key, enabled, state in (('epiano', epiano_enabled, epiano_state), ('solina', solina_enabled, solina_state)):
+    for key, enabled, state in (('epiano', epiano_enabled, epiano_state), ('solina', solina_enabled, solina_state),
+                                ('dx7', dx7_enabled, dx7_state)):
         if enabled:
             extras[key] = state.values()
         elif (previous or {}).get(key):
@@ -4996,7 +5085,7 @@ def _apply_sound(sound, preflight, scene=None, reset_controllers=False):
                         'delivery': delivery})
     warnings = [w for w in (kit_warning, _apply_mug73(sound.get('mug73'), sound['parts']),
                             _apply_organ(sound.get('organ')), _apply_epiano(sound.get('epiano')),
-                            _apply_solina(sound.get('solina'))) if w]
+                            _apply_solina(sound.get('solina')), _apply_dx7(sound.get('dx7'))) if w]
     disk = None
     try:
         _persist_sound(parts=sound['parts'], globals_=g, scene=scene)
@@ -5123,7 +5212,7 @@ def _stored_sound_block(pid, key):
         return None
     try:
         block = ps.read_json_file(_project_file(pid), ps.MAX_PROJECT_BYTES)['sound'][key]
-        {'epiano': ps.validate_epiano, 'solina': ps.validate_solina}[key](block)
+        {'epiano': ps.validate_epiano, 'solina': ps.validate_solina, 'dx7': ps.validate_dx7}[key](block)
         return block
     except (ps.ContractError, ps.StoreError, KeyError, TypeError, AttributeError):
         return None
@@ -5229,7 +5318,8 @@ def _build_current_project_doc(pid, name, created, source_scene, previous_pid=No
     organ = organ_state.values() if organ_enabled else _stored_organ(previous_pid)
     if organ:
         sound['organ'] = organ
-    for key, enabled, state in (('epiano', epiano_enabled, epiano_state), ('solina', solina_enabled, solina_state)):
+    for key, enabled, state in (('epiano', epiano_enabled, epiano_state), ('solina', solina_enabled, solina_state),
+                                ('dx7', dx7_enabled, dx7_state)):
         block = state.values() if enabled else _stored_sound_block(previous_pid, key)
         if block:
             sound[key] = block

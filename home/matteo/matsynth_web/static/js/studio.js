@@ -170,11 +170,11 @@
         var d = part.destination || {};
         var inAlias = part.input ? part.input.device_alias : null;
         var kind = d.kind !== 'external' ? 'pi' : d.device_alias === 'organ' ? 'organ' : d.device_alias === 'mug73' ? 'mug73'
-            : d.device_alias === 'epiano' ? 'epiano' : d.device_alias === 'solina' ? 'solina' : (inAlias && d.device_alias === inAlias ? 'keyboard' : 'external');
+            : d.device_alias === 'epiano' ? 'epiano' : d.device_alias === 'solina' ? 'solina' : d.device_alias === 'dx7' ? 'dx7' : (inAlias && d.device_alias === inAlias ? 'keyboard' : 'external');
         // organo: il legno dice gia' "organo", la pillola nomina solo la tastiera (come nel mobile di Suona)
         var manual = ['live.organo_man_sup', 'live.organo_man_inf', 'live.organo_man_ped'][d.channel];
         var src = kind === 'pi' ? 'Pi' : kind === 'keyboard' ? tx('studio.tastiera_2') : kind === 'mug73' ? 'Mug-73'
-            : kind === 'organ' ? tx(manual || 'live.organo') : kind === 'epiano' ? 'E-Piano' : kind === 'solina' ? 'Solina' : (d.device_alias || tx('studio.esterno'));
+            : kind === 'organ' ? tx(manual || 'live.organo') : kind === 'epiano' ? 'E-Piano' : kind === 'solina' ? 'Solina' : kind === 'dx7' ? 'DX7' : (d.device_alias || tx('studio.esterno'));
         var title = pp.soundTitle(part, pp.instruments && pp.instruments.loaded ? pp.instruments.list : null);
         return { src: src, snd: title.name, kind: kind, kit: title.kit || null };   // kit: batteria AVL (Pearl, Zeppelin) sul canale 10
     }
@@ -188,7 +188,7 @@
         if (head.getAttribute('data-inst') !== inst) { if (inst) head.setAttribute('data-inst', inst); else head.removeAttribute('data-inst'); }
         // batteria MatSynth: l'intestazione prende i colori del kit (studio.css, come nel pannello di Suona)
         if (head.getAttribute('data-kit') !== hs.kit) { if (hs.kit) head.setAttribute('data-kit', hs.kit); else head.removeAttribute('data-kit'); }
-        setText(head.querySelector('.st-head-snd'), hs.kind === 'keyboard' || hs.kind === 'epiano' || hs.kind === 'solina' ? '' : hs.snd);
+        setText(head.querySelector('.st-head-snd'), hs.kind === 'keyboard' || hs.kind === 'epiano' || hs.kind === 'solina' || hs.kind === 'dx7' ? '' : hs.snd);
         var vol = head.querySelector('.st-head-vol');
         if (doc.activeElement !== vol && !ui.ccTimers[t]) {
             var p = state.getPart ? state.getPart(t) : null;

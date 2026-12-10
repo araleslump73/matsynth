@@ -20,6 +20,7 @@ Scelte per il Raspberry Pi Zero 2 W (416 MiB):
 import organ_params
 import epiano_params
 import solina_params
+import dx7_params
 import errno
 import json
 import math
@@ -293,6 +294,15 @@ def validate_solina(o, path='solina'):
             _fail(_join(path, k), 'comando o valore non valido')
 
 
+def validate_dx7(o, path='dx7'):
+    """Voce e manopole del DX7 dentro una scena o un brano ({nome: valore}). Facoltativo."""
+    if not isinstance(o, dict) or not o:
+        _fail(path, 'oggetto {comando: valore} atteso')
+    for k, v in o.items():
+        if not dx7_params.valid(k, v):
+            _fail(_join(path, k), 'comando o valore non valido')
+
+
 def validate_fx(fx, path):
     """Effetti dell'uscita principale nel progetto (`sound.fx`). Formato attuale: {"v": 2, "instances": [...]} con le
     istanze di fx_link.py (tutte valide: una rotta fa rifiutare il file). Formato dei progetti precedenti: {"eq": {...},
@@ -340,6 +350,8 @@ def _validate_sound_body(doc, path):
         validate_epiano(doc['epiano'], _join(path, 'epiano'))
     if 'solina' in doc:
         validate_solina(doc['solina'], _join(path, 'solina'))
+    if 'dx7' in doc:
+        validate_dx7(doc['dx7'], _join(path, 'dx7'))
     if 'mug73' in doc:
         validate_mug73(doc['mug73'], _join(path, 'mug73'))
     sfp = _join(path, 'soundfont')
@@ -380,7 +392,7 @@ SCENE_KEYS = ('format', 'schema_version', 'id', 'name', 'created', 'modified',
               'soundfont', 'globals', 'parts')
 # Assenti nelle scene salvate prima: il richiamo allora non tocca Mug-73, mixer e tempo. `drum_kit` assente
 # invece vale "batteria dal SoundFont" (com'era quando la scena e' stata salvata): il richiamo la rimette.
-SCENE_OPTIONAL_KEYS = ('mug73', 'organ', 'epiano', 'solina', 'mix', 'transport', 'drum_kit')
+SCENE_OPTIONAL_KEYS = ('mug73', 'organ', 'epiano', 'solina', 'dx7', 'mix', 'transport', 'drum_kit')
 MIX_KEYS = ('active', 'mute', 'solo', 'name', 'color')
 
 
@@ -642,7 +654,7 @@ def validate_project(doc):
     if lp['enabled'] and lp['end_beat'] <= lp['start_beat']:
         _fail('transport.loop.end_beat', 'end_beat > start_beat con loop attivo')
 
-    _keys(doc['sound'], 'sound', ('soundfont', 'globals', 'parts'), ('mug73', 'organ', 'epiano', 'solina', 'drum_kit', 'fx'))
+    _keys(doc['sound'], 'sound', ('soundfont', 'globals', 'parts'), ('mug73', 'organ', 'epiano', 'solina', 'dx7', 'drum_kit', 'fx'))
     _validate_sound_body(doc['sound'], 'sound')
 
     src = doc.get('source_scene')

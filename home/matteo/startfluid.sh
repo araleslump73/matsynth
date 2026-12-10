@@ -71,6 +71,9 @@ EPIANO_BIN="/home/matteo/epiano/epianod"
 # "solina": true  avvia la Solina solinad (home/matteo/solina, DSP proprio).
 SOLINA=$(jq -r '.solina // false' "$STATE_FILE" 2>/dev/null)
 SOLINA_BIN="/home/matteo/solina/solinad"
+# "dx7": true  avvia il DX7 dx7d (home/matteo/dx7, motore FM di Dexed); le voci gliele manda MatSynth.
+DX7=$(jq -r '.dx7 // false' "$STATE_FILE" 2>/dev/null)
+DX7_BIN="/home/matteo/dx7/dx7d"
 # "organ": true  avvia l'organo Hammond setBfree (apt install setbfree a2jmidid).
 ORGAN=$(jq -r '.organ // false' "$STATE_FILE" 2>/dev/null)
 command -v setBfree >/dev/null && command -v a2jmidid >/dev/null || ORGAN=false
@@ -96,13 +99,14 @@ sudo killall -9 fluidsynth 2>/dev/null
 sudo killall -9 python3 2>/dev/null
 pkill -f mateq_run.sh 2>/dev/null
 pkill -f matrev_run.sh 2>/dev/null
-killall -9 mug73d epianod solinad mateq matrev matfx matape setBfree a2jmidid jackd 2>/dev/null
+killall -9 mug73d epianod solinad dx7d mateq matrev matfx matape setBfree a2jmidid jackd 2>/dev/null
 # i log della sessione precedente restano leggibili (xrun, limitatore di Mug-73) dopo un riavvio
-for LOG in /tmp/jackd.log /tmp/mug73d.log /tmp/epianod.log /tmp/solinad.log /tmp/setbfree.log; do [ -s "$LOG" ] && mv -f "$LOG" "${LOG%.log}.prev.log"; done
+for LOG in /tmp/jackd.log /tmp/mug73d.log /tmp/epianod.log /tmp/solinad.log /tmp/dx7d.log /tmp/setbfree.log; do [ -s "$LOG" ] && mv -f "$LOG" "${LOG%.log}.prev.log"; done
 
 [ -x "$MUG73_BIN" ] || MUG73=false
 [ -x "$EPIANO_BIN" ] || EPIANO=false
 [ -x "$SOLINA_BIN" ] || SOLINA=false
+[ -x "$DX7_BIN" ] || DX7=false
 if command -v jackd >/dev/null; then
     export JACK_NO_AUDIO_RESERVATION=1
     JACK_DEV="${AUDIO_DEVICE#plug}"          # plughw:CARD=X -> hw:CARD=X (JACK converte il formato da se')
@@ -210,6 +214,11 @@ fi
 # Solina: porta MIDI ALSA "Solina", uscita JACK; le note arrivano dal router.
 if [ "$USE_JACK" = 1 ] && [ "$SOLINA" = "true" ]; then
     "$SOLINA_BIN" --jack-connect "system:playback_1,system:playback_2" > /tmp/solinad.log 2>&1 &
+    sleep 1
+fi
+# DX7: porta MIDI ALSA "DX7", uscita JACK; note e voci (SysEx) arrivano dal router.
+if [ "$USE_JACK" = 1 ] && [ "$DX7" = "true" ]; then
+    "$DX7_BIN" --jack-connect "system:playback_1,system:playback_2" > /tmp/dx7d.log 2>&1 &
     sleep 1
 fi
 # Organo setBfree: il pacchetto Debian ha solo JACK MIDI. a2jmidid (-e: anche le porte del kernel) porta in

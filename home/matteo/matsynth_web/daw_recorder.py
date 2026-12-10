@@ -19,6 +19,7 @@ import midi_router
 import epiano_link
 import mug73_link
 import solina_link
+import dx7_link
 import mug73_params
 import project_store
 from audio_tracks import AudioTracksMixin
@@ -707,7 +708,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             self._rec_mug73_last = {}
             self._rec_mug73_part = self._first_mug73_part(recording_channels)
             self._rec_device_part = {a: self._first_device_part(recording_channels, a)
-                                     for a in (epiano_link.EPIANO_ALIAS, solina_link.SOLINA_ALIAS)}
+                                     for a in (epiano_link.EPIANO_ALIAS, solina_link.SOLINA_ALIAS, dx7_link.DX7_ALIAS)}
             self.is_recording = True
             self.stop_event.clear()
             self._record_take_start_beat = max(0.0, self.tempo.s2b(initial_position))

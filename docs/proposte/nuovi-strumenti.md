@@ -7,7 +7,7 @@ Stato: piano approvato il 2026-12-08, da implementare.
 | # | Strumento | Cosa aggiunge | Base | Peso stimato | Lavoro |
 |---|---|---|---|---|---|
 | 1 | Piano elettrico (Rhodes) | dinamica più viva di un SF2, tremolo, overdrive | mda ePiano (C++) | molto basso | piccolo |
-| 2 | FM tipo DX7 | suoni SysEx DX7 | motore di Dexed (msfa / Synth_Dexed) | basso con 8-16 voci | medio |
+| 2 | FM tipo DX7 | suoni SysEx DX7 | motore di Dexed (Synth_Dexed, `home/matteo/dx7/dx7d.cpp`, 2026-12-10): 12 voci, motore MkI; 1024 voci di fabbrica ROM + VRC (`tools/get_dx7_banks.sh`) | sul PC ~1% di un core per 8 note, ~3% per 16 | fatto in locale, da provare sul Pi |
 | 3 | Multieffetto (phaser, chorus, delay, drive) | effetti per strumenti e ingresso audio | DSP proprio, come `mateq` | basso | medio |
 | 4 | Accordatore | uso sul palco, ingresso JACK | da zero | quasi nullo | piccolo |
 | 5 | Basso TB-303 | slide e accento | Open303 | molto basso | medio |

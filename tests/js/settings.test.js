@@ -167,9 +167,9 @@ test('settings.js: ogni richiesta passa da MatSynth.api e nessun riavvio parte d
 });
 
 test('engineView: predefiniti per campi assenti o non validi', () => {
-    assert.deepEqual(S.engineView({}), { available: false, mug73_available: false, organ_available: false, epiano_available: false, solina_available: false, fallback: false, mug73: false, organ: false, epiano: false, solina: false, audio_rate: 48000, jack_period: 128, jack_periods: 3, mug73_outputs: '1,2', mug73_level_db: 0 });
+    assert.deepEqual(S.engineView({}), { available: false, mug73_available: false, organ_available: false, epiano_available: false, solina_available: false, dx7_available: false, fallback: false, mug73: false, organ: false, epiano: false, solina: false, dx7: false, audio_rate: 48000, jack_period: 128, jack_periods: 3, mug73_outputs: '1,2', mug73_level_db: 0 });
     const v = S.engineView({ engine: { available: true, mug73: true, audio_rate: 44100, jack_period: 100, jack_periods: 2, mug73_outputs: '3,4' } });
-    assert.deepEqual(v, { available: true, mug73_available: false, organ_available: false, epiano_available: false, solina_available: false, fallback: false, mug73: true, organ: false, epiano: false, solina: false, audio_rate: 44100, jack_period: 128, jack_periods: 2, mug73_outputs: '3,4', mug73_level_db: 0 });
+    assert.deepEqual(v, { available: true, mug73_available: false, organ_available: false, epiano_available: false, solina_available: false, dx7_available: false, fallback: false, mug73: true, organ: false, epiano: false, solina: false, dx7: false, audio_rate: 44100, jack_period: 128, jack_periods: 2, mug73_outputs: '3,4', mug73_level_db: 0 });
     assert.equal(S.engineView({ engine: { mug73: 'true' } }).mug73, false);
 });
 
@@ -203,11 +203,11 @@ const ROUTES_BODY = {
 
 test('routesView: coppie valide e ordinate, stato JACK', () => {
     const v = S.routesView(ROUTES_BODY);
-    assert.deepEqual(v.routes, { fluidsynth: ['1,2'], mug73: ['3,4', '5,6'], organ: [], epiano: [], solina: [], matape: [] });
+    assert.deepEqual(v.routes, { fluidsynth: ['1,2'], mug73: ['3,4', '5,6'], organ: [], epiano: [], solina: [], dx7: [], matape: [] });
     assert.equal(v.jack.outputs, 18);
-    assert.deepEqual(v.sources.map(s => s.label), ['FluidSynth', 'Mug-73', 'Organo', 'Piano elettrico', 'Solina', 'Tracce audio']);
+    assert.deepEqual(v.sources.map(s => s.label), ['FluidSynth', 'Mug-73', 'Organo', 'Piano elettrico', 'Solina', 'DX7', 'Tracce audio']);
     const empty = S.routesView({});
-    assert.deepEqual(empty.routes, { fluidsynth: [], mug73: [], organ: [], epiano: [], solina: [], matape: [] });
+    assert.deepEqual(empty.routes, { fluidsynth: [], mug73: [], organ: [], epiano: [], solina: [], dx7: [], matape: [] });
     assert.equal(empty.jack.running, false);
 });
 
@@ -233,7 +233,7 @@ test('routesSummary: cosa esce da ogni coppia e sorgenti mute', () => {
     const v = S.routesView(ROUTES_BODY);
     const s = S.routesSummary({ fluidsynth: ['1,2'], mug73: ['1,2', '5,6'] }, v.sources);
     assert.deepEqual(s.lines, [{ pair: '1,2', labels: ['FluidSynth', 'Mug-73'] }, { pair: '5,6', labels: ['Mug-73'] }]);
-    assert.deepEqual(S.routesSummary({ fluidsynth: [], mug73: ['3,4'], matape: ['1,2'] }, v.sources).silent, ['FluidSynth', 'Organo', 'Piano elettrico', 'Solina']);
+    assert.deepEqual(S.routesSummary({ fluidsynth: [], mug73: ['3,4'], matape: ['1,2'] }, v.sources).silent, ['FluidSynth', 'Organo', 'Piano elettrico', 'Solina', 'DX7']);
 });
 
 test('liveMismatch: collegamenti reali diversi dai salvati', () => {
