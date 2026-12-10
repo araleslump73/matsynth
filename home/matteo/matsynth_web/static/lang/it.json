@@ -2090,6 +2090,9 @@
  "live.fx_scollegato": "non collegato",
  "live.fx_collega": "Collega",
  "live.fx_aggiungi": "Aggiungi effetti",
+ "live.master_allarga": "Larghezza del Master Pi",
+ "live.master_allarga_aiuto": "Trascina verso sinistra per allargare il Master Pi, verso destra per stringerlo. Doppio tocco: stretto/largo.",
+ "live.fx_accendi": "Accendi o spegni {nome}",
  "patch.nome_effetto": "Nome dell'effetto (vuoto = nome automatico)",
  "export.f_wav": "Audio WAV",
  "export.f_wav_desc": "Il brano suonato, qualità piena",
@@ -2185,5 +2188,8 @@
  "dx7.mono": "Mono",
  "dx7.nessun_banco": "Nessun banco nella cartella /home/matteo/dx7/banks: copiali con tools/get_dx7_banks.sh.",
  "dx7.banco_mancante": "Banco non trovato",
- "dx7.nessuna_voce": "Nessuna voce con questo nome"
+ "dx7.nessuna_voce": "Nessuna voce con questo nome",
+ "dx7.cartuccia": "Cartuccia",
+ "dx7.cambia_cartuccia": "Cambia cartuccia",
+ "dx7.n_cartucce": "{n} cartucce"
 }

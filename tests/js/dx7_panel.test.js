@@ -46,3 +46,25 @@ test('knobText: filtro aperto a 127, percentuali altrimenti', () => {
     assert.equal(DX.knobText('resonance', 127), '100%');
     assert.deepEqual(Object.keys(DX.DEFAULTS), ['bank', 'voice', 'cutoff', 'resonance', 'mono']);
 });
+
+test('watchVoice: una lettura sola, nome dai banchi, segue dx7_changed solo per banco/voce', async () => {
+    let gets = 0, handler = null;
+    const api = {
+        request: () => { gets++; return Promise.resolve({ ok: true, body: { banks: BANKS, values: { bank: 'rom1b', voice: 2, cutoff: 127 } } }); },
+        on: (ev, fn) => { assert.equal(ev, 'dx7_changed'); handler = fn; return () => {}; },
+    };
+    const a = [], b = [];
+    DX.watchVoice(api, v => a.push(v));
+    await new Promise(r => setImmediate(r));
+    assert.deepEqual(a[0], { bank: 'rom1b', voice: 2, num: '03', name: 'E.PIANO 3', bankName: 'ROM 1B' });
+    const unsub = DX.watchVoice(api, v => b.push(v));             // il secondo arriva subito, senza rileggere
+    assert.equal(gets, 1);
+    assert.equal(b.length, 1);
+    handler({ values: { cutoff: 40 } });                         // le manopole non cambiano la voce
+    assert.equal(a.length, 1);
+    unsub();
+    handler({ values: { bank: 'vrc101a', voice: 0 }, origin: 'x' });
+    assert.equal(a[1].name, 'SYN.BASS 1');
+    assert.equal(a[1].num, '01');
+    assert.equal(b.length, 1);
+});

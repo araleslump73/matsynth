@@ -2090,6 +2090,9 @@
  "live.fx_scollegato": "not connected",
  "live.fx_collega": "Connect",
  "live.fx_aggiungi": "Add effects",
+ "live.master_allarga": "Pi master width",
+ "live.master_allarga_aiuto": "Drag left to widen the Pi master, right to narrow it. Double-tap: narrow/wide.",
+ "live.fx_accendi": "Turn {nome} on or off",
  "patch.nome_effetto": "Effect name (empty = automatic name)",
  "export.f_wav": "Audio WAV",
  "export.f_wav_desc": "The song as played, full quality",
@@ -2185,5 +2188,8 @@
  "dx7.mono": "Mono",
  "dx7.nessun_banco": "No banks in /home/matteo/dx7/banks: copy them with tools/get_dx7_banks.sh.",
  "dx7.banco_mancante": "Bank not found",
- "dx7.nessuna_voce": "No voice with this name"
+ "dx7.nessuna_voce": "No voice with this name",
+ "dx7.cartuccia": "Cartridge",
+ "dx7.cambia_cartuccia": "Change cartridge",
+ "dx7.n_cartucce": "{n} cartridges"
 }

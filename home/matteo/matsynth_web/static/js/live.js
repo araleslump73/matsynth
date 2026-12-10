@@ -297,6 +297,31 @@
         }
     }
 
+    /* Larghezza della strip Master Pi (si allarga trascinando il bordo sinistro verso sinistra).
+     * min = la colonna stretta di sempre; wide = il secondo scatto del doppio tocco; oltre CARD_WIDE la scheda effetto
+     * diventa quella grande (preset a chip), oltre RACK FluidSynth va di fianco agli effetti (solo CSS). */
+    var MASTER_W = { min: 188, wide: 460, max: 820, cardWide: 330 };
+    // Larghezza ammessa: dentro [min, max], dove max lascia almeno `room` px alle strip delle parti.
+    function masterWidth(w, avail, room) {
+        var max = Math.min(MASTER_W.max, Math.max(MASTER_W.min, (Number(avail) || 0) - (room === undefined ? 220 : room)));
+        w = Number(w);
+        if (!isFinite(w)) return MASTER_W.min;
+        return Math.round(Math.max(MASTER_W.min, Math.min(max, w)));
+    }
+    // Tasti sulla maniglia: freccia a sinistra allarga (come il trascinamento), Home stretta, End larga al massimo.
+    function masterWidthKey(w, key, shift) {
+        var step = shift ? 80 : 20;
+        switch (key) {
+            case 'ArrowLeft': return w + step;
+            case 'ArrowRight': return w - step;
+            case 'Home': return MASTER_W.min;
+            case 'End': return MASTER_W.max;
+            default: return null;
+        }
+    }
+    // Doppio tocco sulla maniglia: stretta <-> larga.
+    function masterWidthToggle(w) { return w > (MASTER_W.min + MASTER_W.wide) / 2 ? MASTER_W.min : MASTER_W.wide; }
+
     // Tasti del fader (ruolo slider ARIA). Ritorna il nuovo valore o null se il tasto non e' gestito.
     function faderKey(value, key, shift) {
         var step = shift ? 10 : 1;
@@ -556,12 +581,17 @@
             // piano elettrico: listello d'alluminio con la spia rossa (si accende quando la traccia suona), sopra il feltro
             var epPlate = h('button', { type: 'button', class: 'lv-ep-plate', 'data-act': 'epiano', tabindex: '-1', 'aria-label': tx('epiano.titolo') }, [
                 h('span', { class: 'lv-ep-lamp', 'aria-hidden': 'true' }), h('span', { class: 'lv-ep-logo', 'aria-hidden': 'true', text: 'E-Piano' })]);
+            // DX7: targhetta con il numero della voce a LED rossi (piu' acceso con le note), il marchio e l'LCD verde col nome
+            var dxLed = h('span', { class: 'lv-dx-led', 'aria-hidden': 'true', text: '--' });
+            var dxLcd = h('span', { class: 'lv-dx-lcd', 'aria-hidden': 'true' });
+            var dxPlate = h('button', { type: 'button', class: 'lv-dx-plate', 'data-act': 'dx7', tabindex: '-1', 'aria-label': 'DX7' }, [
+                dxLed, h('span', { class: 'lv-dx-mark', 'aria-hidden': 'true', text: 'DX7' }), dxLcd]);
             var li = h('li', { class: 'lv-strip', 'data-part': i }, [sel, src, pan.el, h('div', { class: 'lv-fader-wrap' }, [fader, val]),
-                h('div', { class: 'lv-strip-ms' }, [mute, solo]), arm, h('div', { class: 'lv-og-bars', 'aria-hidden': 'true' }, ogBars), ogPlate, mgPlate, epPlate]);
+                h('div', { class: 'lv-strip-ms' }, [mute, solo]), arm, h('div', { class: 'lv-og-bars', 'aria-hidden': 'true' }, ogBars), ogPlate, mgPlate, epPlate, dxPlate]);
             stripList.appendChild(li);
             strips.push({ li: li, sel: sel, name: sName, flag: sFlag, led: sLed, src: src, fader: fader, val: val, mute: mute, solo: solo, arm: arm, pan: pan,
                 v: -1, srcKey: '', ledTimer: null, ogBars: ogBars, ogPlate: ogPlate, ogState: ogState,
-                mgPlate: mgPlate, trace: mgPlate.querySelector('.lv-mg-trace'), env: 0, epPlate: epPlate,
+                mgPlate: mgPlate, trace: mgPlate.querySelector('.lv-mg-trace'), env: 0, epPlate: epPlate, dxPlate: dxPlate, dxLed: dxLed, dxLcd: dxLcd,
                 horn: ogPlate.querySelector('.lv-rotor-horn'), drum: ogPlate.querySelector('.lv-rotor-drum') });
         }
 
@@ -590,7 +620,7 @@
 
         /* ── Il mobile dell'organo nel mixer: tracce vicine dell'organo in un unico mobile di noce, drawbar in
          *    miniatura e targhetta d'ottone con il Leslie che gira (e accelera) come quello vero. ── */
-        var mgRuns = [], epRuns = [];
+        var mgRuns = [], epRuns = [], dxRuns = [], dxVoice = null, dxWatching = false;
         var ogVals = null, ogRuns = [], ogRot = { horn: 0, drum: 0, ha: 0, da: 0, last: 0, raf: 0 };
         var ogStill = root.matchMedia ? root.matchMedia('(prefers-reduced-motion: reduce)') : null;
         var LESLIE_KEYS = ['organ.lento', 'organ.fermo', 'organ.veloce'];
@@ -631,6 +661,8 @@
             ogRuns = applyRuns(vis, 'organ', 'og', function (r) { return r.ogPlate; }, 12);
             mgRuns = applyRuns(vis, 'mug73', 'mg', function (r) { return r.mgPlate; }, 24);   // dentro i due fianchi
             epRuns = applyRuns(vis, 'epiano', 'ep', function (r) { return r.epPlate; }, 12);
+            dxRuns = applyRuns(vis, 'dx7', 'dx', function (r) { return r.dxPlate; }, 12);
+            paintDx7();
             for (var t = 0; t < 16; t++) {
                 var inRun = strips[t].li.classList.contains('og-run');
                 if (wasOrgan[t] && !inRun) {                              // uscita dal mobile: torna il nome lungo
@@ -650,7 +682,7 @@
         }
         // La targhetta va dalla prima all'ultima striscia del mobile (larghezze diverse secondo lo schermo).
         function sizePlates() {
-            ogRuns.concat(mgRuns, epRuns).forEach(function (r) {
+            ogRuns.concat(mgRuns, epRuns, dxRuns).forEach(function (r) {
                 var a = r.first.li.getBoundingClientRect(), b = r.last.li.getBoundingClientRect();
                 if (!a.width) return;                       // vista nascosta: si misura quando torna
                 var w = Math.round(b.right - a.left - r.inset) + 'px', pl = r.plate(r.first);
@@ -733,6 +765,28 @@
                 var pl = run.first.epPlate, g = env.toFixed(2);
                 if (pl.style.getPropertyValue('--glow') !== g) pl.style.setProperty('--glow', g);
             });
+            dxRuns.forEach(function (run) {                       // LED del DX7: piu' acceso con la nota, poi cala
+                var env = 0;
+                run.members.forEach(function (t) { if (strips[t].env > env) env = strips[t].env; });
+                var pl = run.first.dxPlate, g = env.toFixed(2);
+                if (pl.style.getPropertyValue('--glow') !== g) pl.style.setProperty('--glow', g);
+            });
+        }
+        // Voce del DX7 (una sola per tutto il sistema) sulla targhetta: seguita da quando c'e' una traccia DX7.
+        function paintDx7() {
+            if (!dxRuns.length) return;
+            var DX = MS.dx7Panel;
+            if (!dxWatching && DX && DX.watchVoice) {
+                dxWatching = true;
+                DX.watchVoice(api, function (v) { dxVoice = v; paintDx7(); });
+            }
+            dxRuns.forEach(function (run) {
+                var r = run.first, num = dxVoice ? dxVoice.num : '--', name = dxVoice ? dxVoice.name : '';
+                setText(r.dxLed, num);
+                setText(r.dxLcd, name);
+                var lbl = 'DX7' + (dxVoice ? ' · ' + num + ' ' + name : '');
+                if (r.dxPlate.getAttribute('aria-label') !== lbl) r.dxPlate.setAttribute('aria-label', lbl);
+            });
         }
 
         if (OG.watch) OG.watch(function (v) { ogVals = v; if (visible()) { paintOrgan(); rotorKick(); } });
@@ -760,6 +814,7 @@
 
         // Il pannello del piano elettrico (epiano_panel.js) sta solo nella scheda Sound del pannello della parte.
         function isEpianoTrack(daw, k) { return trackActive(daw, k) && sourceOf(state.getPart(k)).kind === 'epiano'; }
+        function isDx7Track(daw, k) { return trackActive(daw, k) && sourceOf(state.getPart(k)).kind === 'dx7'; }
         // Pannello di Mug-73 in fondo alla vista (stessa pagina del pannello a tutto schermo, /mug73/panel?embed=1):
         // linguette qui, moduli e scala adatta al dito dentro (mug73_embed.js). L'iframe prende l'altezza del contenuto:
         // si scorre la vista, non il pannello.
@@ -1039,7 +1094,7 @@
             d.parts.forEach(function (t) {
                 var r = strips[t];
                 if (!r) return;
-                if (r.li.classList.contains('mg-run') || r.li.classList.contains('ep-run')) scopeHit(t);
+                if (r.li.classList.contains('mg-run') || r.li.classList.contains('ep-run') || r.li.classList.contains('dx-run')) scopeHit(t);
                 r.led.classList.add('is-on');
                 root.clearTimeout(r.ledTimer);
                 r.ledTimer = root.setTimeout(function () { r.led.classList.remove('is-on'); }, 150);
@@ -1132,8 +1187,8 @@
                 return;
             }
             // il listello porta al pannello del piano elettrico, nella scheda Sound della parte
-            if (act === 'epiano') {
-                if (!isEpianoTrack(state.get('daw'), selected) || (audio && audio.selected() !== null)) selectPart(t);
+            if (act === 'epiano' || act === 'dx7') {                // anche il pannello del DX7 sta nella scheda Sound
+                if (!(act === 'dx7' ? isDx7Track : isEpianoTrack)(state.get('daw'), selected) || (audio && audio.selected() !== null)) selectPart(t);
                 var ppEl = $('lv-part-panel');
                 if (ppEl && ppEl.scrollIntoView) ppEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 return;
@@ -1245,8 +1300,101 @@
          * non allargare la strip): manopole, accensione, livelli dei send e preset (fx_card.js). Si creano e collegano nella
          * patchbay (finestra Collegamenti). Senza matfx (JACK spento, non installato) le schede restano spente e dicono perche'. */
         var FX_COLORS = { eq: '#ffb347', rev: '#b794ff' };
+        var FX_ICONS = { eq: 'fa-sliders-h', rev: 'fa-water' };
         var fxListEl = $('lv-fx-list'), fxCardEl = $('lv-fx-card');
-        var fx = { list: [], available: false, open: null, card: null, cardSig: null, labels: {} };
+        var fx = { list: [], available: false, open: null, card: null, cardSig: null, labels: {}, wide: false };
+
+        /* ── Larghezza della strip Master Pi ──
+         * La maniglia sul bordo sinistro si trascina (verso sinistra = piu' larga); doppio tocco = stretta/larga; frecce da
+         * tastiera. La larghezza resta nelle preferenze. Oltre MASTER_W.cardWide la scheda effetto e' quella grande
+         * (manopole piu' grandi, preset a chip); il resto del layout lo fanno le container query di live.css. */
+        var masterEl = $('lv-master'), grip = $('lv-master-grip'), wBadge = $('lv-master-wbadge');
+        var mw = { w: MASTER_W.min, drag: null, lastTap: 0, badgeTimer: null };
+        function masterAvail() { var r = masterEl && masterEl.parentNode; return (r && r.clientWidth) || 99999; }   // nascosta: nessun limite
+        function applyMasterW(w, save) {
+            if (!masterEl) return;
+            mw.w = masterWidth(w, masterAvail());
+            masterEl.style.setProperty('--lvm-w', mw.w + 'px');
+            grip.setAttribute('aria-valuenow', String(mw.w));
+            grip.setAttribute('aria-valuetext', mw.w + ' px');
+            if (save) state.setPref('liveMasterW', mw.w);
+            fxTier();
+        }
+        function flashBadge() {
+            if (!wBadge) return;
+            wBadge.textContent = mw.w + ' px';
+            masterEl.classList.add('is-sizing');
+            root.clearTimeout(mw.badgeTimer);
+            if (!mw.drag) mw.badgeTimer = root.setTimeout(function () { masterEl.classList.remove('is-sizing'); }, 700);
+        }
+        if (masterEl && grip) {
+            grip.setAttribute('aria-valuemin', String(MASTER_W.min));
+            grip.setAttribute('aria-valuemax', String(MASTER_W.max));
+            grip.addEventListener('pointerdown', function (e) {
+                if (e.button !== undefined && e.button !== 0) return;
+                e.preventDefault();
+                mw.drag = { x: e.clientX, w: masterEl.getBoundingClientRect().width, moved: false };
+                if (grip.setPointerCapture) { try { grip.setPointerCapture(e.pointerId); } catch (err) { /* gia' rilasciato */ } }
+                masterEl.classList.add('is-resizing');
+                flashBadge();
+            });
+            grip.addEventListener('pointermove', function (e) {
+                if (!mw.drag) return;
+                var dx = mw.drag.x - e.clientX;
+                if (!mw.drag.moved && Math.abs(dx) < 3) return;
+                mw.drag.moved = true;
+                applyMasterW(mw.drag.w + dx, false);
+                flashBadge();
+            });
+            var endGrip = function (e) {
+                if (!mw.drag) return;
+                var moved = mw.drag.moved;
+                mw.drag = null;
+                masterEl.classList.remove('is-resizing');
+                if (moved) { applyMasterW(mw.w, true); mw.lastTap = 0; }
+                else if (e && e.type === 'pointerup') {
+                    var now = Date.now();
+                    if (now - mw.lastTap < 350) { mw.lastTap = 0; applyMasterW(masterWidthToggle(mw.w), true); }
+                    else mw.lastTap = now;
+                }
+                flashBadge();
+            };
+            grip.addEventListener('pointerup', endGrip);
+            grip.addEventListener('pointercancel', endGrip);
+            grip.addEventListener('lostpointercapture', endGrip);
+            grip.addEventListener('keydown', function (e) {
+                var nw = masterWidthKey(mw.w, e.key, e.shiftKey);
+                if (nw === null) return;
+                e.preventDefault();
+                e.stopPropagation();
+                applyMasterW(nw, true);
+                flashBadge();
+            });
+            if (root.ResizeObserver) new root.ResizeObserver(function () { fxTier(); }).observe(masterEl);
+            root.addEventListener('resize', function () { if (!mw.drag) applyMasterW(state.getPref('liveMasterW', MASTER_W.min), false); });
+            applyMasterW(state.getPref('liveMasterW', MASTER_W.min), false);
+        }
+        // Scheda grande o compatta secondo la larghezza vera (sul telefono la strip e' larga quanto lo schermo).
+        function fxTier() {
+            if (!masterEl) return;
+            var w = masterEl.clientWidth;
+            if (!w) return;                                   // vista nascosta: si decide quando si vede
+            var wide = w >= MASTER_W.cardWide;
+            if (wide !== fx.wide) { fx.wide = wide; drawFx(); }
+        }
+        // Accensione dalla pastiglia, senza aprire la scheda. Se il server dice no si torna indietro.
+        function fxPower(i) {
+            if (!fx.available) { fxBlocked(); return; }
+            var on = !i.on;
+            i.on = on;
+            drawFx();
+            api.request('POST', '/api/fx/' + encodeURIComponent(i.id), { on: on }).then(function (r) {
+                if (r.ok) return;
+                i.on = !on;
+                masterSay(fxName(i, fx.list) + ': ' + pp.errorText(r), 'error');
+                drawFx();
+            });
+        }
         function fxName(inst, list) {
             if (inst.name) return inst.name;
             var same = list.filter(function (i) { return i.type === inst.type; });
@@ -1267,22 +1415,32 @@
             var list = fx.list;
             if (fx.open && !list.some(function (i) { return i.id === fx.open; })) fx.open = null;
             fxListEl.textContent = '';
+            var focused = doc.activeElement && fxListEl.contains(doc.activeElement) ? doc.activeElement.getAttribute('data-fx-focus') : null;
             list.forEach(function (i) {
-                var open = fx.open === i.id;
-                var b = h('button', { type: 'button', class: 'lv-fx-pill' + (i.on ? ' is-on' : '') + (open ? ' is-open' : ''), 'aria-expanded': open ? 'true' : 'false',
-                    title: fxName(i, list) + ' · ' + fxSummary(i) }, [
-                    h('span', { class: 'lv-fx-led', 'aria-hidden': 'true' }),
-                    h('span', { class: 'lv-fx-txt' }, [h('span', { class: 'lv-fx-name', text: fxName(i, list) }), h('span', { class: 'lv-fx-sum', text: fxSummary(i) })])]);
-                b.style.setProperty('--fc', FX_COLORS[i.type] || '#8892a6');
+                var open = fx.open === i.id, name = fxName(i, list);
+                // Pastiglia: un tocco apre/chiude la scheda; l'interruttore a destra accende/spegne senza aprirla.
+                var b = h('button', { type: 'button', class: 'lv-fx-pill', 'aria-expanded': open ? 'true' : 'false', 'data-fx-focus': i.id + ':open',
+                    title: name + ' · ' + fxSummary(i) }, [
+                    h('span', { class: 'lv-fx-ico', 'aria-hidden': 'true' }, [h('i', { class: 'fas ' + (FX_ICONS[i.type] || 'fa-magic') })]),
+                    h('span', { class: 'lv-fx-txt' }, [h('span', { class: 'lv-fx-name', text: name }), h('span', { class: 'lv-fx-sum', text: fxSummary(i) })]),
+                    h('i', { class: 'fas fa-chevron-down lv-fx-chev', 'aria-hidden': 'true' })]);
                 b.addEventListener('click', function () { fx.open = open ? null : i.id; drawFx(); });
-                fxListEl.appendChild(b);
+                var pw = h('button', { type: 'button', class: 'lv-fx-pwr', 'aria-pressed': i.on ? 'true' : 'false', 'data-fx-focus': i.id + ':pwr',
+                    'aria-label': tx('live.fx_accendi', { nome: name }), title: tx('live.fx_accendi', { nome: name }) },
+                    [h('span', { class: 'lv-fx-led', 'aria-hidden': 'true' }), h('i', { class: 'fas fa-power-off', 'aria-hidden': 'true' })]);
+                pw.addEventListener('click', function () { fxPower(i); });
+                var unit = h('div', { class: 'lv-fx-unit' + (i.on ? ' is-on' : '') + (open ? ' is-open' : '') + (fx.available ? '' : ' is-off-line') }, [b, pw]);
+                unit.style.setProperty('--fc', FX_COLORS[i.type] || '#8892a6');
+                fxListEl.appendChild(unit);
             });
-            var link = h('button', { type: 'button', class: 'lv-fx-link' }, [h('i', { class: 'fas fa-project-diagram', 'aria-hidden': 'true' }), ' ' + tx(list.length ? 'live.fx_collega' : 'live.fx_aggiungi')]);
+            var link = h('button', { type: 'button', class: 'lv-fx-link', 'data-fx-focus': 'link' }, [h('i', { class: 'fas fa-project-diagram', 'aria-hidden': 'true' }), ' ' + tx(list.length ? 'live.fx_collega' : 'live.fx_aggiungi')]);
             link.addEventListener('click', function () { if (MS.shell && MS.shell.openPanel) MS.shell.openPanel('routing'); });
             fxListEl.appendChild(link);
+            if (focused) { var back = fxListEl.querySelector('[data-fx-focus="' + focused + '"]'); if (back) back.focus(); }   // il ridisegno non perde il fuoco
 
             var inst = list.filter(function (i) { return i.id === fx.open; })[0];
-            var sig = inst ? inst.id + '|' + fxName(inst, list) : null;
+            fxCardEl.style.setProperty('--fc', inst ? FX_COLORS[inst.type] || '#8892a6' : 'transparent');
+            var sig = inst ? inst.id + '|' + fxName(inst, list) + '|' + (fx.wide ? 'w' : 'c') : null;
             if (sig !== fx.cardSig) {
                 if (fx.card && fx.card.destroy) fx.card.destroy();
                 fx.card = null;
@@ -1290,7 +1448,7 @@
                 fxCardEl.textContent = '';
                 if (inst) {
                     fx.card = root.MatSynth.fxCard.create({ inst: inst, title: fxName(inst, list), api: api, say: masterSay, onBlocked: fxBlocked,
-                        errorText: pp.errorText, presets: true, sourceLabel: fxLabelOf,
+                        errorText: pp.errorText, presets: true, sourceLabel: fxLabelOf, compact: !fx.wide,
                         onToggle: function (on) { inst.on = on; drawFx(); } });
                     fxCardEl.appendChild(fx.card.el);
                 }
@@ -1351,6 +1509,7 @@
         });
         doc.addEventListener('matsynth:viewchange', function (e) {
             // Solo ridisegno locale dai dati gia' in memoria: nessuna richiesta al cambio vista.
+            if (e.detail && e.detail.view === 'live' && masterEl) applyMasterW(state.getPref('liveMasterW', MASTER_W.min), false);   // ora c'e' la larghezza vera
             if (e.detail && e.detail.view === 'live' && stale) redrawAll();
         });
 
@@ -1390,6 +1549,7 @@
         partRowInfo: partRowInfo, nextPartId: nextPartId, trackActive: trackActive, firstActive: firstActive, activeCount: activeCount, sceneKey: sceneKey,
         dawFlag: dawFlag, sourceOf: sourceOf, sourcePatch: sourcePatch, nextSource: nextSource, deviceReady: deviceReady, faderValue: faderValue, faderFraction: faderFraction,
         organRuns: organRuns, stripOrder: stripOrder, mug73Section: mug73Section, mug73Tab: mug73Tab, MUG73_TABS: MUG73_TABS, freeManual: freeManual, rotorStep: rotorStep, scopePath: scopePath,
-        masterFraction: masterFraction, masterFromFraction: masterFromFraction, masterKey: masterKey, shortcutAction: shortcutAction, faderKey: faderKey, recordPlan: recordPlan
+        masterFraction: masterFraction, masterFromFraction: masterFromFraction, masterKey: masterKey,
+        MASTER_W: MASTER_W, masterWidth: masterWidth, masterWidthKey: masterWidthKey, masterWidthToggle: masterWidthToggle, shortcutAction: shortcutAction, faderKey: faderKey, recordPlan: recordPlan
     };
 });

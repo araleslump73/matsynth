@@ -55,17 +55,24 @@
             <div class="lv-mixrow">
                 <ul id="lv-strips" class="lv-strips" aria-label="{{ t('live.channel_strip_delle_16_parti') }}"></ul>
                 {# Strip master (F5): sempre visibile a destra delle parti (sotto, sul telefono). Vale solo per FluidSynth. #}
-                <div class="lv-master" role="group" aria-labelledby="lv-master-title">
-                    <h3 id="lv-master-title" class="lv-master-title" title="{{ t('live.vale_solo_per_fluidsynth_non') }}">{{ t('live.master_pi') }}</h3>
-                    {# Effetti di matfx (EQ e riverbero, istanze libere): una pastiglia per effetto, la sua scheda sotto (live.js + fx_card.js). #}
-                    <div class="lv-fx lv-master-isolato" role="group" aria-labelledby="lv-fx-title">
-                        <h4 id="lv-fx-title" class="lv-fx-title">{{ t('live.fx_titolo') }}</h4>
-                        <div id="lv-fx-list" class="lv-fx-list"></div>
-                        <div id="lv-fx-card" class="lv-fx-card"></div>
-                    </div>
-                    <div class="lv-master-fs" role="group" aria-labelledby="lv-master-fs-title">
-                        <h4 id="lv-master-fs-title" class="lv-master-fs-title">{{ t('live.fluidsynth_titolo') }}</h4>
-                        <div id="lv-master-rows" class="lv-master-rows"></div>
+                <div class="lv-master" id="lv-master" role="group" aria-labelledby="lv-master-title">
+                    {# Maniglia sul bordo sinistro: trascinata verso sinistra allarga la strip (live.js, larghezza ricordata). #}
+                    <div id="lv-master-grip" class="lv-master-grip" role="separator" aria-orientation="vertical" tabindex="0"
+                         aria-label="{{ t('live.master_allarga') }}" title="{{ t('live.master_allarga_aiuto') }}"><span class="lv-master-grip-bar" aria-hidden="true"></span></div>
+                    <span id="lv-master-wbadge" class="lv-master-wbadge" aria-hidden="true"></span>
+                    <h3 id="lv-master-title" class="lv-master-title" title="{{ t('live.vale_solo_per_fluidsynth_non') }}"><span class="lv-master-title-txt">{{ t('live.master_pi') }}</span></h3>
+                    {# Corpo: effetti sopra e FluidSynth sotto; con la strip larga stanno affiancati (container query in live.css). #}
+                    <div class="lv-master-body">
+                        {# Effetti di matfx (EQ e riverbero, istanze libere): una pastiglia per effetto, la sua scheda sotto (live.js + fx_card.js). #}
+                        <div class="lv-fx lv-master-isolato" role="group" aria-labelledby="lv-fx-title">
+                            <h4 id="lv-fx-title" class="lv-fx-title">{{ t('live.fx_titolo') }}</h4>
+                            <div id="lv-fx-list" class="lv-fx-list"></div>
+                            <div id="lv-fx-card" class="lv-fx-card"></div>
+                        </div>
+                        <div class="lv-master-fs" role="group" aria-labelledby="lv-master-fs-title">
+                            <h4 id="lv-master-fs-title" class="lv-master-fs-title">{{ t('live.fluidsynth_titolo') }}</h4>
+                            <div id="lv-master-rows" class="lv-master-rows"></div>
+                        </div>
                     </div>
                     <p id="lv-master-status" class="pp-status lv-master-status" role="status" aria-live="polite"></p>
                 </div>

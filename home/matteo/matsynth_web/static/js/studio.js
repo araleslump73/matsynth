@@ -178,17 +178,35 @@
         var title = pp.soundTitle(part, pp.instruments && pp.instruments.loaded ? pp.instruments.list : null);
         return { src: src, snd: title.name, kind: kind, kit: title.kit || null };   // kit: batteria AVL (Pearl, Zeppelin) sul canale 10
     }
+    // Voce del DX7 (unica per tutto il sistema): letta la prima volta che una traccia lo usa, poi seguita.
+    var dx7Voice = null, dx7Watching = false;
+    function dx7VoiceText() {
+        var DX = MS.dx7Panel;
+        if (!dx7Watching && DX && DX.watchVoice) {
+            dx7Watching = true;
+            DX.watchVoice(api, function (v) {
+                dx7Voice = v;
+                if (!visible() || !el.rows) return;
+                Array.prototype.forEach.call(el.rows.querySelectorAll('.st-head[data-inst="dx7"]'), function (h) {
+                    renderHeadSound(h, Number(h.getAttribute('data-st-head')));
+                });
+            });
+        }
+        return dx7Voice ? dx7Voice.name : '';
+    }
     function renderHeadSound(head, t) {
         var hs = headSound(t);
         var srcEl = head.querySelector('.st-head-src');
         setText(srcEl, hs.src);
         if (srcEl.getAttribute('data-src') !== hs.kind) srcEl.setAttribute('data-src', hs.kind);
-        // organo, Mug-73 e piano elettrico: l'intestazione prende il "mobile" dello strumento (studio.css, come nel mixer di Suona)
-        var inst = hs.kind === 'organ' || hs.kind === 'mug73' || hs.kind === 'epiano' ? hs.kind : null;
+        // organo, Mug-73, piano elettrico e DX7: l'intestazione prende il "mobile" dello strumento (studio.css, come nel mixer di Suona)
+        var inst = hs.kind === 'organ' || hs.kind === 'mug73' || hs.kind === 'epiano' || hs.kind === 'dx7' ? hs.kind : null;
         if (head.getAttribute('data-inst') !== inst) { if (inst) head.setAttribute('data-inst', inst); else head.removeAttribute('data-inst'); }
         // batteria MatSynth: l'intestazione prende i colori del kit (studio.css, come nel pannello di Suona)
         if (head.getAttribute('data-kit') !== hs.kit) { if (hs.kit) head.setAttribute('data-kit', hs.kit); else head.removeAttribute('data-kit'); }
-        setText(head.querySelector('.st-head-snd'), hs.kind === 'keyboard' || hs.kind === 'epiano' || hs.kind === 'solina' || hs.kind === 'dx7' ? '' : hs.snd);
+        // DX7: il nome della voce in uso, nel piccolo LCD verde dell'intestazione (studio.css)
+        var snd = hs.kind === 'dx7' ? dx7VoiceText() : hs.kind === 'keyboard' || hs.kind === 'epiano' || hs.kind === 'solina' ? '' : hs.snd;
+        setText(head.querySelector('.st-head-snd'), snd);
         var vol = head.querySelector('.st-head-vol');
         if (doc.activeElement !== vol && !ui.ccTimers[t]) {
             var p = state.getPart ? state.getPart(t) : null;

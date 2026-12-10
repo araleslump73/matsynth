@@ -90,6 +90,7 @@
             if (label) { b.setAttribute('aria-label', label); b.title = label; }
             return b;
         }
+        function setText(n, t) { if (n.textContent !== t) n.textContent = t; }
         function fail(r) { if (!dead && opts.say) opts.say(opts.errorText(r), 'error'); }
 
         var box = el('div', 'dx');
@@ -148,9 +149,57 @@
         findRow.appendChild(results);
         face.appendChild(findRow);
 
-        // cartucce, per gruppo
+        // cartucce: la fessura mostra quella inserita; il cassetto con tutte si apre a richiesta (occupano molto)
+        var slot = btn('dx-slot');
+        var drawerId = me + '-carts';
+        slot.setAttribute('aria-expanded', 'false');
+        slot.setAttribute('aria-controls', drawerId);
+        var slotTag = el('span', 'dx-slot-tag', tx('dx7.cartuccia'));
+        var slotCart = el('span', 'dx-slot-cart');
+        var slotLed = el('span', 'dx-slot-led');
+        slotLed.setAttribute('aria-hidden', 'true');
+        var slotName = el('span', 'dx-slot-name', '—'), slotSub = el('span', 'dx-slot-sub', '');
+        var slotText = el('span', 'dx-slot-text');
+        slotText.appendChild(slotName);
+        slotText.appendChild(slotSub);
+        slotCart.appendChild(slotLed);
+        slotCart.appendChild(slotText);
+        var slotAct = el('span', 'dx-slot-act');
+        var slotLbl = el('span', 'dx-slot-lbl', tx('dx7.cambia_cartuccia'));
+        var slotCount = el('span', 'dx-slot-count', '');
+        var chev = el('i', 'fas fa-chevron-down dx-slot-chev');
+        chev.setAttribute('aria-hidden', 'true');
+        slotAct.appendChild(slotLbl);
+        slotAct.appendChild(slotCount);
+        slotAct.appendChild(chev);
+        slot.appendChild(slotTag);
+        slot.appendChild(slotCart);
+        slot.appendChild(slotAct);
+        face.appendChild(slot);
+        var drawer = el('div', 'dx-drawer'), drawerIn = el('div', 'dx-drawer-in');
+        drawer.id = drawerId;
         var carts = el('div', 'dx-carts');
-        face.appendChild(carts);
+        drawerIn.appendChild(carts);
+        drawer.appendChild(drawerIn);
+        face.appendChild(drawer);
+        var drawerOpen = false;
+        function setDrawer(on) {
+            drawerOpen = !!on;
+            box.classList.toggle('dx-open', drawerOpen);
+            slot.setAttribute('aria-expanded', drawerOpen ? 'true' : 'false');
+            drawer.inert = !drawerOpen;                         // chiuso: le cartucce non prendono il fuoco
+            drawer.setAttribute('aria-hidden', drawerOpen ? 'false' : 'true');
+        }
+        setDrawer(false);
+        slot.addEventListener('click', function () { setDrawer(!drawerOpen); });
+        drawer.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape') { setDrawer(false); slot.focus(); }
+        });
+        function inserted() {                                   // la fessura "riceve" la cartuccia
+            slot.classList.remove('dx-insert');
+            void slot.offsetWidth;
+            slot.classList.add('dx-insert');
+        }
 
         // 32 tasti voce
         var grid = el('div', 'dx-voices');
@@ -213,18 +262,26 @@
             byId = {};
             banks.forEach(function (b) { byId[b.id] = b; });
             if (!banks.length) { carts.appendChild(el('p', 'dx-empty', tx('dx7.nessun_banco'))); return; }
+            var n = 0;
             groupsOf(banks).forEach(function (g) {
                 var sec = el('div', 'dx-cart-group');
+                sec.setAttribute('data-g', g[0]);                    // colore del filetto sull'etichetta
                 sec.appendChild(el('span', 'dx-cart-title', tx(GROUP_KEYS[g[0]])));
                 var strip = el('div', 'dx-cart-row');
                 strip.setAttribute('role', 'group');
                 strip.setAttribute('aria-label', tx(GROUP_KEYS[g[0]]));
                 g[1].forEach(function (b) {
                     var c = btn('dx-cart');
+                    c.style.setProperty('--i', String(n++));            // entrata a cascata quando il cassetto si apre
                     c.appendChild(el('span', 'dx-cart-name', b.name));
                     if (b.title) c.appendChild(el('span', 'dx-cart-sub', b.title));
                     c.title = b.name + (b.title ? ' — ' + b.title : '');
-                    c.addEventListener('click', function () { choose(b.id, values.bank === b.id ? values.voice : 0); });
+                    c.addEventListener('click', function () {
+                        var same = values.bank === b.id;
+                        choose(b.id, same ? values.voice : 0);
+                        setDrawer(false);
+                        if (!same) inserted();
+                    });
                     cartBtns[b.id] = c;
                     strip.appendChild(c);
                 });
@@ -247,6 +304,10 @@
                 lcd.classList.add('dx-flash');
                 lastShown = shown;
             }
+            setText(slotName, b ? b.name : '—');
+            setText(slotSub, b ? b.title || '' : '');
+            setText(slotCount, banks.length ? tx('dx7.n_cartucce', { n: banks.length }) : '');
+            slot.title = tx('dx7.cambia_cartuccia') + (b ? ' — ' + b.name + (b.title ? ' · ' + b.title : '') : '');
             Object.keys(cartBtns).forEach(function (id) { cartBtns[id].setAttribute('aria-pressed', id === values.bank ? 'true' : 'false'); });
             voiceBtns.forEach(function (vb, i) {
                 vb.name.textContent = b ? b.voices[i] : '';
@@ -329,6 +390,39 @@
         return { destroy: function () { dead = true; unsub(); coal.flush(); box.remove(); } };
     }
 
+    /* Voce in uso per chi la mostra soltanto (mobile nel mixer di Suona, intestazioni di Studio): una lettura sola
+     * di /api/dx7 (banchi compresi, per i nomi), poi `dx7_changed`. cb({bank, voice, num, name, bankName}). */
+    var voiceWatch = null;
+    function voiceInfo(w) {
+        var v = w.values, b = w.banks[v.bank];
+        return { bank: v.bank, voice: v.voice, num: two(v.voice), name: b ? String(b.voices[v.voice] || '').trim() : '', bankName: b ? b.name : '' };
+    }
+    function watchVoice(api, cb) {
+        if (!voiceWatch) {
+            var w = voiceWatch = { subs: [], cur: null, banks: {}, values: null };
+            var emit = function () {
+                if (!w.values) return;
+                w.cur = voiceInfo(w);
+                w.subs.slice().forEach(function (f) { f(w.cur); });
+            };
+            if (api.on) api.on('dx7_changed', function (m) {
+                if (!m || !m.values || !w.values || !('bank' in m.values || 'voice' in m.values)) return;
+                Object.keys(m.values).forEach(function (k) { w.values[k] = m.values[k]; });
+                emit();
+            });
+            api.request('GET', '/api/dx7').then(function (r) {
+                if (!r || !r.ok || !r.body || !r.body.values) { voiceWatch = null; return; }   // si riprova alla prossima richiesta
+                (r.body.banks || []).forEach(function (b) { w.banks[b.id] = b; });
+                w.values = { bank: r.body.values.bank, voice: r.body.values.voice };
+                emit();
+            }, function () { voiceWatch = null; });
+        }
+        var cur = voiceWatch;
+        cur.subs.push(cb);
+        if (cur.cur) cb(cur.cur);
+        return function () { var i = cur.subs.indexOf(cb); if (i >= 0) cur.subs.splice(i, 1); };
+    }
+
     return { knobText: knobText, search: search, step: step, groupsOf: groupsOf, two: two, fold: fold,
-        mountConsole: mountConsole, DEFAULTS: DEFAULTS };
+        mountConsole: mountConsole, watchVoice: watchVoice, DEFAULTS: DEFAULTS };
 });
