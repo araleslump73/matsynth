@@ -21,6 +21,7 @@ import audio_import
 import audio_tracks
 import drum_db
 import drum_kits
+import file_store as fs
 import drum_patterns
 import drummer
 import eq_link
@@ -548,6 +549,7 @@ def restore_settings():
     # diventa `loaded` solo dopo la verifica con `fonts`.
     font_name = state.get('font')
     if font_name:
+        font_name = _sf_resolve(font_name) or font_name       # spostato nel pannello File o a mano
         path = os.path.join(SF2_DIR, font_name)
         if os.path.exists(path):
             sf_state.begin(font_name)
@@ -634,8 +636,7 @@ def _inject_lang():
 
 @app.route('/')
 def index():
-    files = [f for f in os.listdir(SF2_DIR) if f.endswith(('.sf2', '.sf3'))] if os.path.exists(SF2_DIR) else []
-    return render_template('index.html', files=files)
+    return render_template('index.html', files=_sf_files())
 
 # Lingua dell'interfaccia: una per tutto il dispositivo (vale anche per il pannello di Mug-73). Il cambio
 # ricarica la pagina nel browser: i testi si leggono una sola volta, all'avvio, da /lang.js.
@@ -674,17 +675,15 @@ def settings():
 
 @app.route('/list_sf2')
 def list_sf2():
-    if not os.path.exists(SF2_DIR): return jsonify([])
-    files = [f for f in os.listdir(SF2_DIR) if f.endswith(('.sf2', '.sf3'))]
-    return jsonify(files)
+    return jsonify(_sf_files())
 
-@app.route('/load_sf2/<filename>')
+@app.route('/load_sf2/<path:filename>')
 def load_sf2(filename):
     """Route legacy (settings.html): sincrona e testuale, ma aggiorna lo stesso
     stato SoundFont della route nuova (4.6), con verifica tramite `fonts`."""
-    filename = os.path.basename(filename)
-    if '\n' in filename or '\r' in filename:
-        return "Nome SoundFont non valido", 400
+    filename = _sf_resolve(filename)
+    if not filename:
+        return "SoundFont non trovato", 404
     if not sf_state.begin(filename):
         return "Caricamento SoundFont gia' in corso", 409
     res = _run_soundfont_load(filename)
@@ -3925,11 +3924,18 @@ def _legacy_channel_to_part(chan, ch_data, changed):
 
 # ── SoundFont (4.6) ─────────────────────────────────────────────────────
 
+SF2_EXTS = ('.sf2', '.sf3')
+SF2_RESERVED = (drum_kits.SUBDIR,)        # i kit di batteria non sono SoundFont da scegliere
+
+
 def _sf_files():
-    if not os.path.isdir(SF2_DIR):
-        return []
-    return sorted(f for f in os.listdir(SF2_DIR)
-                  if f.endswith(('.sf2', '.sf3')) and '\n' not in f and '\r' not in f)
+    """SoundFont disponibili: percorsi relativi a SF2_DIR (anche nelle sottocartelle del pannello File)."""
+    return fs.files(SF2_DIR, SF2_EXTS, SF2_RESERVED)
+
+
+def _sf_resolve(name):
+    """Il SoundFont `name` com'e' ora sul disco: stesso percorso, o l'unico file con lo stesso nome; None se manca."""
+    return fs.resolve(name, _sf_files())
 
 
 def _run_soundfont_load(filename, mark_dirty=True):
@@ -4090,8 +4096,9 @@ def api_soundfont_status():
 def api_soundfont_load():
     data = _json_body() or {}
     f = data.get('file')
-    if not isinstance(f, str) or not f or os.path.basename(f) != f:
-        return _respond(err('BAD_REQUEST', 'file: nome base del SoundFont atteso', {'field': 'file'}))
+    if not isinstance(f, str) or fs.norm_rel(f) is None:
+        return _respond(err('BAD_REQUEST', 'file: nome o percorso del SoundFont atteso', {'field': 'file'}))
+    f = _sf_resolve(f) or f
     if f not in _sf_files():
         return _respond(err('NOT_FOUND', f'SoundFont non trovato: {f}', {'kind': 'soundfont'}))
     busy = _transport_busy()
@@ -4166,6 +4173,12 @@ def api_soundfont_upload(name):
     final = _sf_upload_name(name)
     if not final:
         return _respond(err('BAD_REQUEST', 'Serve un file .sf2 o .sf3', {'field': 'name'}))
+    folder = fs.norm_rel(request.args.get('folder', ''), allow_root=True)     # cartella del pannello File
+    if folder is None or fs.abs_path(SF2_DIR, folder, SF2_RESERVED, allow_root=True) is None:
+        return _respond(err('BAD_REQUEST', 'folder: percorso non valido', {'field': 'folder'}))
+    if folder and not os.path.isdir(os.path.join(SF2_DIR, folder)):
+        return _respond(err('NOT_FOUND', f'Cartella non trovata: {folder}', {'kind': 'folder'}))
+    final = folder + '/' + final if folder else final
     length = request.content_length
     if not length:
         return _respond(err('BAD_REQUEST', 'File vuoto', {'field': 'file'}))
@@ -4176,7 +4189,7 @@ def api_soundfont_upload(name):
         return _respond(busy)
     if not SF2_UPLOAD_LOCK.acquire(blocking=False):
         return _respond(err('OPERATION_IN_PROGRESS', 'Un altro upload di SoundFont e\' in corso'))
-    part = os.path.join(SF2_DIR, '.upload.part')       # non finisce per .sf2: non compare in elenco
+    part = os.path.join(SF2_DIR, '.upload.part')       # nascosto e non .sf2: non compare in elenco
     exists = err('NAME_EXISTS', f'Esiste gia\' il SoundFont {final}', {'file': final})
     try:
         if os.path.lexists(os.path.join(SF2_DIR, final)):
@@ -4208,7 +4221,7 @@ def api_soundfont_upload(name):
     return jsonify(ok('SoundFont aggiunto', file=final)), 201
 
 
-@app.route('/api/soundfonts/<name>', methods=['DELETE'])
+@app.route('/api/soundfonts/<path:name>', methods=['DELETE'])
 def api_soundfont_delete(name):
     with SF2_FILES_LOCK:
         if name not in _sf_files():
@@ -4553,6 +4566,8 @@ def _folder_change(kind, change):
 def api_library_folders(kind):
     data = _json_body() or {}
     path = data.get('path')
+    if _disk_kind(kind):
+        return _disk_change(kind, request.method, path, data.get('new_path'))
     if request.method == 'POST':
         return _folder_change(kind, lambda lib: ps.folder_create(lib, kind, path))
     if request.method == 'PATCH':
@@ -4566,9 +4581,215 @@ def api_library_place(kind):
     item_id, folder = data.get('id'), ps.normalize_folder(data.get('folder'))
     if folder is None:
         return _respond(err('BAD_REQUEST', 'folder: percorso non valido', {'field': 'folder'}))
+    if _disk_kind(kind):
+        return _disk_change(kind, 'PLACE', item_id, folder)
     if kind in ps.LIB_KINDS and item_id not in _library_item_ids(kind):
         return _respond(err('NOT_FOUND', 'Elemento non trovato', {'kind': kind}))
     return _folder_change(kind, lambda lib: ps.place_item(lib, kind, item_id, folder))
+
+
+# ── Pannello File: cartelle VERE per MIDI, audio esportato e SoundFont (file_store) ──
+# L'ID di un file e' il suo percorso relativo alla radice del tipo. Spostare o rinominare un SoundFont aggiorna i
+# riferimenti in scene, progetti e stato (le scene e i brani lo indicano per percorso).
+
+def _disk_kind(kind):
+    """(radice, estensioni, cartelle riservate) dei tipi con cartelle sul disco, o None."""
+    return {'midi': (MIDI_DIR, MIDI_EXTS, ()),
+            'audio': (AUDIO_DIR, tuple(audio_export.EXTENSIONS), ()),
+            'soundfonts': (SF2_DIR, SF2_EXTS, SF2_RESERVED)}.get(kind)
+
+
+def _disk_tree(kind):
+    root, exts, reserved = _disk_kind(kind)
+    return fs.list_tree(root, exts, reserved)
+
+
+def _disk_busy(kind):
+    """Rifiuto se in questo momento un file del tipo potrebbe essere in uso, o None."""
+    if kind == 'soundfonts' and sf_state.is_loading():
+        return err('SOUNDFONT_LOADING', 'Caricamento SoundFont in corso')
+    if kind == 'audio' and (exporter.busy() or importer.busy()):
+        return err('OPERATION_IN_PROGRESS', "C'e' un'operazione audio in corso: attendi.")
+    return None
+
+
+def _disk_change(kind, op, path, arg=None):
+    """op: POST (nuova cartella), PATCH (sposta/rinomina cartella), DELETE (cartella vuota),
+    PLACE (sposta file in `arg`), RENAME (nuovo nome `arg`). Ritorna l'albero, piu' `id` per i file."""
+    root, exts, reserved = _disk_kind(kind)
+    busy = _disk_busy(kind)
+    if busy:
+        return _respond(busy)
+    if not isinstance(path, str):
+        return _respond(err('BAD_REQUEST', 'path: percorso atteso', {'field': 'path'}))
+    new_id = None
+    try:
+        with SF2_FILES_LOCK:                     # anche per gli altri tipi: operazioni rare, una alla volta
+            before = fs.files(root, exts, reserved) if kind == 'soundfonts' else None
+            if op == 'POST':
+                fs.make_dir(root, path, reserved)
+            elif op == 'PATCH':
+                fs.move_dir(root, path, arg if isinstance(arg, str) else '', reserved)
+            elif op == 'DELETE':
+                fs.remove_dir(root, path, reserved)
+            elif op == 'PLACE':
+                new_id = fs.move_item(root, path, arg, exts, reserved)
+            else:
+                new_id = fs.rename_item(root, path, arg, exts, reserved)
+            if before is not None and op in ('PATCH', 'PLACE', 'RENAME'):
+                _sf_moved(_sf_mapping(before, path, arg if op == 'PATCH' else new_id, op == 'PATCH'), before)
+    except ps.StoreError as e:
+        return _respond(_store_error(e))
+    except OSError as e:
+        return _respond(err('DISK_FULL' if e.errno == errno.ENOSPC else 'DISK_ERROR', f'Operazione non riuscita: {e}'))
+    body = ok(**_disk_tree(kind))
+    if new_id is not None:
+        body['id'] = new_id
+    return jsonify(body)
+
+
+def _sf_mapping(before, old, new, is_folder):
+    """{vecchio_id: nuovo_id} dei SoundFont toccati da uno spostamento."""
+    if not is_folder:
+        return {old: new} if old != new else {}
+    old, new = fs.norm_rel(old), fs.norm_rel(new)
+    return {f: new + f[len(old):] for f in before if f.startswith(old + '/')} if old != new else {}
+
+
+def _sf_ref_docs():
+    """Scene (anche legacy) e progetti: i file che possono nominare un SoundFont."""
+    for d, suffix in ((PRESETS_DIR, '.json'), (PROJECTS_DIR, ps.PROJECT_SUFFIX)):
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for fn in names:
+            if fn.endswith(suffix) and not fn.startswith('.'):
+                yield os.path.join(d, fn)
+
+
+def _sf_ref_slot(doc):
+    """(contenitore, chiave) del SoundFont in una scena v1, in un preset legacy o in un progetto; None se assente."""
+    if not isinstance(doc, dict):
+        return None
+    sound = doc['sound'] if isinstance(doc.get('sound'), dict) else doc
+    sf = sound.get('soundfont')
+    if isinstance(sf, dict) and isinstance(sf.get('file'), str):
+        return sf, 'file'
+    if isinstance(doc.get('font'), str) and doc['font']:
+        return doc, 'font'
+    return None
+
+
+def _sf_refs(mapping, known, write=False):
+    """Quante scene e progetti usano i SoundFont di `mapping` (con write, li riscrive col percorso nuovo)."""
+    count = {'scenes': 0, 'projects': 0}
+    if not mapping:
+        return count
+    current = project_state.snapshot()['id']
+    current = _project_file(current) if current else None
+    for path in _sf_ref_docs():
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                doc = json.load(f)
+        except (OSError, ValueError):
+            continue
+        slot = _sf_ref_slot(doc)
+        used = fs.resolve(slot[0][slot[1]], known) if slot else None
+        if used not in mapping:
+            continue
+        count['projects' if path.endswith(ps.PROJECT_SUFFIX) else 'scenes'] += 1
+        if not write:
+            continue
+        slot[0][slot[1]] = mapping[used]
+        try:
+            ps.atomic_write_json(path, doc)
+        except ps.StoreError as e:
+            print(f'[File] riferimento al SoundFont non aggiornato in {path}: {e.message}')
+            continue
+        if path == current:                      # il Salva del progetto aperto non deve vedere "file cambiato"
+            project_state.update(file_stat=list(ps.file_stat(path)))
+    return count
+
+
+def _sf_moved(mapping, known):
+    """Dopo uno spostamento: riferimenti nei file, font dello stato salvato, font caricato."""
+    if not mapping:
+        return
+    _sf_refs(mapping, known, write=True)
+    with STATE_LOCK:
+        state = get_last_state()
+        used = fs.resolve(state.get('font'), known)
+        if used in mapping:
+            state['font'] = mapping[used]
+            _write_state_atomic(state)
+    for old, new in mapping.items():
+        sf_state.renamed(old, new)
+
+
+@app.route('/api/library/<kind>', methods=['GET'])
+def api_library_tree(kind):
+    if not _disk_kind(kind):
+        return _respond(err('NOT_FOUND', 'Libreria non trovata', {'kind': 'library'}))
+    return jsonify(ok(**_disk_tree(kind)))
+
+
+@app.route('/api/library/<kind>/item', methods=['PATCH'])
+def api_library_rename(kind):
+    if not _disk_kind(kind):
+        return _respond(err('NOT_FOUND', 'Libreria non trovata', {'kind': 'library'}))
+    data = _json_body() or {}
+    return _disk_change(kind, 'RENAME', data.get('id'), data.get('name'))
+
+
+@app.route('/api/library/soundfonts/refs', methods=['GET'])
+def api_library_sf_refs():
+    """Quante scene e progetti cambierebbero spostando o rinominando `path` (file o cartella)."""
+    path = request.args.get('path', '')
+    known = _sf_files()
+    norm = fs.norm_rel(path) or ''
+    mapping = {f: f for f in known if norm and (f == norm or f.startswith(norm + '/'))}
+    return jsonify(ok(refs=_sf_refs(mapping, known)))
+
+
+@app.route('/api/library/audio/upload', methods=['PUT'])
+def api_library_audio_upload():
+    """Un WAV o MP3 dal dispositivo nella cartella Audio. Corpo = il file, ?name=nome originale&folder=cartella."""
+    busy = _transport_busy() or _disk_busy('audio')       # scrivere sulla SD puo' far saltare l'audio
+    if busy:
+        return _respond(busy)
+    stem, ext = os.path.splitext(os.path.basename(str(request.args.get('name') or '')))
+    ext = ext.lower()
+    if ext not in audio_export.EXTENSIONS:
+        return _respond(err('BAD_REQUEST', 'Serve un file .wav o .mp3', {'field': 'name'}))
+    folder = fs.norm_rel(request.args.get('folder', ''), allow_root=True)
+    directory = fs.abs_path(AUDIO_DIR, folder, allow_root=True) if folder is not None else None
+    if directory is None:
+        return _respond(err('BAD_REQUEST', 'folder: percorso non valido', {'field': 'folder'}))
+    if folder and not os.path.isdir(directory):
+        return _respond(err('NOT_FOUND', f'Cartella non trovata: {folder}', {'kind': 'folder'}))
+    try:
+        tmp = audio_import.receive(request.stream, request.content_length, directory)
+    except audio_import.ImportRefused as e:
+        return _respond(err(e.code, e.message, e.details))
+    except OSError as e:
+        return _respond(err('DISK_FULL' if e.errno == errno.ENOSPC else 'DISK_ERROR', f'Caricamento non riuscito: {e}'))
+    try:
+        with open(tmp, 'rb') as f:
+            head = f.read(12)
+        good = (head[:4] == b'RIFF' and head[8:12] == b'WAVE') if ext == '.wav' else \
+            (head[:3] == b'ID3' or (len(head) > 1 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0))
+        if not good:
+            return _respond(err('VALIDATION_FAILED', f'Il file non e\' un {ext[1:].upper()} valido', {'field': 'file'}))
+        with SF2_FILES_LOCK:
+            final = audio_export.free_filename(directory, audio_export.safe_name(stem), ext)
+            os.replace(tmp, os.path.join(directory, final))
+    except OSError as e:
+        return _respond(err('DISK_ERROR', f'Caricamento non riuscito: {e}'))
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return jsonify(ok('File aggiunto', id=(folder + '/' if folder else '') + final)), 201
 
 
 @app.route('/api/scenes')
@@ -4709,6 +4930,8 @@ def _sound_preflight(sound, allow_partial, sf_mode='require_match'):
     warnings = []
     loaded = sf_state.loaded_file()
     required = sound['soundfont']['file'] if sound['soundfont'] else None
+    if required is not None:
+        required = _sf_resolve(required) or required          # spostato nel pannello File o a mano
     if required is None:
         warnings.append({'code': 'SOUNDFONT_UNSPECIFIED',
                          'message': 'Nessun SoundFont richiesto: applicato sul SoundFont caricato',
@@ -5494,12 +5717,18 @@ def daw_midi_save():
         # Evita sovrascritture: aggiungi suffisso. `overwrite: true` (Salva del brano aperto, redesign Studio)
         # riscrive invece lo stesso file.
         overwrite = data.get('overwrite') is True
+        # Cartella del pannello File ('' = radice): il Salva di un MIDI aperto da una sottocartella resta li'.
+        folder = fs.norm_rel(data.get('folder') or '', allow_root=True)
+        directory = fs.abs_path(MIDI_DIR, folder, allow_root=True) if folder is not None else None
+        if directory is None or not os.path.isdir(directory):
+            body, http = err('NOT_FOUND', 'Cartella non trovata', {'kind': 'folder'})
+            return jsonify(body), http
         base_name = safe_name
-        filepath = os.path.join(MIDI_DIR, f"{safe_name}.mid")
+        filepath = os.path.join(directory, f"{safe_name}.mid")
         counter = 2
         while os.path.exists(filepath) and not overwrite:
             safe_name = f"{base_name}_{counter}"
-            filepath = os.path.join(MIDI_DIR, f"{safe_name}.mid")
+            filepath = os.path.join(directory, f"{safe_name}.mid")
             counter += 1
 
         # Suono iniziale per traccia dalla sua parte (7.3): interna -> bank
@@ -5532,7 +5761,7 @@ def daw_midi_save():
                              'message': 'Bank FluidSynth non esprimibile in SMF: scritto solo il Program Change',
                              'details': {'tracks': not_representable}})
         return jsonify(ok(f"Salvato come {safe_name}.mid", warnings=warnings,
-                          filename=f"{safe_name}.mid",
+                          filename=(folder + '/' if folder else '') + f"{safe_name}.mid",
                           notice='Alias delle porte e confini dei clip non sono salvati in un file MIDI'))
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
@@ -5542,34 +5771,32 @@ def daw_midi_save():
 def daw_midi_list():
     """Restituisce la lista dei file MIDI salvati"""
     try:
-        if not os.path.exists(MIDI_DIR):
-            return jsonify([])
-        files = []
-        for fn in sorted(os.listdir(MIDI_DIR)):
-            if fn.lower().endswith(('.mid', '.midi')):
-                fp = os.path.join(MIDI_DIR, fn)
-                stat = os.stat(fp)
-                files.append({
-                    'filename': fn,
-                    'name': fn.rsplit('.', 1)[0],
-                    'size': stat.st_size,
-                    'modified': time.strftime('%Y-%m-%d %H:%M', time.localtime(stat.st_mtime))
-                })
+        files = fs.list_tree(MIDI_DIR, MIDI_EXTS)['items']      # anche nelle sottocartelle: filename = percorso
+        for f in files:
+            f['name'] = f['name'].rsplit('.', 1)[0]
         return jsonify(files)
-    except Exception as e:
-        return jsonify([])  
+    except Exception:
+        return jsonify([])
 
 
-@app.route('/api/daw/midi/load/<filename>')
+MIDI_EXTS = ('.mid', '.midi')
+
+
+def _midi_path(filename):
+    """File MIDI salvato (percorso relativo a MIDI_DIR, sottocartelle comprese), o None."""
+    path = fs.abs_path(MIDI_DIR, str(filename))
+    return path if path and fs.is_item(os.path.basename(path), MIDI_EXTS) and os.path.isfile(path) else None
+
+
+@app.route('/api/daw/midi/load/<path:filename>')
 @_session_op
 def daw_midi_load(filename):
     """Carica un file MIDI salvato nelle tracce del DAW"""
     try:
-        # Previeni path traversal
-        safe = os.path.basename(filename)
-        filepath = os.path.join(MIDI_DIR, safe)
-        if not os.path.exists(filepath):
+        filepath = _midi_path(filename)          # niente percorsi fuori da MIDI_DIR
+        if not filepath:
             return jsonify({"status": "error", "message": "File non trovato"}), 404
+        safe = os.path.basename(filepath)
         with open(filepath, 'rb') as f:
             midi_bytes = f.read()
         merge = request.args.get('merge', 'false').lower() == 'true'
@@ -5582,28 +5809,28 @@ def daw_midi_load(filename):
         return jsonify(body), http
 
 
-@app.route('/api/daw/midi/delete/<filename>', methods=['DELETE'])
+@app.route('/api/daw/midi/delete/<path:filename>', methods=['DELETE'])
 def daw_midi_delete(filename):
     """Elimina un file MIDI salvato"""
     try:
-        safe = os.path.basename(filename)
-        filepath = os.path.join(MIDI_DIR, safe)
-        if not os.path.exists(filepath):
+        filepath = _midi_path(filename)
+        if not filepath:
             return jsonify({"status": "error", "message": "File non trovato"}), 404
+        safe = os.path.basename(filepath)
         os.remove(filepath)
         return jsonify({"status": "ok", "message": f"{safe} eliminato"})
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
-@app.route('/api/daw/midi/download/<filename>')
+@app.route('/api/daw/midi/download/<path:filename>')
 def daw_midi_download(filename):
     """Scarica un file MIDI salvato"""
     try:
-        safe = os.path.basename(filename)
-        filepath = os.path.join(MIDI_DIR, safe)
-        if not os.path.exists(filepath):
+        filepath = _midi_path(filename)
+        if not filepath:
             return jsonify({"status": "error", "message": "File non trovato"}), 404
+        safe = os.path.basename(filepath)
         return send_file(filepath, mimetype='audio/midi',
                          as_attachment=True, download_name=safe)
     except Exception as e:
@@ -6145,7 +6372,7 @@ def audio_files():
     return jsonify(ok(files=exporter.files()))
 
 
-@app.route('/api/audio_files/<filename>')
+@app.route('/api/audio_files/<path:filename>')
 def audio_file_download(filename):
     path = exporter.path_of(filename)
     if not path:
@@ -6154,7 +6381,7 @@ def audio_file_download(filename):
                      download_name=os.path.basename(path))
 
 
-@app.route('/api/audio_files/<filename>/mp3', methods=['POST'])
+@app.route('/api/audio_files/<path:filename>/mp3', methods=['POST'])
 def audio_file_to_mp3(filename):
     """Crea l'MP3 di un WAV esportato (sul Pi, con lame)."""
     if effects.busy():
@@ -6167,7 +6394,7 @@ def audio_file_to_mp3(filename):
         return _respond(err('DISK_FULL' if e.errno == 28 else 'DISK_ERROR', f'Conversione non avviata: {e}'))
 
 
-@app.route('/api/audio_files/<filename>', methods=['DELETE'])
+@app.route('/api/audio_files/<path:filename>', methods=['DELETE'])
 def audio_file_delete(filename):
     path = exporter.path_of(filename)
     if not path:

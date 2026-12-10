@@ -160,9 +160,50 @@
         if (scene && scene.dirty) what.push(tx('shell.scena'));
         el.hidden = what.length === 0;
         if (what.length) {
-            el.setAttribute('title', tx('shell.modifiche_non_salvate_2') + what.join(tx('shell.e')));
+            el.setAttribute('title', tx('shell.modifiche_non_salvate_2') + what.join(tx('shell.e')) + ' — ' + tx('shell.tocca_per_salvare'));
             setText($('ms-dirty-text'), tx('shell.non_salvato'));
         }
+    }
+
+    /* ── Azioni del menu e delle scorciatoie: Salva brano/scena, Esporta, Importa ── */
+    function runAction(act) {
+        var songs = MS.songs, scenes = MS.scenes;
+        switch (act) {
+            case 'song-new': if (songs && songs.newProject) songs.newProject(); break;
+            case 'song-save': if (songs) songs.save(); break;
+            case 'song-saveas': if (songs) songs.saveAs(''); break;
+            case 'scene-save': if (scenes) scenes.saveCurrent(); break;
+            case 'scene-saveas': if (scenes) scenes.saveAs(''); break;
+            case 'export': if (MS.exporter) MS.exporter.open(); break;
+            case 'import': if (MS.exporter) MS.exporter.importAny(); break;
+            case 'save-dirty': saveDirty(); break;
+            default: return false;
+        }
+        return true;
+    }
+
+    // Pallino "Non salvato": salva cio' che e' cambiato; se sono cambiati brano e scena, chiede quale.
+    function saveDirty() {
+        var scene = state.get('scene') || {}, project = state.get('project') || {};
+        if (project.dirty && !scene.dirty) return runAction('song-save');
+        if (scene.dirty && !project.dirty) return runAction('scene-save');     // senza scena aperta chiede il nome
+        if (!MS.dialogs) return runAction('song-save');
+        MS.dialogs.choice({ title: tx('shell.cosa_salvare'), body: [tx('shell.cosa_salvare_testo')], dismissId: 'no', actions: [
+            { id: 'song', label: tx('shell.salva_brano'), kind: 'primary' }, { id: 'scene', label: tx('shell.salva_scena') },
+            { id: 'both', label: tx('shell.salva_entrambi') }, { id: 'no', label: tx('shell.annulla') }] })
+            .then(function (id) {
+                if (id === 'both') Promise.resolve(MS.scenes ? MS.scenes.saveCurrent() : null).then(function () { runAction('song-save'); });
+                else if (id === 'song') runAction('song-save');
+                else if (id === 'scene') runAction('scene-save');
+            });
+    }
+
+    // Ctrl+S salva il brano in ogni vista (in Studio lo fa gia' studio.js), Ctrl+Maiusc+S la scena.
+    function onSaveKey(e) {
+        if (!(e.ctrlKey || e.metaKey) || e.altKey || (e.key !== 's' && e.key !== 'S')) return;
+        if (doc.querySelector('.lv-dlg-overlay')) return;
+        e.preventDefault();
+        runAction(e.shiftKey ? 'scene-save' : 'song-save');
     }
 
     function toast(message, kind, ms) {
@@ -308,13 +349,17 @@
                 var b = e.target.closest('button');
                 if (!b) return;
                 setMenu(false);
-                if (b.id === 'ms-new-project' && MS.songs && MS.songs.newProject) MS.songs.newProject();
+                if (b.hasAttribute('data-action')) runAction(b.getAttribute('data-action'));
             });
             doc.addEventListener('pointerdown', function (e) {
                 if (!menu.hidden && !menu.contains(e.target) && !menuBtn.contains(e.target)) setMenu(false);
             }, true);
             menu.addEventListener('keydown', function (e) { if (e.key === 'Escape') { setMenu(false); menuBtn.focus(); } });
         }
+
+        var dirty = $('ms-dirty');
+        if (dirty) dirty.addEventListener('click', saveDirty);
+        doc.addEventListener('keydown', onSaveKey);
 
         state.subscribe('connection', renderConnection);
         state.subscribe('transport', renderTransport);
@@ -344,10 +389,13 @@
 
     // Segnaposto: ui-live (Scene, SoundFont) e ui-studio (Progetti, MIDI) li sostituiscono con registerSection
     // sullo stesso id. Finche' non ci sono, le funzioni esistenti restano raggiungibili dalle pagine attuali.
+    // Ordine delle radici del pannello File: Brani, Scene, MIDI, Audio, SoundFont.
     function registerDefaultSections() {
         if (!library) return;
-        placeholderSection('scene', tx('shell.scene'), tx('shell.le_scene_preset_completi_dei'), '/presets', tx('shell.apri_la_pagina_preset'));
         placeholderSection('progetti', tx('shell.brani_midi'), tx('shell.lettura_dei_brani_salvati'));   // sostituito da library_midi.js
+        placeholderSection('scene', tx('shell.scene'), tx('shell.le_scene_preset_completi_dei'), '/presets', tx('shell.apri_la_pagina_preset'));
+        placeholderSection('midi', tx('shell.file_midi'), tx('shell.lettura_dei_brani_salvati'));
+        placeholderSection('audio', tx('shell.file_audio'), tx('shell.lettura_dei_brani_salvati'));
         placeholderSection('soundfont', 'SoundFont', tx('shell.elenco_e_caricamento_dei_soundfont'), '/settings', tx('shell.apri_impostazioni'));
     }
 
@@ -375,6 +423,7 @@
         currentView: function () { return currentView; },
         isStudioVisible: function () { return currentView === 'studio' || currentView === 'editor'; },
         toast: toast,
+        runAction: runAction,
         init: init,
         // Diagnostica per la verifica in browser (un solo socket, nessun listener in piu' dopo i cambi vista).
         debug: function () {

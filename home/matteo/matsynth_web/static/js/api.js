@@ -218,12 +218,12 @@
     }
 
     /* Invio di un file grande, cosi' com'e', con avanzamento (fetch non lo da'). Nessun timeout: la durata
-     * dipende da file e rete. -> {promise, abort()}; la promise non rigetta mai, come request(). */
-    function upload(url, file, onProgress) {
+     * dipende da file e rete. `method`: POST se assente. -> {promise, abort()}; la promise non rigetta mai, come request(). */
+    function upload(url, file, onProgress, method) {
         var xhr = new env.XMLHttpRequest();
         var promise = new Promise(function (resolve) {
             function lost() { resolve(clientError('NETWORK_ERROR', tx('api.upload_interrotto'))); }
-            xhr.open('POST', url);
+            xhr.open(method || 'POST', url);
             xhr.setRequestHeader('Content-Type', 'application/octet-stream');
             if (xhr.upload && onProgress) {
                 xhr.upload.onprogress = function (e) { if (e.lengthComputable) onProgress(e.loaded, e.total); };

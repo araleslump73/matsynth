@@ -75,16 +75,35 @@
                 </span>
                 <div class="ms-menu">
                     {# "Non salvato": pallino sull'angolo del menu, fuori dal flusso (la barra non si sposta quando compare). #}
-                    <span id="ms-dirty" class="ms-pill ms-pill-warn" role="status" title="{{ t('shell.modifiche_non_salvate') }}" hidden>
+                    {# Toccarlo salva cio' che e' cambiato (brano, scena o entrambi: shell.saveDirty). #}
+                    <button type="button" id="ms-dirty" class="ms-pill ms-pill-warn" title="{{ t('shell.modifiche_non_salvate') }}" hidden>
                         <span class="ms-dot" aria-hidden="true"></span><span id="ms-dirty-text">{{ t('shell.non_salvato') }}</span>
-                    </span>
+                    </button>
                     <button type="button" class="st-btn st-icon ms-menu-btn" id="ms-menu-btn" aria-haspopup="true" aria-expanded="false" aria-controls="ms-menu" aria-label="{{ t('shell.menu') }}" title="{{ t('shell.libreria_impostazioni') }}"><i class="fas fa-bars" aria-hidden="true"></i></button>
+                    {# Menu a gruppi (data-action: shell.runAction). Il gruppo Scena compare solo in Suona (CSS su body[data-view]). #}
                     <div class="ms-menu-pop" id="ms-menu" role="menu" hidden>
-                        <button type="button" class="ms-menu-item" role="menuitem" id="ms-new-project"><i class="fas fa-file" aria-hidden="true"></i><span>{{ t('shell.nuovo_progetto') }}</span></button>
-                        <button type="button" class="ms-menu-item" role="menuitem" data-open-panel="library" data-section="scene"><i class="fas fa-sliders-h" aria-hidden="true"></i><span>{{ t('shell.scene') }}</span></button>
-                        <button type="button" class="ms-menu-item" role="menuitem" data-open-panel="library" data-section="progetti"><i class="fas fa-folder-open" aria-hidden="true"></i><span>{{ t('shell.brani') }}</span></button>
-                        <button type="button" class="ms-menu-item" role="menuitem" data-open-panel="routing"><i class="fas fa-project-diagram" aria-hidden="true"></i><span>{{ t('routing.collegamenti') }}</span></button>
-                        <button type="button" class="ms-menu-item" role="menuitem" data-open-panel="settings"><i class="fas fa-cog" aria-hidden="true"></i><span>{{ t('shell.impostazioni') }}</span></button>
+                        <div class="ms-menu-group ms-menu-live" role="group" aria-labelledby="ms-menu-h-scene">
+                            <span class="ms-menu-head" id="ms-menu-h-scene">{{ t('shell.scena_maiusc') }}</span>
+                            <button type="button" class="ms-menu-item" role="menuitem" data-action="scene-save"><i class="fas fa-save" aria-hidden="true"></i><span>{{ t('shell.salva_scena') }}</span><kbd>{{ 'Ctrl+⇧+S' }}</kbd></button>
+                            <button type="button" class="ms-menu-item" role="menuitem" data-action="scene-saveas"><i class="fas fa-copy" aria-hidden="true"></i><span>{{ t('shell.salva_come_nuova_scena') }}</span></button>
+                            <button type="button" class="ms-menu-item" role="menuitem" data-open-panel="library" data-section="scene"><i class="fas fa-sliders-h" aria-hidden="true"></i><span>{{ t('shell.apri_scena') }}</span></button>
+                        </div>
+                        <div class="ms-menu-group" role="group" aria-labelledby="ms-menu-h-song">
+                            <span class="ms-menu-head" id="ms-menu-h-song">{{ t('shell.brano') }}</span>
+                            <button type="button" class="ms-menu-item" role="menuitem" data-action="song-new"><i class="fas fa-file" aria-hidden="true"></i><span>{{ t('shell.nuovo') }}</span></button>
+                            <button type="button" class="ms-menu-item" role="menuitem" data-open-panel="library" data-section="progetti"><i class="fas fa-folder-open" aria-hidden="true"></i><span>{{ t('shell.apri') }}</span></button>
+                            <button type="button" class="ms-menu-item" role="menuitem" data-action="song-save"><i class="fas fa-save" aria-hidden="true"></i><span>{{ t('shell.salva') }}</span><kbd>{{ 'Ctrl+S' }}</kbd></button>
+                            <button type="button" class="ms-menu-item" role="menuitem" data-action="song-saveas"><i class="fas fa-copy" aria-hidden="true"></i><span>{{ t('shell.salva_come') }}</span></button>
+                        </div>
+                        <div class="ms-menu-group" role="group" aria-label="{{ t('shell.file') }}">
+                            <button type="button" class="ms-menu-item" role="menuitem" data-action="export"><i class="fas fa-file-export" aria-hidden="true"></i><span>{{ t('shell.esporta') }}</span></button>
+                            <button type="button" class="ms-menu-item" role="menuitem" data-action="import"><i class="fas fa-file-import" aria-hidden="true"></i><span>{{ t('shell.importa') }}</span></button>
+                            <button type="button" class="ms-menu-item" role="menuitem" data-open-panel="library" data-section="home"><i class="fas fa-hdd" aria-hidden="true"></i><span>{{ t('shell.file') }}</span></button>
+                        </div>
+                        <div class="ms-menu-group" role="group" aria-label="{{ t('shell.impostazioni') }}">
+                            <button type="button" class="ms-menu-item" role="menuitem" data-open-panel="routing"><i class="fas fa-project-diagram" aria-hidden="true"></i><span>{{ t('routing.collegamenti') }}</span></button>
+                            <button type="button" class="ms-menu-item" role="menuitem" data-open-panel="settings"><i class="fas fa-cog" aria-hidden="true"></i><span>{{ t('shell.impostazioni') }}</span></button>
+                        </div>
                     </div>
                 </div>
                 <button id="ms-panic" class="ms-panic" type="button" aria-label="{{ t('shell.panic_ferma_tutte_le_note') }}" title="{{ t('shell.panic_ferma_tutte_le_note_2') }}">
@@ -129,8 +148,8 @@
     <div id="ms-panel-library" class="ms-panel" role="dialog" aria-modal="true" aria-labelledby="ms-panel-library-title" hidden>
         <div class="ms-panel-sheet">
             <header class="ms-panel-head">
-                <h2 id="ms-panel-library-title">{{ t('shell.libreria') }}</h2>
-                <button type="button" class="ms-icon-btn" data-close-panel aria-label="{{ t('shell.chiudi_la_libreria') }}"><i class="fas fa-times" aria-hidden="true"></i></button>
+                <h2 id="ms-panel-library-title">{{ t('shell.file') }}</h2>
+                <button type="button" class="ms-icon-btn" data-close-panel aria-label="{{ t('shell.chiudi_file') }}"><i class="fas fa-times" aria-hidden="true"></i></button>
             </header>
             <div id="ms-library-tabs" class="ms-tabs" role="tablist" aria-label="{{ t('shell.sezioni_della_libreria') }}"></div>
             <div id="ms-library-body" class="ms-panel-body" role="tabpanel"></div>
@@ -198,6 +217,7 @@
 <script src="/static/js/auto_lane.js"></script>
 <script src="/static/js/midi_editor.js"></script>
 <script src="/static/js/library_midi.js" defer></script>
+<script src="/static/js/export_dialog.js" defer></script>
 <script src="/static/js/routing_map.js" defer></script>
     <script src="/static/vendor/bootstrap/js/bootstrap.bundle.min.js"></script>
 </body>

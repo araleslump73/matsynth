@@ -15,6 +15,7 @@ Dipendenze iniettate (DAW, avvio del Play, porte da registrare, processo): prova
 senza JACK e senza matrec.
 """
 
+import file_store
 import os
 import shutil
 import subprocess
@@ -496,19 +497,10 @@ class AudioExporter:
                     pass
 
     def files(self):
-        directory = self._directory()
-        if not os.path.isdir(directory):
-            return []
-        out = []
-        for fn in sorted(os.listdir(directory)):
-            if mime_of(fn):
-                st = os.stat(os.path.join(directory, fn))
-                out.append({'filename': fn, 'name': fn, 'size': st.st_size,
-                            'modified': time.strftime('%Y-%m-%d %H:%M', time.localtime(st.st_mtime))})
-        return out
+        """File esportati, anche nelle sottocartelle (pannello File): `filename` e' il percorso relativo."""
+        return file_store.list_tree(self._directory(), tuple(EXTENSIONS))['items']
 
     def path_of(self, filename):
-        """Percorso di un file esportato, o None (solo nomi .wav e .mp3 dentro la cartella)."""
-        safe = os.path.basename(str(filename))
-        path = os.path.join(self._directory(), safe)
-        return path if mime_of(safe) and os.path.isfile(path) else None
+        """Percorso di un file esportato, o None (solo .wav e .mp3 sotto la cartella, sottocartelle comprese)."""
+        path = file_store.abs_path(self._directory(), str(filename))
+        return path if path and mime_of(path) and os.path.isfile(path) else None

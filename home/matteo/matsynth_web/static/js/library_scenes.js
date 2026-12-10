@@ -239,14 +239,14 @@
         }
 
         /* ── File SoundFont: upload e cancellazione ── */
-        function uploadSoundfont(file) {
+        function uploadSoundfont(file, folder) {
             if (!/\.sf[23]$/i.test(file.name)) {
                 return problem(tx('library_scenes.sf_upload_non_riuscito'), [tx('library_scenes.sf_serve_sf2')]).then(function () { return { ok: false }; });
             }
             var job = null;
             var prog = ui.progress({ title: tx('library_scenes.sf_upload'), text: tx('library_scenes.sf_invio', { file: file.name, pct: 0 }),
                 hint: tx('library_scenes.sf_non_chiudere'), onCancel: function () { if (job) job.abort(); } });
-            job = api.upload('/api/soundfonts/' + enc(file.name), file, function (sent, total) {
+            job = api.upload('/api/soundfonts/' + enc(file.name) + (folder ? '?folder=' + enc(folder) : ''), file, function (sent, total) {
                 prog.update(tx('library_scenes.sf_invio', { file: file.name, pct: Math.floor(sent * 100 / total) }));
             });
             return job.promise.then(function (r) {
@@ -269,7 +269,7 @@
                 dismissId: 'cancel'
             }).then(function (id) {
                 if (id !== 'go') return { ok: false, cancelled: true };
-                return api.request('DELETE', '/api/soundfonts/' + enc(file)).then(function (r) {
+                return api.request('DELETE', '/api/soundfonts/' + String(file).split('/').map(enc).join('/')).then(function (r) {
                     if (r.ok) ui.notify(tx('library_scenes.sf_eliminato', { file: file }), 'ok');
                     else ui.notify(tx('library_scenes.sf_non_eliminato') + msg(r), 'error');
                     return { ok: r.ok };
@@ -723,7 +723,8 @@
             sceneView.draw();
         }
 
-        function renderScenes(host) {
+        function renderScenes(host, ctx) {
+            ctx = ctx || {};
             // Contenitore proprio per ogni apertura: i listener si perdono con lui (il corpo della Libreria e' condiviso).
             var box = h('div', { class: 'lb-root' });
             host.appendChild(box);
@@ -742,6 +743,7 @@
             function recall(id) { service.recall(id).then(function (r) { if (r && r.ok && MS.shell) MS.shell.closePanel(); }); }
             var view = explorer.create(box, {
                 rootLabel: tx('library_scenes.scene_2'), icon: 'sliders-h', data: sceneData, ops: folderOps,
+                folder: ctx.folder, onHome: ctx.onHome, homeLabel: ctx.homeLabel,
                 emptyText: tx('library_scenes.nessuna_scena_salvata_salva_lo'),
                 actions: function (it) {
                     var wait = service.isBusy();
@@ -788,7 +790,7 @@
 
         /* ── Sezione SoundFont ── */
         var sfView = null;
-        var sfFiles = { loaded: false, files: [], error: null };
+        var sfFiles = { loaded: false, files: [], folders: [], error: null };
 
         function drawSf() {
             if (!sfView) return;
@@ -797,19 +799,66 @@
         }
 
         function readSfFiles() {
-            return api.request('GET', '/api/soundfonts').then(function (r) {
+            return Promise.all([api.request('GET', '/api/soundfonts'), api.request('GET', '/api/library/soundfonts')]).then(function (rs) {
+                var r = rs[0], t = rs[1];
                 if (r.ok && r.body && Array.isArray(r.body.files)) {
-                    sfFiles = { loaded: true, files: r.body.files, error: null, fallback: r.body.default };
+                    var tree = t && t.ok && t.body ? t.body : {};
+                    // Cartelle vere sul disco: ID = percorso relativo ("Piani/Grand.sf2").
+                    sfFiles = { loaded: true, error: null, fallback: r.body.default, folders: Array.isArray(tree.folders) ? tree.folders : [],
+                        files: Array.isArray(tree.items) ? tree.items : r.body.files.map(function (f) { return { id: f, name: f.split('/').pop(), folder: f.split('/').slice(0, -1).join('/') }; }) };
                     if (isObjLike(r.body.current)) state.set('soundfont', r.body.current);
                 } else {
-                    sfFiles = { loaded: false, files: [], error: tx('library_scenes.elenco_soundfont_non_letto') + (partPanel ? partPanel.errorText(r) : tx('library_scenes.errore')) };
+                    sfFiles = { loaded: false, files: [], folders: [], error: tx('library_scenes.elenco_soundfont_non_letto') + (partPanel ? partPanel.errorText(r) : tx('library_scenes.errore')) };
                 }
                 drawSf();
             });
         }
         function isObjLike(v) { return v !== null && typeof v === 'object' && !Array.isArray(v); }
 
-        function renderSoundfont(host) {
+        // Spostare o rinominare un SoundFont usato da scene o brani: si dice quanti file verranno aggiornati.
+        function confirmSfMove(path) {
+            return api.request('GET', '/api/library/soundfonts/refs?path=' + enc(path)).then(function (r) {
+                var refs = r.ok && r.body && r.body.refs ? r.body.refs : { scenes: 0, projects: 0 };
+                if (!refs.scenes && !refs.projects) return true;
+                return ui.choice({ title: tx('library_scenes.sf_in_uso_altrove'),
+                    body: [tx('library_scenes.sf_riferimenti_aggiornati', { scenes: refs.scenes, projects: refs.projects })],
+                    actions: [{ id: 'go', label: tx('library_scenes.continua'), kind: 'primary' }, { id: 'cancel', label: tx('library_scenes.annulla') }],
+                    dismissId: 'cancel' }).then(function (id) { return id === 'go'; });
+            });
+        }
+        var sfBaseOps = explorer.folderOps(api, 'soundfonts', function (r) { return partPanel ? partPanel.errorText(r) : tx('library_scenes.errore'); }, readSfFiles);
+        var sfOps = {
+            create: sfBaseOps.create, remove: sfBaseOps.remove,
+            rename: function (p, np) { return confirmSfMove(p).then(function (yes) { return yes ? sfBaseOps.rename(p, np) : { ok: false, message: null }; }); },
+            move: function (id, folder) { return confirmSfMove(id).then(function (yes) { return yes ? sfBaseOps.move(id, folder) : { ok: false, message: null }; }); }
+        };
+        function renameSf(it) {
+            var ext = (/\.sf[23]$/i.exec(it.name) || [''])[0];
+            var base = it.name.slice(0, it.name.length - ext.length);
+            return ui.prompt({ title: tx('library_scenes.sf_rinomina'), label: tx('library_scenes.sf_nuovo_nome'), value: base, maxLength: 90, confirmLabel: tx('library_scenes.rinomina') }).then(function (name) {
+                if (name === null || name === base) return null;
+                return confirmSfMove(it.id).then(function (yes) {
+                    if (!yes) return null;
+                    return api.request('PATCH', '/api/library/soundfonts/item', { id: it.id, name: name + ext }).then(function (r) {
+                        if (!r.ok) ui.notify(tx('library_scenes.sf_non_rinominato') + (partPanel ? partPanel.errorText(r) : ''), 'error');
+                        return readSfFiles();
+                    });
+                });
+            });
+        }
+        function sfItems() {
+            var sf = state.get('soundfont');
+            var cur = sf && sf.state === 'loaded' ? sf.file : null;
+            return sfFiles.files.map(function (f) {
+                var active = f.id === cur;
+                return { id: f.id, name: f.name, folder: f.folder || '', icon: 'file-audio', current: active,
+                    meta: f.size ? (f.size >= 1048576 ? (f.size / 1048576).toFixed(1) + ' MB' : Math.round(f.size / 1024) + ' KB') : '',
+                    badges: active ? [{ text: tx('library_scenes.in_uso_2') }] : [] };
+            });
+        }
+
+        function renderSoundfont(host, ctx) {
+            ctx = ctx || {};
             var box = h('div', { class: 'lb-root' });
             host.appendChild(box);
             var stateLine = h('p', { class: 'lv-sfstate lb-hero-name', role: 'status', title: tx('library_scenes.un_solo_soundfont_e_attivo') });
@@ -822,25 +871,13 @@
                 note]));
             box.appendChild(notice);
 
-            function currentFile() {
-                var sf = state.get('soundfont');
-                return sf && sf.state === 'loaded' ? sf.file : null;
-            }
             function loadBlocked() {
                 var sf = state.get('soundfont');
                 return transportBusy(state.get('transport')) || !!(sf && sf.state === 'loading');
             }
 
             function sfData() {
-                var cur = currentFile();
-                return {
-                    folders: [], loading: !sfFiles.loaded && !sfFiles.error, error: sfFiles.error,
-                    items: sfFiles.files.map(function (f) {
-                        var active = f === cur;
-                        return { id: f, name: f, folder: '', icon: 'file-audio', current: active,
-                            badges: active ? [{ text: tx('library_scenes.in_uso_2') }] : [] };
-                    })
-                };
+                return { folders: sfFiles.folders || [], loading: !sfFiles.loaded && !sfFiles.error, error: sfFiles.error, items: sfItems() };
             }
 
             function askLoad(file) {
@@ -870,27 +907,32 @@
             picker.addEventListener('change', function () {
                 var file = picker.files && picker.files[0];
                 picker.value = '';
-                if (file) service.uploadSoundfont(file).then(readSfFiles);
+                if (file) service.uploadSoundfont(file, ex.folder()).then(readSfFiles);
             });
             box.appendChild(picker);
 
-            // Come "Brani" e "Scene": esplora risorse con ricerca. Nessuna cartella, i SoundFont stanno in una sola.
+            // Come "Brani" e "Scene": esplora risorse con ricerca, con cartelle vere sul disco.
             var ex = explorer.create(box, {
-                rootLabel: 'SoundFont', icon: 'file-audio', data: sfData,
+                rootLabel: 'SoundFont', icon: 'file-audio', data: sfData, ops: sfOps,
+                folder: ctx.folder, onHome: ctx.onHome, homeLabel: ctx.homeLabel,
                 emptyText: tx('library_scenes.nessun_file_sf2_sf3_trovato'),
                 toolbar: [uploadB],
                 actions: function (it) {
                     var sf = state.get('soundfont');
-                    var busy = it.current || it.name === sfFiles.fallback || !!(sf && sf.state === 'loading' && sf.file === it.name);
+                    var loading = !!(sf && sf.state === 'loading');
+                    var busy = it.current || it.id === sfFiles.fallback || (loading && sf.file === it.id);
                     return [{ id: 'load', label: it.current ? tx('library_scenes.in_uso') : tx('library_scenes.carica'),
                         icon: 'folder-open', kind: 'primary', disabled: it.current || loadBlocked() },
+                    { id: 'rename', label: tx('library_scenes.rinomina'), icon: 'pen', disabled: loading || it.id === sfFiles.fallback },
+                    { id: 'move', label: tx('explorer.sposta_in'), icon: 'folder-open', disabled: loading || it.id === sfFiles.fallback },
                     { id: 'delete', label: tx('library_scenes.elimina'), icon: 'trash', kind: 'danger', disabled: busy }];
                 },
                 onAction: function (act, it) {
-                    if (act === 'load') askLoad(it.name);
-                    else if (act === 'delete') service.deleteSoundfont(it.name).then(function (res) { if (!res.cancelled) readSfFiles(); });
+                    if (act === 'load') askLoad(it.id);
+                    else if (act === 'rename') renameSf(it);
+                    else if (act === 'delete') service.deleteSoundfont(it.id).then(function (res) { if (!res.cancelled) readSfFiles(); });
                 },
-                onActivate: function (it) { if (!it.current) askLoad(it.name); }
+                onActivate: function (it) { if (!it.current) askLoad(it.id); }
             });
 
             notice.addEventListener('click', function (e) {
@@ -926,8 +968,10 @@
         state.subscribe('soundfont', drawSf);
 
         if (library) {
-            library.registerSection('scene', { title: tx('library_scenes.scene_2'), icon: 'sliders-h', render: renderScenes });
-            library.registerSection('soundfont', { title: 'SoundFont', icon: 'wave-square', render: renderSoundfont });
+            library.registerSection('scene', { title: tx('library_scenes.scene_2'), icon: 'sliders-h', desc: tx('library_scenes.desc_scene'), render: renderScenes,
+                search: function (q) { return service.refresh().then(function () { return explorer.searchItems(sceneData().items, q); }); } });
+            library.registerSection('soundfont', { title: 'SoundFont', icon: 'wave-square', desc: tx('library_scenes.desc_soundfont'), render: renderSoundfont,
+                search: function (q) { return readSfFiles().then(function () { return explorer.searchItems(sfItems(), q); }); } });
         }
 
         MS.scenes = service;

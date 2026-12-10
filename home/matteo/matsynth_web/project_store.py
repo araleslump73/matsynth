@@ -320,6 +320,12 @@ def validate_fx(fx, path):
             _fail(p, bad)
 
 
+def valid_sf_file(f):
+    """Nome base del SoundFont, o percorso relativo alla sua cartella (sottocartelle del pannello File)."""
+    return isinstance(f, str) and bool(f) and '\\' not in f and not f.startswith('/') \
+        and not any(seg in ('', '.', '..') for seg in f.split('/'))
+
+
 def _validate_sound_body(doc, path):
     if 'fx' in doc:
         validate_fx(doc['fx'], _join(path, 'fx'))
@@ -341,8 +347,8 @@ def _validate_sound_body(doc, path):
     if sf is not None:
         _keys(sf, sfp, ('file',))
         f = sf['file']
-        if not isinstance(f, str) or not f or '/' in f or '\\' in f:
-            _fail(_join(sfp, 'file'), 'nome file base atteso')
+        if not valid_sf_file(f):
+            _fail(_join(sfp, 'file'), 'nome file o percorso relativo atteso')
     gp = _join(path, 'globals')
     _keys(doc['globals'], gp, ('gain', 'reverb_level', 'chorus_level'))
     _num_range(doc['globals']['gain'], 0, 10, _join(gp, 'gain'))
@@ -1494,6 +1500,16 @@ class SoundfontState(_Observable):
     def loaded_file(self):
         with self._lock:
             return self._s['file'] if self._s['state'] == 'loaded' else None
+
+    def renamed(self, old, new):
+        """Il file `old` e' stato rinominato o spostato in `new` (il font caricato resta lo stesso)."""
+        with self._lock:
+            if self._s['file'] != old:
+                return
+            before = self._public_locked()
+            self._s = dict(self._s, file=new)
+            after = self._public_locked()
+        self._notify(before, after)
 
     def is_loading(self):
         with self._lock:

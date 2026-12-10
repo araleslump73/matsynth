@@ -257,7 +257,7 @@
             files.forEach(function (f) {
                 var b = el('button', { type: 'button', class: 'st-au-pi-file', 'data-file': f.filename, title: f.filename });
                 b.appendChild(el('span', {}, f.name || f.filename));
-                b.appendChild(el('small', {}, f.modified || ''));
+                b.appendChild(el('small', {}, [f.folder, f.modified].filter(Boolean).join(' · ')));     // anche nelle cartelle di File › Audio
                 b.addEventListener('click', function () {
                     close();
                     report(tx('audio.invio_di', { name: f.filename }), 'ok');

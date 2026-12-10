@@ -85,7 +85,8 @@
 
     /* opts: {rootLabel, data()->{items, folders, loading, error}, ops, mode:'browse'|'save', virtual:[{path, name}],
      *        icon, actions(item)->[{id,label,icon,kind,disabled}], onAction(id,item), onActivate(item), onPick(item),
-     *        toolbar: [nodi], emptyText, folder} */
+     *        toolbar: [nodi], emptyText, folder, onHome?, homeLabel?}
+     * onHome: pannello File con piu' radici: "File" in testa al percorso, e "Su" dalla radice torna li'. */
     function create(host, opts) {
         var doc = host.ownerDocument;
         var saveMode = opts.mode === 'save';
@@ -180,9 +181,13 @@
             if (!d.loading && !exists(path, d)) { path = ''; selected = null; actionsKey = null; }   // cartella tolta altrove
             var query = search ? search.value.trim() : '';
 
-            up.disabled = !path;
+            up.disabled = !path && !opts.onHome;
             newB.hidden = !!virtualOf(path) || !opts.ops;      // elenco in sola lettura (es. SoundFont): nessuna cartella
             trail.textContent = '';
+            if (opts.onHome && !saveMode) {
+                trail.appendChild(h('button', { type: 'button', class: 'fx-crumb fx-crumb-home', 'data-home': '', text: opts.homeLabel || '' }));
+                trail.appendChild(h('span', { class: 'fx-sep', 'aria-hidden': 'true', text: '›' }));
+            }
             crumbs(path).forEach(function (p, i) {
                 if (i) trail.appendChild(h('span', { class: 'fx-sep', 'aria-hidden': 'true', text: '›' }));
                 trail.appendChild(h('button', { type: 'button', class: 'fx-crumb', 'data-go': p, 'aria-current': p === path ? 'location' : null, text: folderName(p) }));
@@ -311,12 +316,16 @@
             sel.focus();
         }
 
-        up.addEventListener('click', function () { go(virtualOf(path) ? '' : parentOf(path)); });
+        up.addEventListener('click', function () {
+            if (!path && opts.onHome && !saveMode) { opts.onHome(); return; }
+            go(virtualOf(path) ? '' : parentOf(path));
+        });
         if (search) search.addEventListener('input', function () { selected = null; actionsKey = null; editing = null; draw(); });
 
         box.addEventListener('click', function (e) {
             var b = e.target.closest ? e.target.closest('button') : null;
             if (!b || !box.contains(b)) return;
+            if (b.hasAttribute('data-home')) { if (opts.onHome) opts.onHome(); return; }
             if (b.hasAttribute('data-go')) { go(b.getAttribute('data-go')); return; }
             if (b.hasAttribute('data-folder')) { go(b.getAttribute('data-folder')); return; }
             if (b.hasAttribute('data-item')) {

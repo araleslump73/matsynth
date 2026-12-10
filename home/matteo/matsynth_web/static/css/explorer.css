@@ -242,3 +242,10 @@
 /* Selettore rapido delle scene in Suona: le cartelle prima delle scene. */
 .lv-scenefolder { border-style: solid; border-color: #6a5a20; flex-direction: row !important; gap: 8px !important; }
 .lv-scenefolder i { color: #e0c46a; }
+
+/* ── Pannello File: pagina iniziale con le radici e la ricerca in tutte ── */
+#ms-library-tabs .ms-tab-home { font-weight: 700; }
+.lf-home { gap: 10px; }
+.lf-search { width: 100%; min-height: 48px; }
+.lf-roots .fx-row { min-height: 64px; }
+.fx-crumb-home { font-weight: 700; }

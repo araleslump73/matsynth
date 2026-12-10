@@ -902,7 +902,7 @@ Il fast path degli slider resta `cc_update` (Socket.IO, `chan` = ID parte). Per 
 | --- | --- | --- |
 | GET `/api/soundfonts` | — | `{files: ["GeneralUser-GS.sf2", ...], current: <stato 4.6>, default: "GeneralUser-GS.sf2"}` |
 | POST `/api/soundfonts/<nome>` | corpo = il file, `application/octet-stream` | `201 {file}` (nome ripulito, estensione minuscola); nome non `.sf2`/`.sf3` -> `400`; esiste già -> `409 NAME_EXISTS` (mai sovrascrive); non è un SoundFont intero -> `422`; oltre 1 GB -> `413`; spazio -> `500 DISK_FULL`; altro upload -> `409 OPERATION_IN_PROGRESS`; Play/Record -> `409 TRANSPORT_ACTIVE`. |
-| DELETE `/api/soundfonts/<nome>` | — | `{file}`; inesistente -> `404`; caricato, in caricamento, salvato per l'avvio o predefinito -> `409 SOUNDFONT_IN_USE`. |
+| DELETE `/api/soundfonts/<percorso>` | — | `{file}`; inesistente -> `404`; caricato, in caricamento, salvato per l'avvio o predefinito -> `409 SOUNDFONT_IN_USE`. |
 | POST `/api/soundfont/load` | `{file}` | `202 {job: <stato 4.6 con state "loading">}`; inesistente -> `404 NOT_FOUND`; in corso -> `409 SOUNDFONT_LOADING`; Play/Record -> `409 TRANSPORT_ACTIVE`. |
 | GET `/api/soundfont/status` | — | `{soundfont: <stato 4.6>}` |
 | GET `/api/drumkit` | — | `{drum_kit: {kit: null\|"pearl"\|"zeppelin", kits: [{id, name, available}]}}` (4.6.1) |
@@ -917,6 +917,10 @@ Il fast path degli slider resta `cc_update` (Socket.IO, `chan` = ID parte). Per 
 | GET `/api/scenes/<id>` | — | `{scene: <v1, migrata se legacy>, source, warnings}` |
 | POST/PATCH/DELETE `/api/library/<kind>/folders` (`kind` = `scenes` o `songs`) | `{path}`; PATCH `{path, new_path}` (rinomina/sposta con il contenuto) | `{folders, folder_of}`; `409 NAME_EXISTS`/`FOLDER_NOT_EMPTY`, `404 NOT_FOUND`. |
 | PUT `/api/library/<kind>/place` | `{id, folder}` (`''` = radice) | `{folders, folder_of}` |
+| GET `/api/library/<kind>` (`kind` = `midi`, `audio` o `soundfonts`) | — | `{folders, items: [{id, filename, name, folder, size, modified}]}`. Cartelle VERE sul disco (`file_store.py`): l'ID e' il percorso relativo alla radice del tipo (`"Rock/intro.mid"`); `drumkits/` dei SoundFont e' riservata. Per questi tipi anche `.../folders` e `.../place` agiscono sul disco e rispondono con l'albero (piu' `id` per `place`). |
+| PATCH `/api/library/<kind>/item` (`midi`, `audio`, `soundfonts`) | `{id, name}` | Rinomina nella stessa cartella (l'estensione resta): `{folders, items, id}`; `409 NAME_EXISTS`. |
+| GET `/api/library/soundfonts/refs?path=` | — | `{refs: {scenes, projects}}`: quanti file cambierebbero spostando/rinominando quel SoundFont o cartella. Spostare o rinominare un SoundFont riscrive `soundfont.file` (o `font` legacy) in scene e progetti, il font di `last_state` e lo stato 4.6. |
+| PUT `/api/library/audio/upload?name=&folder=` | corpo = il file (`.wav`/`.mp3`) | `201 {id}`; contenuto non WAV/MP3 -> `422 VALIDATION_FAILED`; Play/Record -> `409 TRANSPORT_ACTIVE`. |
 | POST `/api/scenes` | `{name, overwrite_id?, folder?}` | Salva come (cattura 4.4): `201 {scene}`; `409 NAME_EXISTS`. |
 | PUT `/api/scenes/<id>` | `{}` | Salva (sovrascrive con lo stato corrente, conserva id/nome/created; backup se legacy): `{scene}`. |
 | PATCH `/api/scenes/<id>` | `{name?, favorite?, order?}` | `{scene_meta}`; nome esistente -> `409 NAME_EXISTS`. `favorite`/`order` in `library.json`. |
