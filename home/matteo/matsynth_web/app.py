@@ -5905,6 +5905,33 @@ def api_audio_track_upload(track_id):
     return jsonify(ok(upload=status)), 202
 
 
+@app.route('/api/audio_tracks/<int:track_id>/file/from_pi', methods=['POST'])
+def api_audio_track_from_pi(track_id):
+    """Come PUT .../file, ma con un file gia' sul Pi (quelli di /api/audio_files). Corpo: {filename, beat}."""
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    if daw.is_playing or daw.is_recording or daw.is_counting_in:
+        return _respond(err('TRANSPORT_ACTIVE', 'Ferma Play/Record prima di caricare un file audio.'))
+    if exporter.busy() or importer.busy() or effects.busy():
+        return _respond(err('OPERATION_IN_PROGRESS', "C'e' gia' un'operazione audio in corso."))
+    if not any(t['id'] == track_id for t in daw.audio_tracks):
+        return _respond(err('NOT_FOUND', 'Traccia audio inesistente', {'kind': 'audio_track', 'id': track_id}))
+    path = exporter.path_of(data.get('filename', ''))
+    if not path:
+        return _respond(err('NOT_FOUND', 'File non trovato', {'kind': 'file'}))
+    beat = data.get('beat', 0.0)
+    beat = float(beat) if isinstance(beat, (int, float)) and not isinstance(beat, bool) and 0 <= beat <= ps.MAX_BEAT else 0.0
+    source = os.path.basename(path)[:audio_tracks.MAX_CLIP_NAME]
+    try:
+        upload = audio_import.copy_local(path, AUDIO_TRACKS_DIR)
+        status = importer.start(track_id, upload, source, beat)
+    except audio_import.ImportRefused as e:
+        return _respond(err(e.code, e.message, e.details))
+    except OSError as e:
+        return _respond(err('DISK_FULL' if e.errno == 28 else 'DISK_ERROR', f'Caricamento non riuscito: {e}'))
+    return jsonify(ok(upload=status)), 202
+
+
 @app.route('/api/audio_tracks/upload/cancel', methods=['POST'])
 def api_audio_track_upload_cancel():
     importer.cancel()

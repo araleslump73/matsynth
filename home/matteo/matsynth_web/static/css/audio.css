@@ -160,3 +160,9 @@
 .au-eq-compact .au-eq-band .kb-lbl { margin-top: 2px; font-size: 0.6rem; letter-spacing: 0.3px; }
 @media (max-width: 767px) { .au-eq-compact { width: auto; } }
 .st-au-note { flex: 1 0 100%; margin: 0; font-size: 0.78rem; color: var(--ms-text-dim); text-align: center; }
+.st-au-pi-files { flex: 1 0 100%; display: flex; flex-direction: column; gap: 6px; max-height: 40vh; overflow-y: auto; }
+.st-au-pi-files h4 { margin: 4px 0 0; font-size: 0.9rem; color: var(--ms-text-dim); }
+.st-au-pi-file { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px; border: 1px solid var(--ms-border); border-radius: 10px; background: var(--ms-surface-2); color: var(--ms-text); text-align: left; cursor: pointer; }
+.st-au-pi-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-au-pi-file small { flex-shrink: 0; color: var(--ms-text-dim); }
+.st-au-pi-file:hover, .st-au-pi-file:focus-visible { border-color: var(--ms-accent); }

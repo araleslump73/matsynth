@@ -224,8 +224,54 @@
         bar.parentNode.classList.toggle('is-clipping', level >= 0.98);
     };
 
-    // Scelta del file e invio alla traccia `trackId`, alla posizione `beat`. `report(testo, tipo)`.
+    // Scelta del file per la traccia `trackId`, alla posizione `beat`: dal dispositivo (invio) o fra quelli gia' sul Pi
+    // (/api/audio_files, la cartella "File audio"). `report(testo, tipo)`.
     api.pickFile = function (trackId, beat, report) {
+        var overlay = el('div', { class: 'st-au-chooser' });
+        var box = el('div', { class: 'st-au-chooser-box', role: 'dialog', 'aria-modal': 'true', 'aria-label': tx('audio.carica_file') });
+        box.appendChild(el('h3', {}, tx('audio.carica_file')));
+        function close() {
+            doc.removeEventListener('keydown', onKey, true);
+            if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+        }
+        function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }
+        var local = el('button', { type: 'button', class: 'st-au-kind', 'data-source': 'device' });
+        local.appendChild(el('i', { class: 'fas fa-upload', 'aria-hidden': 'true' }));
+        local.appendChild(el('strong', {}, tx('audio.dal_dispositivo')));
+        local.appendChild(el('small', {}, tx('audio.dal_dispositivo_desc')));
+        local.addEventListener('click', function () { close(); pickFromDevice(trackId, beat, report); });
+        box.appendChild(local);
+        var list = el('div', { class: 'st-au-pi-files', 'data-source': 'pi' });
+        list.appendChild(el('p', { class: 'st-au-note' }, tx('audio.file_sul_pi_caricamento')));
+        box.appendChild(list);
+        overlay.appendChild(box);
+        overlay.addEventListener('click', function (e) { if (e.target === overlay) close(); });
+        doc.addEventListener('keydown', onKey, true);
+        doc.body.appendChild(overlay);
+        local.focus();
+        root.MatSynth.api.request('GET', '/api/audio_files').then(function (r) {
+            var files = r.ok && r.body && Array.isArray(r.body.files) ? r.body.files : [];
+            list.textContent = '';
+            list.appendChild(el('h4', {}, tx('audio.file_sul_pi')));
+            if (!files.length) { list.appendChild(el('p', { class: 'st-au-note' }, tx('audio.nessun_file_sul_pi'))); return; }
+            files.forEach(function (f) {
+                var b = el('button', { type: 'button', class: 'st-au-pi-file', 'data-file': f.filename, title: f.filename });
+                b.appendChild(el('span', {}, f.name || f.filename));
+                b.appendChild(el('small', {}, f.modified || ''));
+                b.addEventListener('click', function () {
+                    close();
+                    report(tx('audio.invio_di', { name: f.filename }), 'ok');
+                    root.MatSynth.api.request('POST', '/api/audio_tracks/' + trackId + '/file/from_pi',
+                        { filename: f.filename, beat: beat }).then(function (res) {
+                        if (!res.ok) report(tx('audio.caricamento_non_riuscito', { reason: res.message }), 'error');
+                    });
+                });
+                list.appendChild(b);
+            });
+        });
+    };
+
+    function pickFromDevice(trackId, beat, report) {
         var input = el('input', { type: 'file', accept: '.wav,.mp3,audio/wav,audio/mpeg' });
         input.addEventListener('change', function () {
             var file = input.files && input.files[0];
@@ -237,7 +283,7 @@
             });
         });
         input.click();
-    };
+    }
 
     api.importMessage = function (s) {
         if (!s) return null;

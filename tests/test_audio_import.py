@@ -74,6 +74,22 @@ class PureTest(unittest.TestCase):
             self.assertEqual(ctx.exception.code, code)
         self.assertEqual(os.listdir(self.tmp), [])
 
+    def test_copy_local_keeps_the_original(self):
+        src_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, src_dir, True)
+        src = os.path.join(src_dir, 'brano.wav')
+        with open(src, 'wb') as f:
+            f.write(wav_bytes())
+        path = audio_import.copy_local(src, self.tmp)
+        self.assertTrue(os.path.basename(path).startswith('.up_'))
+        with open(path, 'rb') as a, open(src, 'rb') as b:
+            self.assertEqual(a.read(), b.read())
+        os.remove(path)
+        with self.assertRaises(audio_import.ImportRefused) as ctx:
+            audio_import.copy_local(os.path.join(src_dir, 'manca.wav'), self.tmp)
+        self.assertEqual(ctx.exception.code, 'NOT_FOUND')
+        self.assertEqual(os.listdir(self.tmp), [])
+
 
 class ImporterTest(unittest.TestCase):
     def setUp(self):

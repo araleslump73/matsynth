@@ -113,6 +113,17 @@ def receive(stream, length, directory, free=None):
     return path
 
 
+def copy_local(source, directory, free=None):
+    """Copia un file gia' sul Pi (es. un WAV esportato) in un file temporaneo in `directory`, come `receive`:
+    l'importatore poi cancella la copia, l'originale resta. -> percorso."""
+    try:
+        size = os.path.getsize(source)
+    except OSError:
+        raise ImportRefused('NOT_FOUND', 'File non trovato', {'kind': 'file'})
+    with open(source, 'rb') as stream:
+        return receive(stream, size, directory, free)
+
+
 def _remove(path):
     if path and os.path.exists(path):
         try:
