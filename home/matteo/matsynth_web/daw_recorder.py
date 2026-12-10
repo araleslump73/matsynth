@@ -154,7 +154,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         self.track_names = {i: f'Track {i+1}' for i in range(16)}
         self.track_colors = {i: i for i in range(16)}    # index into 16-color palette
         # Tracce "in uso" (aggiungi/togli traccia): uno slot inattivo e' inerte (niente suono, monitor, registrazione).
-        # Qui tutte attive (compatibilita'); l'app parte con una sola (`reset_active_tracks`).
+        # Qui tutte attive (compatibilita'); l'app parte senza tracce (`reset_active_tracks`).
         self.track_active = {i: True for i in range(16)}
         # Tracce audio (audio_tracks.py): lista di dict, sostituita (mai modificata in place) a ogni cambio.
         self.audio_tracks = []
@@ -1367,8 +1367,6 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                 return None
             if not self.track_active[channel]:
                 return self._nope('NOT_FOUND', 'Traccia non presente', {'channel': channel})
-            if sum(1 for v in self.track_active.values() if v) <= 1:
-                return self._nope('LAST_TRACK', 'Deve restare almeno una traccia', {'channel': channel})
             removed = len(self.tracks[channel])
             self._push_undo(label='Elimina traccia')
             self._set_track(channel, [], array('H'))
@@ -4815,13 +4813,14 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
     @staticmethod
     def _session_active(content):
         """Tracce attive di una sessione. Senza il campo (progetti vecchi, test): quelle con note o clip (la prima,
-        se nessuna). Una traccia con dati e' sempre attiva: un campo incoerente non nasconde mai musica."""
+        se nessuna). Col campo anche nessuna (progetto nuovo vuoto). Una traccia con dati e' sempre attiva: un campo
+        incoerente non nasconde mai musica."""
         given = content.get('track_active')
         active = {ch: bool(given.get(ch, False)) if given is not None else False for ch in range(16)}
         for ch in range(16):
             if content['tracks'].get(ch) or content['clips'].get(ch):
                 active[ch] = True
-        if not any(active.values()):
+        if given is None and not any(active.values()):
             active[0] = True
         return active
 
@@ -4860,15 +4859,16 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         self._content_changed()
 
     def reset_active_tracks(self, active=(0,)):
-        """Parte con le sole tracce `active` (avvio dell'app: una sola traccia, come un progetto nuovo)."""
+        """Parte con le sole tracce `active` (avvio dell'app: nessuna, come un progetto nuovo)."""
         with self._edit_lock:
             self.track_active = {ch: ch in active for ch in range(16)}
             self._update_audible()
 
     @staticmethod
-    def empty_session():
-        """Contenuto di Nuovo progetto (sez. 5.6): una sola traccia."""
-        return {'track_active': {ch: ch == 0 for ch in range(16)},
+    def empty_session(first_track=True):
+        """Sessione vuota. Nuovo progetto (sez. 5.6) la chiede con `first_track=False`: nessuna traccia, si
+        aggiungono con Aggiungi traccia."""
+        return {'track_active': {ch: first_track and ch == 0 for ch in range(16)},
                 'audio': [],
                 'tracks': {ch: [] for ch in range(16)},
                 'event_clips': {ch: array('H') for ch in range(16)},

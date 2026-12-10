@@ -239,6 +239,7 @@ class AudioSettingsApiTest(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(self.app.router.get_part(0)['sound']['program'], 5)          # senza reset_parts: suoni invariati
         self.assertFalse(self.app.daw.armed.get(3))                                     # tracce disarmate
+        self.assertEqual(self.app.daw.active_tracks(), [])                              # nessuna traccia
         r = self.client.post('/api/projects/new', json={'discard_changes': True, 'reset_parts': True})
         self.assertEqual(r.status_code, 200)
         p0 = self.app.router.get_part(0)

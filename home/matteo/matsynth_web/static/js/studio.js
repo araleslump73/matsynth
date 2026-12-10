@@ -605,13 +605,15 @@
         if (counting) el.play.disabled = true;
         renderHistory(playing || rec);
         el.bpm.disabled = playing || rec;
+        Array.prototype.forEach.call(doc.querySelectorAll('[data-bpm-step]'), function (b) { b.disabled = playing || rec; });
+        if (playing || rec) bpmStepStop();
         el.meter.disabled = playing || rec;
         el.click.setAttribute('aria-pressed', String(!!d.metronome_enabled));
         el.loop.setAttribute('aria-pressed', String(!!d.loop_enabled));
-        if (doc.activeElement !== el.bpm && d.bpm && String(Math.round(d.bpm)) !== el.bpm.value) el.bpm.value = String(Math.round(d.bpm));
+        if (doc.activeElement !== el.bpm && ui.bpmPending == null && d.bpm && String(Math.round(d.bpm)) !== el.bpm.value) el.bpm.value = String(Math.round(d.bpm));
         var mt = units.meterOf(d);
         if (d.beats_per_measure) syncMeterSelect(mt);
-        setText(el.tempoBpm, String(chipBpm()));
+        setText(el.tempoBpm, ui.bpmPending != null ? String(ui.bpmPending) : String(chipBpm()));
         var unitNote = $('st-tempo-unit');                // in /8 e /2 il BPM resta in quarti: "♩ = 120"
         if (unitNote) unitNote.hidden = mt.den === 4;
         if (mt.den !== ui.countInDen) fillCountIn(mt);
@@ -621,6 +623,72 @@
         el.tempoBtn.disabled = playing || rec;
         if (ui.clickRow) ui.clickRow.render();
         renderPlayhead();
+    }
+
+    /* ── BPM con - / + (barra e popover Tempo): senza scrivere il valore ──
+     * Un tocco = 1 BPM; tenendo premuto ripete e dopo un po' va a passi di 5. Il display mostra subito il nuovo
+     * valore; si invia una sola volta, a dita ferme (cosi' con clip audio la domanda "adattare?" arriva una volta). */
+    var BPM_COMMIT_MS = 700;
+    function bpmStep(delta) {
+        if (el.bpm.disabled) return;
+        var base = ui.bpmPending != null ? ui.bpmPending : (Number(el.bpm.value) || Math.round(daw().bpm || 120));
+        if (Math.abs(delta) > 1) base = delta > 0 ? Math.floor(base / 5) * 5 : Math.ceil(base / 5) * 5;   // passi tondi
+        var v = Math.max(20, Math.min(300, Math.round(base + delta)));
+        ui.bpmPending = v;
+        el.bpm.value = String(v);
+        setText(el.tempoBpm, String(v));
+        var box = el.tempoBtn;
+        box.classList.remove('is-bump'); void box.offsetWidth; box.classList.add('is-bump');
+        clearTimeout(ui.bpmCommitT);
+        ui.bpmCommitT = setTimeout(bpmCommit, BPM_COMMIT_MS);
+    }
+    function bpmCommit() {
+        clearTimeout(ui.bpmCommitT);
+        if (ui.bpmPending == null) return;
+        if (ui.bpmHold) { ui.bpmCommitT = setTimeout(bpmCommit, BPM_COMMIT_MS); return; }   // ancora premuto
+        ui.bpmPending = null;
+        if (Math.round(daw().bpm) === Number(el.bpm.value) && !Array.isArray(daw().tempo)) return renderTransport();
+        el.bpm.dispatchEvent(new Event('change'));
+    }
+    function bpmStepStop() {
+        if (!ui.bpmHold) return;
+        clearTimeout(ui.bpmHold.t);
+        ui.bpmHold = null;
+    }
+    function bindBpmStep(btn) {
+        var dir = Number(btn.getAttribute('data-bpm-step')) > 0 ? 1 : -1;
+        btn.addEventListener('pointerdown', function (e) {
+            if (e.button !== 0 || btn.disabled) return;
+            e.preventDefault();
+            bpmStepStop();
+            var h = ui.bpmHold = { n: 0, t: 0 };
+            bpmStep(dir);
+            (function again(delay) {
+                h.t = setTimeout(function () {
+                    if (ui.bpmHold !== h) return;
+                    h.n++;
+                    bpmStep(h.n > 10 ? dir * 5 : dir);
+                    again(h.n > 10 ? 160 : 90);
+                }, delay);
+            })(420);
+        });
+        ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (ev) { btn.addEventListener(ev, bpmStepStop); });
+        btn.addEventListener('click', function (e) { if (e.detail === 0) { bpmStep(dir); } });   // tastiera (Invio/Spazio)
+        btn.addEventListener('contextmenu', function (e) { e.preventDefault(); });                // tocco lungo: niente menu
+    }
+
+    // Spia del battito nel display della posizione: lampeggia a ogni movimento, piu' forte sul primo della battuta.
+    var lastLedBeat = '';
+    function beatLed() {
+        var led = el.beatLed;
+        if (!led) return;
+        var t = transport(), b = t.is_playing || t.is_recording ? String(el.bbt.textContent || '').split('.')[1] || '' : '';
+        if (b === lastLedBeat) return;
+        lastLedBeat = b;
+        led.classList.remove('is-beat', 'is-down');
+        if (!b) return;
+        void led.offsetWidth;
+        led.classList.add(b === '1' ? 'is-down' : 'is-beat');
     }
 
     // Annulla/Ripeti in evidenza: il nome dell'ultima azione (es. "Registrazione") compare sotto il pulsante.
@@ -648,9 +716,8 @@
             if (!st) {
                 if (op === 'remove_track') {
                     var rec = !!transport().is_recording;
-                    var last = !model.isAudio(sel().track) && activeCount() <= 1;     // deve restare una traccia MIDI
-                    st = { enabled: !ui.busy && !rec && !last,
-                           reason: rec ? tx('studio.non_disponibile_durante_il_record') : last ? tx('studio.deve_restare_almeno_una_traccia') : tx('studio.attendi') };
+                    st = { enabled: !ui.busy && !rec,
+                           reason: rec ? tx('studio.non_disponibile_durante_il_record') : tx('studio.attendi') };
                 } else if (op === 'clear_all') st = { enabled: !ui.busy && !transport().is_recording, reason: transport().is_recording ? tx('studio.non_disponibile_durante_il_record') : tx('studio.attendi') };
                 else st = { enabled: !ui.busy, reason: tx('studio.attendi_la_risposta_del_comando') };
             }
@@ -720,7 +787,7 @@
             var vw = root.innerWidth || doc.documentElement.clientWidth, vh = root.innerHeight || doc.documentElement.clientHeight;
             pop.style.left = Math.max(8, Math.min(r.left, vw - bw - 8)) + 'px';
             pop.style.top = Math.max(8, Math.min(r.bottom + 6, vh - bh - 8)) + 'px';
-            var f = pop.querySelector('input, select, button');
+            var f = pop.querySelector('[data-pop-focus]') || pop.querySelector('input, select, button');
             if (f && !(root.matchMedia && root.matchMedia('(pointer: coarse)').matches)) f.focus();
         }
         return open;
@@ -1999,7 +2066,6 @@
         }
         if (!Number.isInteger(t) || t < 0 || t > 15) return;
         var d = daw();
-        if (activeCount() <= 1) { showReason(tx('studio.deve_restare_almeno_una_traccia')); return; }
         if (flag(d, 'has_data', t) && !root.confirm(tx('studio.eliminare_la_traccia_n_e_le_sue', { n: t + 1, name: model.trackLabel(d, t) }))) return;
         return edit({ method: 'POST', url: '/api/daw/track/' + t + '/remove', body: {} }, null, function () {
             state.clearSelection();
@@ -2143,12 +2209,16 @@
             case 'inspector': return setInspector(!ui.inspector);
             case 'deselect': state.clearSelection(); ui.cursorBeat = null; renderAll(); return;
             case 'quick-rec':
-                // Stato vuoto: arma la traccia 1 (se nessuna e' armata) e avvia il Record.
+                // Stato vuoto: arma la prima traccia (se nessuna e' armata; se non ce n'e' nessuna la aggiunge) e avvia il Record.
                 var armed = false;
                 for (var a = 0; a < 16; a++) armed = armed || (trackActive(a) && flag(daw(), 'armed', a));
                 var go = function () { transportCmd('record_start', recordOpts(), btn); };
                 if (armed) return go();
-                return simple(btn, api.request('POST', '/api/daw/track/' + firstActive() + '/arm', { armed: true }), function () { refreshIfNoUpdate(); go(); });
+                var armAndGo = function (ch) {
+                    return simple(btn, api.request('POST', '/api/daw/track/' + ch + '/arm', { armed: true }), function () { refreshIfNoUpdate(); go(); });
+                };
+                if (activeCount() === 0) return addTrack(armAndGo);
+                return armAndGo(firstActive());
             case 'editor': return openEditor();
         }
     }
@@ -2439,6 +2509,7 @@
                 });
             }, function () { renderTransport(); el.bpm.value = String(Math.round(daw().bpm)); });
         });
+        Array.prototype.forEach.call(doc.querySelectorAll('[data-bpm-step]'), bindBpmStep);
         var meterOther = $('st-meter-other'), meterNum = $('st-meter-num'), meterDen = $('st-meter-den');
         el.meter.addEventListener('change', function () {
             if (el.meter.value === 'other') {                     // "Altro...": numeratore e denominatore liberi
@@ -2587,7 +2658,8 @@
                 lastText = now;
                 setText(el.bbt, fmtPos(posBeat()));
                 setText(el.time, units.formatTime(posSec()));
-                if (Array.isArray(daw().tempo)) setText(el.tempoBpm, String(chipBpm()));
+                if (Array.isArray(daw().tempo) && ui.bpmPending == null) setText(el.tempoBpm, String(chipBpm()));
+                beatLed();
             }
         });
         state.subscribe('selection', function () { if (visible()) { renderTracks(); renderCommands(); renderInspector(); } });
@@ -2634,6 +2706,7 @@
         el.addRow = $('st-add-row'); el.addBtn = $('st-add-btn');
         el.trackSize = $('st-track-size'); el.hiddenBar = $('st-hidden-bar'); el.hiddenTracks = $('st-hidden-tracks');
         el.dupDest = $('st-dup-dest'); el.dupConfig = $('st-dup-config');
+        el.beatLed = $('st-beat-led');
         el.tempoBtn = $('st-tempo-btn'); el.tempoBpm = $('st-tempo-bpm'); el.tempoMeter = $('st-tempo-meter');
         el.drums = $('st-drums');
         el.soundEmpty = $('st-sound-empty'); el.soundHost = $('st-sound-host'); el.soundBrowser = $('st-browser-host');

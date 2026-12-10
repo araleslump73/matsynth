@@ -269,7 +269,7 @@ del _boot_state
 
 # Inizializza il sistema DAW Multi-Track
 daw = MultiTrackDAW(bpm=120, socketio=socketio, router=router)
-daw.reset_active_tracks()      # si parte con una sola traccia: le altre si aggiungono (aggiungi/togli traccia)
+daw.reset_active_tracks(())    # si parte senza tracce, come un progetto nuovo: si aggiungono con Aggiungi traccia
 
 # Synth Mug-73 (startfluid.sh, sez. 8): strumento "mug73" nel registro (destinazione delle parti); tempo del
 # DAW e livello d'uscita rimandati a mug73d, che non conserva nulla, a ogni (ri)connessione e a ogni cambio.
@@ -5283,7 +5283,7 @@ def api_project_new():
     except ValueError:
         return _respond(err('BAD_REQUEST', 'reset_parts: bool atteso', {'field': 'reset_parts'}))
     try:
-        daw.load_session(daw.empty_session())
+        daw.load_session(daw.empty_session(first_track=False))     # nuovo progetto: nessuna traccia
     except DawError as e:
         return _respond(_store_error(e))
     for ch in range(16):                       # nuovo progetto: nessuna traccia resta armata

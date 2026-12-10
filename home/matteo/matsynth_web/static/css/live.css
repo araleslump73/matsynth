@@ -762,6 +762,7 @@
 .lv-add:disabled { opacity: 0.4; cursor: default; }
 .lv-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }   /* spazio per "avvisi", che sborda dalla riga del titolo */
 .lv-detail-head .ms-card-title { margin: 0; }
+.lv-empty-hint { margin: 8px 0; color: var(--ms-text-dim); }   /* "Nessuna traccia" al posto del pannello della parte */
 
 /* ── Manopole (pan nella strip, effetti nel pannello parte; stesso componente di part_panel.js) ─────────────────
  * Anello = valore (da 7:30 a 4:30; pan parte dal centro), centro = numero. Si trascina in verticale. */

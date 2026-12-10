@@ -834,7 +834,11 @@
             addLi.hidden = activeCount(daw) >= 16;
             addBtn.disabled = addBusy || !!(state.get('transport') || {}).is_recording;
             var audioSel = !!(audio && audio.selected() !== null);
-            if (removeBtn) removeBtn.disabled = removeBusy || !audioSel && activeCount(daw) <= 1 || !!(state.get('transport') || {}).is_recording;
+            var none = activeCount(daw) === 0;
+            if (removeBtn) removeBtn.disabled = removeBusy || !audioSel && none || !!(state.get('transport') || {}).is_recording;
+            // Nessuna traccia MIDI (progetto nuovo): niente pannello di una parte che non c'e', solo l'invito ad aggiungerla.
+            $('lv-part-panel').hidden = audioSel || none;
+            $('lv-no-tracks').hidden = audioSel || !none;
             for (var k = 0; k < 16; k++) {
                 var active = trackActive(daw, k);
                 strips[k].li.hidden = !active;
@@ -1051,7 +1055,6 @@
             onSelect: function (slot) {
                 root.MatSynth.liveAudioSelected = slot;                 // il Rec della barra arma questa traccia
                 $('lv-detail-title').textContent = slot !== null ? tx('audio.traccia_audio') : tx('live.parte_selezionata');
-                $('lv-part-panel').hidden = slot !== null;
                 $('lv-root').classList.toggle('is-audio-selected', slot !== null);
                 drawParts();
             }
@@ -1090,7 +1093,7 @@
             if (audio.selected() !== null) { audio.remove(); return; }
             var daw = state.get('daw') || {};
             var t = selected;
-            if (removeBusy || activeCount(daw) <= 1) return;
+            if (removeBusy || !trackActive(daw, t)) return;
             if (dawFlag(daw, 'has_data', t) && !root.confirm(tx('live.eliminare_la_traccia_n_e_le_sue', { n: t + 1, name: pp.soundTitle(state.getPart(t), pp.instruments.loaded ? pp.instruments.list : null).name }))) return;
             removeBusy = true; drawParts();
             api.request('POST', '/api/daw/track/' + t + '/remove', {}).then(function (r) {

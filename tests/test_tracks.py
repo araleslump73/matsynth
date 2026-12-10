@@ -64,10 +64,10 @@ class DawTrackTests(unittest.TestCase):
         self.assertEqual(daw.track_colors[1], 7)
         self.assertEqual(daw._audible[1], 1)
 
-    def test_cannot_remove_last_track_or_missing_one(self):
+    def test_can_remove_last_track_but_not_missing_one(self):
         daw = _daw()
-        self.assertIsNone(daw.remove_track(0))
-        self.assertEqual(daw.last_error['code'], 'LAST_TRACK')
+        self.assertIsNotNone(daw.remove_track(0))
+        self.assertEqual(daw.active_tracks(), [])
         self.assertIsNone(daw.remove_track(5))
         self.assertEqual(daw.last_error['code'], 'NOT_FOUND')
 
@@ -109,6 +109,17 @@ class DawTrackTests(unittest.TestCase):
         doc['tracks'][2]['active'] = False
         daw3.load_session(ps.project_to_session(doc))
         self.assertTrue(daw3.track_active[2])
+
+    def test_new_project_has_no_tracks_and_stays_empty_when_reopened(self):
+        daw = _daw()
+        daw.load_session(daw.empty_session(first_track=False))
+        self.assertEqual(daw.active_tracks(), [])
+        doc = ps.build_project_doc(daw.snapshot_session(), helpers_sound(), {'id': 'p1', 'name': 'T'})
+        ps.validate_project(doc)
+        daw2 = _daw()
+        daw2.load_session(ps.project_to_session(doc))
+        self.assertEqual(daw2.active_tracks(), [])
+        self.assertEqual(daw2.add_track(), {'channel': 0})                  # la prima aggiunta e' la traccia 1
 
     def test_duplicate_activates_destination(self):
         daw = _daw()
@@ -214,8 +225,10 @@ class TrackRouteTests(_AppCase):
         self.assertEqual(r.status_code, 200, r.get_json())
         self.assertEqual(self.app.daw.active_tracks(), [0])
         r = self.post('/api/daw/track/0/remove')
-        self.assertEqual((r.status_code, r.get_json()['error']['code']), (409, 'LAST_TRACK'))
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertEqual(self.app.daw.active_tracks(), [])
         self.assertEqual(self.post('/api/daw/track/16/remove').status_code, 400)
+        self.post('/api/daw/undo')
         r = self.post('/api/daw/undo')
         self.assertEqual(self.app.daw.active_tracks(), [0, 1])
 

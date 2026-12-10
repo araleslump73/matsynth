@@ -47,12 +47,18 @@
                     <button type="button" class="st-btn st-icon" data-st-cmd="stop" id="st-stop" aria-label="{{ t('shell.stop') }}"><i class="fas fa-stop" aria-hidden="true"></i></button>
                 </div>
                 <div class="st-pos" aria-live="off">
+                    <span id="st-beat-led" class="st-beat-led" aria-hidden="true"></span>
                     <span id="st-bbt" class="st-bbt">1.1.1</span>
                     <span id="st-time" class="st-time">00:00.0</span>
                 </div>
-                <button type="button" class="st-chip" data-st-cmd="tempo" id="st-tempo-btn" aria-expanded="false" aria-controls="st-tempo" title="{{ t('shell.tempo_e_metro') }}">
-                    <span id="st-tempo-unit" class="st-chip-unit" title="{{ t('shell.bpm_in_quarti') }}" hidden>♩=</span><strong id="st-tempo-bpm">120</strong><span class="st-chip-unit"> {{ t('shell.bpm') }}</span> · <span id="st-tempo-meter">4/4</span> <i class="fas fa-caret-down" aria-hidden="true"></i>
-                </button>
+                {# Tempo: - e + cambiano il BPM senza scriverlo (tenere premuto = ripete); il display apre il popover #}
+                <div class="st-tempo-box" role="group" aria-label="{{ t('shell.tempo') }}">
+                    <button type="button" class="st-bpm-step" data-bpm-step="-1" aria-label="{{ t('shell.bpm_giu') }}" title="{{ t('shell.bpm_giu') }}"><i class="fas fa-minus" aria-hidden="true"></i></button>
+                    <button type="button" class="st-chip" data-st-cmd="tempo" id="st-tempo-btn" aria-expanded="false" aria-controls="st-tempo" title="{{ t('shell.tempo_e_metro') }}">
+                        <strong id="st-tempo-bpm">120</strong><span class="st-chip-sub"><span id="st-tempo-unit" title="{{ t('shell.bpm_in_quarti') }}" hidden>♩ </span>{{ t('shell.bpm') }} · <span id="st-tempo-meter">4/4</span></span>
+                    </button>
+                    <button type="button" class="st-bpm-step" data-bpm-step="1" aria-label="{{ t('shell.bpm_su') }}" title="{{ t('shell.bpm_su') }}"><i class="fas fa-plus" aria-hidden="true"></i></button>
+                </div>
                 <div class="st-group">
                     <button type="button" class="st-btn st-toggle" data-st-cmd="metronome" id="st-click" aria-pressed="false" title="{{ t('shell.metronomo') }}"><i class="fas fa-drum" aria-hidden="true"></i><span class="st-btn-label">{{ t('shell.click') }}</span></button>
                     <button type="button" class="st-btn st-toggle" data-st-cmd="loop" id="st-loop" aria-pressed="false" title="{{ t('shell.loop_l') }}"><i class="fas fa-retweet" aria-hidden="true"></i><span class="st-btn-label">{{ t('shell.loop') }}</span></button>
@@ -114,8 +120,16 @@
         {# Popover del tempo: posizionato da studio.js sotto il suo pulsante (coordinate dello schermo) #}
         <div id="st-tempo" class="st-pop st-pop-tempo" role="dialog" aria-label="{{ t('shell.tempo_e_metro') }}" hidden>
             <h3 class="st-pop-title">{{ t('shell.tempo') }}</h3>
+            {# BPM: - / + (tenere premuto = ripete, poi accelera) oppure scritto a mano #}
+            <div class="ms-field st-bpm-field">
+                <span id="st-bpm-lbl">{{ t('shell.bpm') }}</span>
+                <div class="st-bpm-stepper">
+                    <button type="button" class="st-bpm-step" data-bpm-step="-1" aria-label="{{ t('shell.bpm_giu') }}"><i class="fas fa-minus" aria-hidden="true"></i></button>
+                    <input type="number" id="st-bpm" class="ms-select" min="20" max="300" step="1" inputmode="numeric" value="120" aria-labelledby="st-bpm-lbl" data-pop-focus>
+                    <button type="button" class="st-bpm-step" data-bpm-step="1" aria-label="{{ t('shell.bpm_su') }}"><i class="fas fa-plus" aria-hidden="true"></i></button>
+                </div>
+            </div>
             <div class="st-pop-row">
-                <label class="ms-field"><span>{{ t('shell.bpm') }}</span><input type="number" id="st-bpm" class="ms-select" min="20" max="300" step="1" inputmode="numeric" value="120"></label>
                 <label class="ms-field"><span>{{ t('shell.metro') }}</span><select id="st-meter" class="ms-select">
                     {%- for m in ['2/4', '3/4', '4/4', '5/4', '6/8', '7/8', '9/8', '12/8'] %}<option value="{{ m }}"{% if m == '4/4' %} selected{% endif %}>{{ m }}</option>{% endfor -%}
                     <option value="other">{{ t('shell.metro_altro') }}</option></select></label>
