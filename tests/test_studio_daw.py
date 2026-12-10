@@ -924,5 +924,30 @@ class RandomizedIntegrityTests(unittest.TestCase):
                                           'off_beat': start + 0.5, 'note': rnd.choice((60, 64))}])
 
 
+class _FakeSocketIO:
+    def __init__(self):
+        self.events = []
+
+    def emit(self, event, payload=None, namespace=None, **kw):
+        self.events.append((event, payload))
+
+
+class NaturalPlaybackEndTests(unittest.TestCase):
+    """Alla fine del brano il backend deve dire ai client che il trasporto e' fermo."""
+
+    def test_end_of_song_emits_not_playing_state(self):
+        sio = _FakeSocketIO()
+        daw, _, _ = make_daw(socketio=sio)
+        daw.add_note(0, 60, 100, 0.0, 2.0)          # ~1 s a 120 BPM
+        self.assertTrue(daw.start_playback())
+        self.assertTrue(wait_until(lambda: not daw.is_playing, timeout=5.0))
+        self.assertTrue(wait_until(
+            lambda: any(ev == 'daw_state_update' and not p.get('is_playing') for ev, p in sio.events),
+            timeout=5.0), 'nessun daw_state_update con is_playing=false dopo la fine del brano')
+        last = [p for ev, p in sio.events if ev == 'daw_state_update'][-1]
+        self.assertFalse(last['is_playing'])
+        self.assertFalse(last['is_recording'])
+
+
 if __name__ == '__main__':
     unittest.main()

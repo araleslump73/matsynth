@@ -4310,7 +4310,11 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                 self.is_playing = False
                 self.router.release_tracks(range(16))
                 self._restore_controllers()
+                self._stop_metronome()
                 print("[DAW] Riproduzione completata")
+                # Fine naturale del brano: senza questo i client non ricevono is_playing=false
+                # e il pulsante Play resta su "Pausa" finche' non arriva un altro aggiornamento.
+                self._emit_state_change()
                 
         except Exception as e:
             print(f"[DAW] Errore nel loop di riproduzione: {e}")
