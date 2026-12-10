@@ -1134,13 +1134,126 @@
 @keyframes st-sheet-in { from { opacity: 0; transform: translateY(40px); } }
 @keyframes st-pane-in { from { opacity: 0; transform: translateY(6px); } }
 
-/* Traccia Click: sotto le tracce, con muto, solo e volume nell'intestazione e il resto accanto (fermo se si scorre). */
-.st-clickrow { display: flex; min-height: var(--st-row); border-bottom: 1px solid #1d1d2c; }
-.st-clickrow .st-head { --st-row-c: #ffb300; }
-.st-clickrow .st-head-color { background: #ffb300; }
-.st-clickrow .st-head-name { display: flex; align-items: center; cursor: default; }
-.st-clickrow .st-head-btns { grid-template-columns: repeat(2, 36px); margin-right: 38px; }
-.st-click-vol { width: 100%; height: 28px; margin: 0; touch-action: pan-y; }
-.st-click-tools { position: sticky; left: var(--st-head); z-index: 1; align-self: center; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 4px 10px; max-width: calc(100vw - var(--st-head)); font-size: 0.78rem; color: var(--ms-text-dim); }
-.st-click-tools select, .st-click-test { min-height: var(--ms-touch); border-radius: 6px; border: 1px solid var(--ms-border); background: var(--ms-surface-2); color: var(--ms-text); padding: 0 8px; }
-.st-click-test { cursor: pointer; touch-action: manipulation; }
+/* ── Click: pulsante doppio nel trasporto (tamburo + freccia) e popover delle opzioni, tutto ambra ── */
+.st-split { display: inline-flex; align-items: stretch; }
+.ms-tbar .st-split #st-click { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.ms-tbar .st-split-caret { min-width: 26px; width: 26px; padding: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 1px solid rgba(255, 255, 255, 0.08); }
+.ms-tbar .st-split-caret i { font-size: 0.7rem; transition: transform 0.2s ease; }
+.ms-tbar .st-split-caret[aria-expanded="true"] { color: #ffb300; }
+.ms-tbar .st-split-caret[aria-expanded="true"] i { transform: rotate(180deg); }
+.ms-tbar #st-click[aria-pressed="true"] { color: #ffcf5c; box-shadow: inset 0 -3px 0 #ffb300, 0 0 12px rgba(255, 179, 0, 0.35); }
+
+.st-pop-click {
+    --ck: #ffb300; --ck-hi: #ffd54f; --ck-glow: rgba(255, 179, 0, 0.45);
+    width: min(340px, calc(100vw - 24px)); padding: 16px; border: 1px solid rgba(255, 179, 0, 0.45); border-radius: 18px; overflow: hidden;
+    background:
+        radial-gradient(140% 90% at 0% 0%, rgba(255, 179, 0, 0.16), transparent 55%),
+        radial-gradient(120% 80% at 100% 100%, rgba(255, 112, 67, 0.10), transparent 60%),
+        linear-gradient(180deg, rgba(28, 24, 36, 0.97), rgba(14, 13, 20, 0.98));
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 22px 50px rgba(0, 0, 0, 0.7), 0 0 40px rgba(255, 179, 0, 0.12);
+    -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+    transform-origin: top left;
+}
+.st-pop-click.is-on { box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 22px 50px rgba(0, 0, 0, 0.7), 0 0 56px rgba(255, 179, 0, 0.26); }
+/* Riga di luce in alto che scorre piano: il popover "respira" quando il click e' acceso */
+.st-pop-click::before {
+    content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; pointer-events: none;
+    background: linear-gradient(90deg, transparent, var(--ck), var(--ck-hi), var(--ck), transparent); background-size: 200% 100%; opacity: 0.35;
+}
+.st-pop-click.is-on::before { opacity: 1; }
+
+.ck-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.ck-icon {
+    position: relative; flex: 0 0 44px; height: 44px; display: grid; place-items: center; border-radius: 14px; font-size: 1.2rem;
+    color: #6d6480; background: linear-gradient(160deg, #2a2635, #1a1722); border: 1px solid #3a3548; transition: color 0.25s, background 0.25s, box-shadow 0.25s;
+}
+.st-pop-click.is-on .ck-icon { color: #2b1d00; background: linear-gradient(160deg, var(--ck-hi), var(--ck) 55%, #ff8f00); border-color: #ffe082; box-shadow: 0 0 18px var(--ck-glow); }
+.ck-icon::after { content: ""; position: absolute; inset: -2px; border-radius: 16px; border: 2px solid var(--ck); opacity: 0; pointer-events: none; }
+.ck-icon.is-hit::after { animation: ck-ring 0.6s ease-out; }
+.ck-title { flex: 1 1 auto; min-width: 0; }
+.ck-title h3 { margin: 0; font-size: 1.15rem; font-weight: 800; letter-spacing: 0.3px; color: #fff; }
+.ck-sub { display: block; margin-top: 1px; font-size: 0.74rem; font-weight: 600; color: #a89cb8; font-variant-numeric: tabular-nums; letter-spacing: 0.4px; }
+
+/* Interruttore grande */
+.ck-switch {
+    position: relative; flex: 0 0 60px; width: 60px; height: 34px; padding: 0; border-radius: 17px; cursor: pointer; touch-action: manipulation;
+    background: #262330; border: 1px solid #423c52; box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.6); transition: background 0.25s, border-color 0.25s, box-shadow 0.25s;
+}
+.ck-knob {
+    position: absolute; top: 3px; left: 3px; width: 26px; height: 26px; border-radius: 50%;
+    background: linear-gradient(180deg, #8d86a0, #5d5770); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6); transition: transform 0.28s cubic-bezier(0.3, 1.5, 0.5, 1), background 0.25s;
+}
+.ck-switch[aria-checked="true"] { background: linear-gradient(90deg, #ff8f00, var(--ck)); border-color: #ffe082; box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.3), 0 0 16px var(--ck-glow); }
+.ck-switch[aria-checked="true"] .ck-knob { transform: translateX(26px); background: linear-gradient(180deg, #fff, #ffe9b0); }
+.ck-switch:focus-visible { outline: 2px solid var(--ck-hi); outline-offset: 3px; }
+.ck-switch:not([aria-checked="true"]):focus-visible { box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.6); }
+
+/* Pallini del battito: il primo della battuta e' piu' grande */
+.ck-beats {
+    display: flex; align-items: center; justify-content: center; gap: 12px; height: 44px; margin: 0 0 14px; padding: 0 12px; border-radius: 12px;
+    background: rgba(0, 0, 0, 0.32); border: 1px solid rgba(255, 255, 255, 0.05); box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+.ck-beats.is-many { gap: 5px; }
+.ck-dot { flex: 0 0 auto; width: 12px; height: 12px; border-radius: 50%; background: #2c2838; box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.7); }
+.ck-dot.is-first { width: 18px; height: 18px; background: #3a2c10; box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.7), 0 0 0 2px rgba(255, 179, 0, 0.25); }
+.ck-beats.is-many .ck-dot { width: 9px; height: 9px; }
+.ck-beats.is-many .ck-dot.is-first { width: 13px; height: 13px; }
+.ck-dot.is-hit { animation: ck-hit 0.42s ease-out; }
+.ck-dot.is-first.is-hit { animation: ck-hit-down 0.55s ease-out; }
+.st-pop-click:not(.is-on) .ck-dot.is-hit { animation-name: ck-hit-dim; }
+
+.ck-label { margin: 0 0 6px; font-size: 0.68rem; font-weight: 800; letter-spacing: 1.2px; text-transform: uppercase; color: #8d82a0; }
+
+/* Suoni come chip: toccandone uno si sente */
+.ck-sounds { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.ck-chip {
+    display: inline-flex; align-items: center; gap: 6px; min-height: 38px; padding: 0 12px; border-radius: 19px; cursor: pointer; touch-action: manipulation;
+    font-size: 0.8rem; font-weight: 700; color: #cfc6dc; background: rgba(255, 255, 255, 0.04); border: 1px solid #3a3548;
+    transition: transform 0.15s ease, background 0.2s, color 0.2s, box-shadow 0.2s, border-color 0.2s;
+}
+.ck-chip i { font-size: 0.72rem; color: #8d82a0; transition: color 0.2s; }
+.ck-chip:hover { border-color: #6a5f80; transform: translateY(-1px); }
+.ck-chip:active { transform: scale(0.95); }
+.ck-chip[aria-checked="true"] { color: #2b1d00; background: linear-gradient(180deg, var(--ck-hi), var(--ck)); border-color: #ffe082; box-shadow: 0 0 14px var(--ck-glow); }
+.ck-chip[aria-checked="true"] i { color: #5a3d00; }
+
+/* Volume: binario che si riempie d'ambra */
+.ck-vol { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; color: #8d82a0; }
+.ck-range { --v: 100%; flex: 1 1 auto; min-width: 0; height: 34px; margin: 0; -webkit-appearance: none; appearance: none; background: transparent; cursor: pointer; touch-action: pan-y; }
+.ck-range::-webkit-slider-runnable-track { height: 8px; border-radius: 4px; background: linear-gradient(90deg, #ff8f00, var(--ck) var(--v), #2c2838 var(--v)); box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.5); }
+.ck-range::-moz-range-track { height: 8px; border-radius: 4px; background: linear-gradient(90deg, #ff8f00, var(--ck) var(--v), #2c2838 var(--v)); }
+.ck-range::-webkit-slider-thumb { -webkit-appearance: none; width: 24px; height: 24px; margin-top: -8px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff, #ffe082 45%, var(--ck)); border: 0; box-shadow: 0 0 0 4px rgba(255, 179, 0, 0.18), 0 2px 8px rgba(0, 0, 0, 0.6); }
+.ck-range::-moz-range-thumb { width: 24px; height: 24px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff, #ffe082 45%, var(--ck)); border: 0; box-shadow: 0 0 0 4px rgba(255, 179, 0, 0.18), 0 2px 8px rgba(0, 0, 0, 0.6); }
+.ck-range:focus-visible { outline: none; box-shadow: none; }
+.st-pop-click button:focus-visible, .st-pop-click select:focus-visible { outline: 2px solid var(--ck-hi); outline-offset: 2px; }
+.ck-range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 5px rgba(255, 213, 79, 0.45); }
+.ck-vol-val { flex: 0 0 3.2em; text-align: right; font-size: 0.82rem; font-weight: 800; color: var(--ck-hi); font-variant-numeric: tabular-nums; }
+
+.ck-row { display: flex; align-items: flex-end; gap: 8px; }
+.ck-field { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 6px; margin: 0; font-size: 0.68rem; font-weight: 800; letter-spacing: 1.2px; text-transform: uppercase; color: #8d82a0; }
+.ck-field select {
+    min-height: 42px; width: 100%; padding: 0 10px; border-radius: 10px; font-size: 0.85rem; font-weight: 600; letter-spacing: 0; text-transform: none;
+    color: #fff; background: #1f1c28; border: 1px solid #3a3548;
+}
+.ck-field select:focus { border-color: var(--ck); outline: none; box-shadow: 0 0 0 3px rgba(255, 179, 0, 0.2); }
+.ck-solo, .ck-test { min-height: 42px; border-radius: 10px; cursor: pointer; touch-action: manipulation; font-weight: 800; transition: transform 0.15s, box-shadow 0.2s, background 0.2s; }
+.ck-solo { flex: 0 0 42px; padding: 0; font-size: 0.85rem; color: #a89cb8; background: #1f1c28; border: 1px solid #3a3548; }
+.ck-solo[aria-pressed="true"] { color: #002a22; background: linear-gradient(180deg, #64ffda, #00bfa5); border-color: #a7ffeb; box-shadow: 0 0 12px rgba(29, 233, 182, 0.45); }
+.ck-test { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 8px; padding: 0 14px; font-size: 0.85rem; color: var(--ck-hi); background: rgba(255, 179, 0, 0.08); border: 1px solid rgba(255, 179, 0, 0.5); }
+.ck-test:hover:not(:disabled) { background: rgba(255, 179, 0, 0.16); box-shadow: 0 0 14px rgba(255, 179, 0, 0.25); }
+.ck-test:active:not(:disabled) { transform: scale(0.96); }
+.ck-test:disabled { opacity: 0.4; cursor: default; }
+.ck-test i { font-size: 0.7rem; }
+.ck-note { margin: 10px 0 0; font-size: 0.75rem; color: #a89cb8; }
+
+@keyframes ck-hit { 0% { background: var(--ck-hi); box-shadow: 0 0 14px var(--ck), 0 0 4px #fff; transform: scale(1.5); } 100% { background: #2c2838; transform: scale(1); } }
+@keyframes ck-hit-down { 0% { background: #fff; box-shadow: 0 0 22px var(--ck), 0 0 8px var(--ck-hi); transform: scale(1.6); } 100% { background: #3a2c10; transform: scale(1); } }
+@keyframes ck-hit-dim { 0% { background: #6d6480; transform: scale(1.25); } 100% { transform: scale(1); } }
+@keyframes ck-ring { 0% { opacity: 0.9; transform: scale(1); } 100% { opacity: 0; transform: scale(1.35); } }
+@media (prefers-reduced-motion: no-preference) {
+    .st-pop-click:not([hidden]) { animation: ck-pop-in 0.26s cubic-bezier(0.2, 1.3, 0.4, 1); }
+    .st-pop-click.is-on::before { animation: ck-shine 3s linear infinite; }
+}
+@media (prefers-reduced-motion: reduce) { .ck-dot.is-hit, .ck-icon.is-hit::after { animation-duration: 0.01s; } }
+@keyframes ck-pop-in { from { opacity: 0; transform: translateY(-8px) scale(0.94); } }
+@keyframes ck-shine { from { background-position: 200% 0; } to { background-position: -200% 0; } }

@@ -621,7 +621,7 @@
         if (tnote) tnote.hidden = !Array.isArray(d.tempo);
         setText(el.tempoMeter, mt.text);
         el.tempoBtn.disabled = playing || rec;
-        if (ui.clickRow) ui.clickRow.render();
+        if (ui.clickPop) ui.clickPop.render();
         renderPlayhead();
     }
 
@@ -686,6 +686,7 @@
         if (b === lastLedBeat) return;
         lastLedBeat = b;
         led.classList.remove('is-beat', 'is-down');
+        if (ui.clickPop) ui.clickPop.beat(b);
         if (!b) return;
         void led.offsetWidth;
         led.classList.add(b === '1' ? 'is-down' : 'is-beat');
@@ -772,7 +773,7 @@
     function showEmptyHint() { ui.emptyDismissed = false; if (el.root) renderEmpty(); }
 
     /* ── Popover (tempo, altre opzioni, quantizza): uno alla volta, chiusi da Esc o da un tocco fuori ── */
-    var POPS = { tempo: 'st-tempo-btn', more: 'st-more-btn', quant: 'st-quant-btn' };
+    var POPS = { tempo: 'st-tempo-btn', more: 'st-more-btn', quant: 'st-quant-btn', clickpop: 'st-click-more' };
     function openPop(name, force) {
         var pop = el[name], btn = $(POPS[name]);
         var open = force === undefined ? pop.hidden : !!force;
@@ -781,6 +782,7 @@
         });
         pop.hidden = !open;
         btn.setAttribute('aria-expanded', String(open));
+        if (open && name === 'clickpop' && ui.clickPop) ui.clickPop.open();
         if (open) {
             // Sotto il pulsante, sempre dentro lo schermo (position: fixed; il tempo vive nella barra in alto).
             var r = btn.getBoundingClientRect(), bw = pop.offsetWidth, bh = pop.offsetHeight;
@@ -2205,6 +2207,7 @@
             case 'remove-track': return removeTrack(sel().track);
             case 'quantize': return toggleQuant();
             case 'tempo': return openPop('tempo');
+            case 'click-opts': return openPop('clickpop');
             case 'more': $('st-countin').value = String(countIn()); return openPop('more');   // preferenza condivisa: riallinea
             case 'inspector': return setInspector(!ui.inspector);
             case 'deselect': state.clearSelection(); ui.cursorBeat = null; renderAll(); return;
@@ -2686,7 +2689,7 @@
         el.root = $('st-root');
         if (!el.root) return;
         ['rows', 'scroll', 'content', 'playhead', 'cursor', 'density', 'ruler', 'bpm', 'meter', 'snap', 'play',
-            'record', 'undo', 'redo', 'click', 'loop', 'bbt', 'time', 'reason', 'swatches', 'cutline', 'quant', 'selbar', 'inspector', 'empty', 'tempo', 'more'].forEach(function (k) { el[k] = $('st-' + k); });
+            'record', 'undo', 'redo', 'click', 'loop', 'bbt', 'time', 'reason', 'swatches', 'cutline', 'quant', 'selbar', 'inspector', 'empty', 'tempo', 'more', 'clickpop'].forEach(function (k) { el[k] = $('st-' + k); });
         el.inspector = $('st-inspector'); el.clipOps = $('st-clip-ops'); el.inspVol = $('st-insp-vol'); el.inspVolText = $('st-insp-voltext'); el.inspEq = $('st-insp-eq'); el.inspLoad = $('st-insp-load');
         el.soundAudio = $('st-sound-audio'); el.inputSel = $('st-au-input-insp'); el.inputNote = $('st-au-input-note');
         el.nav = $('st-nav'); el.navThumb = $('st-nav-thumb'); el.navCanvas = $('st-nav-canvas'); el.navPlayhead = $('st-nav-playhead');
@@ -2727,7 +2730,8 @@
         el.returnStart.checked = ui.returnToStart;
         el.root.querySelector('#st-follow').setAttribute('aria-pressed', String(ui.follow));
         buildRows();
-        if (MS.studioClick) ui.clickRow = MS.studioClick.mount(el.rows, { api: api, daw: daw, toast: toast, refresh: refreshIfNoUpdate });
+        if (MS.studioClick) ui.clickPop = MS.studioClick.mount(el.clickpop, { api: api, daw: daw, toast: toast, refresh: refreshIfNoUpdate,
+            playing: isActive, bpm: chipBpm, meter: function () { return units.meterOf(daw()); } });
         buildSwatches();
         setTool('select');
         wire();

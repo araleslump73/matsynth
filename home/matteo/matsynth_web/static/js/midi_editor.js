@@ -341,6 +341,11 @@
             .then(function () { ui.previewBusy = false; });
     }
 
+    function seekBeat(beat) {
+        return api.command ? api.command('transport_cmd', { cmd: 'seek_beat', beat: beat }, { method: 'POST', url: '/api/daw/seek_beat', body: { beat: beat } })
+            : api.request('POST', '/api/daw/seek_beat', { beat: beat });
+    }
+
     function transportCmd(cmd, btn) {
         var urls = { play_start: '/api/daw/play/start', play_stop: '/api/daw/play/stop', stop_all: '/api/daw/stop_all' };
         if (btn) btn.disabled = true;
@@ -975,9 +980,7 @@
             color: trackColor, showReason: showReason, requestDraw: scheduleDraw,
             edit: function (req) { return edit(req, null, null); },
             seekPlay: function (beat) {
-                var seek = api.command ? api.command('transport_cmd', { cmd: 'seek_beat', beat: beat }, { method: 'POST', url: '/api/daw/seek_beat', body: { beat: beat } })
-                    : api.request('POST', '/api/daw/seek_beat', { beat: beat });
-                return seek.then(function (r) {
+                return seekBeat(beat).then(function (r) {
                     if (!r.ok) { toast(errorText(r), 'error'); return false; }
                     return transportCmd('play_start').then(function () { return true; });
                 });
@@ -1292,7 +1295,11 @@
         });
         el.ruler.addEventListener('click', function (e) {
             var p = local(e, el.ruler);
-            ui.cursorBeat = M.snapBeat(M.xToBeat(view(), p.x), ui.snap);
+            var beat = M.snapBeat(M.xToBeat(view(), p.x), ui.snap);
+            ui.cursorBeat = beat;
+            // Come il righello dello Studio: Play riparte dal punto toccato (non durante la registrazione).
+            if (transport().is_recording) showReason(tx('studio.spostare_la_posizione_durante_il'));
+            else seekBeat(beat).then(function (r) { if (r && !r.ok) toast(errorText(r), 'error'); });
             renderCommands(); scheduleDraw();
         });
         root.addEventListener('resize', function () { if (visible()) { scheduleDraw(); renderEvents(false); } });

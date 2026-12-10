@@ -60,7 +60,11 @@
                     <button type="button" class="st-bpm-step" data-bpm-step="1" aria-label="{{ t('shell.bpm_su') }}" title="{{ t('shell.bpm_su') }}"><i class="fas fa-plus" aria-hidden="true"></i></button>
                 </div>
                 <div class="st-group">
-                    <button type="button" class="st-btn st-toggle" data-st-cmd="metronome" id="st-click" aria-pressed="false" title="{{ t('shell.metronomo') }}"><i class="fas fa-drum" aria-hidden="true"></i><span class="st-btn-label">{{ t('shell.click') }}</span></button>
+                    {# Click: il tamburo accende/spegne, la freccia apre le opzioni (suono, volume, uscita, solo, prova) #}
+                    <div class="st-split">
+                        <button type="button" class="st-btn st-toggle" data-st-cmd="metronome" id="st-click" aria-pressed="false" title="{{ t('shell.metronomo') }}"><i class="fas fa-drum" aria-hidden="true"></i><span class="st-btn-label">{{ t('shell.click') }}</span></button>
+                        <button type="button" class="st-btn st-split-caret" data-st-cmd="click-opts" id="st-click-more" aria-expanded="false" aria-controls="st-clickpop" aria-label="{{ t('click.opzioni') }}" title="{{ t('click.opzioni') }}"><i class="fas fa-chevron-down" aria-hidden="true"></i></button>
+                    </div>
                     <button type="button" class="st-btn st-toggle" data-st-cmd="loop" id="st-loop" aria-pressed="false" title="{{ t('shell.loop_l') }}"><i class="fas fa-retweet" aria-hidden="true"></i><span class="st-btn-label">{{ t('shell.loop') }}</span></button>
                 </div>
                 <div class="st-group">
@@ -118,6 +122,7 @@
             </div>
         </div>
         {# Popover del tempo: posizionato da studio.js sotto il suo pulsante (coordinate dello schermo) #}
+        <div id="st-clickpop" class="st-pop st-pop-click" role="dialog" aria-label="{{ t('click.opzioni') }}" hidden></div>
         <div id="st-tempo" class="st-pop st-pop-tempo" role="dialog" aria-label="{{ t('shell.tempo_e_metro') }}" hidden>
             <h3 class="st-pop-title">{{ t('shell.tempo') }}</h3>
             {# BPM: - / + (tenere premuto = ripete, poi accelera) oppure scritto a mano #}
