@@ -152,13 +152,22 @@
     function posBeat() { return model.positionBeats(daw(), posSec()); }
     function cursorOrPlayhead() { return ui.cursorBeat !== null ? ui.cursorBeat : posBeat(); }
     // Metro del brano (units.js): {num, den, groups, barBeats, pulseBeats, text}.
+    // E' il metro della battuta 1; coi cambi di metro (meter_map.js) quello di un punto e' meterAt(beat).
     function meterNow() { return units.meterOf(daw()); }
-    function fmtBeat(b) { var m = meterNow(); return units.beatsToBBT(b, m.num, m.den).text; }
-    // Battuta.pulsazione.sedicesimo della testina: il tick aggiorna il metro in `transport` prima dello stato completo.
-    function fmtPos(b) {
-        var t = transport(), d = daw();
-        return units.beatsToBBT(b, t.beats_per_measure || d.beats_per_measure || 4, t.beat_unit || d.beat_unit || 4).text;
+    var mmCache = { key: null, map: null };
+    function meterKey() {
+        var d = daw();
+        return [d.beats_per_measure, d.beat_unit, String(d.beat_groups || ''), JSON.stringify(d.meter_changes || [])].join('|');
     }
+    function meterMapNow() {
+        var key = meterKey();
+        if (mmCache.key !== key) { mmCache.key = key; mmCache.map = MS.meterMap.of(daw()); }
+        return mmCache.map;
+    }
+    function meterAt(b) { return meterMapNow().meterAt(b); }
+    function fmtBeat(b) { return meterMapNow().bbt(b).text; }
+    // Battuta.pulsazione.sedicesimo della testina, con i cambi di metro.
+    function fmtPos(b) { return meterMapNow().bbt(b).text; }
     function trackLayout() { return model.trackGeometry(ui.rowSizes, hiddenNow(), laneExtra(), ui.zoomY); }
     function laneExtra() { var ex = []; if (lanes) for (var t = 0; t < 16; t++) ex[t] = lanes.extra(t); return ex; }
 
@@ -461,6 +470,9 @@
         var geometry = trackLayout();
         el.content.style.width = (HEAD_W + width) + 'px';
         var mt = units.meterOf(d);                                                // pulsazione: in /8 l'ottavo
+        var freeGrid = !meterMapNow().isConstant;           // coi cambi di metro battute e pulsazioni le disegna il canvas
+        el.content.style.setProperty('--st-bar-color', freeGrid ? 'transparent' : 'rgba(255, 255, 255, 0.20)');
+        el.content.style.setProperty('--st-beat-color', freeGrid ? 'transparent' : 'rgba(255, 255, 255, 0.11)');
         el.content.style.setProperty('--st-beat', (ui.ppb * mt.pulseBeats) + 'px');
         el.content.style.setProperty('--st-measure', (ui.ppb * mt.barBeats) + 'px');
         var subGrid = ui.snap > 0 && ui.snap < mt.pulseBeats && ui.snap * ui.ppb >= 8;        // stessa soglia dell'editor note
@@ -637,7 +649,13 @@
         if (mt.den !== ui.countInDen) fillCountIn(mt);
         var tnote = $('st-bpm-tempo-note');
         if (tnote) tnote.hidden = !Array.isArray(d.tempo);
-        setText(el.tempoMeter, mt.text);
+        var here = meterAt(posBeat());
+        setText(el.tempoMeter, here.text);
+        el.tempoMeter.classList.toggle('has-changes', !meterMapNow().isConstant);
+        if (ui.meterPop) {
+            ui.meterPop.render();
+            ui.meterPop.renderList($('st-meter-changes'), Math.max(2, meterMapNow().barAt(cursorOrPlayhead()).index + 1));
+        }
         el.tempoBtn.disabled = playing || rec;
         if (ui.clickPop) ui.clickPop.render();
         renderPlayhead();
@@ -848,14 +866,14 @@
             setText(el.clipId, String(one.id));
             setText(el.clipFrom, fmtBeat(one.start_beat));
             setText(el.clipTo, fmtBeat(one.end_beat));
-            setText(el.clipLen, fmtLen(one.end_beat - one.start_beat));
+            setText(el.clipLen, fmtLen(one.start_beat, one.end_beat));
             if (doc.activeElement !== el.clipStart) el.clipStart.value = String(one.start_beat);
             if (doc.activeElement !== el.clipEnd) el.clipEnd.value = String(one.end_beat);
             el.clipStart.step = String(ui.snap > 0 ? ui.snap : 0.01);
             el.clipEnd.step = el.clipStart.step;
         }
         drawClipPreview(one, s.track);
-        if (MS.studioDrums) MS.studioDrums.update(el.drums, one && !model.isAudio(s.track) ? one : null, s.track, meterNow().barBeats, !!(transport().is_recording || daw().is_counting_in), drumsOptions(s.track));
+        if (MS.studioDrums) MS.studioDrums.update(el.drums, one && !model.isAudio(s.track) ? one : null, s.track, (one ? meterAt(one.start_beat) : meterNow()).barBeats, !!(transport().is_recording || daw().is_counting_in), drumsOptions(s.track));
         el.trackEmpty.hidden = hasTrack;
         el.trackForm.hidden = !hasTrack;
         var audioSel = hasTrack && model.isAudio(s.track);
@@ -900,10 +918,10 @@
     }
 
     // Durata di una clip: in battute se sono intere, altrimenti in battiti.
-    function fmtLen(beats) {
-        var bars = beats / meterNow().barBeats, whole = Math.round(bars);
-        if (whole >= 1 && Math.abs(bars - whole) < 1e-6) return whole === 1 ? tx('studio.1_battuta') : tx('studio.n_battute', { n: whole });
-        return tx('studio.n_battiti', { n: Math.round(beats * 100) / 100 });
+    function fmtLen(a, b) {
+        var m = meterMapNow(), ra = m.barAt(a), rb = m.barAt(b), whole = rb.index - ra.index;
+        if (whole >= 1 && Math.abs(ra.start - a) < 1e-6 && Math.abs(rb.start - b) < 1e-6) return whole === 1 ? tx('studio.1_battuta') : tx('studio.n_battute', { n: whole });
+        return tx('studio.n_battiti', { n: Math.round((b - a) * 100) / 100 });
     }
 
     // Anteprima della clip selezionata (scheda Clip): un piccolo piano roll nel colore della traccia sulla griglia delle
@@ -915,8 +933,8 @@
         cv.hidden = !show;
         var w = cv.clientWidth, h = cv.clientHeight;
         if (!show || !w || !h) { ui.previewKey = null; return; }
-        var d = daw(), color = trackColor(d, t), m = meterNow();
-        var key = [one.id, one.start_beat, one.end_beat, color, w, h, m.text, ui.noteMapRev].join('|');
+        var d = daw(), color = trackColor(d, t), mmap = meterMapNow();
+        var key = [one.id, one.start_beat, one.end_beat, color, w, h, meterKey(), ui.noteMapRev].join('|');
         if (ui.previewKey === key) return;
         ui.previewKey = key;
         var dpr = Math.min(2, root.devicePixelRatio || 1);
@@ -925,13 +943,14 @@
         c.setTransform(dpr, 0, 0, dpr, 0, 0);
         c.clearRect(0, 0, w, h);
         var a = one.start_beat, b = one.end_beat, kx = w / Math.max(0.25, b - a);
-        function gridLines(step, style) {
-            if ((b - a) / step > 96) return;
-            c.fillStyle = style;
-            for (var g = Math.ceil(a / step - 1e-9) * step; g < b - 1e-9; g += step) c.fillRect(Math.round((g - a) * kx), 0, 1, h);
-        }
-        gridLines(m.pulseBeats, 'rgba(255, 255, 255, 0.05)');
-        gridLines(m.barBeats, 'rgba(255, 255, 255, 0.14)');
+        // griglia: pulsazioni e battute vere (anche coi cambi di metro); troppo fitte = solo le battute
+        var ticks = mmap.rulerTicks(a, b, 1e4).filter(function (tk) { return tk.beat >= a - 1e-9 && tk.beat < b - 1e-9; });
+        var dense = ticks.length > 96;
+        ticks.forEach(function (tk) {
+            if (!tk.major && dense) return;
+            c.fillStyle = tk.major ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.05)';
+            c.fillRect(Math.round((tk.beat - a) * kx), 0, 1, h);
+        });
         var tr = ui.noteMap && ui.noteMap.tracks && (ui.noteMap.tracks[t] || ui.noteMap.tracks[String(t)]);
         var notes = (tr && tr.notes) || [], list = [], lo = 127, hi = 0;
         for (var i = model.firstNoteFrom(notes, a - ((tr && tr.maxLen) || 0)); i < notes.length && notes[i][1] < b; i++) {
@@ -1064,10 +1083,11 @@
             daw: daw, transport: transport, ppb: function () { return ui.ppb; }, scrollLeft: function () { return el.scroll.scrollLeft; },
             snap: function () { return ui.snap; }, fmtBeat: fmtBeat, posBeat: posBeat, cursorBeat: function () { return ui.cursorBeat; },
             beatsPerMeasure: function () { return daw().beats_per_measure || 4; }, busy: function () { return ui.busy; },
-            beatUnit: function () { return meterNow().den; }, barBeats: function () { return meterNow().barBeats; },
+            beatUnit: function () { return meterAt(cursorOrPlayhead()).den; }, barBeats: function () { return meterAt(cursorOrPlayhead()).barBeats; },
             tempoFxBusy: function () { return ui.tempoFx; }, showReason: showReason,
             edit: function (req) { return edit(req, null, null); }, relayout: function () { ui.laneW = null; scheduleCanvas(); },
-            rulerTicks: function (from, to) { var m = meterNow(); return model.rulerTicks(from, to, ui.ppb, m.num, m.den); },
+            rulerTicks: function (from, to) { return model.rulerTicks(from, to, ui.ppb, meterMapNow()); },
+            meterMap: meterMapNow,
             seekPlay: function (beat) {
                 return transportCmd('seek_beat', { beat: beat }).then(function (r) {
                     if (!r || !r.ok) return false;
@@ -1116,7 +1136,7 @@
             contentWidth: function () { return HEAD_W + Math.ceil(ui.totalBeats * ui.ppb); }, viewWidth: function () { return el.scroll.clientWidth - HEAD_W; },
             relayout: renderAll, busy: function () { return ui.busy; }, showReason: showReason,
             edit: function (req) { return edit(req, null, null); }, beatsPerMeasure: function () { return daw().beats_per_measure || 4; },
-            barBeats: function () { return meterNow().barBeats; },
+            barBeats: function () { return meterAt(cursorOrPlayhead()).barBeats; },
             seekPlay: function (beat) {
                 return transportCmd('seek_beat', { beat: beat }).then(function (r) {
                     if (!r || !r.ok) return false;
@@ -1170,12 +1190,34 @@
             g.fillRect(lx + lw - 6, 18, 6, 14);
         }
         g.font = '11px system-ui, sans-serif';
-        model.rulerTicks(from, to + 1, ui.ppb, d.beats_per_measure || 4, d.beat_unit || 4).forEach(function (tk) {
+        var mmap = meterMapNow(), flags = [];
+        var ticks = model.rulerTicks(from, to + 1, ui.ppb, mmap);
+        ticks.forEach(function (tk) {
             var x = Math.round(model.beatToX(tk.beat, ui.ppb) - sl) + 0.5;
-            g.fillStyle = tk.major ? '#9a9cb0' : '#3a3a52';
-            g.fillRect(x, tk.major ? 10 : 22, 1, tk.major ? 22 : 10);
+            g.fillStyle = tk.change ? '#c9a2ff' : tk.major ? '#9a9cb0' : '#3a3a52';
+            g.fillRect(x, tk.major ? 10 : 22, tk.change ? 2 : 1, tk.major ? 22 : 10);
             if (tk.label) { g.fillStyle = '#e6e6ee'; g.fillText(tk.label, x + 3, 21); }
         });
+        // Cambi di metro: bandierina viola col nuovo metro all'inizio della battuta (tocco = la si cambia)
+        g.font = 'bold 10px system-ui, sans-serif';
+        ticks.forEach(function (tk) {
+            if (!tk.change) return;
+            var x = Math.round(model.beatToX(tk.beat, ui.ppb) - sl);
+            var tw = Math.ceil(g.measureText(tk.change).width) + 10;
+            g.save();
+            g.shadowColor = 'rgba(179, 136, 255, 0.8)'; g.shadowBlur = 8;
+            var grad = g.createLinearGradient(0, 0, 0, 12);
+            grad.addColorStop(0, '#d1b3ff'); grad.addColorStop(1, '#8e5cf0');
+            g.fillStyle = grad;
+            g.beginPath();
+            g.moveTo(x, 0); g.lineTo(x + tw, 0); g.lineTo(x + tw - 3, 6); g.lineTo(x + tw, 12); g.lineTo(x, 12); g.closePath();
+            g.fill();
+            g.restore();
+            g.fillStyle = '#1a0b33';
+            g.fillText(tk.change, x + 4, 10);
+            flags.push({ x0: x - 4, x1: x + tw + 4, bar: Number(tk.label) });
+        });
+        ui.meterFlags = flags;
         // Densita' (eventi, inclusi quelli liberi fuori dai clip)
         var dc = el.density;
         var geometry = trackLayout();
@@ -1189,6 +1231,14 @@
         var c = dc.getContext('2d');
         c.setTransform(dpr, 0, 0, dpr, 0, 0);
         c.clearRect(0, 0, w, h);
+        if (!mmap.isConstant) {
+            // Coi cambi di metro la griglia a ripetizione del CSS non basta: battute e pulsazioni si disegnano qui.
+            ticks.forEach(function (tk) {
+                var gx = Math.round(model.beatToX(tk.beat, ui.ppb) - sl);
+                c.fillStyle = tk.change ? 'rgba(179, 136, 255, 0.45)' : tk.major ? 'rgba(255, 255, 255, 0.20)' : 'rgba(255, 255, 255, 0.11)';
+                c.fillRect(gx, 0, tk.change ? 2 : 1, h);
+            });
+        }
         var nm = ui.noteMap && ui.noteMap.tracks;
         if (nm) {
             for (var t = 0; t < 16; t++) {
@@ -1915,7 +1965,25 @@
         scheduleCanvas();
     }
 
+    // Cambi di metro dal righello: la battuta sotto il puntatore (da 1).
+    function rulerBar(clientX) {
+        return meterMapNow().barAt(model.xToBeat(rulerX(clientX), ui.ppb) + 1e-6).index + 1;
+    }
+    function openMeterAt(bar, e) {
+        if (!ui.meterPop) return;
+        closePops();
+        ui.meterPop.open(bar, e.clientX, el.ruler.getBoundingClientRect().bottom);
+    }
+    function meterFlagAt(e) {
+        var rect = el.ruler.getBoundingClientRect(), x = e.clientX - rect.left, y = e.clientY - rect.top;
+        if (y > 16) return null;
+        var hit = (ui.meterFlags || []).filter(function (f) { return x >= f.x0 && x <= f.x1; })[0];
+        return hit ? hit.bar : null;
+    }
+
     function onRulerTap(e) {
+        var flag = meterFlagAt(e);
+        if (flag) { openMeterAt(flag, e); return; }
         var rect = el.ruler.getBoundingClientRect();
         var beat = model.snapBeat(model.xToBeat(e.clientX - rect.left + el.scroll.scrollLeft, ui.ppb), ui.snap);
         if (transport().is_recording) { showReason(tx('studio.spostare_la_posizione_durante_il')); return; }
@@ -2252,7 +2320,8 @@
         if (countInByBars()) { var b = Number(state.getPref('rec.countInBars', 0)); return [0, 1, 2].indexOf(b) >= 0 ? b : 0; }
         var n = Number(state.getPref('rec.countIn', 0)); return [0, 2, 4, 8].indexOf(n) >= 0 ? n : 0;
     }
-    function countInBeats() { var m = meterNow(); return countInByBars(m) ? countIn() * m.barBeats : countIn(); }
+    // Le battute del preconteggio sono quelle del punto da cui parte il Record (coi cambi di metro).
+    function countInBeats() { var m = meterAt(posBeat()); return countInByBars() ? countIn() * m.barBeats : countIn(); }
     function countInText() { return tx(countInByBars() ? 'studio.n_battute' : 'studio.n_battiti', { n: countIn() }); }
     // Le scelte del preconteggio seguono il metro (battiti o battute).
     function fillCountIn(m) {
@@ -2433,6 +2502,7 @@
         if (k === ' ' && !(e.target.closest && e.target.closest('button'))) { e.preventDefault(); onTransport(transport().is_recording ? 'stop' : 'play'); return; }
         if (k === 'Escape') {
             if (ui.ctxOpen) { closeCtx(); return; }
+            if (ui.meterPop && ui.meterPop.isOpen()) { ui.meterPop.close(); return; }
             if (Object.keys(POPS).some(function (n) { return !el[n].hidden; })) { closePops(); return; }
             state.clearSelection(); ui.cursorBeat = null; renderAll();
         }
@@ -2501,6 +2571,17 @@
         el.ruler.addEventListener('pointermove', onRulerMove);
         el.ruler.addEventListener('pointerup', onRulerUp);
         el.ruler.addEventListener('pointercancel', function () { ui.rulerDown = null; ui.loopDrag = null; scheduleCanvas(); });
+        // Tocco lungo, tasto destro o doppio clic su una battuta: "Metro dalla battuta N"
+        el.ruler.addEventListener('contextmenu', function (e) { e.preventDefault(); ui.rulerDown = null; ui.loopDrag = null; openMeterAt(rulerBar(e.clientX), e); });
+        el.ruler.addEventListener('dblclick', function (e) { e.preventDefault(); openMeterAt(rulerBar(e.clientX), e); });
+        var mlist = $('st-meter-changes');
+        if (mlist) mlist.addEventListener('click', function (e) {
+            var b = e.target.closest('[data-mt-bar]');
+            if (!b || !ui.meterPop) return;
+            var r = el.tempo.getBoundingClientRect();
+            closePops();
+            ui.meterPop.open(Number(b.getAttribute('data-mt-bar')), r.left + 24, r.top + 20);
+        });
         el.scroll.addEventListener('scroll', scheduleCanvas, { passive: true });
         el.scroll.addEventListener('scroll', function () { if (lanes) lanes.refresh(); }, { passive: true });
         el.nav.addEventListener('pointerdown', onNavDown);
@@ -2750,6 +2831,9 @@
         buildRows();
         if (MS.studioClick) ui.clickPop = MS.studioClick.mount(el.clickpop, { api: api, daw: daw, toast: toast, refresh: refreshIfNoUpdate,
             playing: isActive, bpm: chipBpm, meter: function () { return units.meterOf(daw()); } });
+        if (MS.studioMeter) ui.meterPop = MS.studioMeter.mount({ api: api, daw: daw, tx: tx, toast: toast, errorText: errorText,
+            busy: function () { return isActive() || daw().is_counting_in ? tx('metro.ferma') : ''; },
+            done: function () { refreshIfNoUpdate(); renderAll(); } });
         buildSwatches();
         setTool('select');
         wire();
@@ -2764,6 +2848,8 @@
                 if (el[n].contains(e.target) || $(POPS[n]).contains(e.target)) return;
                 openPop(n, false);
             });
+            if (ui.meterPop && ui.meterPop.isOpen() && !ui.meterPop.contains(e.target) && !el.ruler.contains(e.target)
+                && !(e.target.closest && e.target.closest('#st-meter-changes'))) ui.meterPop.close();
         }, true);
         // Doppio tocco su un clip o su una corsia: apre i dettagli.
         el.rows.addEventListener('dblclick', function (e) { if (e.target.closest('.st-lane')) setInspector(true); });

@@ -20,7 +20,6 @@ automazioni) come quelle di una clip MIDI; sbloccandola le modifiche si perdono.
 sblocca, e sbloccandola torna a seguire il brano (si rigenera).
 """
 
-import math
 import time
 from array import array
 
@@ -73,9 +72,14 @@ class DrummerClipsMixin:
         """drummer.drum_meter del metro del brano: come lo suona il batterista (DrumShape), o None se non lo suona."""
         return drummer.drum_meter(self.beats_per_measure, getattr(self, 'beat_unit', 4), getattr(self, 'beat_groups', None))
 
+    def _drum_playable(self):
+        """Il batterista sa suonare almeno uno dei metri del brano (con i cambi di metro: un tratto in un metro che
+        non sa suonare resta muto, il resto suona)."""
+        return any(drummer.drum_meter(*m) is not None for _bar, m in self.meter_map.key)
+
     def _refuse_drum_meter(self):
-        """True (con errore DRUM_METER) se il batterista non sa suonare il metro del brano."""
-        if self._drum_meter() is not None:
+        """True (con errore DRUM_METER) se il batterista non sa suonare nessun metro del brano."""
+        if self._drum_playable():
             return False
         text = f"{self.beats_per_measure}/{getattr(self, 'beat_unit', 4)}"
         self._nope('DRUM_METER', f'Il batterista non suona in {text}: la battuta deve avere almeno due pulsazioni',
@@ -125,21 +129,24 @@ class DrummerClipsMixin:
                     rings[ch] = got
         return rings
 
-    def _drum_context(self, follow, music, made, shape):
+    def _drum_context(self, follow, music, made, shape, origin=0.0):
         """Il SongContext per una scelta di "Segui": 'auto' = tutte le tracce
         tranne il canale 10 (di solito batteria), un numero = quella traccia. `shape` = drummer.drum_meter: il
-        contesto e' nei movimenti del batterista (la musica divisa per shape.scale, battute da shape.bar)."""
+        contesto e' nei movimenti del batterista (la musica divisa per shape.scale, battute da shape.bar).
+        `origin` = inizio (quarti) del tratto a metro costante: le battute si contano da li' (cambi di metro), e
+        della musica conta quella da li' in poi."""
         if follow == 'none':
             return None
-        if follow in made:
-            return made[follow]
+        mk = (follow, shape, origin)
+        if mk in made:
+            return made[mk]
         if follow == 'auto':
             source, guide = {ch: n for ch, n in music.items() if ch != 9}, None
         else:
             source, guide = ({follow: music[follow]} if follow in music else {}), follow
         rings = {ch: r for ch, r in getattr(self, '_drum_rings', {}).items() if ch in source}
         # quanto tiene un suono, in battiti: al tempo del brano (beat 0), anche con la traccia Tempo
-        key = (follow, shape.bar, shape.scale, tuple((ch, id(n)) for ch, n in sorted(source.items())),
+        key = (follow, shape.bar, shape.scale, origin, tuple((ch, id(n)) for ch, n in sorted(source.items())),
                float(self.bpm), tuple(sorted((ch, r[0]) for ch, r in rings.items())))
         cache = self.__dict__.setdefault('_drum_ctx_cache', {})
         if key not in cache:
@@ -148,36 +155,48 @@ class DrummerClipsMixin:
             pedal = {ch: p for ch, p in getattr(self, '_drum_pedal', {}).items() if ch in source}
             k = shape.scale
             ring = {ch: sound_ring.in_beats(r[1], float(self.bpm) / k) for ch, r in rings.items()}
+            if origin:
+                o = origin
+                source = {ch: [(n, v, s - o, e - o) for n, v, s, e in notes if s >= o - 1e-9]
+                          for ch, notes in source.items()}
+                source = {ch: notes for ch, notes in source.items() if notes}
+                pedal = {ch: [(a - o, b - o) for a, b in p if b > o] for ch, p in pedal.items()}
             if k != 1:
                 source = {ch: [(n, v, s / k, e / k) for n, v, s, e in notes] for ch, notes in source.items()}
                 pedal = {ch: [(a / k, b / k) for a, b in p] for ch, p in pedal.items()}
             cache[key] = drum_follow.build(source, shape.bar, guide, pedal, ring) if source else None
-        made[follow] = cache[key]
-        return made[follow]
+        made[mk] = cache[key]
+        return made[mk]
 
     def _drum_plan(self):
         """{id clip: argomenti della generazione} per tutte le clip batterista; in
-        `self._drum_ctx` il brano ascoltato da ognuna. Gli argomenti contengono la
+        `self._drum_ctx` il brano ascoltato da ogni tratto. Gli argomenti contengono la
         firma di cio' che la clip ascolta: se la musica intorno cambia, cambiano.
-        Una clip bloccata ha None: non si rigenera mai (e sbloccandola si rigenera)."""
-        dm = self._drum_meter()
+        Una clip bloccata ha None: non si rigenera mai (e sbloccandola si rigenera).
+
+        Una clip che attraversa cambi di metro si suona a TRATTI, uno per metro: argomenti =
+        (canale, ((inizio, fine, origine, shape, bpm, impostazioni, prima, dopo, end_fill, firma), ...)).
+        Ogni tratto conta le battute dalla sua origine (l'inizio del metro); fra un tratto e l'altro il
+        batterista continua (niente intro, fill prima del cambio); intro solo nel primo, finale solo
+        nell'ultimo. Un tratto in un metro che non sa suonare ha shape None: resta muto."""
         per_channel = {ch: sorted((c for c in self.clips[ch] if 'drums' in c),
                                   key=lambda c: (c['start_beat'], c['id'])) for ch in range(16)}
         if not any(per_channel.values()):
             self._drum_ctx = {}
             return {}
-        if dm is None:
+        if not self._drum_playable():
             # Metro che il batterista non sa suonare: le clip restano come sono (firma vuota) e tornano a seguire
             # il brano appena si torna a un metro supportato (la firma cambia, quindi si rigenerano).
             self._drum_ctx = {}
             return {int(c['id']): None for clips in per_channel.values() for c in clips}
-        bar = dm.bar_beats                                     # la battuta in quarti del brano
+        mm = self.meter_map
         music, made = self._drum_music(), {}
         plan, contexts = {}, {}
         for ch, clips in per_channel.items():
             for i, c in enumerate(clips):
+                cid = int(c['id'])
                 if is_locked(c):
-                    plan[int(c['id'])] = None
+                    plan[cid] = None
                     continue
                 prev = clips[i - 1] if i else None
                 nxt = clips[i + 1] if i + 1 < len(clips) else None
@@ -189,20 +208,44 @@ class DrummerClipsMixin:
                 if nxt is not None and float(nxt['start_beat']) <= end + 1e-6:
                     # La clip dopo entra qui: se anticipa, il lancio lo fa lei.
                     end = float(nxt['start_beat'])
-                    off_grid = end % bar
-                    end_fill = min(off_grid, bar - off_grid) < 1e-6
+                    end_fill = abs(mm.bar_floor(end) - end) < 1e-6
                 else:
                     nxt = None
                 follow = c['drums'].get('follow', 'auto')
-                ctx = self._drum_context(follow if follow != ch else 'none', music, made, dm)
-                contexts[int(c['id'])] = ctx
-                # Il tempo all'inizio della clip: abbellimenti, tasca e umanizzazione sono in ms, quindi un
-                # cambio di tempo riscrive le note.
-                plan[int(c['id'])] = (ch, start, end, dm, float(self.tempo.bpm_at(start)), _sound(c['drums']),
-                                      _sound(prev['drums']) if prev else None, _sound(nxt['drums']) if nxt else None,
-                                      end_fill, ctx.signature(start / dm.scale, end / dm.scale) if ctx else None)
+                own = _sound(c['drums'])
+                segs = [(max(start, s0), min(end, s1), s0, m) for s0, s1, _bar, m in mm.segments(start, end)]
+                segs = [g for g in segs if g[1] > g[0] + 1e-9] or [(start, end, segs[0][2], segs[0][3])]
+                parts = []
+                for j, (a, b, origin, m) in enumerate(segs):
+                    first, last = j == 0, j == len(segs) - 1
+                    dm = drummer.drum_meter(*m)
+                    if dm is None:
+                        parts.append((a, b, origin, None, 0.0, None, None, None, True, None))
+                        continue
+                    ctx = self._drum_context(follow if follow != ch else 'none', music, made, dm, origin)
+                    contexts[(cid, j)] = ctx
+                    # Il tempo all'inizio del tratto: abbellimenti, tasca e umanizzazione sono in ms, quindi un
+                    # cambio di tempo riscrive le note.
+                    p_prev = (_sound(prev['drums']) if prev else None) if first else own
+                    p_next = (_sound(nxt['drums']) if nxt else None) if last else own
+                    parts.append((a, b, origin, dm, float(self.tempo.bpm_at(a)), own, p_prev, p_next,
+                                  end_fill if last else True,
+                                  ctx.signature((a - origin) / dm.scale, (b - origin) / dm.scale) if ctx else None))
+                plan[cid] = (ch, tuple(parts))
         self._drum_ctx = contexts
         return plan
+
+    def _drum_generate(self, cid, ch, parts):
+        """Le note di una clip batterista dai suoi tratti (_drum_plan), in quarti del brano."""
+        out = []
+        for j, (a, b, origin, shape, bpm, settings, prev, nxt, end_fill, _sig) in enumerate(parts):
+            if shape is None:
+                continue                                        # metro che il batterista non sa suonare: tace
+            notes = drummer.generate_in(shape, settings, a - origin, b - origin, bpm, channel=ch,
+                                        prev_settings=prev, next_settings=nxt, end_fill=end_fill,
+                                        context=self._drum_ctx.get((cid, j)))
+            out += [(round(beat + origin, 6), data) for beat, data in notes] if origin else notes
+        return out
 
     def _sync_drums_locked(self):
         """Riscrive le note delle clip batterista cambiate durante la modifica."""
@@ -210,7 +253,7 @@ class DrummerClipsMixin:
         if before is None or self.is_recording:
             return
         plan = self._drum_plan()
-        if self._drum_meter() is None:
+        if not self._drum_playable():
             self._drum_synced = plan                    # niente da suonare: le note restano quelle di prima
             return False
         # Le clip bloccate (args None) restano come sono.
@@ -221,10 +264,8 @@ class DrummerClipsMixin:
             keep = [i for i, cid in enumerate(ids) if cid not in mine]
             new_events = [events[i] for i in keep]
             new_ids = array('H', [ids[i] for i in keep])
-            for cid, (_ch, start, end, shape, bpm, settings, prev, nxt, end_fill, _sig) in mine.items():
-                generated = drummer.generate_in(
-                    shape, settings, start, end, bpm, channel=ch, prev_settings=prev,
-                    next_settings=nxt, end_fill=end_fill, context=self._drum_ctx.get(cid))
+            for cid, (_ch, parts) in mine.items():
+                generated = self._drum_generate(cid, ch, parts)
                 new_events += generated
                 new_ids += array('H', [cid]) * len(generated)
             self._set_sorted(ch, new_events, new_ids)
@@ -374,12 +415,12 @@ class DrummerClipsMixin:
             if self._refuse_transport() or not self.check_revision(expected_revision):
                 return None
             new_track = not self.track_active[channel]
-            bpb = self._drum_meter().bar_beats                    # battuta in quarti (7/8 -> 3.5)
+            mm = self.meter_map                                   # battute vere, anche coi cambi di metro
             last = max((float(c['end_beat']) for c in self.clips[channel]), default=0.0)
             if self.tracks[channel]:
                 last = max(last, self.tracks[channel][-1][0])
-            start = float(math.ceil(last / bpb - 1e-9) * bpb)
-            end = start + bars * bpb
+            start = float(mm.bar_ceil(last))
+            end = float(mm.add_bars(start, bars))
             if end > project_store.MAX_BEAT:
                 return self._nope('BAD_REQUEST', 'Non c\'e\' piu\' spazio sulla traccia', {'field': 'channel'})
             new_id = self._alloc_clip_id()                  # PRIMA dell'undo

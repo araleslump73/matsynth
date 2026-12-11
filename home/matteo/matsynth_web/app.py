@@ -1912,7 +1912,7 @@ def _transport_start_record(channel, return_to_start=None, count_in_beats=None):
     fino a 16 o a 2 battute se piu' lunghe."""
     if count_in_beats is None:
         count_in_beats = 0
-    elif not _count_in_ok(count_in_beats, daw.meter):
+    elif not _count_in_ok(count_in_beats, daw.meter_map.meter_at(daw.tempo.s2b(daw.timeline_position))):
         return err('BAD_REQUEST', 'count_in_beats: multiplo della pulsazione, 0-16 (o 2 battute) atteso',
                    {'field': 'count_in_beats'})
     if return_to_start is None:
@@ -2279,6 +2279,24 @@ def daw_set_time_signature():
         return _respond(err('BAD_REQUEST', "Time signature non supportato", {'field': 'beats_per_measure'}))
     except Exception as e:
         return _respond(err('BAD_REQUEST', str(e), {'field': 'beats_per_measure'}))
+
+
+@app.route('/api/daw/meter', methods=['PUT'])
+def daw_put_meter():
+    """Cambi di metro a meta' brano, tutti insieme: {changes: [{bar, beats_per_measure, beat_unit?, beat_groups?}],
+    expected_revision?}. `bar` da 2 (la battuta 1 e' il metro del brano, /api/daw/time_signature). Annullabile
+    ("Cambia metro"); [] li toglie tutti."""
+    try:
+        data = _studio_json()
+        rev, bad = _expected_revision(data)
+        if bad:
+            return _respond(bad)
+        if not isinstance(data.get('changes'), list):
+            return _respond(err('BAD_REQUEST', 'changes: array atteso', {'field': 'changes'}))
+        return _studio_result(daw.set_meter_changes(data['changes'], rev), 'Metro non cambiato',
+                              **daw.meter_fields())
+    except Exception as e:
+        return _respond(err('INTERNAL', str(e)))
 
 
 @app.route('/api/daw/metronome/toggle', methods=['POST'])

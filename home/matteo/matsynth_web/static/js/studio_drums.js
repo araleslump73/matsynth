@@ -279,6 +279,19 @@
             read.appendChild(stat);
         });
         wrap.appendChild(read);
+        // Segui: quale traccia ascolta il batterista. Sta col pad perche' cambia cosa suona quanto il pad stesso.
+        var follow = el('label', { class: 'st-dr-follow', title: tx('drummer.spiega_segui') });
+        var followName = el('span', { class: 'st-dr-follow-name' });
+        followName.appendChild(el('i', { class: 'fas fa-route', 'aria-hidden': 'true' }));
+        followName.appendChild(el('span', {}, tx('drummer.segui')));
+        follow.appendChild(followName);
+        ui.follow = el('select', { class: 'ms-select' });
+        [['auto', tx('drummer.segui_tutte')], ['none', tx('drummer.segui_nessuna')]].forEach(function (o) {
+            ui.follow.appendChild(el('option', { value: o[0] }, o[1]));
+        });
+        ui.followKey = '';
+        follow.appendChild(ui.follow);
+        wrap.appendChild(follow);
         parent.appendChild(wrap);
         ui.pad = { el: pad, puck: puck, gx: gx, gy: gy, read: read, nums: nums, drag: null, value: null };
 
@@ -428,9 +441,6 @@
         ui.pickup = select(moreBody, tx('drummer.entrata'), PICKUPS.map(function (p) { return [p, pickupLabel(p)]; }));
         ui.intro = select(moreBody, tx('drummer.intro'), translated(INTROS));
         ui.ending = select(moreBody, tx('drummer.finale'), translated(ENDINGS));
-        ui.follow = select(moreBody, tx('drummer.segui'), [['auto', tx('drummer.segui_tutte')], ['none', tx('drummer.segui_nessuna')]]);
-        ui.followKey = '';
-        moreBody.appendChild(el('p', { class: 'ms-note' }, tx('drummer.spiega_segui')));
         more.appendChild(moreBody);
         box.appendChild(more);
 

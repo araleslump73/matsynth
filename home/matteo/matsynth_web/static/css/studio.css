@@ -204,8 +204,8 @@
    (il loro fondo e' quasi opaco e la nasconderebbe) e sotto la clip selezionata; non intercetta i tocchi. */
 .st-lane::after {
     content: ""; position: absolute; inset: 0; z-index: 2; pointer-events: none;
-    background-image: linear-gradient(to right, rgba(255, 255, 255, 0.20) 1px, transparent 1px),
-                      linear-gradient(to right, rgba(255, 255, 255, 0.11) 1px, transparent 1px),
+    background-image: linear-gradient(to right, var(--st-bar-color, rgba(255, 255, 255, 0.20)) 1px, transparent 1px),
+                      linear-gradient(to right, var(--st-beat-color, rgba(255, 255, 255, 0.11)) 1px, transparent 1px),
                       linear-gradient(to right, var(--st-sub-color, transparent) 1px, transparent 1px);
     background-size: var(--st-measure, 256px) 100%, var(--st-beat, 64px) 100%, var(--st-sub, 64px) 100%;
 }
@@ -744,6 +744,16 @@
 .st-dr-stat-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 0.72rem; font-weight: 700; color: var(--ms-text-dim); }
 .st-dr-stat-num { min-width: 3.2em; text-align: right; font-size: 1rem; font-weight: 800; color: #fff; font-variant-numeric: tabular-nums; }
 .st-dr-padread:disabled { opacity: 0.5; }
+.st-dr-follow {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 10px; min-height: 44px;
+    padding: 0 6px 0 12px; box-sizing: border-box; border: 1px solid #245a6e; border-radius: 10px;
+    background: linear-gradient(90deg, rgba(0, 212, 255, 0.10), transparent 70%), var(--dr-panel);
+    box-shadow: inset 0 0 0 1px rgba(0, 212, 255, 0.06), 0 0 14px rgba(0, 212, 255, 0.08);
+}
+.st-dr-follow-name { display: flex; align-items: center; gap: 7px; font-size: 0.78rem; font-weight: 800; letter-spacing: 0.4px; color: #fff; }
+.st-dr-follow-name i { color: var(--ms-accent); font-size: 0.8rem; }
+.st-dr-follow .ms-select { min-width: 0; margin: 0; font-size: 0.9rem; }
+.st-dr-follow:has(select:disabled) { opacity: 0.5; }
 
 /* Riquadri (Tocco, Tutta la traccia): slider su una riga, nome | barra | valore, alta 44 px. */
 .st-dr-pace { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
@@ -1281,3 +1291,86 @@
 @media (prefers-reduced-motion: reduce) { .ck-dot.is-hit, .ck-icon.is-hit::after { animation-duration: 0.01s; } }
 @keyframes ck-pop-in { from { opacity: 0; transform: translateY(-8px) scale(0.94); } }
 @keyframes ck-shine { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+
+/* ══ Cambi di metro (studio_meter.js): viola, come le bandierine sul righello ══════════════════════ */
+.st-pop-meter {
+    --mt: #b388ff; --mt-hi: #d1b3ff; --mt-glow: rgba(179, 136, 255, 0.45);
+    width: min(330px, calc(100vw - 24px)); padding: 16px; border: 1px solid rgba(179, 136, 255, 0.5); border-radius: 18px; overflow: hidden;
+    background:
+        radial-gradient(140% 90% at 0% 0%, rgba(179, 136, 255, 0.18), transparent 55%),
+        radial-gradient(120% 80% at 100% 100%, rgba(0, 212, 255, 0.08), transparent 60%),
+        linear-gradient(180deg, rgba(26, 22, 40, 0.97), rgba(13, 12, 22, 0.98));
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 22px 50px rgba(0, 0, 0, 0.7), 0 0 44px rgba(179, 136, 255, 0.18);
+    -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+}
+.st-pop-meter.is-in { animation: mt-in 0.22s cubic-bezier(0.2, 1.2, 0.4, 1); }
+@keyframes mt-in { from { opacity: 0; transform: translateY(-6px) scale(0.96); } to { opacity: 1; transform: none; } }
+.st-pop-meter::before {
+    content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; pointer-events: none;
+    background: linear-gradient(90deg, transparent, var(--mt), var(--mt-hi), var(--mt), transparent); background-size: 200% 100%;
+    animation: mt-shine 3s linear infinite;
+}
+@keyframes mt-shine { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+.st-pop-meter.is-busy { pointer-events: none; opacity: 0.7; }
+.mt-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.mt-icon {
+    flex: 0 0 44px; height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center; border-radius: 14px;
+    color: #1a0b33; background: linear-gradient(160deg, var(--mt-hi), var(--mt) 55%, #7c4dff); border: 1px solid #e3d0ff;
+    box-shadow: 0 0 18px var(--mt-glow); font-weight: 900; line-height: 0.95;
+}
+.mt-icon b { font-size: 1.05rem; border-bottom: 2px solid rgba(26, 11, 51, 0.6); padding: 0 3px; }
+.mt-icon i { font-style: normal; font-size: 0.85rem; }
+.mt-title { flex: 1 1 auto; min-width: 0; }
+.mt-title h3 { margin: 0; font-size: 1.1rem; font-weight: 800; color: #fff; }
+.mt-sub { display: block; margin-top: 1px; font-size: 0.74rem; font-weight: 600; color: #b9a8d8; }
+.mt-close { flex: 0 0 auto; width: 38px; height: 38px; border-radius: 50%; border: 1px solid #3c3354; background: rgba(255, 255, 255, 0.04); color: #b9a8d8; cursor: pointer; }
+.mt-close:hover { color: #fff; border-color: var(--mt); }
+.mt-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
+.mt-chip {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 54px; border-radius: 12px; cursor: pointer;
+    touch-action: manipulation; color: #ddd0f5; background: rgba(255, 255, 255, 0.04); border: 1px solid #3c3354; line-height: 1;
+    transition: transform 0.15s ease, background 0.2s, box-shadow 0.2s, border-color 0.2s, color 0.2s;
+}
+.mt-chip b { font-size: 1.15rem; font-weight: 900; padding: 0 4px 2px; border-bottom: 2px solid currentColor; }
+.mt-chip i { font-style: normal; font-size: 0.95rem; font-weight: 800; padding-top: 2px; }
+.mt-chip:hover { border-color: #7d68a8; transform: translateY(-1px); }
+.mt-chip:active { transform: scale(0.94); }
+.mt-chip[aria-checked="true"] { color: #1a0b33; background: linear-gradient(180deg, var(--mt-hi), var(--mt)); border-color: #e3d0ff; box-shadow: 0 0 16px var(--mt-glow); }
+.mt-chip:focus-visible, .mt-ok:focus-visible, .mt-remove:focus-visible { outline: 2px solid var(--mt-hi); outline-offset: 2px; }
+.mt-other { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; font-size: 0.78rem; font-weight: 700; color: #b9a8d8; }
+.mt-other > span { flex: 1 1 auto; }
+.mt-other input, .mt-other select {
+    width: 58px; min-height: 40px; padding: 0 6px; border-radius: 10px; border: 1px solid #3c3354; background: #17131f; color: #fff; font-weight: 800; text-align: center;
+}
+.mt-ok {
+    min-height: 40px; padding: 0 14px; border-radius: 10px; cursor: pointer; font-weight: 800; color: var(--mt-hi);
+    background: rgba(179, 136, 255, 0.1); border: 1px solid rgba(179, 136, 255, 0.55);
+}
+.mt-ok:hover { background: rgba(179, 136, 255, 0.2); box-shadow: 0 0 14px rgba(179, 136, 255, 0.3); }
+.mt-remove {
+    display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 42px; margin-top: 2px; border-radius: 10px; cursor: pointer;
+    font-weight: 800; font-size: 0.82rem; color: #ff8a80; background: rgba(255, 82, 82, 0.08); border: 1px solid rgba(255, 82, 82, 0.4);
+}
+.mt-remove[hidden] { display: none; }
+.mt-remove:hover { background: rgba(255, 82, 82, 0.16); }
+.mt-note { margin: 10px 0 0; font-size: 0.74rem; color: #a89cb8; }
+
+/* Lista nel popover Tempo */
+.mt-list-head { margin: 4px 0 6px; font-size: 0.68rem; font-weight: 800; letter-spacing: 1.2px; text-transform: uppercase; color: #a98be0; }
+.mt-list { display: flex; flex-direction: column; gap: 6px; }
+.mt-row, .mt-add {
+    display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 0 12px; border-radius: 10px; cursor: pointer;
+    touch-action: manipulation; font-weight: 700; font-size: 0.82rem; text-align: left;
+}
+.mt-row { color: #e6dcf8; background: rgba(179, 136, 255, 0.08); border: 1px solid rgba(179, 136, 255, 0.35); }
+.mt-row-bar { flex: 1 1 auto; }
+.mt-row-meter { padding: 2px 8px; border-radius: 6px; color: #1a0b33; background: linear-gradient(180deg, #d1b3ff, #b388ff); font-weight: 900; box-shadow: 0 0 10px rgba(179, 136, 255, 0.4); }
+.mt-row i { color: #a98be0; font-size: 0.72rem; }
+.mt-row:hover { border-color: #b388ff; }
+.mt-add { color: #c9b3f0; background: transparent; border: 1px dashed rgba(179, 136, 255, 0.5); }
+.mt-add:hover { background: rgba(179, 136, 255, 0.08); }
+#st-tempo-meter.has-changes { color: #d1b3ff; text-shadow: 0 0 8px rgba(179, 136, 255, 0.6); }
+@media (prefers-reduced-motion: reduce) {
+    .st-pop-meter.is-in, .st-pop-meter::before { animation: none; }
+    .mt-chip, .mt-chip:hover, .mt-chip:active { transition: none; transform: none; }
+}

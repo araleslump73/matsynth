@@ -26,6 +26,8 @@ from audio_tracks import AudioTracksMixin
 from drummer_clips import DrummerClipsMixin, is_locked
 import beat_click
 import meter
+import meter_map as meter_map_mod
+from meter_map import MeterMap, MeterError
 import tempo_map
 from tempo_map import TempoMap, TempoError
 
@@ -114,6 +116,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         self.beats_per_measure = 4       # numeratore del metro (4/4 di default, meter.py)
         self.beat_unit = 4               # denominatore: 4 = quarto, 8 = ottavo
         self.beat_groups = None          # raggruppamento delle pulsazioni (tupla), None = automatico
+        self.meter_changes = ()          # cambi di metro dopo la battuta 1: ((indice da 0, Meter), ...), meter_map.py
         self.slot_beats = 0.125          # risoluzione densità (1/8 di beat)
         self.socketio = socketio  # WebSocket per notifiche real-time
 
@@ -476,7 +479,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         che termina nella stessa battuta (o al suo inizio) si allunga, altrimenti ne nasce uno di
         battute intere, senza sovrapporsi ai vicini. Il clip prende tutti gli eventi liberi della parte
         nuova. Da chiamare sotto _edit, dopo _push_undo."""
-        bar = self.bar_beats
+        mm = self.meter_map
         while True:
             events, ids = self.tracks[ch], self._ids(ch)
             free = [i for i, c in enumerate(ids) if c == 0]
@@ -486,10 +489,10 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             if not loose:
                 return
             beat, _on, off = min(loose)
-            lo = float(beat // bar * bar)
-            hi = lo + bar
+            _bar, lo, length = mm.bar_at(beat)
+            hi = lo + length
             if off >= 0:                       # nota lunga: battute intere fino al suo rilascio
-                hi = max(hi, float(-(-sub[off][0] // bar) * bar))
+                hi = max(hi, float(mm.bar_ceil(sub[off][0])))
             hi = min([hi, project_store.MAX_BEAT]
                      + [c['start_beat'] for c in self.clips[ch] if c['start_beat'] > beat])
             before = [c for c in self.clips[ch] if c['end_beat'] <= beat]
@@ -763,8 +766,9 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         """D38: un click per pulsazione del metro per `n` quarti (accento sul primo di ogni battuta e
         sugli inizi dei gruppi, contando a ritroso dalla partenza), poi il Record. Tempi assoluti da un
         t0 unico: nessuna deriva accumulata."""
-        m = self.meter
-        pd = self.tempo.spb_at(self.tempo.s2b(self.timeline_position)) * m.pulse_beats   # il tempo da cui parte il Record
+        start = self.tempo.s2b(self.timeline_position)
+        m = self.meter_map.meter_at(start)                    # il metro della battuta da cui parte il Record
+        pd = self.tempo.spb_at(start) * m.pulse_beats         # e il suo tempo
         pulses = int(round(n / m.pulse_beats))
         cancel = self._count_in_cancel
         try:
@@ -1405,7 +1409,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                 'audio': list(self.audio_tracks)
             }
             if transport:
-                snap['transport'] = (self.tempo, self.tempo_track, self.meter)
+                snap['transport'] = (self.tempo, self.tempo_track, self.meter, self.meter_changes)
             return snap
 
     # Nome leggibile dell'azione annullabile, ricavato dalla funzione che chiama
@@ -1474,7 +1478,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             self.audio_tracks = list(snapshot['audio'])
             self._update_audible()
         if 'transport' in snapshot:
-            self.tempo, self.tempo_track, m = snapshot['transport']
+            self.tempo, self.tempo_track, m, self.meter_changes = snapshot['transport']
             self.beats_per_measure, self.beat_unit, self.beat_groups = m
         self.revision += 1
         self._content_changed()
@@ -2602,21 +2606,55 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         self._content_changed()
         return True
 
+    def set_meter_changes(self, changes, expected_revision=None):
+        """Cambi di metro a meta' brano: [{bar (da 2), beats_per_measure, beat_unit?, beat_groups?}] (meter_map.py).
+        Sostituisce tutti i cambi; la battuta 1 resta il metro del brano. Le note non si spostano. Un Annulla.
+        Ritorna True, o False con last_error."""
+        self.last_error = None
+        try:
+            parsed = tuple(meter_map_mod.normalize_changes(changes))
+        except MeterError as e:
+            return self._fail('BAD_REQUEST', f'Cambi di metro non validi: {e.reason}', {'field': e.path})
+        with self._edit():
+            if self._refuse_transport() or not self.check_revision(expected_revision):
+                return False
+            new = MeterMap(self.meter, parsed)
+            if new == self.meter_map:
+                return True
+            self._push_undo(transport=True, label='Cambia metro')
+            self.meter_changes = new.key[1:]
+            self._emit_state_change()
+        print(f"[DAW] Cambi di metro: {len(self.meter_changes)}")
+        self._content_changed()
+        return True
+
     @property
     def meter(self):
-        """Il metro corrente (meter.Meter)."""
+        """Il metro della battuta 1 (meter.Meter): quello del brano."""
         return meter.Meter(self.beats_per_measure, self.beat_unit, self.beat_groups)
 
     @property
+    def meter_map(self):
+        """Il metro di tutto il brano, coi cambi (meter_map.MeterMap). Ricostruita solo quando cambia."""
+        key = (self.meter, self.meter_changes)
+        cached = self.__dict__.get('_meter_map_cache')
+        if cached is None or cached[0] != key:
+            cached = self.__dict__['_meter_map_cache'] = (key, MeterMap(*key))
+        return cached[1]
+
+    @property
     def bar_beats(self):
-        """Durata della battuta in quarti (N*4/D): 7/8 -> 3.5."""
+        """Durata della battuta 1 in quarti (N*4/D): 7/8 -> 3.5."""
         return meter.bar_beats(self.beats_per_measure, self.beat_unit)
 
-    def meter_fields(self, m=None):
-        """I campi del metro per stato, tick, note map e density (contracts.md 1.2)."""
-        m = m or self.meter
+    def meter_fields(self, mm=None):
+        """I campi del metro per stato, tick, note map e density (contracts.md 1.2): il metro della battuta 1
+        e i cambi dopo (meter_changes, [] se non ce ne sono)."""
+        mm = mm or self.meter_map
+        m = mm.first
         return {'beats_per_measure': m.num, 'beat_unit': m.den,
-                'beat_groups': list(m.groups) if m.groups else None, 'bar_beats': m.bar_beats}
+                'beat_groups': list(m.groups) if m.groups else None, 'bar_beats': m.bar_beats,
+                'meter_changes': mm.changes()}
 
     def get_events_decoded_with_revision(self, channel=-1):
         return self._events_decoded(channel)
@@ -2875,7 +2913,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             'metronome_enabled': self.metronome_enabled,
             'click': dict(self.click_cfg, solo=self.click_solo),
             **self.meter_fields(),
-            'drums_meter': self._drum_meter() is not None,     # il batterista sa suonare questo metro
+            'drums_meter': self._drum_playable(),     # il batterista sa suonare (almeno uno dei) metri del brano
             'armed': self.armed.copy(),
             'muted': self.muted.copy(),
             'solo': self.solo.copy(),
@@ -3431,7 +3469,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                 # Coda del take non ordinata: vista ordinata (editor in sola lettura).
                 events, ids = self._sorted_pair(events, ids)
             clips = sorted([dict(c) for c in self.clips[channel]], key=lambda c: c['start_beat'])
-            rev, m = self.revision, self.meter
+            rev, m = self.revision, self.meter_map
         notes, max_beat, _lo, _hi = self._build_notes_full(events)
         out = [[n, v, round(s, 4), round(e, 4), on, off, ids[on]] for n, v, s, e, on, off in notes]
         return {'notes': out, 'clips': clips, 'max_beat': max_beat, **self.meter_fields(m)}, rev
@@ -3754,7 +3792,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         with self._edit_lock:
             return ({ch: list(self.tracks.get(ch) or []) for ch in channels},
                     {ch: array('H', self._ids(ch)) for ch in channels},
-                    self.meter, self.revision, getattr(self, '_cache_gen', 0))
+                    self.meter_map, self.revision, getattr(self, '_cache_gen', 0))
 
     def _note_map(self):
         with self._edit_lock:
@@ -3777,7 +3815,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                     'max_note': max_note
                 }
         if total_beats <= 0:
-            total_beats = m.bar_beats * 4              # fallback 4 battute
+            total_beats = m.first.bar_beats * 4              # fallback 4 battute
         result = {'total_beats': total_beats, **self.meter_fields(m), 'tracks': tracks}
         with self._edit_lock:
             if gen == getattr(self, '_cache_gen', 0) and not self.is_recording:
@@ -3808,7 +3846,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             total_beats = max(total_beats, max_beat)
 
         if total_beats <= 0:
-            total_beats = m.bar_beats * 4  # fallback 4 battute
+            total_beats = m.first.bar_beats * 4  # fallback 4 battute
 
         slots_count = max(1, math.ceil(total_beats / slot))
         density = {}
@@ -3893,8 +3931,9 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             ready = engine is not None and engine.click_ready()
             self._audio_sync()
             start = time.monotonic() + (0.1 if ready else 0.5)
-            m = self.meter
-            pd = self.tempo.spb_at(self.tempo.s2b(self.timeline_position)) * m.pulse_beats
+            at = self.tempo.s2b(self.timeline_position)
+            m = self.meter_map.meter_at(at)
+            pd = self.tempo.spb_at(at) * m.pulse_beats
             for offset, accent in beat_click.count_in(m, pd, m.num):
                 self.click_player.emit(start + offset, accent)
         finally:
@@ -3919,7 +3958,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         tempo = self.tempo
         loop = (tempo.b2s(self.loop_start), tempo.b2s(self.loop_end)) \
             if self.is_playing and self._loop_active() else None
-        return {'ref': ref, 'loop': loop, 'tempo': tempo, 'meter': self.meter}
+        return {'ref': ref, 'loop': loop, 'tempo': tempo, 'meter': self.meter_map}
 
     def _click_jack(self, at, accent):
         engine = self.audio_engine
@@ -4444,7 +4483,8 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         with self._edit_lock:
             snapshot = {ch: list(self.tracks.get(ch) or []) for ch in range(16)}
             names = dict(self.track_names)
-            tm, m = self.tempo, self.meter
+            tm, mm = self.tempo, self.meter_map
+        m = mm.first
         mid = mido.MidiFile(type=1, ticks_per_beat=480)
         tempo = mido.bpm2tempo(tm.bpm)
         if channel_programs is None:
@@ -4461,6 +4501,11 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             if len(mid.tracks) == 0:
                 changes = [(int(round(b * 480)), mido.MetaMessage('set_tempo', tempo=mido.bpm2tempo(t)))
                            for b, t in tm.key[1:]]
+                changes += [(int(round(mm.bar_to_beat(bar) * 480)),       # cambi di metro, a inizio battuta
+                             mido.MetaMessage('time_signature', numerator=c.num, denominator=c.den,
+                                              clocks_per_click=96 // c.den))
+                            for bar, c in mm.key[1:]]
+                changes.sort(key=lambda c: c[0])
                 track.append(mido.MetaMessage('set_tempo', tempo=tempo, time=0))
                 track.append(mido.MetaMessage('time_signature',          # metro vero; click MIDI = pulsazione
                                               numerator=m.num, denominator=m.den,
@@ -4557,6 +4602,38 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         sigs.sort()
         return tempos, sigs, per_ch, names, dropped
 
+    @staticmethod
+    def _import_meter_map(sigs, tpb):
+        """I time_signature di un file -> (MeterMap o None se non ce ne sono, [problemi]). Ogni cambio diventa un
+        cambio di metro se cade a inizio battuta e il metro e' supportato; prima del primo vale 4/4 (lo standard
+        MIDI). Gli altri sono problemi (serve la conversione, che li salta: resta il metro di prima)."""
+        if not sigs:
+            return None, []
+        issues, by_tick = [], {}
+        for tk, _seq, n, d in sigs:
+            by_tick[tk] = (n, d)                   # stesso tick: vale l'ultimo
+        mm = MeterMap(meter.DEFAULT)
+        for tk in sorted(by_tick):
+            n, d = by_tick[tk]
+            try:
+                m = meter.normalize(n, d)
+            except ValueError:
+                issues.append({'type': 'meter', 'value': f'{n}/{d}'})
+                continue
+            beat = tk / tpb
+            if beat < 1e-9:
+                mm = mm.with_first(m)
+                continue
+            if m == mm.meter_at(beat):
+                continue                           # ripete il metro che c'e' gia': non e' un cambio
+            bar, start, _len = mm.bar_at(beat)
+            if abs(start - beat) > 1e-6 or bar + 1 > meter_map_mod.MAX_BAR \
+                    or len(mm) > meter_map_mod.MAX_CHANGES:
+                issues.append({'type': 'meter', 'value': f'{n}/{d}', 'beat': round(beat, 3)})
+                continue
+            mm = MeterMap(mm.first, [c for c in mm.key[1:] if c[0] < bar] + [(bar, m)])
+        return mm, issues
+
     def import_midi(self, midi_bytes, merge=False, convert=False):
         """
         Importa un file MIDI nelle tracce del DAW (sez. 7.2).
@@ -4603,17 +4680,8 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         if len(steps) > tempo_map.MAX_POINTS:
             issues.append({'type': 'tempo_map', 'count': len(steps)})
             steps = steps[:1]
-        sig_values = {(s[2], s[3]) for s in sigs}
-        if len(sig_values) > 1:
-            # il metro e' unico per il brano: si tiene il primo (se valido), come la conversione di sempre
-            issues.append({'type': 'meter', 'count': len(sigs),
-                           'values': sorted(f'{n}/{d}' for n, d in sig_values)})
-        elif sig_values:
-            n, d = next(iter(sig_values))
-            try:
-                meter.normalize(n, d)
-            except ValueError:
-                issues.append({'type': 'meter', 'value': f'{n}/{d}'})
+        imported_mm, meter_issues = self._import_meter_map(sigs, tpb)
+        issues += meter_issues
         imported_bpm = int(round(steps[0][1])) if steps else self.bpm
         if not 30 <= imported_bpm <= 300:
             # Riportato in 30..300: e' una conversione, mai in silenzio (review L8).
@@ -4635,14 +4703,10 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                                {'issues': issues})
             warnings.append({'code': 'IMPORT_CONVERTED',
                              'message': 'Importato con i tempi riportati in 30..300 BPM (solo il primo se i cambi sono'
-                                        ' troppi), il primo metro se ce ne sono piu\' d\'uno e 4/4 se non e\' supportato',
+                                        ' troppi), senza i cambi di metro fuori battuta o non supportati',
                              'details': {'issues': issues}})
-        imported_meter = self.meter            # file senza metro: resta quello del brano
-        if sigs:
-            try:
-                imported_meter = meter.normalize(sigs[0][2], sigs[0][3])
-            except ValueError:
-                imported_meter = meter.DEFAULT
+        if imported_mm is None:                # file senza metro: resta quello del brano
+            imported_mm = MeterMap(self.meter, () if merge else self.meter_changes)
         if dropped:
             warnings.append({'code': 'IMPORT_DROPPED_EVENTS',
                              'message': 'Messaggi senza canale (SysEx, realtime, meta) scartati',
@@ -4714,7 +4778,8 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                 self.tempo_track = True
             elif not merge:
                 self.tempo_track = False        # brano nuovo a tempo unico: niente traccia Tempo
-            self.beats_per_measure, self.beat_unit, self.beat_groups = imported_meter
+            self.beats_per_measure, self.beat_unit, self.beat_groups = imported_mm.first
+            self.meter_changes = imported_mm.key[1:]
             if not merge:       # il file sostituisce il brano: restano le sue tracce (o la prima, se e' vuoto)
                 self.track_active = {ch: ch in new_by_ch or (not new_by_ch and ch == 0) for ch in range(16)}
             for ch in new_by_ch:
@@ -4765,6 +4830,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                 'muted': dict(self.muted), 'solo': dict(self.solo),
                 'bpm': self.bpm, 'tempo': self.tempo_points(), 'beats_per_measure': self.beats_per_measure,
                 'beat_unit': self.beat_unit, 'beat_groups': self.beat_groups,
+                'meter_changes': self.meter_map.changes(),
                 'loop_enabled': self.loop_enabled, 'loop_start': self.loop_start,
                 'loop_end': self.loop_end, 'next_clip_id': self._next_clip_id,
                 'revision': self.revision,
@@ -4802,6 +4868,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             self.tempo_track = bool(pts)
             self.beats_per_measure, self.beat_unit, self.beat_groups = meter.normalize(    # validati dal progetto
                 content['beats_per_measure'], content.get('beat_unit', 4), content.get('beat_groups'))
+            self.meter_changes = tuple(meter_map_mod.normalize_changes(content.get('meter_changes')))
             self.loop_enabled = bool(content['loop_enabled'])
             self.loop_start = float(content['loop_start'])
             self.loop_end = float(content['loop_end'])
@@ -4857,6 +4924,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                 self.tempo = TempoMap.constant(transport['bpm'])
                 self.beats_per_measure, self.beat_unit, self.beat_groups = meter.normalize(
                     transport['beats_per_measure'], transport.get('beat_unit', 4), transport.get('beat_groups'))
+                self.meter_changes = ()                             # la scena ha un metro solo
             self._update_audible()
             self.revision += 1
             self._emit_state_change()

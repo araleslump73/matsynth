@@ -144,6 +144,10 @@
                 <label class="ms-field"><span>{{ t('shell.metro_numeratore') }}</span><input type="number" id="st-meter-num" class="ms-select" min="1" max="16" step="1" inputmode="numeric" value="4"></label>
                 <label class="ms-field"><span>{{ t('shell.metro_denominatore') }}</span><select id="st-meter-den" class="ms-select"><option value="2">2</option><option value="4" selected>4</option><option value="8">8</option><option value="16">16</option></select></label>
             </div>
+            {# Cambi di metro a meta' brano (studio_meter.js): una riga per cambio + "Cambio di metro dalla battuta N" #}
+            <div class="mt-list-head">{{ t('metro.cambi') }}</div>
+            <div class="mt-list" id="st-meter-changes"></div>
+            <p class="st-pop-note">{{ t('metro.aiuto_righello') }}</p>
             <p class="st-pop-note" id="st-bpm-tempo-note" hidden>{{ t('studio.tempo_chip_aiuto') }}</p>
         </div>
 
@@ -212,6 +216,7 @@
     <script src="/static/js/i18n.js"></script>
     <script src="/static/js/units.js"></script>
     <script src="/static/js/tempo_map.js"></script>
+    <script src="/static/js/meter_map.js"></script>
     <script src="/static/js/state.js"></script>
     <script src="/static/js/api.js"></script>
     <script src="/static/js/touch_gesture.js"></script>
@@ -232,6 +237,7 @@
     <script src="/static/js/studio_fx.js"></script>
     <script src="/static/js/studio_drums.js"></script>
     <script src="/static/js/studio_tempo.js"></script>
+    <script src="/static/js/studio_meter.js"></script>
     <script src="/static/js/live_audio.js"></script>
     <script src="/static/js/studio.js"></script>
 <script src="/static/js/editor_model.js"></script>

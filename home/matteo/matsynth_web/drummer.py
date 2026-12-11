@@ -463,7 +463,7 @@ class _Player:
         pos = pick(light_offbeats, r[17])
         if loud + 0.3 * who['splash'] > span(r[18], 0.15, 1.05):
             out.append((pos, 'sp' if keep != 'r' else 'b', 80, 0))
-        # Cassa a terra in piu' sui movimenti quando si spinge (in 3 il valzer resta valzer).
+        # Cassa a terra in piu' sui movimenti quando si spinge (in 3/4 il valzer resta valzer).
         bricks = self.db['bricks']
         if bricks:
             # Nei mattoncini da 4, sul secondo o terzo movimento.

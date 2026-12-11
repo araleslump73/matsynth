@@ -346,11 +346,12 @@ class ImportExportTests(unittest.TestCase):
         daw, _, _ = make_daw()
         daw.add_note(0, 60, 100, 0.0, 1.0)
         before = list(daw.tracks[0])
+        # cambio di metro a meta' battuta (6/8 = 3 quarti, cambio a 1 quarto): serve la conversione
         two_meters = _smf(sig=(6, 8), extra=(mido.MetaMessage('time_signature', numerator=3, denominator=4, time=0),))
         with self.assertRaises(DawError) as ctx:
-            daw.import_midi(two_meters)               # metro unico per brano: due metri = conversione
+            daw.import_midi(two_meters)
         self.assertEqual(ctx.exception.code, 'IMPORT_NEEDS_CONVERSION')
-        self.assertEqual(ctx.exception.details['issues'][0]['type'], 'meter')
+        self.assertEqual(ctx.exception.details['issues'], [{'type': 'meter', 'value': '3/4', 'beat': 1.0}])
         with self.assertRaises(DawError) as ctx:
             daw.import_midi(_smf(sig=(7, 32)))        # denominatore non supportato
         self.assertEqual(ctx.exception.details['issues'], [{'type': 'meter', 'value': '7/32'}])
@@ -366,6 +367,7 @@ class ImportExportTests(unittest.TestCase):
         self.assertFalse(daw.tempo_track)
         info = daw.import_midi(two_meters, convert=True)
         self.assertEqual(daw.meter.text(), '6/8')         # si tiene il primo
+        self.assertEqual(info['meter_changes'], [])       # e il cambio fuori battuta si salta
         info = daw.import_midi(_smf(sig=(7, 32)), convert=True)
         self.assertEqual(daw.meter.text(), '4/4')
         info = daw.import_midi(_smf(sig=(7, 8)))          # un solo metro valido: importato cosi' com'e'

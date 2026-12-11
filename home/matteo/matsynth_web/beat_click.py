@@ -10,6 +10,8 @@ import math
 import threading
 import time
 
+from meter_map import MeterMap
+
 SOUNDS = ('beep', 'wood', 'cowbell', 'tick', 'sticks')    # stesso ordine di click.h CLICK_SOUNDS
 DEFAULTS = {'outputs': [1, 2], 'volume': 1.0, 'sound': 'beep'}
 MAX_OUTPUTS = 64
@@ -41,7 +43,16 @@ def valid(key, value):
 
 
 def pulses(tempo, meter, start_s, end_s):
-    """Pulsazioni della timeline in [start_s, end_s) -> [(secondi, accento)]."""
+    """Pulsazioni della timeline in [start_s, end_s) -> [(secondi, accento)]. `meter` = meter.Meter (uno solo)
+    o meter_map.MeterMap (coi cambi: l'accento conta dall'inizio di ogni battuta)."""
+    if isinstance(meter, MeterMap):
+        b0 = tempo.s2b(start_s)
+        out = []
+        for b, accent in meter.pulses(b0 - 1e-6, tempo.s2b(end_s) + 1e-6):
+            s = tempo.b2s(b)
+            if start_s - 1e-6 <= s < end_s - 1e-9:
+                out.append((s, accent))
+        return out
     pulse = meter.pulse_beats
     k = int(math.ceil(tempo.s2b(start_s) / pulse - 1e-6))
     out = []
@@ -52,6 +63,11 @@ def pulses(tempo, meter, start_s, end_s):
         if s >= start_s - 1e-6:
             out.append((s, meter.accent(k)))
         k += 1
+
+
+def _meter_key(m):
+    """Chiave confrontabile del metro (Meter o MeterMap): se cambia, i click gia' calcolati si rifanno."""
+    return m.key if isinstance(m, MeterMap) else (str(m), tuple(m.effective_groups))
 
 
 def window(tempo, meter, ref, loop, t0, t1):
@@ -142,8 +158,7 @@ class ClickPlayer:
                 if self._key is not None:
                     self.flush()
             else:
-                key = (src['ref'], src['loop'], src['tempo'].key, str(src['meter']),
-                       tuple(src['meter'].effective_groups))
+                key = (src['ref'], src['loop'], src['tempo'].key, _meter_key(src['meter']))
                 if key != self._key:
                     if self._key is not None:              # salto, giro di loop, tempo cambiato: si rifa'
                         self._jack_clear()

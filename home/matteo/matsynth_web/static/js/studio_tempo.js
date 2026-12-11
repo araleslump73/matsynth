@@ -51,13 +51,20 @@
 
     // "17", "17.3", "17.3.2" (battuta.pulsazione.sedicesimo, da 1, anche con la virgola) -> battito dall'inizio, o null.
     // Metro N/D (units.js): in /4 la pulsazione e' il quarto (4 sedicesimi), in /8 l'ottavo (2 sedicesimi).
+    // Con una mappa del metro (meter_map.js) al posto di `bpmeas` vale il metro della battuta scritta (cambi di metro).
     function parsePos(text, bpmeas, beatUnit) {
         var m = String(text === undefined || text === null ? '' : text).trim().match(/^(\d+)(?:[.,:](\d+))?(?:[.,:](\d+))?$/);
-        var bm = bpmeas > 0 ? bpmeas : 4, pulse = units.pulseBeats(beatUnit), sixMax = Math.max(1, Math.round(pulse * 4));
         if (!m) return null;
-        var bar = Number(m[1]), beat = m[2] ? Number(m[2]) : 1, six = m[3] ? Number(m[3]) : 1;
+        var bar = Number(m[1]), beat = m[2] ? Number(m[2]) : 1, six = m[3] ? Number(m[3]) : 1, start = null;
+        if (bpmeas && typeof bpmeas.barToBeat === 'function') {
+            if (bar < 1) return null;
+            start = bpmeas.barToBeat(bar - 1);
+            var mt = bpmeas.meterAt(start);
+            bpmeas = mt.num; beatUnit = mt.den;
+        }
+        var bm = bpmeas > 0 ? bpmeas : 4, pulse = units.pulseBeats(beatUnit), sixMax = Math.max(1, Math.round(pulse * 4));
         if (bar < 1 || beat < 1 || beat > bm || six < 1 || six > sixMax) return null;
-        return (bar - 1) * bm * pulse + (beat - 1) * pulse + (six - 1) * 0.25;
+        return (start !== null ? start : (bar - 1) * bm * pulse) + (beat - 1) * pulse + (six - 1) * 0.25;
     }
     api.parsePos = parsePos;
 
@@ -213,7 +220,7 @@
         function fmtBpm(v) { return isFinite(v) ? String(Math.round(v * 100) / 100) : '–'; }
         function isShown() { return !dlg.hidden; }
         function formAt() {             // la posizione scritta; quella del gradino scelto se non e' cambiata (anche fuori griglia)
-            return origin !== null && fAt.value.trim() === h.fmtBeat(origin) ? origin : parsePos(fAt.value, bpmeas(), beatUnit());
+            return origin !== null && fAt.value.trim() === h.fmtBeat(origin) ? origin : parsePos(fAt.value, h.meterMap ? h.meterMap() : bpmeas(), beatUnit());
         }
         function formSpec() {
             return { at: formAt(), to: numVal(fTo), from: numVal(fFrom), bars: mode === 'ramp' ? numVal(fBars) || 0 : 0, ramp: mode === 'ramp',

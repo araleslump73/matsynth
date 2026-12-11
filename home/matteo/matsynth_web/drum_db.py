@@ -485,23 +485,62 @@ def _span(groove, size, beats):
 def _brick_levels(style, size, triplet):
     """I groove (per livello) di un mattoncino da `size` movimenti (2, 3 o 4).
 
-    Dritto: 4 = il groove in 4 dello stile, 3 = il valzer (jazz waltz per gli stili in terzine),
-    2 = mezzo groove in 4 (le due meta' a turno). In terzine (`triplet`, 12/8 e 9/8 contati a tre crome)
-    gli stili in terzine fanno lo stesso, gli altri suonano di seguito la loro famiglia in 6/8."""
+    Dritto: 4 = il groove in 4 dello stile, 3 = i suoi primi tre movimenti (non il valzer: in 7/4 il
+    rock resta rock), 2 = mezzo groove in 4 (le due meta' a turno). In terzine (`triplet`, 12/8 e 9/8
+    contati a tre crome) gli stili in terzine fanno lo stesso, gli altri suonano di seguito la loro
+    famiglia in 6/8."""
     st = P.STYLES[style]
     if triplet and st['grid'] != 3:
         family = P.WALTZ_FAMILIES[family3(style, '68')]
         return [[_span(_as_triplets(parse_groove(g, family['grid'], 3)), 2, size) for g in level]
                 for level in family['levels']]
-    if size == 3:
-        family = P.WALTZ_FAMILIES['jazzwaltz' if st['grid'] == 3 else 'waltz']
-        return [[parse_groove(g, family['grid'], 3) for g in level] for level in family['levels']]
     own = [[parse_groove(g, st['grid'], 4) for g in level] for level in st['levels']]
+    if size == 3:
+        return [[{'bars': g['bars'], 'hits': [[h for h in bar if h[0] < 3 - 1e-9] for bar in g['hits']]}
+                 for g in level] for level in own]
     if size == 4:
         return own
     if size == 2:
         return [[_halves(g) for g in level] for level in own]
     raise ValueError(f'mattoncino da {size}: attesi 2, 3 o 4')
+
+
+_TAIL_LANES = frozenset(TIMEKEEPERS) | frozenset(PERCUSSION)
+
+
+def _quarter(hits, q, lo=0.0, hi=1.0):
+    """I colpi del movimento `q` di una battuta in 4 fra `lo` e `hi` (in movimenti), contati dal suo inizio."""
+    return [(h[0] - q,) + h[1:] for h in hits if q + lo - 1e-9 <= h[0] < q + hi - 1e-9]
+
+
+def _pulse_bar(hits, bricks):
+    """Una battuta in crome (un movimento = una croma) dalla battuta in 4 `hits` dello stile, alla velocita'
+    vera: ogni quarto del groove diventa due crome, e i quarti si susseguono di mattoncino in mattoncino
+    (cassa, rullante, cassa, rullante...). Un mattoncino da 2 e' un quarto, da 4 due quarti, da 3 un quarto
+    piu' una croma di coda: se chiude la battuta e tocca a un backbeat, la prima croma di quel quarto (il
+    rullante di ripresa: 7/8 = K . S . K . S); se no la seconda croma del quarto appena suonato, solo
+    piatti e percussioni (5/8 3+2 = K . . S .)."""
+    out, at, q = [], 0, 0
+    for i, size in enumerate(bricks):
+        for _ in range(size // 2):
+            out += [(at + h[0] * 2,) + h[1:] for h in _quarter(hits, q % 4)]
+            at, q = at + 2, q + 1
+        if size % 2:
+            if i == len(bricks) - 1 and q % 2:
+                tail = _quarter(hits, q % 4, 0.0, 0.5)
+            else:
+                tail = [(h[0] - 0.5,) + h[1:] for h in _quarter(hits, (q - 1) % 4, 0.5, 1.0) if h[1] in _TAIL_LANES]
+            out += [(at + h[0] * 2,) + h[1:] for h in tail]
+            at += 1
+    return out
+
+
+def _pulse_grooves(style, bricks):
+    """I livelli di groove di una battuta in crome (mode 'straight': 5/8, 7/8, 11/8, 7/16...): i groove in 4
+    dello stile suonati a impulsi (_pulse_bar), cosi' ogni stile porta il suo materiale."""
+    st = P.STYLES[style]
+    return [[{'bars': g['bars'], 'hits': [_pulse_bar(bar, bricks) for bar in g['hits']]}
+             for g in (parse_groove(x, st['grid'], 4) for x in level)] for level in st['levels']]
 
 
 def _brick_grooves(style, bricks, triplet):
@@ -551,7 +590,8 @@ def style_db(style, bar_len, feel=None, bricks=None, mode='plain'):
         if sum(bricks) != bar_len:
             raise ValueError('i mattoncini devono riempire la battuta')
         grid = 3 if mode == 'compound' else st['grid']
-        levels = _brick_grooves(style, bricks, mode == 'compound')
+        levels = (_pulse_grooves(style, bricks) if mode == 'straight'
+                  else _brick_grooves(style, bricks, mode == 'compound'))
         swing_unit = st['swing_unit'] if grid == 4 and mode == 'plain' else None
     else:
         family = P.WALTZ_FAMILIES[family3(style, feel)] if bar_len == 3 else st

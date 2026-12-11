@@ -36,6 +36,7 @@ import drummer
 import eq_link
 import fx_link
 import meter
+import meter_map
 import rev_link
 import tempo_map
 
@@ -634,7 +635,7 @@ def validate_project(doc):
     _str(doc['modified'], 'modified', 0, 32)
 
     t = doc['transport']
-    _keys(t, 'transport', ('bpm', 'beats_per_measure', 'loop'), ('tempo', 'beat_unit', 'beat_groups'))
+    _keys(t, 'transport', ('bpm', 'beats_per_measure', 'loop'), ('tempo', 'beat_unit', 'beat_groups', 'meter_changes'))
     _num_range(t['bpm'], 30, 300, 'transport.bpm')
     if 'tempo' in t:
         # traccia Tempo: gradini {beat, bpm}, il primo a beat 0 e uguale a `bpm` (assente = nessuna traccia)
@@ -645,6 +646,12 @@ def validate_project(doc):
         if pts[0][1] != round(t['bpm'], 2):
             _fail('transport.tempo', 'il primo gradino deve avere il bpm del brano')
     _validate_meter(t, 'transport')
+    if 'meter_changes' in t:
+        # cambi di metro dopo la battuta 1 (meter_map.py); assente = metro unico
+        try:
+            meter_map.normalize_changes(t['meter_changes'], 'transport.meter_changes')
+        except meter_map.MeterError as e:
+            _fail(e.path, e.reason)
     lp = t['loop']
     _keys(lp, 'transport.loop', ('enabled', 'start_beat', 'end_beat'))
     if not isinstance(lp['enabled'], bool):
@@ -812,6 +819,7 @@ def project_to_session(doc):
         'bpm': tp['bpm'], 'beats_per_measure': tp['beats_per_measure'],
         'beat_unit': tp.get('beat_unit', 4), 'beat_groups': tp.get('beat_groups'),
         **({'tempo': [dict(p) for p in tp['tempo']]} if tp.get('tempo') else {}),
+        **({'meter_changes': [dict(c) for c in tp['meter_changes']]} if tp.get('meter_changes') else {}),
         'loop_enabled': tp['loop']['enabled'],
         'loop_start': float(tp['loop']['start_beat']), 'loop_end': float(tp['loop']['end_beat']),
         'next_clip_id': doc['next_clip_id'],
@@ -865,7 +873,9 @@ def build_project_doc(session, sound, meta):
                       'loop': {'enabled': bool(session['loop_enabled']),
                                'start_beat': float(session['loop_start']),
                                'end_beat': float(session['loop_end'])},
-                      **({'tempo': [dict(p) for p in session['tempo']]} if session.get('tempo') else {})},
+                      **({'tempo': [dict(p) for p in session['tempo']]} if session.get('tempo') else {}),
+                      **({'meter_changes': [dict(c) for c in session['meter_changes']]}
+                         if session.get('meter_changes') else {})},
         'sound': sound,
         'source_scene': meta.get('source_scene'),
         'tracks': tracks,

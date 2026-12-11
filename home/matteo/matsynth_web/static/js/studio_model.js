@@ -15,6 +15,7 @@
     var tx = (typeof module === 'object' && module.exports ? require('./i18n.js') : window.MatSynth.i18n).t;    // testi: cartella static/lang
     var tempoMap = typeof module === 'object' && module.exports ? require('./tempo_map.js') : window.MatSynth.tempoMap;
     var units = typeof module === 'object' && module.exports ? require('./units.js') : window.MatSynth.units;
+    var meterMap = typeof module === 'object' && module.exports ? require('./meter_map.js') : window.MatSynth.meterMap;
     var MIN_CLIP_BEATS = 0.125;     // come daw_recorder (lunghezza minima di un clip)
     var MIN_LOOP_BEATS = 0.25;   // loop piu' corto con lo snap spento
     var SPLIT_MARGIN = 0.01;        // margine dai bordi per Dividi (6.4)
@@ -115,7 +116,7 @@
     // Lunghezza disegnata: tutti i clip, gli eventi liberi (durata traccia) e 8 battute di margine per
     // poter incollare/spostare oltre la fine. Minimo 16 battute.
     function timelineBeats(daw, extraBeats) {
-        var bpmeas = units.meterOf(daw).barBeats;                   // durata della battuta in quarti (7/8 = 3.5)
+        var mm = meterMap.of(daw);                                  // battute vere, anche coi cambi di metro
         var end = 0;
         if (daw) {
             if (daw.clips) Object.keys(daw.clips).forEach(function (t) {
@@ -125,8 +126,8 @@
             if (daw.loop_end > 0) end = Math.max(end, num(daw.loop_end, 0));
         }
         end = Math.max(end, num(extraBeats, 0));
-        var bars = Math.max(16, Math.ceil(end / bpmeas) + 8);
-        return bars * bpmeas;
+        var bars = Math.max(16, mm.barAt(mm.barCeil(end)).index + 8);
+        return mm.barToBeat(bars);
     }
 
     // Corsie per clip sovrapposti (D3): ogni clip prende la prima corsia libera; `lanes` = corsie del
@@ -163,7 +164,9 @@
     // Righello: tacca per battuta (etichetta) e per pulsazione del metro quando c'e' spazio (in /4 il quarto,
     // in /8 l'ottavo). Solo l'intervallo visibile. La battuta si riconosce dall'indice intero della pulsazione
     // (niente modulo su float: 7/8 dura 3.5 quarti).
+    // Con una mappa del metro (meter_map.js) al posto di beatsPerMeasure le battute seguono i cambi di metro.
     function rulerTicks(fromBeat, toBeat, pxPerBeat, beatsPerMeasure, beatUnit) {
+        if (beatsPerMeasure && typeof beatsPerMeasure.rulerTicks === 'function') return beatsPerMeasure.rulerTicks(fromBeat, toBeat, pxPerBeat);
         var n = beatsPerMeasure > 0 ? beatsPerMeasure : 4;
         var pulse = units.pulseBeats(beatUnit), bar = n * pulse;
         var showBeats = pulse * pxPerBeat >= 12;

@@ -69,14 +69,22 @@
     function recording() { return !!transport().is_recording; }
     function visible() { var v = $('view-editor'); return !!(v && !v.hidden); }
     function toast(msg, kind) { if (shell && shell.toast) shell.toast(msg, kind); }
-    function fmtBeat(b) { return units.beatsToBBT(b, ui.bpmeas || daw().beats_per_measure || 4, ui.beatUnit).text; }
-    // Metro (units.js): durata della battuta e della pulsazione in quarti (7/8: 3.5 e 0.5).
-    function barLen() { return units.barBeats(ui.bpmeas || 4, ui.beatUnit); }
-    function pulseLen() { return units.pulseBeats(ui.beatUnit); }
+    // Metro coi cambi a meta' brano (meter_map.js): battute, griglia e posizioni seguono il metro di ogni tratto.
+    function mmap() {
+        if (!ui.meterMap) ui.meterMap = MS.meterMap.of({ beats_per_measure: ui.bpmeas || daw().beats_per_measure || 4,
+            beat_unit: ui.beatUnit || daw().beat_unit || 4, meter_changes: daw().meter_changes });
+        return ui.meterMap;
+    }
+    function fmtBeat(b) { return mmap().bbt(b).text; }
+    // Metro (units.js) al cursore: durata della battuta e della pulsazione in quarti (7/8: 3.5 e 0.5).
+    function meterHere() { return mmap().meterAt(ui.cursorBeat !== null ? ui.cursorBeat : 0); }
+    function barLen() { return meterHere().barBeats; }
     function takeMeter(src) {
         if (!src || !src.beats_per_measure) return;
         ui.bpmeas = src.beats_per_measure;
         ui.beatUnit = src.beat_unit || 4;
+        ui.meterMap = MS.meterMap.of(src.meter_changes ? src : { beats_per_measure: src.beats_per_measure, beat_unit: src.beat_unit,
+            beat_groups: src.beat_groups, meter_changes: daw().meter_changes });
     }
     function posBeat() {
         var sec = state.clockNow ? state.clockNow() : transport().position;    // orologio: avanza tra i tick
@@ -360,12 +368,12 @@
 
     /* ── Geometria e disegno ────────────────────────────────────────── */
     function totalBeats() {
-        var bm = barLen(), end = Math.max(ui.maxBeat, 0);
+        var mm = mmap(), end = Math.max(ui.maxBeat, 0);
         ui.clips.forEach(function (c) { end = Math.max(end, Number(c.end_beat) || 0); });
         if (ui.notes.length) end = Math.max(end, ui.notes[ui.notes.length - 1].start + ui.maxLen);
         if (ui.cursorBeat !== null) end = Math.max(end, ui.cursorBeat);
         end = Math.max(end, posBeat());
-        return Math.min(M.MAX_BEAT, Math.max(16 * bm, Math.ceil(end / bm) * bm + 8 * bm));
+        return Math.min(M.MAX_BEAT, mm.barToBeat(Math.max(16, mm.barAt(mm.barCeil(end)).index + 8)));
     }
 
     function sizeCanvas(cv, w, h) {
@@ -439,15 +447,18 @@
         });
         // Griglia verticale: battute, pulsazioni del metro (in /8 l'ottavo), suddivisioni dello snap se abbastanza larghe.
         // Posizioni come indice intero * passo: niente somme ripetute di float.
-        var bm = barLen(), pl = pulseLen();
-        var step = ui.snap > 0 && ui.snap * v.ppb >= 8 ? ui.snap : (pl * v.ppb >= 8 ? pl : bm);
-        for (var gi = Math.floor(b0 / step), g = gi * step; g <= b1; gi++, g = gi * step) {
-            var gx = Math.round(M.beatToX(v, g));
-            var isBar = Math.abs(g / bm - Math.round(g / bm)) < 1e-6;
-            var isBeat = Math.abs(g / pl - Math.round(g / pl)) < 1e-6;
-            ctx.fillStyle = isBar ? '#3a3a55' : (isBeat ? '#25253a' : '#1b1b2b');
-            ctx.fillRect(gx, 0, 1, h);
-        }
+        // Coi cambi di metro: un tratto per metro, contato dal suo inizio.
+        mmap().segments(b0, b1).forEach(function (sg) {
+            var bm = sg.meter.barBeats, pl = sg.meter.pulseBeats, o = sg.start, end = Math.min(b1, sg.end - 1e-9);
+            var step = ui.snap > 0 && ui.snap * v.ppb >= 8 ? ui.snap : (pl * v.ppb >= 8 ? pl : bm);
+            for (var gi = Math.floor(Math.max(0, b0 - o) / step), g = o + gi * step; g <= end; gi++, g = o + gi * step) {
+                var gx = Math.round(M.beatToX(v, g)), r = g - o;
+                var isBar = Math.abs(r / bm - Math.round(r / bm)) < 1e-6;
+                var isBeat = Math.abs(r / pl - Math.round(r / pl)) < 1e-6;
+                ctx.fillStyle = isBar && gi === 0 && sg.bar > 0 ? '#7a55c8' : isBar ? '#3a3a55' : (isBeat ? '#25253a' : '#1b1b2b');
+                ctx.fillRect(gx, 0, 1, h);
+            }
+        });
         // Note visibili.
         var vis = M.visibleIndices(ui.notes, b0 - 64, b1, ui.maxLen + 64);
         var selSet = {};
@@ -516,17 +527,17 @@
         var ctx = sizeCanvas(el.rulerCanvas, w, h);
         ctx.fillStyle = '#0f0f18'; ctx.fillRect(0, 0, w, h);
         // Tacche per pulsazione del metro; la battuta si riconosce dall'indice intero (k % N), mai col modulo su float.
-        var n = ui.bpmeas || 4, pl = pulseLen(), bm = n * pl;
-        var every = v.ppb * bm >= 40 ? 1 : (v.ppb * bm >= 16 ? 4 : 8);
+        // Coi cambi di metro le battute seguono la mappa; dove cambia, il nuovo metro in viola.
         ctx.font = '10px sans-serif'; ctx.textBaseline = 'top';
-        for (var k = Math.max(0, Math.floor(b0 / pl)), b = k * pl; b <= b1; k++, b = k * pl) {
-            var x = Math.round(M.beatToX(v, b));
-            var bar = k % n === 0;
-            if (!bar && pl * v.ppb < 12) continue;
-            ctx.fillStyle = bar ? '#6a6a88' : '#3a3a50';
-            ctx.fillRect(x, bar ? 0 : h - 8, 1, bar ? h : 8);
-            if (bar && (k / n) % every === 0) { ctx.fillStyle = '#b0b0c8'; ctx.fillText(String(k / n + 1), x + 3, 3); }
-        }
+        mmap().rulerTicks(b0, b1, v.ppb).forEach(function (tk) {
+            var x = Math.round(M.beatToX(v, tk.beat));
+            ctx.fillStyle = tk.change ? '#b388ff' : tk.major ? '#6a6a88' : '#3a3a50';
+            ctx.fillRect(x, tk.major ? 0 : h - 8, 1, tk.major ? h : 8);
+            if (tk.label) {
+                ctx.fillStyle = '#b0b0c8'; ctx.fillText(tk.label, x + 3, 3);
+                if (tk.change) { ctx.fillStyle = '#d1b3ff'; ctx.fillText(tk.change, x + 3 + ctx.measureText(tk.label + ' ').width, 3); }
+            }
+        });
         ui.clips.forEach(function (c) {
             var x0 = M.beatToX(v, c.start_beat), x1 = M.beatToX(v, c.end_beat);
             if (x1 < 0 || x0 > w) return;
