@@ -60,9 +60,33 @@
                     <div id="lv-master-grip" class="lv-master-grip" role="separator" aria-orientation="vertical" tabindex="0"
                          aria-label="{{ t('live.master_allarga') }}" title="{{ t('live.master_allarga_aiuto') }}"><span class="lv-master-grip-bar" aria-hidden="true"></span></div>
                     <span id="lv-master-wbadge" class="lv-master-wbadge" aria-hidden="true"></span>
-                    <h3 id="lv-master-title" class="lv-master-title" title="{{ t('live.vale_solo_per_fluidsynth_non') }}"><span class="lv-master-title-txt">{{ t('live.master_pi') }}</span></h3>
+                    <h3 id="lv-master-title" class="lv-master-title"><span class="lv-master-title-txt">{{ t('live.master_pi') }}</span></h3>
                     {# Corpo: effetti sopra e FluidSynth sotto; con la strip larga stanno affiancati (container query in live.css). #}
                     <div class="lv-master-body">
+                        {# Volume generale: stadio Master di matfx (master_link.py) su tutto cio' che esce su 1-2, con limitatore.
+                           Spento non costa nulla al Pi: l'audio va dritto (live.js, sezione "Volume generale"). #}
+                        <div id="lv-out" class="lv-out" role="group" aria-labelledby="lv-out-title" data-on="false">
+                            <div class="lv-out-head">
+                                <h4 id="lv-out-title" class="lv-out-title" title="{{ t('live.out_aiuto') }}">{{ t('live.out_titolo') }}</h4>
+                                <button type="button" id="lv-out-pwr" class="lv-out-pwr" aria-pressed="false"
+                                        aria-label="{{ t('live.out_accendi') }}" title="{{ t('live.out_accendi') }}"><span class="lv-out-led" aria-hidden="true"></span><i class="fas fa-power-off" aria-hidden="true"></i></button>
+                            </div>
+                            <div class="lv-out-main">
+                                <div class="lv-out-meters" aria-hidden="true">
+                                    <span class="lv-out-meter" id="lv-out-ml"><span class="lv-out-bar"></span><span class="lv-out-hold"></span></span>
+                                    <span class="lv-out-meter" id="lv-out-mr"><span class="lv-out-bar"></span><span class="lv-out-hold"></span></span>
+                                    <span class="lv-out-clip"></span>
+                                </div>
+                                <div id="lv-out-fader" class="lv-fader lv-out-fader" role="slider" tabindex="0" aria-orientation="vertical"
+                                     aria-valuemin="-40" aria-valuemax="18" aria-valuenow="0" aria-label="{{ t('live.out_fader') }}" title="{{ t('live.out_fader_aiuto') }}">
+                                    <span class="lv-fader-track"><span class="lv-fader-fill"></span></span><span class="lv-out-unity" aria-hidden="true"></span><span class="lv-fader-thumb"></span></div>
+                            </div>
+                            <div class="lv-out-foot">
+                                <span id="lv-out-val" class="lv-out-val">0.0 dB</span>
+                                <button type="button" id="lv-out-lim" class="lv-out-lim" aria-pressed="true" title="{{ t('live.out_lim_aiuto') }}"><span class="lv-out-lim-txt">{{ t('live.out_lim') }}</span> <span id="lv-out-gr" class="lv-out-gr"></span></button>
+                            </div>
+                            <p class="lv-out-note">{{ t('live.out_spento') }}</p>
+                        </div>
                         {# Effetti di matfx (EQ e riverbero, istanze libere): una pastiglia per effetto, la sua scheda sotto (live.js + fx_card.js). #}
                         <div class="lv-fx lv-master-isolato" role="group" aria-labelledby="lv-fx-title">
                             <h4 id="lv-fx-title" class="lv-fx-title">{{ t('live.fx_titolo') }}</h4>
@@ -70,7 +94,7 @@
                             <div id="lv-fx-card" class="lv-fx-card"></div>
                         </div>
                         <div class="lv-master-fs" role="group" aria-labelledby="lv-master-fs-title">
-                            <h4 id="lv-master-fs-title" class="lv-master-fs-title">{{ t('live.fluidsynth_titolo') }}</h4>
+                            <h4 id="lv-master-fs-title" class="lv-master-fs-title" title="{{ t('live.vale_solo_per_fluidsynth_non') }}">{{ t('live.fluidsynth_titolo') }}</h4>
                             <div id="lv-master-rows" class="lv-master-rows"></div>
                         </div>
                     </div>

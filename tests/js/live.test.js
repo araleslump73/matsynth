@@ -981,3 +981,26 @@ test('mug73_embed: pinch a passi del 5%, tra 60% e 200%', () => {
     assert.equal(emb.clampScale(null), 100);
     assert.equal(emb.clampScale(999), emb.SCALE_MAX);
 });
+
+
+test('volume generale: testo in dB, meter e riduzione del limitatore', () => {
+    const d = live.OUT_DEF;
+    assert.equal(live.outText(0), '0.0 dB');
+    assert.equal(live.outText(6), '+6.0 dB');
+    assert.equal(live.outText(-3.5), '−3.5 dB');
+    assert.equal(live.outText(d.min), '−∞ dB');
+    assert.equal(live.outText('x'), '');
+    assert.equal(live.meterFraction(0), 1);
+    assert.equal(live.meterFraction(3), 1);
+    assert.equal(live.meterFraction(-24), 0.5);
+    assert.equal(live.meterFraction(-90), 0);
+    assert.equal(live.meterFraction(null), 0);
+    assert.equal(live.grText(0), '');
+    assert.equal(live.grText(-0.2), '');
+    assert.equal(live.grText(-2.34), '−2.3');
+    // stessa scala dei fader master: 0 dB a 40/58, passi da mezzo dB
+    assert.ok(Math.abs(live.masterFraction(d, 0) - 40 / 58) < 1e-9);
+    assert.equal(live.masterFromFraction(d, 1), 18);
+    assert.equal(live.masterKey(d, 0, 'ArrowUp', false), 0.5);
+    assert.equal(live.masterKey(d, 0, 'ArrowDown', true), -5);
+});

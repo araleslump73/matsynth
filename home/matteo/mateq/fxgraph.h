@@ -7,6 +7,8 @@
  *                                                       jack_routes.py) oppure l'id di un'altra istanza
  *   N <id> <sorgente> <livello>                       send: una riga per sorgente, livello 0..1
  *   P <id> v1 v2 v3 [v4 v5]                           eq: basso medio alto (dB); rev: mix decay damp pre lowcut (0..1)
+ *   M <0|1> <dB> <limitatore 0|1>                     stadio Master (master.h): con 1 matfx apre master_in/master_out;
+ *                                                       un'istanza con uscita "^" esce dentro il Master (senza JACK)
  * L'insieme e' lo stato completo: cio' che non e' elencato sparisce.
  */
 #ifndef MATFX_FXGRAPH_H
@@ -27,6 +29,7 @@ typedef struct {
     int mode;                       /* 0 = insert, 1 = send (solo rev) */
     int on;
     char out[FX_IDLEN];             /* "" = uscita fisica, altrimenti id di un'altra istanza */
+    int tomaster;                   /* uscita "^": dentro lo stadio Master (out resta "") */
     int nsend;
     struct { char src[FX_IDLEN]; float lvl; } snd[FX_MAXSRC];
     int np;                         /* quanti parametri sono stati dati */
@@ -36,6 +39,9 @@ typedef struct {
 typedef struct {
     int n;
     fx_spec_t s[FX_MAXSLOT];
+    int master;                     /* riga M: stadio Master acceso */
+    double master_db;
+    int master_limit;
 } fx_graph_t;
 
 static int fx_valid_name(const char *s) {
@@ -75,7 +81,8 @@ static int fx_parse(char *text, fx_graph_t *g, char *err, size_t errlen) {
             if (!strcmp(tok[3], "insert")) s->mode = 0; else if (!strcmp(tok[3], "send")) s->mode = 1; else FX_FAIL("modo sconosciuto: %s", tok[3]);
             if (s->type == 0 && s->mode == 1) FX_FAIL("l'EQ non puo' essere un send");
             s->on = atoi(tok[4]) != 0;
-            if (strcmp(tok[5], "-")) {
+            if (!strcmp(tok[5], "^")) s->tomaster = 1;
+            else if (strcmp(tok[5], "-")) {
                 if (!fx_valid_name(tok[5])) FX_FAIL("uscita non valida: %s", tok[5]);
                 strcpy(s->out, tok[5]);
             }
@@ -103,9 +110,15 @@ static int fx_parse(char *text, fx_graph_t *g, char *err, size_t errlen) {
             s->np = nt - 2;
             if (s->np < 3) FX_FAIL("P: almeno 3 numeri");
             for (int k = 0; k < s->np; k++) s->p[k] = atof(tok[2 + k]);
+        } else if (!strcmp(tok[0], "M")) {
+            if (nt != 4) FX_FAIL("riga M: servono 3 campi");
+            g->master = atoi(tok[1]) != 0;
+            g->master_db = atof(tok[2]);
+            g->master_limit = atoi(tok[3]) != 0;
         } else FX_FAIL("riga sconosciuta: %s", tok[0]);
     }
     if (first) FX_FAIL("datagramma vuoto");
+    for (int i = 0; i < g->n; i++) if (g->s[i].tomaster && !g->master) FX_FAIL("%s esce nel Master, che e' spento", g->s[i].id);
 #undef FX_FAIL
     return 0;
 }

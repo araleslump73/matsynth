@@ -588,6 +588,24 @@
         return tracks.length > 1 ? { kind: 'track', track: anchor, tracks: tracks } : { kind: 'track', track: tracks[0] };
     }
 
+    /* Il pannello del batterista segue il Play: con selezionata una sola clip batterista, se la posizione `beat`
+     * e' dentro un'altra clip batterista della stessa traccia -> la nuova selezione (quella clip); altrimenti null
+     * (fra due clip, o fuori, resta quella di prima). */
+    function drumFollowSelection(daw, sel, beat) {
+        if (!sel || sel.kind !== 'clip' || sel.items || !sel.clip_ids || sel.clip_ids.length !== 1) return null;
+        var cur = findClip(daw, sel.track, sel.clip_ids[0]);
+        if (!cur || !cur.drums || !(beat >= 0)) return null;
+        if (beat >= cur.start_beat && beat < cur.end_beat) return null;
+        var list = clipsOf(daw, sel.track);
+        for (var i = 0; i < list.length; i++) {
+            var c = list[i];
+            if (c.drums && c.id !== cur.id && beat >= c.start_beat && beat < c.end_beat) {
+                return { kind: 'clip', track: sel.track, clip_ids: [c.id] };
+            }
+        }
+        return null;
+    }
+
     // La clip e' nella selezione (anche su piu' tracce)?
     function isClipSelected(sel, track, id) {
         if (!sel || sel.kind !== 'clip') return false;
@@ -663,6 +681,7 @@
         loopEdgeAt: loopEdgeAt,
         dragLoopEdge: dragLoopEdge,
         selectedClips: selectedClips,
+        drumFollowSelection: drumFollowSelection,
         splitPointOk: splitPointOk,
         mergeTargets: mergeTargets,
         hasClipboard: hasClipboard,

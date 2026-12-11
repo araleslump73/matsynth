@@ -12,6 +12,10 @@ diretto verso la coppia su cui l'effetto esce sparisce, le altre coppie restano)
 con un livello. Se matfx non c'e' (non installato, caduto) o l'istanza e' spenta le sorgenti vanno dritte alle uscite:
 un guasto degli effetti non deve mai togliere l'audio. Le catene fra effetti sono interne a matfx.
 
+Stadio Master (master_link.py, anch'esso in matfx): acceso, cio' che andrebbe sulle uscite 1 e 2 va invece in
+matfx:master_in_L/R e matfx:master_out_L/R va su 1-2; gli effetti che escono su 1-2 entrano nel Master dall'interno.
+Se le sue porte non compaiono resta spento e le sorgenti vanno dritte.
+
 Parte pura (validazione, piano dei collegamenti) testata senza JACK. La parte JACK usa libjack via ctypes
 (libjack-jackd2-0, installata con jackd2: nessun pacchetto in piu') con un client breve che non si attiva,
 quindi non entra nel grafo audio e non puo' causare xrun.
@@ -29,6 +33,7 @@ import threading
 import time
 
 import fx_link
+import master_link
 
 # Sorgenti note: chiave salvata -> (etichetta, prefisso del client JACK).
 SOURCES = {
@@ -197,6 +202,9 @@ def physical_view(names, side, fx):
         if k:
             out.add(k)
             continue
+        if n in master_link.IN_PORTS:                # il Master esce su 1-2
+            out.add(master_link.IN_PORTS.index(n) + 1)
+            continue
         m = _FX_IN.match(n)
         inst = by.get(m.group(1)) if m else None
         if inst and inst['on'] and inst['mode'] == 'insert' and m.group(2) == 'LR'[side]:
@@ -355,14 +363,15 @@ class Jack:
 
     def link_click(self, channels, port='matape:click'):
         """Uscita del click (mono) sulle uscite scelte e su nient'altro. Se la scheda non ne ha nessuna di quelle
-        volute si ripiega su 1-2. -> True se riuscito."""
+        volute si ripiega su 1-2. Col Master acceso 1 e 2 sono i suoi ingressi. -> True se riuscito."""
         if not self.lib.jack_port_by_name(self.c, port.encode()):
             return False
         n_out = self.outputs()
         want = {n for n in channels if n <= n_out}
         if channels and not want:
             want = {n for n in (1, 2) if n <= n_out}
-        add, remove = plan(self.physical(port), want)
+        m_on = master_link.IN_PORTS[0] in self.fx_ports()
+        add, remove = plan(self.connections(port), {master_link.dest(n, m_on) for n in want})
         ok = True
         for n in remove:
             ok &= self.disconnect(port, n)
@@ -371,9 +380,10 @@ class Jack:
         return bool(ok)
 
 
-def status(jack_factory=Jack, fx=None):
-    """Stato reale: {'running', 'rate', 'buffer', 'outputs', 'fx': {'present'}, 'live': {sorgente: {...}}}.
-    `fx`: istanze degli effetti, per leggere come "su quella coppia" le sorgenti collegate a un insert."""
+def status(jack_factory=Jack, fx=None, master=None):
+    """Stato reale: {'running', 'rate', 'buffer', 'outputs', 'fx': {'present', 'master'}, 'live': {sorgente: {...}}}.
+    `fx`: istanze degli effetti, per leggere come "su quella coppia" le sorgenti collegate a un insert (o al Master).
+    `master` non serve qui: lo accetta per avere gli stessi argomenti di apply."""
     try:
         with jack_factory() as j:
             live = {}
@@ -385,8 +395,10 @@ def status(jack_factory=Jack, fx=None):
                 pairs, irregular = live_pairs(physical_view(j.connections(ports[0]), 0, fx),
                                               physical_view(j.connections(ports[1]), 1, fx))
                 live[k] = {'present': True, 'pairs': pairs, 'irregular': irregular}
+            fxp = getattr(j, 'fx_ports', lambda: set())()
             return {'running': True, 'rate': j.rate(), 'buffer': j.buffer(), 'outputs': j.outputs(),
-                    'fx': {'present': bool(getattr(j, 'fx_present', lambda: False)())}, 'live': live}
+                    'fx': {'present': bool(getattr(j, 'fx_present', lambda: False)()),
+                           'master': master_link.IN_PORTS[0] in fxp}, 'live': live}
     except JackUnavailable as e:
         return {'running': False, 'reason': str(e)}
 
@@ -400,26 +412,32 @@ def fx_available(jack_factory=Jack):
         return False
 
 
-def apply(routes, jack_factory=Jack, fx=None, with_params=False, fx_wait=1.5, send=fx_link.send_graph):
+def apply(routes, jack_factory=Jack, fx=None, with_params=False, fx_wait=1.5, send=fx_link.send_graph, master=None):
     """Porta i collegamenti delle sorgenti presenti a quelli voluti (solo verso le uscite fisiche e matfx; altri
     collegamenti restano). `fx`: istanze degli effetti (None = senza effetti e senza toccare matfx, per esempio
     dopo un suo guasto): si manda il grafo a matfx (con i valori delle manopole se `with_params`), si aspetta le sue
     porte fino a `fx_wait` secondi e un'istanza che non compare conta come assente (le sorgenti vanno dritte).
-    -> {'running', 'applied': [sorgenti], 'missing': [...], 'errors': [...], 'fx': bool (almeno un effetto in uso)}."""
-    res = {'running': False, 'applied': [], 'missing': [], 'errors': [], 'fx': False}
+    `master`: valori dello stadio Master (master_link.view); conta solo con `fx` (matfx) e se le sue porte compaiono.
+    -> {'running', 'applied': [sorgenti], 'missing': [...], 'errors': [...], 'fx': bool (almeno un effetto in uso),
+    'master': bool (Master in uso)}."""
+    res = {'running': False, 'applied': [], 'missing': [], 'errors': [], 'fx': False, 'master': False}
     try:
         with jack_factory() as j:
             res['running'] = True
             n_out = j.outputs()
             eff = []
+            m_on = fx is not None and master_link.active(master) and n_out >= 2
             if fx is not None:
                 eff = [dict(i) for i in fx]
                 too_far = [i['id'] for i in eff if i['on'] and int(fx_link.final_pair(eff, i).split(',')[1]) > n_out]
                 for i in eff:
                     if i['id'] in too_far:
                         i['on'] = False
-                send(eff, with_params)
-                want = fx_link.expected_ports(eff)
+                if m_on:
+                    send(eff, with_params, master=master)
+                else:
+                    send(eff, with_params)
+                want = fx_link.expected_ports(eff, master if m_on else None)
                 deadline = time.time() + fx_wait
                 while want and not want <= j.fx_ports() and time.time() < deadline:
                     time.sleep(0.05)
@@ -428,6 +446,8 @@ def apply(routes, jack_factory=Jack, fx=None, with_params=False, fx_wait=1.5, se
                     if i['on'] and not fx_link.expected_ports([i]) <= have:
                         i['on'] = False                      # matfx non c'e' (o non ha ancora questa istanza)
                 res['fx'] = any(i['on'] for i in eff)
+                m_on = m_on and set(master_link.IN_PORTS + master_link.OUT_PORTS) <= have
+                res['master'] = m_on
 
             for k, pairs in routes.items():
                 if k not in SOURCES:
@@ -447,7 +467,7 @@ def apply(routes, jack_factory=Jack, fx=None, with_params=False, fx_wait=1.5, se
                     res['errors'].append(msg)
                 sp = fx_link.source_plan(k, usable, eff)
                 wl, wr = wanted_channels(sp['direct'])
-                wants = [{playback_name(n) for n in wl}, {playback_name(n) for n in wr}]
+                wants = [{master_link.dest(n, m_on) for n in wl}, {master_link.dest(n, m_on) for n in wr}]
                 by = {i['id']: i for i in eff}
                 for side in (0, 1):
                     wants[side].update(fx_link.in_port(by[i], side) for i in sp['inserts'])
@@ -467,7 +487,7 @@ def apply(routes, jack_factory=Jack, fx=None, with_params=False, fx_wait=1.5, se
                 if not i['on']:
                     continue
                 kind, v = fx_link.resolve_out(eff, i)
-                pair = v.split(',') if kind == 'pair' else ()
+                pair = v.split(',') if kind == 'pair' and not (m_on and v == master_link.PAIR) else ()   # nel Master: dentro matfx
                 for side in (0, 1):
                     port = fx_link.out_port(i['id'], side)
                     want = {playback_name(int(pair[side]))} if pair else set()
@@ -475,6 +495,12 @@ def apply(routes, jack_factory=Jack, fx=None, with_params=False, fx_wait=1.5, se
                     ok = all([j.disconnect(port, n) for n in remove] + [j.connect(port, n) for n in add])
                     if not ok:
                         res['errors'].append(f"{i['id']}: uscita non collegata")
+            if m_on:                                         # il Master sulle uscite 1-2
+                for side in (0, 1):
+                    port = master_link.OUT_PORTS[side]
+                    add, remove = plan(j.connections(port), {playback_name(side + 1)})
+                    if not all([j.disconnect(port, n) for n in remove] + [j.connect(port, n) for n in add]):
+                        res['errors'].append('Master: uscita non collegata')
     except JackUnavailable as e:
         res['reason'] = str(e)
     return res
@@ -493,19 +519,21 @@ def _main(argv):
     # Senza --no-fx si manda a matfx il grafo con i valori salvati (avvio o riavvio dopo un guasto); con --no-fx le
     # sorgenti tornano dritte (il supervisore di matfx dopo una caduta).
     fx = None if '--no-fx' in argv else fx_of(state)
-    if not isinstance(state.get('audio_routes'), dict) and '--no-fx' not in argv and not any(i['sources'] or i['sends'] for i in fx):
+    master = master_link.view(state)
+    if (not isinstance(state.get('audio_routes'), dict) and '--no-fx' not in argv and not master['on']
+            and not any(i['sources'] or i['sends'] for i in fx)):
         print('[jack_routes] nessun collegamento salvato: restano quelli di avvio')
         return 0
     routes = routes_view(state)
     routes = enabled_routes(routes, state)
     deadline = time.time() + wait
     while True:
-        res = apply(routes, fx=fx, with_params=True, fx_wait=3.0)
+        res = apply(routes, fx=fx, with_params=True, fx_wait=3.0, master=master)
         if not res['missing'] or time.time() >= deadline:
             break
         time.sleep(0.5)                  # mug73d o FluidSynth non hanno ancora registrato le porte
     time.sleep(1)                        # un autoconnect in ritardo non deve vincere sui collegamenti salvati
-    res = apply(routes, fx=fx, with_params=True, fx_wait=3.0)
+    res = apply(routes, fx=fx, with_params=True, fx_wait=3.0, master=master)
     print('[jack_routes] ' + json.dumps(res, ensure_ascii=False))
     return 0 if res['running'] and not res['errors'] and not res['missing'] else 1
 

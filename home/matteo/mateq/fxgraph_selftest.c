@@ -60,6 +60,16 @@ int main(void) {
     CHECK(parse("G\nS a rev send 1 -\nN a x 7\nN a y nan\nN a z -3\n", &g, err) == 0, "send fuori scala rifiutato");
     CHECK(g.s[0].snd[0].lvl == 1.0f && g.s[0].snd[1].lvl == 0.0f && g.s[0].snd[2].lvl == 0.0f, "livelli non limitati");
 
+    /* stadio Master: riga M e uscita "^" */
+    CHECK(parse("G\nS eq1 eq insert 1 ^\nS rev1 rev send 1 ^\nM 1 6.5 1\n", &g, err) == 0, "grafo col Master rifiutato: %s", err);
+    CHECK(g.master == 1 && g.master_db == 6.5 && g.master_limit == 1, "riga M letta male");
+    CHECK(g.s[0].tomaster && g.s[1].tomaster && g.s[0].out[0] == 0, "uscita ^ letta male");
+    CHECK(fx_order(&g, order, next) == 0 && next[0] == -1 && next[1] == -1, "uscita ^ non e' una catena");
+    CHECK(parse("G\nS eq1 eq insert 1 -\n", &g, err) == 0 && !g.master && !g.s[0].tomaster, "senza M il Master deve essere spento");
+    CHECK(parse("G\nS eq1 eq insert 1 ^\n", &g, err) == -1, "uscita ^ col Master spento accettata");
+    CHECK(parse("G\nM 1 0\n", &g, err) == -1, "riga M corta accettata");
+    CHECK(parse("G\nM 0 0 1\n", &g, err) == 0 && g.n == 0 && !g.master, "riga M spenta rifiutata");
+
     if (fails) { printf("%d controlli falliti\n", fails); return 1; }
     printf("fxgraph_selftest: tutto ok\n");
     return 0;

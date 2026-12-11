@@ -20,6 +20,7 @@ import re
 import socket
 
 import eq_link
+import master_link
 import rev_link
 
 UDP_HOST = '127.0.0.1'
@@ -352,9 +353,9 @@ def out_port(inst_id, side):
     return f"matfx:{inst_id}_out_{'LR'[side]}"
 
 
-def expected_ports(instances_):
-    """Porte che matfx deve avere per le istanze accese."""
-    names = set()
+def expected_ports(instances_, master=None):
+    """Porte che matfx deve avere per le istanze accese (e per il Master, se acceso)."""
+    names = set(master_link.IN_PORTS + master_link.OUT_PORTS) if master_link.active(master) else set()
     for i in active(instances_):
         for side in (0, 1):
             names.add(out_port(i['id'], side))
@@ -371,18 +372,23 @@ def _num(v):
     return '%g' % v
 
 
-def graph_message(instances_, with_params=False):
+def graph_message(instances_, with_params=False, master=None):
     """Datagramma "G ..." con le istanze accese (le spente non ci sono: matfx le toglie), le uscite gia' risolte
-    saltando le spente. Con `with_params` anche i valori delle manopole (all'avvio e quando un'istanza nasce)."""
+    saltando le spente. Con `with_params` anche i valori delle manopole (all'avvio e quando un'istanza nasce). Col
+    Master acceso (master_link) chi esce su 1-2 esce dentro il Master ("^") e si aggiunge la riga M."""
     lines = ['G']
     act = active(instances_)
+    m_line = master_link.graph_line(master)
     for i in act:
         kind, v = resolve_out(instances_, i)
-        lines.append(f"S {i['id']} {i['type']} {i['mode']} 1 {v if kind == 'fx' else '-'}")
+        out = v if kind == 'fx' else ('^' if m_line and v == master_link.PAIR else '-')
+        lines.append(f"S {i['id']} {i['type']} {i['mode']} 1 {out}")
         if i['mode'] == 'send':
             lines.extend(f'N {i["id"]} {s} {_num(lv)}' for s, lv in i['sends'].items() if lv > 0)
         if with_params:
             lines.append(f"P {i['id']} " + params_text(i))
+    if m_line:
+        lines.append(m_line)
     return ('\n'.join(lines) + '\n').encode('ascii')
 
 
@@ -403,9 +409,9 @@ def _send(data, port, sock_factory):
         return False
 
 
-def send_graph(instances_, with_params=False, port=UDP_PORT, sock_factory=socket.socket):
+def send_graph(instances_, with_params=False, master=None, port=UDP_PORT, sock_factory=socket.socket):
     """-> True se il datagramma e' partito (non vuol dire che matfx lo abbia ricevuto)."""
-    return _send(graph_message(instances_, with_params), port, sock_factory)
+    return _send(graph_message(instances_, with_params, master), port, sock_factory)
 
 
 def send_params(inst, port=UDP_PORT, sock_factory=socket.socket):

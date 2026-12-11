@@ -54,6 +54,16 @@ class DrummerClipTest(unittest.TestCase):
         self.assertTrue(self.daw.redo())
         self.assertEqual(clip_of(self.daw, cid)['drums']['loudness'], 0.9)
 
+    def test_each_clip_keeps_its_own_settings(self):
+        first, second = self.make(0, 16, style='rock', loudness=0.3), self.make(16, 32, style='jazz', loudness=0.9)
+        self.daw.set_drum_clip(CH, second, drums={'complexity': 0.8, 'pace': 'double', 'kit': {'toms': False}})
+        a, b = clip_of(self.daw, first)['drums'], clip_of(self.daw, second)['drums']
+        self.assertEqual((a['style'], a['loudness']), ('rock', 0.3))
+        self.assertEqual((b['style'], b['loudness'], b['complexity'], b['pace']), ('jazz', 0.9, 0.8, 'double'))
+        self.assertTrue(a['kit']['toms'])
+        self.assertFalse(b['kit']['toms'])
+        self.assertNotEqual(a['complexity'], 0.8)
+
     def test_cymbal_volume_applies_to_the_whole_track(self):
         first, second = self.make(0, 16), self.make(16, 32, loudness=0.9)
         self.daw.set_drum_clip(CH, first, drums={'cymbals': 0.4})

@@ -10,6 +10,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'home', 'matteo', 'matsynth_web'))
 
 import fx_link  # noqa: E402
+import master_link  # noqa: E402
 import jack_routes as jr  # noqa: E402
 
 
@@ -31,10 +32,11 @@ class FakeJack:
         self.conn = {p: set() for ports in self.clients.values() for p in ports}
         self.refuse = refuse
 
-    def receive(self, eff, with_params=False):
+    def receive(self, eff, with_params=False, master=None):
         self.graph = ([dict(i) for i in eff], with_params)
+        self.message = fx_link.graph_message(eff, with_params, master).decode()
         if self.matfx:
-            self.ports = fx_link.expected_ports(eff) | {'matfx:alive'}
+            self.ports = fx_link.expected_ports(eff, master) | {'matfx:alive'}
             for p in self.ports:
                 self.conn.setdefault(p, set())
         return True
@@ -343,6 +345,58 @@ class FxRoutingTest(unittest.TestCase):
         self.assertEqual((fx[0]['out'], fx[1]['out']), ('1,2', '3,4'))
         self.assertEqual(fx[1]['sources'], ['mug73'])
         self.assertNotIn('mug73', fx[0]['sources'])
+
+
+
+class MasterRoutingTest(unittest.TestCase):
+    ROUTES = {'fluidsynth': ['1,2'], 'mug73': ['3,4']}
+    ON = {'on': True, 'db': 6.0, 'limit': True}
+    MI, MO = master_link.IN_PORTS, master_link.OUT_PORTS
+
+    def test_master_takes_outputs_1_2_and_leaves_the_others(self):
+        j = FakeJack(matfx=True)
+        res = apply(self.ROUTES, j, [], master=self.ON)
+        self.assertTrue(res['master'])
+        self.assertIn('M 1 6 1', j.message)
+        self.assertEqual((j.conn['fluidsynth:left'], j.conn['fluidsynth:right']), ({self.MI[0]}, {self.MI[1]}))
+        self.assertEqual(j.conn['Mug-73:out_l'], {P(3)})
+        self.assertEqual((j.conn[self.MO[0]], j.conn[self.MO[1]]), ({P(1)}, {P(2)}))
+        st = jr.status(j, fx=[])
+        self.assertEqual(st['live']['fluidsynth']['pairs'], ['1,2'])              # nel Master = su 1-2
+        self.assertTrue(st['fx']['master'])
+
+    def test_effect_on_1_2_exits_inside_the_master(self):
+        fx = [fx_link.make('eq1', 'eq', sources=['fluidsynth']), fx_link.make('rev1', 'rev', sources=['mug73'], out='3,4')]
+        j = FakeJack(matfx=True)
+        apply(self.ROUTES, j, fx, master=self.ON)
+        self.assertIn('S eq1 eq insert 1 ^', j.message)
+        self.assertIn('S rev1 rev insert 1 -', j.message)
+        self.assertEqual(j.conn['matfx:eq1_out_L'], set())                         # dentro matfx, nessun cavo
+        self.assertEqual(j.conn['matfx:rev1_out_L'], {P(3)})
+        self.assertEqual(j.conn['fluidsynth:left'], {'matfx:eq1_in_L'})
+
+    def test_master_switched_off_puts_everything_back(self):
+        j = FakeJack(matfx=True)
+        apply(self.ROUTES, j, [], master=self.ON)
+        res = apply(self.ROUTES, j, [], master=dict(self.ON, on=False))
+        self.assertFalse(res['master'])
+        self.assertNotIn('M ', j.message)
+        self.assertEqual((j.conn['fluidsynth:left'], j.conn['fluidsynth:right']), ({P(1)}, {P(2)}))
+
+    def test_master_needs_matfx(self):
+        j = FakeJack(matfx=False)
+        res = apply(self.ROUTES, j, [], master=self.ON)
+        self.assertFalse(res['master'])
+        self.assertEqual(j.conn['fluidsynth:left'], {P(1)})
+        j = FakeJack(matfx=True)
+        res = jr.apply(self.ROUTES, j, fx=None, master=self.ON)                    # --no-fx: niente matfx, niente Master
+        self.assertFalse(res['master'])
+        self.assertEqual(j.conn['fluidsynth:left'], {P(1)})
+
+    def test_mono_output_goes_into_the_master_channel(self):
+        j = FakeJack(matfx=True)
+        apply({'fluidsynth': ['2']}, j, [], master=self.ON)
+        self.assertEqual((j.conn['fluidsynth:left'], j.conn['fluidsynth:right']), ({self.MI[1]}, {self.MI[1]}))
 
 
 if __name__ == '__main__':

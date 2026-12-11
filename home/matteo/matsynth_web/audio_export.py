@@ -24,6 +24,7 @@ import threading
 import time
 
 import fx_link
+import master_link
 import jack_routes
 import mug73_link
 
@@ -53,7 +54,9 @@ def tap_ports(jack, fx=None):
     """Porte JACK da registrare -> (sinistra, destra). Una sorgente che entra in un effetto (insert) si prende
     all'uscita dell'ultimo effetto della sua catena; chi alimenta un send aggiunge anche l'uscita del riverbero; le
     altre sorgenti si prendono direttamente (anche se stanno su un'altra coppia di uscite); una sorgente scollegata
-    dalla matrice (muta) non si registra. `fx`: istanze degli effetti."""
+    dalla matrice (muta) non si registra. `fx`: istanze degli effetti. Col Master acceso (sue porte collegate alle
+    uscite) si prende la sua uscita, che contiene gia' cio' che va su 1-2 (volume e limitatore compresi): le sorgenti e
+    gli effetti che entrano nel Master non si prendono di nuovo."""
     fx = fx or []
     by = {i['id']: i for i in fx}
     by_port = {}                                   # porta d'ingresso (insert o send di una sorgente) -> istanza
@@ -72,6 +75,7 @@ def tap_ports(jack, fx=None):
                 return inst
             inst = by[v]
 
+    m_on = any(jack_routes.playback_index(n) for n in jack.connections(master_link.OUT_PORTS[0]))
     left, right, taps = [], [], []
     for _key, (_label, client) in jack_routes.SOURCES.items():
         ports = jack.source_ports(client)
@@ -83,12 +87,19 @@ def tap_ports(jack, fx=None):
             end = end_of(by[id_])['id']
             if end not in taps:
                 taps.append(end)
+        if m_on and any(n in master_link.IN_PORTS for side in conns for n in side):
+            continue                               # gia' nell'uscita del Master
         for port, conn, side in zip(ports, conns, (left, right)):
             if any(jack_routes.playback_index(n) for n in conn):
                 side.append(port)
     for id_ in taps:
+        if m_on and not any(jack_routes.playback_index(n) for n in jack.connections(fx_link.out_port(id_, 0))):
+            continue                               # esce dentro il Master
         left.append(fx_link.out_port(id_, 0))
         right.append(fx_link.out_port(id_, 1))
+    if m_on:
+        left.append(master_link.OUT_PORTS[0])
+        right.append(master_link.OUT_PORTS[1])
     return left, right
 
 

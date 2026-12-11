@@ -12,6 +12,7 @@ import helpers
 
 import audio_export  # noqa: E402  (helpers mette home/matteo/matsynth_web in sys.path)
 import fx_link  # noqa: E402
+import master_link  # noqa: E402
 import jack_routes  # noqa: E402
 
 DONE = 'done frames=48000 rate=48000 dropped=0 clipped=0 peak=0.5000 limit=0\n'
@@ -48,14 +49,19 @@ class FakeRecorder:
 
 
 class FakeJack:
-    def __init__(self, sources):
+    def __init__(self, sources, ports=None):
         self.sources = sources                         # client -> (nomi di destinazione a sinistra, a destra)
+        self.ports = ports or {}                       # altre porte (effetti, Master) -> nomi di destinazione
 
     def source_ports(self, client):
         return (f'{client}:L', f'{client}:R') if client in self.sources else None
 
     def connections(self, port):
+        if port in self.ports:
+            return set(self.ports[port])
         client, side = port.split(':')
+        if client not in self.sources:
+            return set()
         return set(self.sources[client][0 if side == 'L' else 1])
 
 
@@ -68,6 +74,19 @@ class PureTest(unittest.TestCase):
         j = FakeJack({'fluidsynth': ({P(1)}, {P(2)}), 'Mug-73': ({P(3)}, {P(4)})})
         self.assertEqual(audio_export.tap_ports(j),
                          (['fluidsynth:L', 'Mug-73:L'], ['fluidsynth:R', 'Mug-73:R']))
+
+    def test_tap_with_master_takes_its_output_once(self):
+        # Master acceso: FluidSynth entra nel Master, Mug-73 va su 3-4, eq1 esce dentro il Master, rev1 su 5-6
+        fx = [fx_link.make('eq1', 'eq', sources=['fluidsynth']), fx_link.make('rev1', 'rev', sources=['mug73'], out='5,6')]
+        MI, MO = master_link.IN_PORTS, master_link.OUT_PORTS
+        j = FakeJack({'fluidsynth': ({'matfx:eq1_in_L'}, {'matfx:eq1_in_R'}), 'Mug-73': ({P(3), 'matfx:rev1_in_L'}, {P(4), 'matfx:rev1_in_R'}),
+                      'DX7': ({MI[0]}, {MI[1]})},
+                     ports={MO[0]: {P(1)}, MO[1]: {P(2)}, 'matfx:eq1_out_L': set(), 'matfx:rev1_out_L': {P(5)}})
+        self.assertEqual(audio_export.tap_ports(j, fx),
+                         (['Mug-73:L', 'matfx:rev1_out_L', MO[0]], ['Mug-73:R', 'matfx:rev1_out_R', MO[1]]))
+        # Master spento (porte assenti): come prima
+        j = FakeJack({'DX7': ({P(1)}, {P(2)})})
+        self.assertEqual(audio_export.tap_ports(j, fx), (['DX7:L'], ['DX7:R']))
 
     def test_tap_through_insert_plus_sources_on_other_pairs(self):
         fx = [fx_link.make('eq1', 'eq', sources=['fluidsynth', 'mug73'])]

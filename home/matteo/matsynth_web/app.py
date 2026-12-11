@@ -29,6 +29,7 @@ import eq_link
 import fx_link
 import rev_link
 import jack_routes
+import master_link
 import mug73_link
 import cc_learn
 import epiano_link
@@ -1337,8 +1338,8 @@ def save_hardware():
 JACK_LOCK = threading.Lock()
 
 def _fx_kwargs(state):
-    """Istanze degli effetti salvate, per apply/status (jack_routes)."""
-    return {"fx": jack_routes.fx_of(state)}
+    """Istanze degli effetti e stadio Master salvati, per apply/status (jack_routes)."""
+    return {"fx": jack_routes.fx_of(state), "master": master_link.view(state)}
 
 def _routes_body(state, jack):
     return {"routes": jack_routes.routes_view(state), "saved": isinstance(state.get('audio_routes'), dict),
@@ -1413,8 +1414,56 @@ def _fx_save_and_route(instances, with_params=True):
     _fx_live['list'] = instances
     live = jack_routes.enabled_routes(jack_routes.routes_view(state), state)
     with JACK_LOCK:
-        jack_routes.apply(live, fx=instances, with_params=with_params)
+        jack_routes.apply(live, fx=instances, with_params=with_params, master=master_link.view(state))
     socketio.emit('fx_changed', {})
+
+
+# Stadio Master dell'uscita (master_link.py, dentro matfx): volume generale in dB e limitatore prima delle uscite 1-2.
+# Spento non costa nulla. Il volume trascinato va a matfx con un datagramma senza toccare i collegamenti e senza
+# scrivere su disco (`save: false`); accendere o spegnere rifa grafo e collegamenti. I livelli (picchi e lavoro del
+# limitatore) si chiedono a matfx solo mentre una pagina li mostra.
+def _master_body(m, with_jack=True):
+    body = {"master": m, "db_min": master_link.DB_MIN, "db_max": master_link.DB_MAX}
+    if with_jack:
+        with JACK_LOCK:
+            body["available"] = jack_routes.fx_available()
+    return body
+
+@app.route('/api/master', methods=['GET'])
+def api_master():
+    with STATE_LOCK:
+        m = master_link.view(get_last_state())
+    return jsonify(ok(**_master_body(m)))
+
+@app.route('/api/master', methods=['POST'])
+def api_master_set():
+    data = request.get_json(silent=True)
+    with STATE_LOCK:
+        state = get_last_state()
+        cur = master_link.view(state)
+        new, bad = master_link.update(cur, data)
+        if bad:
+            return _respond(err('BAD_REQUEST', bad, {'field': 'master'}, http=400))
+        if data.get('save', True):
+            state['master'] = new
+            _write_state_atomic(state)
+    if new['on'] != cur['on']:
+        live = jack_routes.enabled_routes(jack_routes.routes_view(state), state)
+        with JACK_LOCK:
+            res = jack_routes.apply(live, fx=_fx_current_list(), with_params=True, master=new)
+        _link_click()                         # il click su 1-2 entra (o esce) dal Master come il resto
+        if new['on'] and not res.get('master'):
+            return jsonify(ok(applied=False, message='Master non disponibile: serve matfx (effetti) in funzione',
+                              **_master_body(new, with_jack=False), available=False))
+    elif new['on']:
+        master_link.send_level(new)
+    socketio.emit('master_changed', new)
+    return jsonify(ok(applied=True, **_master_body(new, with_jack=False)))
+
+@app.route('/api/master/meter', methods=['GET'])
+def api_master_meter():
+    r = master_link.query()
+    return jsonify(ok(meter=r))
 
 @app.route('/api/fx', methods=['GET'])
 def api_fx():

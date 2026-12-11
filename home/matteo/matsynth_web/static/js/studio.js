@@ -45,6 +45,7 @@
         hiddenTracks: Array(24).fill(false),
         rowSig: [],
         drag: null,
+        drumsTouch: false,     // dito sul pannello del batterista (followDrumClip)
         rafPending: false,
         noteMap: null,
         noteMapRev: null,
@@ -646,6 +647,17 @@
             if (x < sl || x > sl + viewW - 24) el.scroll.scrollLeft = Math.max(0, x - 24);
         }
         ui.wasActive = active;
+    }
+
+    /* In Play il pannello del batterista mostra la clip che sta suonando: se e' selezionata una clip batterista e
+     * il cursore entra in un'altra clip batterista della stessa traccia, la selezione passa a quella (cosi' i
+     * comandi mostrano e cambiano le sue impostazioni). Non mentre si tocca il pannello o si trascina una clip. */
+    function followDrumClip() {
+        var t = transport();
+        if (!t.is_playing || t.is_recording || !ui.inspector || ui.tab !== 'clip' || ui.drag || ui.drumsTouch) return;
+        if (el.drums && el.drums.contains(doc.activeElement) && doc.activeElement.tagName === 'INPUT') return;
+        var next = model.drumFollowSelection(daw(), sel(), posBeat());
+        if (next) state.setSelection(next);
     }
 
     function renderTransport() {
@@ -2982,7 +2994,7 @@
         // battuta e tempo 10 volte al secondo; la registrazione che cresce.
         var lastText = 0;
         if (state.onFrame) state.onFrame(function () {
-            if (visible()) { renderPlayhead(); renderRecGrow(); if (lanes) lanes.frame(); if (tempo) tempo.frame(); }
+            if (visible()) { renderPlayhead(); renderRecGrow(); if (lanes) lanes.frame(); if (tempo) tempo.frame(); followDrumClip(); }
             var now = Date.now();
             if (now - lastText >= 100) {                                        // battuta e tempo: barra in alto
                 lastText = now;
@@ -3040,6 +3052,9 @@
         el.beatLed = $('st-beat-led');
         el.tempoBtn = $('st-tempo-btn'); el.tempoBpm = $('st-tempo-bpm'); el.tempoMeter = $('st-tempo-meter');
         el.drums = $('st-drums');
+        // Dito o mouse sul pannello del batterista: la clip mostrata non cambia sotto la mano (followDrumClip).
+        el.drums.addEventListener('pointerdown', function () { ui.drumsTouch = true; }, true);
+        ['pointerup', 'pointercancel'].forEach(function (n) { doc.addEventListener(n, function () { ui.drumsTouch = false; }, true); });
         el.soundEmpty = $('st-sound-empty'); el.soundHost = $('st-sound-host'); el.soundBrowser = $('st-browser-host');
         el.work = el.root.querySelector('.st-work');
         applyHeadW(headWidth());

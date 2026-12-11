@@ -297,6 +297,27 @@
         }
     }
 
+    /* Volume generale (stadio Master di matfx, /api/master): fader in dB, meter dei picchi d'uscita in dBFS. */
+    var OUT_DEF = { min: -40, max: 18, step: 0.5, def: 0, digits: 1 };
+    var METER_FLOOR = -48;                    // dBFS in fondo al meter
+    function outText(db) {
+        var v = Number(db);
+        if (!isFinite(v)) return '';
+        if (v <= OUT_DEF.min) return '\u2212\u221e dB';
+        var t = Math.abs(v).toFixed(OUT_DEF.digits);
+        return (v > 0 ? '+' : v < 0 ? '\u2212' : '') + t + ' dB';
+    }
+    function meterFraction(db) {
+        var v = Number(db);
+        if (db === null || db === undefined || db === '' || !isFinite(v) || v <= METER_FLOOR) return 0;
+        return Math.min(1, (v - METER_FLOOR) / -METER_FLOOR);
+    }
+    // Riduzione del limitatore da mostrare (dB, positivo) o '' se trascurabile.
+    function grText(gr) {
+        var v = Number(gr);
+        return isFinite(v) && v < -0.3 ? '\u2212' + Math.min(99, -v).toFixed(1) : '';
+    }
+
     /* Larghezza della strip Master Pi (si allarga trascinando il bordo sinistro verso sinistra).
      * min = la colonna stretta di sempre; wide = il secondo scatto del doppio tocco; oltre CARD_WIDE la scheda effetto
      * diventa quella grande (preset a chip), oltre RACK FluidSynth va di fianco agli effetti (solo CSS). */
@@ -1270,6 +1291,154 @@
             setMaster(key, nv, true);
         });
 
+        /* ── Volume generale (stadio Master di matfx, master_link.py) ──
+         * Tutto cio' che esce su 1-2 passa da qui: volume in dB e limitatore. Spento non costa nulla al Pi (le sorgenti vanno
+         * dritte alle uscite). Il fader manda il valore mentre si trascina (save:false, solo un datagramma a matfx) e lo salva
+         * al rilascio. I livelli si chiedono solo con la vista visibile, la pagina in primo piano e il Master acceso. */
+        var outEl = $('lv-out');
+        var out = { m: { on: false, db: 0, limit: true }, available: true, busy: false, drag: false, poll: null, asking: false,
+                    hold: [{ v: METER_FLOOR, t: 0 }, { v: METER_FLOOR, t: 0 }], clipT: 0, lastTap: 0 };
+        var outFader = $('lv-out-fader'), outVal = $('lv-out-val'), outPwr = $('lv-out-pwr'), outLim = $('lv-out-lim'), outGr = $('lv-out-gr');
+        var outMeters = [$('lv-out-ml'), $('lv-out-mr')];
+        var outCoal = pp.createCoalescer(function (_key, db, meta) {
+            api.request('POST', '/api/master', { db: db, save: !!(meta && meta.final) }).then(function (r) {
+                if (!r.ok) masterSay(pp.errorText(r), 'error');
+            });
+        }, pp.THROTTLE_MS);
+        function drawOut() {
+            if (!outEl) return;
+            var m = out.m;
+            outEl.setAttribute('data-on', m.on ? 'true' : 'false');
+            outEl.classList.toggle('is-off-line', !out.available);
+            outPwr.setAttribute('aria-pressed', m.on ? 'true' : 'false');
+            outLim.setAttribute('aria-pressed', m.limit ? 'true' : 'false');
+            outFader.setAttribute('aria-disabled', m.on ? 'false' : 'true');
+            if (!out.drag) {
+                outFader.style.setProperty('--v', masterFraction(OUT_DEF, m.db).toFixed(3));
+                outFader.setAttribute('aria-valuenow', String(m.db));
+                outFader.setAttribute('aria-valuetext', outText(m.db));
+            }
+            setText(outVal, outText(m.db));
+            outEl.style.setProperty('--boost', Math.max(0, Math.min(1, m.db / OUT_DEF.max)).toFixed(3));   // bagliore col volume alto
+            if (!m.on) { showMeter([METER_FLOOR, METER_FLOOR], 0); }
+            outPoll();
+        }
+        function showMeter(peaks, gr) {
+            var now = Date.now();
+            peaks.forEach(function (db, i) {
+                var el = outMeters[i];
+                if (!el) return;
+                var hd = out.hold[i];
+                if (db >= hd.v || now - hd.t > 1500) { hd.v = db; hd.t = now; }
+                el.style.setProperty('--m', meterFraction(db).toFixed(3));
+                el.style.setProperty('--h', meterFraction(hd.v).toFixed(3));
+                if (db > -0.3) out.clipT = now;
+            });
+            outEl.classList.toggle('is-clip', now - out.clipT < 1500);
+            var g = grText(gr);
+            setText(outGr, g);
+            outLim.classList.toggle('is-working', !!g);
+            outLim.style.setProperty('--gr', Math.max(0, Math.min(1, -(Number(gr) || 0) / 12)).toFixed(3));
+        }
+        // Una richiesta alla volta, la prossima 250 ms dopo la risposta: il Pi lento non accumula richieste.
+        function outWanted() { return !!(outEl && out.m.on && out.available && visible() && !doc.hidden); }
+        function outPoll() {
+            if (outWanted()) { if (!out.poll && !out.asking) out.poll = root.setTimeout(askMeter, 0); }
+            else if (out.poll) { root.clearTimeout(out.poll); out.poll = null; showMeter([METER_FLOOR, METER_FLOOR], 0); }
+        }
+        function askMeter() {
+            out.poll = null;
+            if (!outWanted()) return;
+            out.asking = true;
+            var next = function () { out.asking = false; if (outWanted() && !out.poll) out.poll = root.setTimeout(askMeter, 250); };
+            api.request('GET', '/api/master/meter').then(function (r) {
+                var mt = r.ok && r.body ? r.body.meter : null;
+                if (mt && mt.on && Array.isArray(mt.peak)) showMeter(mt.peak, mt.gr);
+                else showMeter([METER_FLOOR, METER_FLOOR], 0);
+                next();
+            }, next);
+        }
+        function outSend(body, undo) {
+            if (out.busy) return;
+            out.busy = true;
+            outEl.classList.add('is-busy');
+            api.request('POST', '/api/master', body).then(function (r) {
+                out.busy = false;
+                outEl.classList.remove('is-busy');
+                if (!r.ok) { undo(); masterSay(pp.errorText(r), 'error'); drawOut(); return; }
+                if (r.body && r.body.master) out.m = r.body.master;
+                if (r.body && r.body.available === false) { out.available = false; masterSay(r.body.message || tx('live.out_non_disponibile'), 'warn'); }
+                else if ('on' in body) masterSay(tx(out.m.on ? 'live.out_acceso' : 'live.out_spento_msg'));
+                drawOut();
+            });
+        }
+        function setOutDb(db, final) {
+            out.m.db = db;
+            outFader.style.setProperty('--v', masterFraction(OUT_DEF, db).toFixed(3));
+            outFader.setAttribute('aria-valuenow', String(db));
+            outFader.setAttribute('aria-valuetext', outText(db));
+            setText(outVal, outText(db));
+            outEl.style.setProperty('--boost', Math.max(0, Math.min(1, db / OUT_DEF.max)).toFixed(3));
+            outCoal.push('db', db, { final: !!final }, !!final);
+        }
+        function outGrab(pt) {
+            if (!out.m.on) { masterSay(tx('live.out_prima_accendi'), 'warn'); return; }
+            out.drag = true;
+            if (outFader.setPointerCapture) { try { outFader.setPointerCapture(pt.pointerId); } catch (err) { /* gia' rilasciato */ } }
+            var now = Date.now();
+            if (now - out.lastTap < 320) { out.lastTap = 0; out.drag = false; setOutDb(0, true); return; }   // doppio tocco: 0 dB
+            out.lastTap = now;
+            setOutDb(masterFromFraction(OUT_DEF, faderFraction(pt.clientY, outFader.getBoundingClientRect())), false);
+        }
+        if (outEl) {
+            var outTouch = touchGate(outFader, outGrab);
+            outFader.addEventListener('pointerdown', function (e) {
+                e.preventDefault();
+                if (outTouch && e.pointerType === 'touch') { outTouch.down(e); return; }
+                outGrab(e);
+            });
+            outFader.addEventListener('pointermove', function (e) {
+                if (!out.drag) return;
+                setOutDb(masterFromFraction(OUT_DEF, faderFraction(e.clientY, outFader.getBoundingClientRect())), false);
+            });
+            var outEnd = function () { if (!out.drag) return; out.drag = false; setOutDb(out.m.db, true); };
+            outFader.addEventListener('pointerup', outEnd);
+            outFader.addEventListener('pointercancel', outEnd);
+            outFader.addEventListener('lostpointercapture', outEnd);
+            outFader.addEventListener('keydown', function (e) {
+                if (!out.m.on) return;
+                var nv = masterKey(OUT_DEF, out.m.db, e.key, e.shiftKey);
+                if (nv === null) return;
+                e.preventDefault();
+                e.stopPropagation();
+                setOutDb(nv, true);
+            });
+            outPwr.addEventListener('click', function () {
+                var was = out.m.on;
+                out.m.on = !was;
+                out.available = true;
+                drawOut();
+                outSend({ on: !was }, function () { out.m.on = was; });
+            });
+            outLim.addEventListener('click', function () {
+                var was = out.m.limit;
+                out.m.limit = !was;
+                drawOut();
+                outSend({ limit: !was }, function () { out.m.limit = was; });
+            });
+            doc.addEventListener('visibilitychange', outPoll);
+            if (api.on) api.on('master_changed', function (m) { if (m && typeof m === 'object' && !out.drag && !out.busy) { out.m = m; drawOut(); } });
+        }
+        function loadOut() {
+            if (!outEl) return;
+            api.request('GET', '/api/master').then(function (r) {
+                if (!r.ok || !r.body || !r.body.master) return;
+                out.m = r.body.master;
+                out.available = r.body.available !== false;
+                drawOut();
+            });
+        }
+
         /* ── Effetti (EQ e riverbero di matfx, istanze libere) ──
          * Una pastiglia per effetto: nome, chi ci entra, LED acceso. Un tocco apre la sua scheda sotto (una alla volta, per
          * non allargare la strip): manopole, accensione, livelli dei send e preset (fx_card.js). Si creano e collegano nella
@@ -1446,6 +1615,7 @@
 
         function loadMaster() {
             loadFx();
+            loadOut();
             api.request('GET', '/get_state').then(function (r) {
                 if (!r.ok || !r.body || typeof r.body !== 'object') { masterSay(tx('live.valori_master_non_letti') + pp.errorText(r), 'warn'); return; }
                 masterValues = masterFromState(r.body);
@@ -1488,6 +1658,7 @@
             // Solo ridisegno locale dai dati gia' in memoria: nessuna richiesta al cambio vista.
             if (e.detail && e.detail.view === 'live' && masterEl) applyMasterW(state.getPref('liveMasterW', MASTER_W.min), false);   // ora c'e' la larghezza vera
             if (e.detail && e.detail.view === 'live' && stale) redrawAll();
+            outPoll();                            // i livelli del volume generale solo con Suona in vista
         });
 
         scenes.refresh();
@@ -1527,6 +1698,7 @@
         dawFlag: dawFlag, sourceOf: sourceOf, sourcePatch: sourcePatch, nextSource: nextSource, deviceReady: deviceReady, faderValue: faderValue, faderFraction: faderFraction,
         organRuns: organRuns, stripOrder: stripOrder, mug73Section: mug73Section, mug73Tab: mug73Tab, MUG73_TABS: MUG73_TABS, freeManual: freeManual, rotorStep: rotorStep, scopePath: scopePath,
         masterFraction: masterFraction, masterFromFraction: masterFromFraction, masterKey: masterKey,
+        OUT_DEF: OUT_DEF, outText: outText, meterFraction: meterFraction, grText: grText,
         MASTER_W: MASTER_W, masterWidth: masterWidth, masterWidthKey: masterWidthKey, masterWidthToggle: masterWidthToggle, shortcutAction: shortcutAction, faderKey: faderKey, recordPlan: recordPlan
     };
 });

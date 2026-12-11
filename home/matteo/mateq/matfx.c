@@ -12,7 +12,14 @@
  *   "G\nS ...\nN ...\nP ...\n"      grafo completo (idempotente); con un ciclo o un errore non cambia nulla
  *   "p <id> v1 v2 v3 [v4 v5]"       solo i parametri di un'istanza (manopole)
  *   "l <id> <sorgente> <livello>"   solo il livello di un send
- * Niente connessione, niente risposta. Se JACK si ferma o arriva SIGTERM esce (il supervisore ricollega le sorgenti).
+ *   "m <dB> <limitatore 0|1>"       solo volume e limitatore dello stadio Master
+ *   "q"                             livelli del Master: risponde al mittente "m <acceso> <picco L> <picco R> <guadagno lim.>"
+ *                                   (lineari, da l'ultima "q")
+ * Niente connessione; risposta solo a "q".
+ *
+ * Stadio Master (riga M del grafo, master.h): volume generale e limitatore prima delle casse. Acceso, matfx apre
+ * master_in_L/R (ci arrivano le sorgenti dirette alle uscite 1-2) e master_out_L/R (va alle uscite 1-2); le istanze
+ * che uscirebbero su 1-2 ci entrano dentro senza passare da JACK. Spento non ha porte e non costa nulla. Se JACK si ferma o arriva SIGTERM esce (il supervisore ricollega le sorgenti).
  *
  *   matfx [--port 7393] [--name matfx]
  *
@@ -31,6 +38,7 @@
 
 #include "eq.h"
 #include "fxgraph.h"
+#include "master.h"
 #include "rev.h"
 
 #define FX_MAXN 8192                     /* periodo massimo gestito (campioni) */
@@ -48,6 +56,7 @@ typedef struct {                         /* stato del DSP di un'istanza: sopravv
 typedef struct {
     dsp_t *d;
     int mode, on, next;                  /* next = posizione (in questo grafo) dell'istanza che riceve l'uscita, -1 = no */
+    int tomaster;                        /* l'uscita entra nel Master */
     jack_port_t *in[2], *out[2];
     int nsend;
     struct { jack_port_t *p[2]; _Atomic float *lvl; } snd[FX_MAXSRC];
@@ -56,6 +65,8 @@ typedef struct {
 typedef struct {
     int n;
     cslot_t s[FX_MAXSLOT];               /* gia' in ordine di calcolo */
+    int master;                          /* stadio Master acceso */
+    jack_port_t *min[2], *mout[2];
 } cfg_t;
 
 typedef struct { char name[64]; jack_port_t *p; int used; } preg_t;
@@ -68,6 +79,8 @@ static int g_ftz_done;
 static double g_fs;
 static float g_acc[FX_MAXSLOT][2][FX_MAXN];          /* ingresso di ogni istanza (sorgenti + istanze che la alimentano) */
 static float g_tmp[2][FX_MAXN];
+static float g_macc[2][FX_MAXN];                      /* ingresso del Master */
+static master_t g_master;
 static dsp_t *g_dsp[2 * FX_MAXSLOT];                  /* istanze vive (anche quelle di un grafo vecchio in attesa di liberarsi) */
 static preg_t g_ports[8 * FX_MAXSLOT * 2 + 16];
 static int g_nports;
@@ -81,6 +94,10 @@ static int process(jack_nframes_t n, void *arg) {
     cfg_t *c = atomic_load_explicit(&g_cfg, memory_order_acquire);
     if (!c || n > FX_MAXN) return 0;
     for (int i = 0; i < c->n; i++) { memset(g_acc[i][0], 0, n * sizeof(float)); memset(g_acc[i][1], 0, n * sizeof(float)); }
+    if (c->master) {
+        memcpy(g_macc[0], jack_port_get_buffer(c->min[0], n), n * sizeof(float));
+        memcpy(g_macc[1], jack_port_get_buffer(c->min[1], n), n * sizeof(float));
+    }
     for (int i = 0; i < c->n; i++) {
         cslot_t *s = &c->s[i];
         float *in0 = g_acc[i][0], *in1 = g_acc[i][1];
@@ -97,15 +114,18 @@ static int process(jack_nframes_t n, void *arg) {
         }
         float *p0 = jack_port_get_buffer(s->out[0], n), *p1 = jack_port_get_buffer(s->out[1], n);
         float *o0 = p0, *o1 = p1;
-        if (s->next >= 0) { o0 = g_tmp[0]; o1 = g_tmp[1]; memset(p0, 0, n * sizeof(float)); memset(p1, 0, n * sizeof(float)); }
+        int inner = s->next >= 0 || s->tomaster;
+        if (inner) { o0 = g_tmp[0]; o1 = g_tmp[1]; memset(p0, 0, n * sizeof(float)); memset(p1, 0, n * sizeof(float)); }
         if (!s->on) { memset(o0, 0, n * sizeof(float)); memset(o1, 0, n * sizeof(float)); }
         else if (s->d->type == 0) eq_process(&s->d->eq, in0, in1, o0, o1, n);
         else rev_process(&s->d->rev, in0, in1, o0, o1, n);
-        if (s->next >= 0) {
-            float *t0 = g_acc[s->next][0], *t1 = g_acc[s->next][1];
+        if (inner) {
+            float *t0 = s->next >= 0 ? g_acc[s->next][0] : g_macc[0], *t1 = s->next >= 0 ? g_acc[s->next][1] : g_macc[1];
             for (uint32_t k = 0; k < n; k++) { t0[k] += o0[k]; t1[k] += o1[k]; }
         }
     }
+    if (c->master)
+        master_process(&g_master, g_macc[0], g_macc[1], jack_port_get_buffer(c->mout[0], n), jack_port_get_buffer(c->mout[1], n), n);
     return 0;
 }
 
@@ -185,11 +205,11 @@ static int find_live(const char *id) {
 /* Stessa struttura del grafo in uso (istanze, tipi, modi, uscite, sorgenti dei send)? Allora basta aggiornare livelli
  * e parametri: niente porte da toccare e nessuna attesa. */
 static int same_structure(const fx_graph_t *a, const fx_graph_t *b) {
-    if (a->n != b->n) return 0;
+    if (a->n != b->n || a->master != b->master) return 0;
     for (int i = 0; i < a->n; i++) {
         const fx_spec_t *x = &a->s[i], *y = &b->s[i];
         if (strcmp(x->id, y->id) || x->type != y->type || x->mode != y->mode || x->on != y->on || strcmp(x->out, y->out)
-            || x->nsend != y->nsend) return 0;
+            || x->nsend != y->nsend || x->tomaster != y->tomaster) return 0;
         for (int k = 0; k < x->nsend; k++) if (strcmp(x->snd[k].src, y->snd[k].src)) return 0;
     }
     return 1;
@@ -198,6 +218,7 @@ static int same_structure(const fx_graph_t *a, const fx_graph_t *b) {
 static void apply_graph(const fx_graph_t *g) {
     int order[FX_MAXSLOT], next[FX_MAXSLOT], pos[FX_MAXSLOT];
     if (fx_order(g, order, next)) { fprintf(stderr, "matfx: grafo con un ciclo, ignorato\n"); return; }
+    if (g->master) master_set(&g_master, g->master_db, g->master_limit);
     if (g_live && same_structure(g, &g_live_spec)) {                 /* solo livelli e parametri */
         for (int i = 0; i < g->n; i++) {
             const fx_spec_t *sp = &g->s[i];
@@ -218,6 +239,14 @@ static void apply_graph(const fx_graph_t *g) {
     cfg_t *c = calloc(1, sizeof *c);
     if (!c) return;
     c->n = g->n;
+    if (g->master) {
+        if (!g_live || !g_live->master) {               /* appena acceso: si riparte senza code del limitatore */
+            master_init(&g_master, g_fs);
+            master_set(&g_master, g->master_db, g->master_limit);
+        }
+        if (port_pair(c->min, "master_in", JackPortIsInput) && port_pair(c->mout, "master_out", JackPortIsOutput)) c->master = 1;
+        else fprintf(stderr, "matfx: porte del Master non registrate\n");
+    }
     dsp_t *used[FX_MAXSLOT] = { 0 };
     for (int k = 0; k < g->n; k++) {
         const fx_spec_t *sp = &g->s[order[k]];
@@ -230,6 +259,7 @@ static void apply_graph(const fx_graph_t *g) {
         s->mode = sp->mode;
         s->on = sp->on;
         s->next = next[order[k]] >= 0 ? pos[next[order[k]]] : -1;
+        s->tomaster = sp->tomaster && c->master;
         char base[64];
         int ok = 1;
         snprintf(base, sizeof base, "%s_out", sp->id);
@@ -273,7 +303,7 @@ static void apply_graph(const fx_graph_t *g) {
     }
 }
 
-static void handle(char *buf) {
+static void handle(char *buf, int sock, const struct sockaddr_in *from) {
     if (buf[0] == 'G') {
         fx_graph_t g;
         char err[128];
@@ -291,6 +321,15 @@ static void handle(char *buf) {
         int np = 0;
         for (; np < 5 && 2 + np < nt; np++) v[np] = atof(tok[2 + np]);
         set_params(g_live->s[i].d, v, np);
+    } else if (nt == 3 && !strcmp(tok[0], "m")) {          /* volume e limitatore del Master */
+        if (g_live && g_live->master) master_set(&g_master, atof(tok[1]), atoi(tok[2]));
+    } else if (nt == 1 && !strcmp(tok[0], "q")) {          /* livelli del Master */
+        float l = 0, r = 0, gr = 1;
+        int on = g_live && g_live->master;
+        if (on) master_read(&g_master, &l, &r, &gr);
+        char out[96];
+        int len = snprintf(out, sizeof out, "m %d %.5f %.5f %.5f\n", on, l, r, gr);
+        sendto(sock, out, (size_t)len, 0, (const struct sockaddr *)from, sizeof *from);
     } else if (nt == 4 && !strcmp(tok[0], "l")) {          /* livello di un send */
         int i = find_live(tok[1]);
         if (i < 0) return;
@@ -315,6 +354,7 @@ int main(int argc, char **argv) {
     g_client = jack_client_open(name, JackNoStartServer, &st);
     if (!g_client) { fprintf(stderr, "matfx: JACK non raggiungibile (stato %d)\n", (int)st); return 1; }
     g_fs = jack_get_sample_rate(g_client);
+    master_init(&g_master, g_fs);
     g_alive = jack_port_register(g_client, "alive", JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
     if (!g_alive) { fprintf(stderr, "matfx: porta alive non registrata\n"); return 1; }
     jack_set_process_callback(g_client, process, NULL);
@@ -339,10 +379,12 @@ int main(int argc, char **argv) {
 
     static char buf[8192];
     while (!g_quit) {
-        ssize_t r = recv(sock, buf, sizeof buf - 1, 0);
+        struct sockaddr_in from;
+        socklen_t flen = sizeof from;
+        ssize_t r = recvfrom(sock, buf, sizeof buf - 1, 0, (struct sockaddr *)&from, &flen);
         if (r <= 0) continue;                                   /* timeout o segnale */
         buf[r] = 0;
-        handle(buf);
+        handle(buf, sock, &from);
     }
     jack_client_close(g_client);
     close(sock);
