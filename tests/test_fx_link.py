@@ -110,7 +110,8 @@ class PlanTest(unittest.TestCase):
         p = fx_link.source_plan('mug73', ['1,2', '5,6'], fx)
         self.assertEqual(p, {'direct': ['1,2'], 'inserts': ['eq1'], 'sends': [('rev2', 0.5)]})   # 5-6 e' dove esce la catena
         self.assertEqual(fx_link.source_plan('organ', ['1,2'], fx), {'direct': ['1,2'], 'inserts': [], 'sends': []})
-        self.assertEqual(fx_link.source_plan('mug73', [], fx), {'direct': [], 'inserts': [], 'sends': []})   # muta: nessun collegamento
+        self.assertEqual(fx_link.source_plan('mug73', [], fx), {'direct': [], 'inserts': [], 'sends': [('rev2', 0.5)]})   # solo send: 100% effetto
+        self.assertEqual(fx_link.source_plan('organ', [], fx), {'direct': [], 'inserts': [], 'sends': []})   # muta: nessun collegamento
 
     def test_off_instances_are_bypassed_in_the_chain(self):
         fx = [fx_link.make('eq1', 'eq', out='fx:rev1'), fx_link.make('rev1', 'rev', on=False, out='fx:eq2'),
@@ -209,7 +210,16 @@ class PatchbayTest(unittest.TestCase):
         self.assertEqual(r['fluidsynth'], ['1,2'])                       # chi non passa dagli effetti non cambia
         self.assertIn('giro', self.edit('connect', 'fx:rev1', 'fx:eq1')[3])
         self.assertIn('stereo', self.edit('connect', 'fx:rev1', 'out:3')[3])
-        self.assertIn('sempre', self.edit('disconnect', 'fx:eq1', 'fx:rev1')[3])
+        self.assertIn('sempre', self.edit('disconnect', 'fx:rev1', 'out:1,2')[3])
+
+    def test_detaching_an_effect_from_the_next_one_skips_it(self):
+        r, i, note, bad = self.edit('disconnect', 'fx:eq1', 'fx:rev1')
+        self.assertIsNone(bad)
+        self.assertEqual((i[0]['out'], i[1]['out']), ('1,2', '1,2'))   # esce dove usciva il riverbero, che resta li'
+        self.assertIn('1-2', note)
+        self.assertEqual(sorted(r['mug73']), ['1,2', '3,4'])
+        self.assertEqual(self.wires(r, i, 'mug73'), (['3,4'], ['eq1']))
+        self.assertIn('inesistente', self.edit('disconnect', 'fx:rev2', 'fx:rev1')[3])
 
     def test_sends(self):
         r, i, _n, bad = self.edit('connect', 'src:fluidsynth', 'fx:rev2', level=0.3)

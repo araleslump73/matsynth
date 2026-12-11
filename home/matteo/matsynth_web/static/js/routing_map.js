@@ -305,8 +305,10 @@
         });
         srcs.forEach(function (s) {
             var r = Array.isArray(routes[s.id]) ? routes[s.id] : [];
+            var sent = list.some(function (i) { return i.mode === 'send' && ((i.sends || {})[s.id] || 0) > 0; });
             nodes.push({ id: 'src:' + s.id, kind: 'src', key: s.id, label: s.label, color: SRC_COLORS[s.id] || SYS_COLOR,
-                sub: r.length ? tx('patch.sorgente') : tx('patch.muta'), warn: !r.length, ins: [], outs: ['src:' + s.id] });
+                sub: r.length ? tx('patch.sorgente') : sent ? tx('patch.solo_send') : tx('patch.muta'), warn: !r.length && !sent,
+                ins: [], outs: ['src:' + s.id] });
         });
         var eff = list.map(function (i) { return Object.assign({}, i, { on: i.on === true && fxUp }); });
         list.forEach(function (i, k) {
@@ -874,7 +876,7 @@
                 var cutBtn = h('button', { type: 'button', class: 'pb-btn pb-btn-danger' });
                 cutBtn.appendChild(h('i', { class: 'fas fa-cut', 'aria-hidden': 'true' }));
                 cutBtn.appendChild(doc.createTextNode(' ' + tx('patch.scollega')));
-                var isFxOut = w.from.indexOf('fx:') === 0;
+                var isFxOut = w.from.indexOf('fx:') === 0 && w.to.indexOf('fx:') !== 0;   // effetto -> effetto si stacca: esce dove usciva l'altro
                 if (isFxOut) { cutBtn.disabled = true; cutBtn.title = tx('patch.uscita_fx_sposta'); }
                 cutBtn.addEventListener('click', function () { edit('disconnect', w.from, w.to); });
                 row.appendChild(cutBtn);

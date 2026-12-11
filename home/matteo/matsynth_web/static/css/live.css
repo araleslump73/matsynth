@@ -1882,6 +1882,14 @@
 .lv-fx-card .au-eq-graphbox { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05), inset 0 0 18px rgba(0, 0, 0, 0.6); }
 .lv-fx-card .fx-preset-sel { min-height: 40px; border-color: color-mix(in srgb, var(--fc) 35%, #33334a); }
 .lv-fx-card .fx-send input { accent-color: var(--fc); }
+.lv-fx-card .fx-send.is-zero .fx-send-l, .lv-fx-card .fx-send.is-zero .fx-send-v { opacity: 0.45; }
+.lv-fx-card .fx-send:not(.is-zero) .fx-send-v { color: color-mix(in srgb, var(--fc) 60%, #fff); text-shadow: 0 0 8px color-mix(in srgb, var(--fc) 70%, transparent); }
+/* Insert / Send del riverbero */
+.fx-mode { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px; margin-bottom: 6px; border-radius: 11px; background: rgba(0, 0, 0, 0.35); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06); }
+.fx-mode-b { min-height: 36px; border: 0; border-radius: 8px; background: transparent; color: var(--ms-text-dim); font-size: 0.72rem; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; cursor: pointer; transition: background 0.18s, color 0.18s, box-shadow 0.18s; }
+.fx-mode-b:hover:not(:disabled) { color: #fff; }
+.fx-mode-b[aria-pressed="true"] { color: #fff; background: linear-gradient(180deg, color-mix(in srgb, var(--fc, #b794ff) 45%, #1c1c28), color-mix(in srgb, var(--fc, #b794ff) 22%, #15151d)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--fc, #b794ff) 55%, transparent), 0 0 14px -2px color-mix(in srgb, var(--fc, #b794ff) 70%, transparent); }
+.fx-mode-b:disabled { opacity: 0.5; cursor: not-allowed; }
 @keyframes lvfx-in { from { opacity: 0; transform: translateY(-6px) scale(0.98); } to { opacity: 1; transform: none; } }
 
 /* blocco FluidSynth */

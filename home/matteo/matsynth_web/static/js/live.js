@@ -1302,7 +1302,7 @@
         var FX_COLORS = { eq: '#ffb347', rev: '#b794ff' };
         var FX_ICONS = { eq: 'fa-sliders-h', rev: 'fa-water' };
         var fxListEl = $('lv-fx-list'), fxCardEl = $('lv-fx-card');
-        var fx = { list: [], available: false, open: null, card: null, cardSig: null, labels: {}, wide: false };
+        var fx = { list: [], available: false, open: null, card: null, cardSig: null, labels: {}, active: [], wide: false };
 
         /* ── Larghezza della strip Master Pi ──
          * La maniglia sul bordo sinistro si trascina (verso sinistra = piu' larga); doppio tocco = stretta/larga; frecce da
@@ -1449,6 +1449,7 @@
                 if (inst) {
                     fx.card = root.MatSynth.fxCard.create({ inst: inst, title: fxName(inst, list), api: api, say: masterSay, onBlocked: fxBlocked,
                         errorText: pp.errorText, presets: true, sourceLabel: fxLabelOf, compact: !fx.wide,
+                        modeSwitch: true, sendSources: function () { return fx.active.slice(); },
                         onToggle: function (on) { inst.on = on; drawFx(); } });
                     fxCardEl.appendChild(fx.card.el);
                 }
@@ -1463,6 +1464,7 @@
                 fx.available = !!b.available;
                 fx.list = b.instances;
                 (b.sources || []).forEach(function (x) { fx.labels[x.id] = x.label; });
+                fx.active = Array.isArray(b.active) ? b.active : (b.sources || []).map(function (x) { return x.id; });
                 drawFx();
             });
         }

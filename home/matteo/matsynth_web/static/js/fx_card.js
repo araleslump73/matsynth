@@ -4,7 +4,9 @@
  * vince), su disco solo a manopola rilasciata (`save`).
  *
  * create({ inst, title, api, say(msg, kind), onBlocked(), errorText(r), onToggle(on), onParams(params), compact (predefinito
- *          vero), presets (mostra i preset: chip + Salva, o un menu se compatta), sourceLabel(id) }) -> { el, id, type, update(inst, enabled) }
+ *          vero), presets (mostra i preset: chip + Salva, o un menu se compatta), sourceLabel(id), modeSwitch (riverbero:
+ *          selettore Insert/Send nella scheda), sendSources() (in send: un cursore 0-100 per ognuna di queste sorgenti, anche
+ *          a zero, invece che solo per quelle gia' mandate) }) -> { el, id, type, update(inst, enabled) }
  * `enabled` = manopole usabili (matfx presente). */
 (function (root, factory) {
     'use strict';
@@ -154,12 +156,41 @@
             card.inst = inst;                              // prima di tutto: i preset gia' in memoria si disegnano subito
             var extras = h('div', 'fx-extras');
             card.el.appendChild(extras);
+            var modeSeg = null, modeBtns = {};
+            if (opts.modeSwitch && card.type === 'rev') {      // Insert (in serie) / Send (in parallelo, livello per sorgente)
+                modeSeg = h('div', 'fx-mode');
+                modeSeg.setAttribute('role', 'group');
+                modeSeg.setAttribute('aria-label', tx('patch.modo'));
+                [['insert', 'patch.insert', 'fxc.modo_insert'], ['send', 'patch.send', 'fxc.modo_send']].forEach(function (m) {
+                    var b = h('button', 'fx-mode-b', tx(m[1]));
+                    b.type = 'button';
+                    b.title = tx(m[2]);
+                    b.addEventListener('click', function () {
+                        if (!card.enabled) { if (opts.onBlocked) opts.onBlocked(); return; }
+                        if (card.inst.mode === m[0]) return;
+                        card.inst = Object.assign({}, card.inst, { mode: m[0] });
+                        push({ mode: m[0] });
+                        card.update(card.inst, card.enabled);
+                    });
+                    modeSeg.appendChild(b);
+                    modeBtns[m[0]] = b;
+                });
+                extras.appendChild(modeSeg);
+            }
+            function drawMode(i) {
+                Object.keys(modeBtns).forEach(function (k) {
+                    modeBtns[k].setAttribute('aria-pressed', i.mode === k ? 'true' : 'false');
+                    modeBtns[k].disabled = !card.enabled;
+                });
+            }
             var sendBox = h('div', 'fx-sends'), sendSig = null, sliders = {};
             sendBox.setAttribute('role', 'group');
             sendBox.setAttribute('aria-label', tx('fxc.livelli_send'));
             extras.appendChild(sendBox);
             function drawSends(i) {
-                var srcs = i.mode === 'send' ? Object.keys(i.sends || {}).filter(function (k) { return i.sends[k] > 0; }) : [];
+                var all = i.mode === 'send' && opts.sendSources ? opts.sendSources() || [] : null;
+                var srcs = i.mode !== 'send' ? [] : all ? all.slice() : Object.keys(i.sends || {}).filter(function (k) { return i.sends[k] > 0; });
+                if (all) Object.keys(i.sends || {}).forEach(function (k) { if (i.sends[k] > 0 && srcs.indexOf(k) < 0) srcs.push(k); });
                 sendBox.hidden = !srcs.length;
                 var sig = srcs.join(',');
                 if (sig !== sendSig) {
@@ -172,7 +203,7 @@
                         row.appendChild(h('span', 'fx-send-l', opts.sourceLabel ? opts.sourceLabel(src) : src));
                         var sl = doc.createElement('input');
                         sl.type = 'range';
-                        sl.min = '1';
+                        sl.min = all ? '0' : '1';                  // a zero la sorgente non entra nel riverbero
                         sl.max = '100';
                         sl.setAttribute('aria-label', tx('fxc.livello_di', { nome: opts.sourceLabel ? opts.sourceLabel(src) : src }));
                         var v = h('output', 'fx-send-v', '');
@@ -182,6 +213,7 @@
                             sends[src] = +sl.value / 100;
                             card.inst.sends = sends;
                             v.textContent = sl.value + '%';
+                            row.classList.toggle('is-zero', +sl.value === 0);
                             push({ sends: sends, save: !!final });
                         }
                         sl.addEventListener('input', function () { sl.dragging = true; send(false); });
@@ -195,8 +227,9 @@
                 srcs.forEach(function (src) {
                     var s2 = sliders[src];
                     if (!s2 || s2.sl.dragging) return;
-                    s2.sl.value = String(Math.round(i.sends[src] * 100));
+                    s2.sl.value = String(Math.round((i.sends[src] || 0) * 100));
                     s2.v.textContent = s2.sl.value + '%';
+                    s2.sl.parentNode.classList.toggle('is-zero', !(i.sends[src] > 0));
                     s2.sl.disabled = !card.enabled;
                 });
             }
@@ -292,6 +325,7 @@
                 card.on = i.on === true;
                 paintPower();
                 coreUpdate(i, enabled);
+                drawMode(card.inst);
                 drawSends(card.inst);
                 if (store && store.ready()) drawPresets();
             };

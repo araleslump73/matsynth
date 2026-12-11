@@ -323,14 +323,14 @@ def final_pair(instances_, inst):
 def source_plan(src, pairs, instances_):
     """Dove va una sorgente con i collegamenti diretti `pairs` (coppie o uscite mono): {'direct': [...], 'inserts':
     [id], 'sends': [(id, livello)]}; muta = niente. Le istanze accese di cui e' fra le `sources` la prendono e il suo diretto verso la
-    coppia su cui escono sparisce; i send si aggiungono. Le altre coppie restano dritte."""
+    coppia su cui escono sparisce; i send si aggiungono. Le altre coppie restano dritte. Senza collegamenti diretti
+    la sorgente non suona dritta ne' negli insert, ma i suoi send restano: in Patchbay un cavo solo verso un riverbero
+    in send vuol dire "solo effetto" (100% wet)."""
     act = active(instances_)
     direct = list(pairs)
     inserts, sends = [], []
-    if not direct:                                  # sorgente muta (lista vuota nella matrice): non suona da nessuna parte
-        return {'direct': [], 'inserts': [], 'sends': []}
     for i in act:
-        if i['mode'] == 'insert' and src in i['sources']:
+        if i['mode'] == 'insert' and src in i['sources'] and direct:
             inserts.append(i['id'])
             fp = final_pair(instances_, i)
             if fp in direct:
@@ -539,10 +539,16 @@ def graph_edit(routes, instances_, op, frm, to, level=None):
             return None, None, None, 'al massimo 8 uscite per sorgente'
         return new_routes, insts, note, None
 
-    # uscita di un effetto: va sempre da qualche parte, quindi si sposta (non si toglie)
+    # uscita di un effetto: va sempre da qualche parte, quindi si sposta (non si toglie). Staccarla da un altro effetto
+    # la manda dove usciva quello (la coppia in fondo alla sua catena): l'effetto a valle viene saltato.
     inst = by[a[1]]
     if op == 'disconnect':
-        return None, None, None, "l'uscita di un effetto va sempre da qualche parte: trascinala su un'altra destinazione"
+        if b[0] != 'fx':
+            return None, None, None, "l'uscita di un effetto va sempre da qualche parte: trascinala su un'altra destinazione"
+        if inst['out'] != 'fx:' + b[1]:
+            return None, None, None, 'cavo inesistente'
+        op, b = 'connect', ('out', chain_pair(insts, by[b[1]]))
+        note = f"{inst['id']} ora esce su {b[1].replace(',', '-')}"
     target = 'fx:' + b[1] if b[0] == 'fx' else b[1]
     if b[0] == 'out' and not valid_pair(b[1]):
         return None, None, None, "un effetto esce su una coppia stereo"
@@ -558,4 +564,4 @@ def graph_edit(routes, instances_, op, frm, to, level=None):
         direct, inserts = wires[s]
         if inserts:
             new_routes[s] = _compile(direct, inserts, insts)
-    return new_routes, insts, None, None
+    return new_routes, insts, note, None

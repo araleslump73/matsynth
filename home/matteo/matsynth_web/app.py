@@ -1394,6 +1394,8 @@ def _fx_body(instances, with_jack=True):
     body = {"instances": instances, "max": fx_link.MAX_INSTANCES, "max_rev": fx_link.MAX_REV,
             "sources": [{"id": k, "label": v[0]} for k, v in jack_routes.SOURCES.items()],
             "bands": list(eq_link.BANDS), "max_db": eq_link.MAX_DB, "params": list(rev_link.PARAMS)}
+    st = get_last_state()             # sorgenti accese (strumenti on): quelle che una scheda in send puo' mandare
+    body["active"] = [k for k in jack_routes.enabled_routes(jack_routes.routes_view(st), st)]
     if with_jack:                     # apre un client JACK: non a ogni passo di una manopola trascinata
         with JACK_LOCK:
             body["available"] = jack_routes.fx_available()
