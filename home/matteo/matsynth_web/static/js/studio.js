@@ -94,15 +94,49 @@
         if (!a) return false;
         return f === 'arm' ? d.audio.armed === a.id : !!a[f];
     }
-    function setTrackFlag(btn, f, t, on) {
+    function flagRequest(f, t, on) {
         var body = {};
         if (!model.isAudio(t)) {
             body[{ arm: 'armed', mute: 'muted', solo: 'solo' }[f]] = on;
-            return simple(btn, api.request('POST', '/api/daw/track/' + t + '/' + f, body), function () { refreshIfNoUpdate(); });
+            return api.request('POST', '/api/daw/track/' + t + '/' + f, body);
         }
-        if (f === 'arm') return simple(btn, api.request('POST', audioUrl(t) + '/arm', { armed: on }), function () { refreshIfNoUpdate(); });
+        if (f === 'arm') return api.request('POST', audioUrl(t) + '/arm', { armed: on });
         body[f] = on;
-        return simple(btn, api.request('PATCH', audioUrl(t), body), function () { refreshIfNoUpdate(); });
+        return api.request('PATCH', audioUrl(t), body);
+    }
+    function setTrackFlag(btn, f, t, on) {
+        return simple(btn, flagRequest(f, t, on), function () { refreshIfNoUpdate(); });
+    }
+    // Arm/Mute/Solo su piu' tracce: se almeno una e' spenta si accendono tutte, altrimenti si spengono tutte.
+    // Richieste in parallelo (non hanno annulla), poi una sola rilettura dello stato.
+    function setTracksFlag(btn, f) {
+        var tracks = model.selTracks(sel()), d = daw();
+        if (f === 'arm' && transport().is_recording) { showReason(tx('studio.cambia_l_arm_prima_del')); return; }
+        var on = !tracks.every(function (t) { return trackFlag(d, f, t); });
+        var all = Promise.all(tracks.map(function (t) { return flagRequest(f, t, on); })).then(function (rs) {
+            return rs.filter(function (r) { return !r.ok; })[0] || rs[0];
+        });
+        return simple(btn, all, function () { refreshIfNoUpdate(); });
+    }
+
+    /* Modalita' "seleziona altre" (pensata per il dito; col mouse bastano Shift/Ctrl): 'clips' o 'tracks'.
+     * Un banner fisso dice quante ne hai prese e ha un pulsante Fine grande. */
+    function setMulti(kind) {
+        ui.multi = kind === 'clips';
+        ui.multiTracks = kind === 'tracks';
+        renderMultiBanner();
+    }
+    function renderMultiBanner() {
+        if (!el.multi) return;
+        var on = !!(ui.multi || ui.multiTracks);
+        el.multi.hidden = !on;
+        if (!on) return;
+        var s = sel();
+        var n = ui.multi ? model.selItems(s).length : model.selTracks(s).length;
+        setText(el.multiText, tx(ui.multi ? 'studio.multi_clip_banner' : 'studio.multi_tracce_banner', { n: n }));
+    }
+    function haptic(ms) {
+        if (root.navigator && root.navigator.vibrate) { try { root.navigator.vibrate(ms); } catch (x) { /* ignore */ } }
     }
 
     function renderHiddenTracks() {
@@ -468,6 +502,8 @@
 
     function renderTracks() {
         var d = daw(), s = sel();
+        var selRows = model.selTracks(s).length > 1 ? model.selTracks(s) : [];   // piu' tracce: bagliore su ognuna
+        var inGroup = model.selItems(s).length > 1;
         var width = Math.ceil(ui.totalBeats * ui.ppb);
         var geometry = trackLayout();
         el.content.style.width = (HEAD_W + width) + 'px';
@@ -500,6 +536,7 @@
                 if (b.getAttribute('aria-pressed') !== String(on)) b.setAttribute('aria-pressed', String(on));
             });
             row.classList.toggle('is-selected', s.kind !== 'none' && s.track === t);
+            row.classList.toggle('is-multi', selRows.indexOf(t) >= 0);
             var lane = row.lastChild;
             lane.style.width = width + 'px';
             lane.style.height = rowHeight + 'px';
@@ -510,10 +547,10 @@
                 ui.rowSig[t] = sig;
                 renderClips(lane, t, clips, color, rowHeight);
             }
-            var selIds = s.kind === 'clip' && s.track === t ? s.clip_ids : [];
             var nodes = lane.querySelectorAll('.st-clip');
             for (var i = 0; i < nodes.length; i++) {
-                var on = selIds.indexOf(Number(nodes[i].getAttribute('data-clip'))) >= 0;
+                var on = model.isClipSelected(s, t, Number(nodes[i].getAttribute('data-clip')));
+                nodes[i].classList.toggle('in-group', on && inGroup);     // gruppo: niente maniglie, bagliore comune
                 nodes[i].classList.toggle('is-selected', on);
                 nodes[i].setAttribute('aria-pressed', String(on));
             }
@@ -748,7 +785,9 @@
     function renderCommands() {
         var states = model.commandStates({ daw: daw(), sel: sel(), transport: transport(), busy: ui.busy, cursorBeat: cursorOrPlayhead() });
         // Le note del batterista si trasportano solo dopo "Converti in MIDI": comando spento, non nascosto.
-        if (model.selectedClips(daw(), sel()).some(function (c) { return c.drums; })) states.transpose = { enabled: false, reason: tx('drummer.solo_dopo_conversione') };
+        // Con piu' clip le clip del batterista si saltano (il server le conta): spento solo se sono tutte cosi'.
+        var picked = model.selectedItems(daw(), sel()).filter(function (it) { return !model.isAudio(it.track); });
+        if (picked.length && picked.every(function (it) { return it.clip.drums; })) states.transpose = { enabled: false, reason: tx('drummer.solo_dopo_conversione') };
         var btns = el.root.querySelectorAll('[data-st-op]');
         for (var i = 0; i < btns.length; i++) {
             var op = btns[i].getAttribute('data-st-op');
@@ -776,7 +815,17 @@
                 fb[f].setAttribute('aria-pressed', String(flag(daw(), fk, s.track)));
             }
         }
-        el.selbar.classList.toggle('is-audio', model.isAudio(s.track));
+        var many = model.selTracks(s);
+        if (many.length > 1) {
+            var tf = el.selbar.querySelectorAll('[data-st-cmd="tracks-flag"]');
+            for (var q = 0; q < tf.length; q++) {
+                var qf = tf[q].getAttribute('data-flag');
+                tf[q].setAttribute('aria-pressed', String(many.every(function (t) { return trackFlag(daw(), qf, t); })));
+            }
+        }
+        renderMultiBanner();
+        var mixed = model.selectedItems(daw(), s);
+        el.selbar.classList.toggle('is-audio', mixed.length > 1 ? mixed.every(function (it) { return model.isAudio(it.track); }) : model.isAudio(s.track));
         el.selbar.hidden = kind === null || !ui.ctxOpen;          // menu contestuale: si apre col dito (openCtx)
         if (kind !== null && el.selbar.getAttribute('data-kind') !== kind) {
             el.selbar.setAttribute('data-kind', kind);
@@ -796,9 +845,9 @@
     // Tipo di selezione per la barra flottante: one | many | range | track | null (niente selezione).
     function selKind(s) {
         if (!s || s.kind === 'none') return null;
-        if (s.kind === 'clip') return (s.clip_ids || []).length > 1 ? 'many' : 'one';
+        if (s.kind === 'clip') return model.selItems(s).length > 1 ? 'many' : 'one';
         if (s.kind === 'range') return 'range';
-        return 'track';
+        return model.selTracks(s).length > 1 ? 'tracks' : 'track';
     }
 
     function renderEmpty() {
@@ -1536,6 +1585,7 @@
     function selectTrack(t) {
         var s = sel();
         if (s.kind !== 'none' && s.track === t && s.kind !== 'track') return;
+        if (model.selTracks(s).length > 1 && model.selTracks(s).indexOf(t) >= 0) return;   // resta la selezione di gruppo
         state.setSelection({ kind: 'track', track: t });
     }
 
@@ -1593,12 +1643,14 @@
             var id = Number(clipEl.getAttribute('data-clip'));
             d0.clipEl = clipEl;
             d0.clipId = id;
-            d0.wasSelected = s.kind === 'clip' && s.track === t && s.clip_ids.indexOf(id) >= 0;
+            d0.wasSelected = model.isClipSelected(s, t, id);
+            var groupNow = d0.wasSelected && model.selItems(s).length > 1;
             if (!isActive() && !ui.multi) {
-                // Maniglie (solo su una clip gia' selezionata): sinistra = inizio, destra = fine.
-                var hk = d0.wasSelected && e.target.getAttribute ? e.target.getAttribute('data-st-handle') : null;
+                // Maniglie (solo su una clip gia' selezionata, da sola): sinistra = inizio, destra = fine.
+                var hk = d0.wasSelected && !groupNow && e.target.getAttribute ? e.target.getAttribute('data-st-handle') : null;
                 d0.mode = hk === 'start' ? 'resize_start' : hk ? 'resize' : 'move';
                 d0.clip = model.findClip(daw(), t, id);
+                if (groupNow && d0.mode === 'move') d0.group = model.selectedItems(daw(), s);   // si trascina tutto il gruppo
                 e.preventDefault();
             } else d0.mode = 'tap-clip';
         } else {
@@ -1614,12 +1666,9 @@
         d.longTimer = null;
         if (ui.drag !== d || d.moved) return;
         d.longFired = true;
-        if (root.navigator && root.navigator.vibrate) { try { root.navigator.vibrate(15); } catch (x) { /* ignore */ } }
+        haptic(15);
         if (d.clipId !== undefined) {
-            var s = sel();
-            if (!(s.kind === 'clip' && s.track === d.t && s.clip_ids.indexOf(d.clipId) >= 0)) {
-                state.setSelection({ kind: 'clip', track: d.t, clip_ids: [d.clipId] });
-            }
+            if (!model.isClipSelected(sel(), d.t, d.clipId)) state.setSelection({ kind: 'clip', track: d.t, clip_ids: [d.clipId] });
             ui.cursorBeat = model.snapBeat(d.startBeat, ui.snap);      // "Dividi qui"
             d.mode = 'menu';
         } else if (d.head) {
@@ -1664,6 +1713,7 @@
         if (d) {
             clearLong(d);
             if (d.clipEl) { d.clipEl.style.transform = ''; d.clipEl.classList.remove('is-dragging'); }
+            if (d.group) { d.groupDelta = null; dropGroup(d); }
             if (d.lane && d.lane.firstChild) d.lane.firstChild.hidden = true;
             ui.drag = null;
             showReason('');
@@ -1717,7 +1767,9 @@
             return;
         }
         var delta = dx / ui.ppb;
-        if (d.mode === 'move' && d.clip) {
+        if (d.mode === 'move' && d.group && d.clip) {
+            dragGroup(d, delta, e.clientY);
+        } else if (d.mode === 'move' && d.clip) {
             if (!d.wasSelected && !d.selectedNow) {                     // trascinare una clip la seleziona
                 d.selectedNow = true;
                 state.setSelection({ kind: 'clip', track: d.t, clip_ids: [d.clipId] });
@@ -1757,6 +1809,78 @@
         e.preventDefault();
     }
 
+    /* Trascinamento di un gruppo di clip (anche su piu' tracce): tutte seguono il dito dello stesso numero di
+     * battiti (agganciato alla griglia, mai prima dell'inizio) e di righe. Anteprima solo con `transform` sugli
+     * elementi gia' disegnati, una volta per fotogramma; al rilascio UNA richiesta (un solo annulla). */
+    function groupEls(d) {
+        if (d.els) return d.els;
+        d.els = d.group.map(function (it) {
+            var row = el.rowEls[it.track];
+            return row ? row.lastChild.querySelector('.st-clip[data-clip="' + it.clip.id + '"]') : null;
+        });
+        d.rowTop = {};
+        d.rowBox = [];                                   // misurate una volta: niente layout a ogni movimento
+        for (var t = 0; t < model.ROWS; t++) {
+            var r = el.rowEls[t];
+            if (!r) continue;
+            var b = r.getBoundingClientRect();
+            d.rowTop[t] = b.top;
+            if (!r.hidden && b.height > 0) d.rowBox.push({ t: Number(r.getAttribute('data-track')), top: b.top, bottom: b.bottom });
+        }
+        d.minStart = Math.min.apply(null, d.group.map(function (it) { return it.clip.start_beat; }));
+        return d.els;
+    }
+    function groupRowOk(src, dest) {
+        if (model.isAudio(src)) return !!model.audioTrack(daw(), dest);
+        return dest >= 0 && dest < model.AUDIO_BASE;
+    }
+    function dragGroup(d, delta, clientY) {
+        var els = groupEls(d);
+        var db = Math.max(-d.minStart, model.dragMove(d.clip, delta, ui.snap) - d.clip.start_beat);
+        var over = null;
+        for (var k = 0; k < d.rowBox.length; k++) if (clientY >= d.rowBox[k].top && clientY < d.rowBox[k].bottom) { over = d.rowBox[k]; break; }
+        var dt = over ? over.t - d.t : 0;
+        var bad = dt !== 0 && !d.group.every(function (it) { return groupRowOk(it.track, it.track + dt); });
+        d.groupDelta = { beats: db, tracks: dt, bad: bad };
+        if (d.raf) return;
+        d.raf = root.requestAnimationFrame(function () {
+            d.raf = 0;
+            var g = d.groupDelta;
+            if (!g || ui.drag !== d) return;
+            var x = model.beatToX(g.beats, ui.ppb);
+            d.group.forEach(function (it, i) {
+                var node = els[i];
+                if (!node) return;
+                var to = it.track + g.tracks;
+                var y = g.tracks && d.rowTop[to] !== undefined ? d.rowTop[to] - d.rowTop[it.track] : 0;
+                node.style.transform = 'translate(' + x + 'px,' + y + 'px)';
+                node.classList.add('is-dragging');
+                node.classList.toggle('is-drop-bad', g.bad);
+            });
+        });
+        showReason(bad ? tx('studio.gruppo_non_entra_qui')
+            : tx('studio.sposta_gruppo', { n: d.group.length, beats: (db > 0 ? '+' : '') + fmtDelta(db) }) +
+              (dt ? tx('studio.sposta_gruppo_righe', { n: (dt > 0 ? '+' : '') + dt }) : ''));
+    }
+    function fmtDelta(b) { return String(Math.round(b * 100) / 100); }
+    function dropGroup(d) {
+        if (d.raf && root.cancelAnimationFrame) root.cancelAnimationFrame(d.raf);
+        d.raf = 0;
+        var g = d.groupDelta;
+        (d.els || []).forEach(function (node) {
+            if (!node) return;
+            node.style.transform = '';
+            node.classList.remove('is-dragging', 'is-drop-bad');
+        });
+        showReason('');
+        if (!g || g.bad || (g.beats === 0 && g.tracks === 0)) { if (g && g.bad) haptic(30); return; }
+        var req = model.buildRequest('move_group', daw(), sel(), { deltaBeats: g.beats, deltaTracks: g.tracks });
+        edit(req, tx('studio.gruppo_spostato', { n: d.group.length }), function (b) {
+            var next = model.selectionAfter('move_group', sel(), b);
+            if (next) state.setSelection(next);
+        });
+    }
+
     function onPointerUp(e) {
         if (ui.touches && ui.touches[e.pointerId]) {
             delete ui.touches[e.pointerId];
@@ -1775,7 +1899,7 @@
         ui.drag = null;
         clearLong(d);
         setTimeout(function () { ui.suppressClick = false; }, 0);
-        if (e.type === 'pointercancel') { renderAll(); return; }
+        if (e.type === 'pointercancel') { if (d.group) { d.groupDelta = null; dropGroup(d); } renderAll(); return; }
         var s = sel();
         var srcRow = el.rowEls[d.t];
         if (srcRow) srcRow.classList.remove('is-drag-src');
@@ -1794,8 +1918,15 @@
                     return;
                 }
                 state.setSelection(model.toggleClipSelection(s, d.t, d.clipId, ui.multi || e.shiftKey || e.ctrlKey || e.metaKey));
+                if (ui.multi) haptic(10);
             } else {
-                if (ui.multi) { ui.multi = false; showReason(''); }
+                if (ui.multiTracks) {                                  // "seleziona altre tracce": il tocco sulla riga la prende o la toglie
+                    state.setSelection(model.toggleTrackSelection(s, d.t, true));
+                    haptic(10);
+                    renderAll();
+                    return;
+                }
+                if (ui.multi) setMulti(null);
                 ui.cursorBeat = model.snapBeat(d.startBeat, ui.snap);
                 // Fermo: la posizione di partenza di Play/Rec e' il punto toccato (come toccare il righello).
                 if (!transport().is_playing && !transport().is_recording && !daw().is_counting_in) transportCmd('seek_beat', { beat: ui.cursorBeat });
@@ -1815,6 +1946,7 @@
             renderAll();
             return;
         }
+        if (d.mode === 'move' && d.group) { dropGroup(d); return; }
         if ((d.mode === 'move' || d.mode === 'resize' || d.mode === 'resize_start') && d.clip && d.target !== undefined) {
             var across = d.mode === 'move' && d.targetTrack !== undefined && d.targetTrack !== d.t;
             var unchanged = d.mode === 'resize' ? d.target === d.clip.end_beat : d.target === d.clip.start_beat && !across;
@@ -1846,7 +1978,7 @@
         var t = lane ? Number(lane.getAttribute('data-st-lane')) : ht;
         if (clipEl) {
             var id = Number(clipEl.getAttribute('data-clip')), s = sel();
-            if (!(s.kind === 'clip' && s.track === t && s.clip_ids.indexOf(id) >= 0)) state.setSelection({ kind: 'clip', track: t, clip_ids: [id] });
+            if (!model.isClipSelected(s, t, id)) state.setSelection({ kind: 'clip', track: t, clip_ids: [id] });
             ui.cursorBeat = model.snapBeat(laneBeat(lane, e.clientX), ui.snap);
         } else if (lane) {
             var s2 = sel();
@@ -2061,11 +2193,13 @@
         var d = daw(), s = sel();
         var cursor = cursorOrPlayhead();
         var req, label, after = null;
+        var nGroup = model.selItems(s).length > 1 ? model.selectedItems(d, s).length : 0;    // comandi di gruppo
+        var groupLabel = { delete: 'studio.clip_eliminate', duplicate: 'studio.clip_duplicate', cut: 'studio.clip_tagliate', copy: 'studio.clip_copiate' }[op];
         switch (op) {
             case 'copy':
                 req = model.buildRequest('copy', d, s);
                 label = tx('studio.copiato_negli_appunti');
-                if (!model.isAudio(s.track)) after = function (b) { label = (b.copied || 0) + tx('studio.eventi_copiati'); };
+                if (!nGroup && !model.isAudio(s.track)) after = function (b) { label = (b.copied || 0) + tx('studio.eventi_copiati'); };
                 break;
             case 'cut': req = model.buildRequest('cut', d, s); label = tx('studio.tagliato'); break;
             case 'paste': req = model.buildRequest('paste', d, s, { cursorBeat: cursor }); label = tx('studio.incollato_a') + fmtBeat(cursor); break;
@@ -2112,14 +2246,20 @@
                 if (!root.confirm(tx('studio.svuotare_la_traccia') + (s.track + 1) + ' (' + model.trackLabel(d, s.track) + tx('studio.si_puo_annullare_con_annulla'))) return;
                 req = model.buildRequest('clear_track', d, s); label = tx('studio.traccia_svuotata');
                 break;
+            case 'clear_tracks':
+                if (!root.confirm(tx('studio.svuotare_le_tracce', { n: model.selTracks(s).length }))) return;
+                req = model.buildRequest('clear_tracks', d, s); label = tx('studio.tracce_svuotate');
+                break;
             case 'clear_all':
                 if (!root.confirm(tx('studio.svuotare_tutte_le_tracce_si'))) return;
                 req = { method: 'POST', url: '/api/daw/clear_all', body: {} }; label = tx('studio.tutte_le_tracce_svuotate');
                 break;
             default: return;
         }
+        if (nGroup && groupLabel) label = tx(groupLabel, { n: nGroup });
         edit(req, null, function (b) {
             if (after) after(b);
+            if (op === 'paste' && b.new_items) label = tx('studio.clip_incollate', { n: b.new_items.length });
             var next = model.selectionAfter(op, s, b);
             if (next) state.setSelection(next);
             toast(label, 'ok');
@@ -2318,10 +2458,19 @@
             case 'metronome': return simple(btn, api.request('POST', '/api/daw/metronome/toggle', {}), refreshIfNoUpdate);
             case 'loop': return transportCmd('toggle_loop', null, btn);
             case 'multi':
-                // dal menu: i prossimi tocchi su altre clip le aggiungono alla selezione; un tocco sul vuoto finisce
-                ui.multi = true;
-                showReason(tx('studio.tocca_le_altre_clip_da'));
+                // dal menu: i prossimi tocchi su altre clip (anche di altre tracce) le aggiungono o le tolgono;
+                // finisce con Fine nel banner o con un tocco sul vuoto
+                setMulti('clips');
                 return;
+            case 'multi-tracks':
+                if (sel().kind !== 'track' && Number.isInteger(sel().track)) state.setSelection({ kind: 'track', track: sel().track });
+                setMulti('tracks');
+                return;
+            case 'multi-done':
+                setMulti(null);
+                return;
+            case 'tracks-flag':
+                return setTracksFlag(btn, btn.getAttribute('data-flag'));
             case 'track-flag': {
                 var tf = sel().track;
                 if (!Number.isInteger(tf)) return;
@@ -2568,6 +2717,7 @@
             if (ui.ctxOpen) { closeCtx(); return; }
             if (ui.meterPop && ui.meterPop.isOpen()) { ui.meterPop.close(); return; }
             if (Object.keys(POPS).some(function (n) { return !el[n].hidden; })) { closePops(); return; }
+            if (ui.multi || ui.multiTracks) { setMulti(null); return; }
             state.clearSelection(); ui.cursorBeat = null; renderAll();
         }
     }
@@ -2611,7 +2761,9 @@
             }
             if (b.hasAttribute('data-st-select-track')) {
                 var t = Number(b.getAttribute('data-st-select-track'));
-                state.setSelection({ kind: 'track', track: t });
+                var add = ui.multiTracks || e.shiftKey || e.ctrlKey || e.metaKey;
+                state.setSelection(add ? model.toggleTrackSelection(sel(), t, true) : { kind: 'track', track: t });
+                if (ui.multiTracks) haptic(10);
                 return;
             }
             if (b.hasAttribute('data-st-color')) {
@@ -2634,7 +2786,7 @@
             if (c && (e.key === 'Enter' || e.key === ' ')) {
                 e.preventDefault();
                 e.stopPropagation();
-                state.setSelection(model.toggleClipSelection(sel(), Number(c.getAttribute('data-t')), Number(c.getAttribute('data-clip')), ui.multi || e.shiftKey));
+                state.setSelection(model.toggleClipSelection(sel(), Number(c.getAttribute('data-t')), Number(c.getAttribute('data-clip')), ui.multi || e.shiftKey || e.ctrlKey || e.metaKey));
             }
         });
         el.ruler.addEventListener('pointerdown', onRulerDown);
@@ -2864,7 +3016,8 @@
         el.root = $('st-root');
         if (!el.root) return;
         ['rows', 'scroll', 'content', 'playhead', 'cursor', 'density', 'ruler', 'bpm', 'meter', 'snap', 'play',
-            'record', 'undo', 'redo', 'click', 'loop', 'bbt', 'time', 'reason', 'swatches', 'cutline', 'quant', 'selbar', 'inspector', 'empty', 'tempo', 'more', 'clickpop', 'looppop'].forEach(function (k) { el[k] = $('st-' + k); });
+            'record', 'undo', 'redo', 'click', 'loop', 'bbt', 'time', 'reason', 'swatches', 'cutline', 'quant', 'selbar', 'multi', 'inspector', 'empty', 'tempo', 'more', 'clickpop', 'looppop'].forEach(function (k) { el[k] = $('st-' + k); });
+        el.multiText = $('st-multi-text');
         el.inspector = $('st-inspector'); el.clipOps = $('st-clip-ops'); el.inspVol = $('st-insp-vol'); el.inspVolText = $('st-insp-voltext'); el.inspEq = $('st-insp-eq'); el.inspLoad = $('st-insp-load');
         el.soundAudio = $('st-sound-audio'); el.inputSel = $('st-au-input-insp'); el.inputNote = $('st-au-input-note');
         el.nav = $('st-nav'); el.navThumb = $('st-nav-thumb'); el.navCanvas = $('st-nav-canvas'); el.navPlayhead = $('st-nav-playhead');

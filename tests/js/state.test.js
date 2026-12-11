@@ -192,3 +192,20 @@ test('prefs: persistenza in matsynth.prefs.v1, storage corrotto o che lancia', (
     assert.equal(s3.getPref('a', 0), 1, 'resta in memoria');
     assert.doesNotThrow(() => createState({}).setPref('b', 2));
 });
+
+test('selezione multipla: items e tracks sopravvivono a setSelection e alle revisioni', () => {
+    const s = createState({});
+    s.ingestDawState({ revision: 1, clips: { 0: [{ id: 3 }], 16: [{ id: 9 }] } });
+    s.setSelection({ kind: 'clip', track: 16, clip_ids: [9], items: [{ track: 0, id: 3 }, { track: 16, id: 9 }] });
+    assert.deepEqual(s.get('selection').items, [{ track: 0, id: 3 }, { track: 16, id: 9 }]);
+    s.ingestDawState({ revision: 2, clips: { 0: [{ id: 3 }], 16: [] } });
+    let sel = s.get('selection');
+    assert.equal(sel.kind, 'clip');
+    assert.equal(sel.track, 0, 'la traccia attiva passa a una che ha ancora clip');
+    assert.deepEqual(sel.clip_ids, [3]);
+    assert.equal(sel.items, undefined, 'una traccia sola: forma di sempre');
+    s.setSelection({ kind: 'track', track: 2, tracks: [2, 5] });
+    assert.deepEqual(s.get('selection').tracks, [2, 5]);
+    s.setSelection({ kind: 'track', track: 2, tracks: [2] });
+    assert.equal(s.get('selection').tracks, undefined);
+});

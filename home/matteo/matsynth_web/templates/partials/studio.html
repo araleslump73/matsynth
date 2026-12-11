@@ -176,9 +176,17 @@
             {# Avvisi brevi durante i gesti ("Sposta a 3.1.1", motivi di un comando non disponibile). #}
             <span id="st-reason" class="st-reason st-hint" role="status" aria-live="polite"></span>
 
+            {# "Seleziona altre" col dito: banner fisso con il conteggio e un Fine grande (un tocco sul vuoto finisce lo stesso). #}
+            <div id="st-multi" class="st-multi" role="status" aria-live="polite" hidden>
+                <i class="fas fa-layer-group" aria-hidden="true"></i>
+                <span id="st-multi-text" class="st-multi-text"></span>
+                <button type="button" class="st-btn st-multi-done" data-st-cmd="multi-done">{{ t('studio.fine') }}</button>
+            </div>
+
             {# Menu contestuale (redesign fase 2): si apre tenendo premuto (o toccando di nuovo una clip selezionata, o col
                tasto destro), vicino al dito e sempre dentro lo schermo. Mostra solo i comandi per la selezione:
-               data-for one = una clip, many = piu' clip, range = intervallo, track = traccia/spazio vuoto. #}
+               data-for one = una clip, many = piu' clip (anche su tracce diverse), range = intervallo,
+               track = traccia/spazio vuoto, tracks = piu' tracce. #}
             <div class="st-context st-selbar st-ctx" id="st-selbar" role="menu" aria-label="{{ t('studio.operazioni_sulla_selezione') }}" hidden>
                 <div class="st-context-info">
                     <span id="st-sel-text" class="st-sel-text">{{ t('studio.nessuna_selezione') }}</span>
@@ -190,27 +198,36 @@
                         <button type="button" class="st-btn" data-st-op="merge" data-for="one many range" title="{{ t('studio.unisci_u') }}"><i class="fas fa-object-group" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.unisci_2') }}</span></button>
                         <button type="button" class="st-btn st-audio-only" data-st-op="fx" data-for="one many"><i class="fas fa-magic" aria-hidden="true"></i><span class="st-btn-label">{{ t('fx.effetti_menu') }}</span></button>
                         <button type="button" class="st-btn" data-st-cmd="multi" data-for="one many"><i class="fas fa-layer-group" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.seleziona_anche_altre_clip') }}</span></button>
-                        <button type="button" class="st-btn" data-st-op="duplicate" data-for="one" title="{{ t('studio.duplica_ctrl_d') }}"><i class="fas fa-clone" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.duplica') }}</span></button>
+                        <button type="button" class="st-btn" data-st-op="duplicate" data-for="one many" title="{{ t('studio.duplica_ctrl_d') }}"><i class="fas fa-clone" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.duplica') }}</span></button>
                         <button type="button" class="st-btn" data-st-op="create" data-for="range"><i class="fas fa-plus-square" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.crea_clip') }}</span></button>
                         <button type="button" class="st-btn" data-st-cmd="editor" data-for="one track" title="{{ t('studio.apri_le_note_nell_editor') }}"><i class="fas fa-edit" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.modifica_note') }}</span></button>
                     </div>
                     <div class="st-cmdgroup">
-                        <button type="button" class="st-btn" data-st-op="copy" data-for="one range" title="{{ t('studio.copia_ctrl_c') }}"><i class="fas fa-copy" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.copia') }}</span></button>
-                        <button type="button" class="st-btn" data-st-op="cut" data-for="one range" title="{{ t('studio.taglia_ctrl_x') }}"><i class="fas fa-cut" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.taglia') }}</span></button>
+                        <button type="button" class="st-btn" data-st-op="copy" data-for="one many range" title="{{ t('studio.copia_ctrl_c') }}"><i class="fas fa-copy" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.copia') }}</span></button>
+                        <button type="button" class="st-btn" data-st-op="cut" data-for="one many range" title="{{ t('studio.taglia_ctrl_x') }}"><i class="fas fa-cut" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.taglia') }}</span></button>
                         <button type="button" class="st-btn" data-st-op="paste" data-for="one range track" title="{{ t('studio.incolla_alla_posizione_ctrl_v') }}"><i class="fas fa-paste" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.incolla_qui') }}</span></button>
-                        <button type="button" class="st-btn" data-st-op="loop_from_sel" data-for="one range"><i class="fas fa-retweet" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.loop_qui') }}</span></button>
+                        <button type="button" class="st-btn" data-st-op="loop_from_sel" data-for="one many range"><i class="fas fa-retweet" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.loop_qui') }}</span></button>
                     </div>
-                    <div class="st-cmdgroup st-cmdgroup-xpose" data-for="one" role="group" aria-label="{{ t('studio.trasponi') }}">
+                    <div class="st-cmdgroup st-cmdgroup-xpose" data-for="one many" role="group" aria-label="{{ t('studio.trasponi') }}">
                         <span class="st-cmdlabel" aria-hidden="true">{{ t('studio.trasponi') }}</span>
-                        <button type="button" class="st-btn" data-st-op="transpose" data-semitones="-12" data-for="one" aria-label="{{ t('studio.trasponi_1_ottava') }}"><span class="st-btn-label st-always">{{ t('studio.8va') }}</span></button>
-                        <button type="button" class="st-btn" data-st-op="transpose" data-semitones="-1" data-for="one" aria-label="{{ t('studio.trasponi_1_semitono') }}"><span class="st-btn-label st-always">−1</span></button>
-                        <button type="button" class="st-btn" data-st-op="transpose" data-semitones="1" data-for="one" aria-label="{{ t('studio.trasponi_1_semitono_2') }}"><span class="st-btn-label st-always">+1</span></button>
-                        <button type="button" class="st-btn" data-st-op="transpose" data-semitones="12" data-for="one" aria-label="{{ t('studio.trasponi_1_ottava_2') }}"><span class="st-btn-label st-always">{{ t('studio.8va_2') }}</span></button>
+                        <button type="button" class="st-btn" data-st-op="transpose" data-semitones="-12" data-for="one many" aria-label="{{ t('studio.trasponi_1_ottava') }}"><span class="st-btn-label st-always">{{ t('studio.8va') }}</span></button>
+                        <button type="button" class="st-btn" data-st-op="transpose" data-semitones="-1" data-for="one many" aria-label="{{ t('studio.trasponi_1_semitono') }}"><span class="st-btn-label st-always">−1</span></button>
+                        <button type="button" class="st-btn" data-st-op="transpose" data-semitones="1" data-for="one many" aria-label="{{ t('studio.trasponi_1_semitono_2') }}"><span class="st-btn-label st-always">+1</span></button>
+                        <button type="button" class="st-btn" data-st-op="transpose" data-semitones="12" data-for="one many" aria-label="{{ t('studio.trasponi_1_ottava_2') }}"><span class="st-btn-label st-always">{{ t('studio.8va_2') }}</span></button>
                     </div>
                     <div class="st-cmdgroup st-cmdgroup-flags" data-for="track" role="group" aria-label="{{ t('studio.traccia') }}">
                         <button type="button" class="st-btn st-toggle" data-st-cmd="track-flag" data-flag="arm" data-for="track" aria-pressed="false"><span class="st-btn-label st-always">{{ t('studio.arma') }}</span></button>
                         <button type="button" class="st-btn st-toggle" data-st-cmd="track-flag" data-flag="mute" data-for="track" aria-pressed="false"><span class="st-btn-label st-always">{{ t('studio.m_muto') }}</span></button>
                         <button type="button" class="st-btn st-toggle" data-st-cmd="track-flag" data-flag="solo" data-for="track" aria-pressed="false"><span class="st-btn-label st-always">{{ t('studio.s_solo') }}</span></button>
+                    </div>
+                    <div class="st-cmdgroup st-cmdgroup-flags" data-for="tracks" role="group" aria-label="{{ t('studio.tracce_selezionate') }}">
+                        <button type="button" class="st-btn st-toggle" data-st-cmd="tracks-flag" data-flag="arm" data-for="tracks" aria-pressed="false"><span class="st-btn-label st-always">{{ t('studio.arma') }}</span></button>
+                        <button type="button" class="st-btn st-toggle" data-st-cmd="tracks-flag" data-flag="mute" data-for="tracks" aria-pressed="false"><span class="st-btn-label st-always">{{ t('studio.m_muto') }}</span></button>
+                        <button type="button" class="st-btn st-toggle" data-st-cmd="tracks-flag" data-flag="solo" data-for="tracks" aria-pressed="false"><span class="st-btn-label st-always">{{ t('studio.s_solo') }}</span></button>
+                    </div>
+                    <div class="st-cmdgroup" data-for="track tracks">
+                        <button type="button" class="st-btn" data-st-cmd="multi-tracks" data-for="track tracks"><i class="fas fa-layer-group" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.seleziona_anche_altre_tracce') }}</span></button>
+                        <button type="button" class="st-btn st-btn-danger" data-st-op="clear_tracks" data-for="tracks"><i class="fas fa-eraser" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.svuota_tracce') }}</span></button>
                     </div>
                     <div class="st-cmdgroup" data-for="track">
                         <button type="button" class="st-btn" data-st-cmd="track-sound" data-for="track"><i class="fas fa-music" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.suono_della_traccia') }}</span></button>
@@ -221,8 +238,8 @@
                     </div>
                     <div class="st-cmdgroup">
                         <button type="button" class="st-btn st-btn-danger" data-st-op="clear_range" data-for="range"><i class="fas fa-eraser" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.cancella_intervallo') }}</span></button>
-                        <button type="button" class="st-btn st-btn-danger" data-st-op="delete" data-for="one" title="{{ t('studio.elimina_canc') }}"><i class="fas fa-trash-alt" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.elimina_2') }}</span></button>
-                        <button type="button" class="st-btn" data-st-cmd="inspector" data-for="one many range track" title="{{ t('studio.dettagli_i') }}"><i class="fas fa-info-circle" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.dettagli') }}</span></button>
+                        <button type="button" class="st-btn st-btn-danger" data-st-op="delete" data-for="one many" title="{{ t('studio.elimina_canc') }}"><i class="fas fa-trash-alt" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.elimina_2') }}</span></button>
+                        <button type="button" class="st-btn" data-st-cmd="inspector" data-for="one many range track tracks" title="{{ t('studio.dettagli_i') }}"><i class="fas fa-info-circle" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.dettagli') }}</span></button>
                     </div>
                 </div>
             </div>

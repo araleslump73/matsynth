@@ -127,6 +127,14 @@
         next.event_indices = [];
         var alive = clipIdsOf(daw, sel.track);
         next.clip_ids = sel.clip_ids.filter(function (id) { return alive[id]; });
+        if (next.items) {
+            // Gruppo su piu' tracce: restano le clip che esistono ancora (gli ID sono unici nel progetto).
+            var all = clipIdsOf(daw, null);
+            next.items = next.items.filter(function (it) { return all[it.id]; });
+            if (next.items.length && !next.clip_ids.length) next.track = next.items[0].track;
+            next.clip_ids = next.items.filter(function (it) { return it.track === next.track; }).map(function (it) { return it.id; });
+            if (!next.items.some(function (it) { return it.track !== next.track; })) delete next.items;
+        }
         if (next.kind === 'clip' && next.clip_ids.length === 0) next.kind = sel.track !== null ? 'track' : 'none';
         if ((next.kind === 'notes' || next.kind === 'events')) next.kind = sel.track !== null ? 'track' : 'none';
         next.revision = daw.revision;
@@ -234,6 +242,9 @@
             next.end_beat = typeof sel.end_beat === 'number' ? sel.end_beat : null;
             next.notes = Array.isArray(sel.notes) ? sel.notes.map(function (n) { return { on_idx: n.on_idx, off_idx: n.off_idx }; }) : [];
             next.event_indices = Array.isArray(sel.event_indices) ? sel.event_indices.slice() : [];
+            // Selezione multipla (studio_model.js): clip su piu' tracce e piu' tracce. Campi presenti solo se servono.
+            if (Array.isArray(sel.items) && sel.items.length) next.items = sel.items.map(function (it) { return { track: it.track, id: it.id }; });
+            if (Array.isArray(sel.tracks) && sel.tracks.length > 1) next.tracks = sel.tracks.slice();
             // La revisione di riferimento e' quella dello stato DAW corrente se non indicata: serve a invalidare gli indici.
             next.revision = sel.revision !== undefined ? sel.revision :
                             (data.daw && data.daw.revision !== undefined ? data.daw.revision : null);

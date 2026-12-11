@@ -24,6 +24,7 @@ import mug73_params
 import project_store
 from audio_tracks import AudioTracksMixin
 from drummer_clips import DrummerClipsMixin, is_locked
+from studio_batch import StudioBatchMixin
 import beat_click
 import meter
 import meter_map as meter_map_mod
@@ -70,7 +71,7 @@ def _ids_zero(n):
     return array('H', bytes(2 * n))
 
 
-class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
+class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
     """
     Gestisce registrazione e riproduzione multi-traccia MIDI
     con sincronizzazione automatica e routing intelligente
@@ -388,6 +389,36 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
 
     def _in_edit(self):
         return self._edit_owner == threading.get_ident()
+
+    _undo_group_state = None
+
+    @contextmanager
+    def _undo_group(self, label):
+        """Sotto _edit(): tutte le _push_undo del blocco diventano UN passo di
+        annulla (un solo snapshot, revisione +1 una volta, etichetta `label`).
+        Annidato: vale il gruppo piu' esterno."""
+        if self._undo_group_state is not None:
+            yield
+            return
+        self._undo_group_state = {'label': label, 'pushed': False, 'rev': self.revision, 'redo': None}
+        try:
+            yield
+        finally:
+            self._undo_group_state = None
+
+    def _undo_group_rollback(self):
+        """Fallimento a meta' di un gruppo: si torna allo stato di prima (tutto
+        o niente), stessa revisione, stesso redo; last_error resta."""
+        g = self._undo_group_state
+        if g is None or not g['pushed']:
+            return
+        err = self.last_error
+        snap = self._undo_stack.pop()
+        self._restore_snapshot(snap)
+        self._redo_stack[:] = g['redo']
+        self.revision = g['rev']
+        g['pushed'] = False
+        self.last_error = err
 
     def _call_content_hook(self):
         hook = self.on_content_change
@@ -1467,6 +1498,15 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         """Salva snapshot nello stack undo. Chiamare PRIMA dell'operazione
         distruttiva e DOPO la validazione (A21), sotto _edit(). Incrementa la
         revisione (sez. 6.6) e marca il progetto modificato (5.6)."""
+        g = self._undo_group_state
+        if g is not None:
+            if g['pushed']:                       # stesso gesto: niente secondo snapshot
+                self._density_dirty = True
+                self._content_changed()
+                return
+            g['pushed'] = True
+            g['redo'] = list(self._redo_stack)
+            label = g['label']
         if label is None:
             label = self._UNDO_LABELS.get(sys._getframe(1).f_code.co_name, 'Modifica')
         snap = self._take_snapshot(transport)
@@ -1676,6 +1716,9 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         info = {k: meta[k] for k in ('kind', 'length_beats', 'source_track', 'name', 'sustain_release')}
         info['events'] = len(self._clipboard)
         info['audio'] = bool(meta.get('audio'))
+        if meta['kind'] == 'clips':
+            info['count'] = meta['count']
+            info['tracks'] = list(meta['tracks'])
         return info
 
     def copy_selection(self, channel, start_beat=None, end_beat=None, clip_id=None):
@@ -1793,6 +1836,8 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             if self._refuse_transport() or not self.check_revision(expected_revision):
                 return None
             meta = getattr(self, '_clipboard_meta', None)
+            if meta is not None and meta['kind'] == 'clips':
+                return self._nope('MULTI_CLIPBOARD', 'Negli appunti c\'e\' un gruppo di clip: usa Incolla del gruppo')
             payload = list(self._clipboard)
             is_clip = meta is not None and meta['kind'] == 'clip'
             if meta is not None and meta.get('audio'):

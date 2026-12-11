@@ -1477,3 +1477,36 @@
 .lp-chip:focus-visible, .lp-here:focus-visible, .lp-sel:focus-visible, .lp-stepb:focus-visible { outline: 2px solid var(--lp-hi); outline-offset: 2px; }
 .lp-note { margin: 4px 0 0; font-size: 0.74rem; color: #8aa4b0; }
 @media (prefers-reduced-motion: reduce) { .st-pop-loop.is-on .lp-icon i, .st-pop-loop::before, .lp-bars.is-pulse .lp-cell { animation: none; } }
+
+/* ── Selezione multipla: piu' tracce, gruppi di clip anche su tracce diverse ──
+   Solo transform/opacity/box-shadow animati (leggeri anche sul Pi); bersagli >= 44px per il dito. */
+.st-row.is-multi .st-head { background: #15151f; }
+.st-row.is-multi .st-head::before { opacity: 0.22; }
+.st-row.is-multi .st-head-color { box-shadow: 0 0 16px 2px var(--st-row-c, var(--ms-accent)); animation: st-multi-pulse 1.6s ease-in-out infinite; }
+.st-row.is-multi .st-head-num { background: var(--st-row-c, var(--ms-accent)); color: #0b0b12; border-radius: 6px; min-width: 20px; padding: 1px 5px; text-align: center; box-shadow: 0 0 10px var(--st-row-c, var(--ms-accent)); }
+.st-clip.in-group { box-shadow: 0 0 0 2px #fff inset, 0 0 12px 2px rgba(0, 212, 255, 0.55); }
+.st-clip.in-group .st-clip-handle { display: none; }
+.st-clip.in-group.is-dragging { box-shadow: 0 0 0 2px #fff inset, 0 8px 22px rgba(0, 212, 255, 0.6); opacity: 0.9; will-change: transform; }
+.st-clip.is-drop-bad { box-shadow: 0 0 0 2px #ff4d6d inset, 0 0 16px 3px rgba(255, 77, 109, 0.7) !important; opacity: 0.7; }
+@keyframes st-multi-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+
+.st-multi {
+    position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); z-index: 60;
+    transform: translateX(-50%); display: flex; align-items: center; gap: 12px;
+    padding: 8px 8px 8px 16px; border-radius: 999px; max-width: calc(100vw - 24px);
+    background: rgba(16, 16, 28, 0.94); color: #fff; border: 1px solid rgba(0, 212, 255, 0.55);
+    box-shadow: 0 0 22px rgba(0, 212, 255, 0.35), 0 10px 30px rgba(0, 0, 0, 0.5);
+    animation: st-multi-in 0.22s ease-out;
+}
+.st-multi[hidden] { display: none; }
+.st-multi > i { color: var(--ms-accent, #00d4ff); }
+.st-multi-text { flex: 1 1 auto; min-width: 0; font-size: 0.95rem; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.st-multi-done {
+    min-width: 88px; min-height: 44px; border-radius: 999px; font-weight: 700;
+    background: var(--ms-accent, #00d4ff); color: #0b0b12; border: 0;
+}
+@keyframes st-multi-in { from { transform: translate(-50%, 16px); opacity: 0; } to { transform: translate(-50%, 0); opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+    .st-row.is-multi .st-head-color, .st-multi { animation: none; }
+}
+@media (max-width: 600px) { .st-multi { width: calc(100vw - 24px); } }

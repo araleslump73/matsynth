@@ -234,14 +234,80 @@
         return { start: start, end: round6(Math.max(minEnd, snapBeat(end + deltaBeats, s))) };
     }
 
-    function selectedClips(daw, sel) {
+    /* Selezione di clip anche su piu' tracce: {kind:'clip', track, clip_ids, items?}. `track`/`clip_ids` sono la
+     * traccia "attiva" (l'ultima toccata) e le sue clip; `items` [{track, id}] c'e' solo se le clip stanno su
+     * piu' tracce, cosi' la forma di una selezione su una traccia sola resta quella di sempre. */
+    function selItems(sel) {
         if (!sel || sel.kind !== 'clip') return [];
+        if (sel.items) return sel.items;
+        return (sel.clip_ids || []).map(function (id) { return { track: sel.track, id: id }; });
+    }
+
+    function clipSelOf(items, anchor) {
+        var ids = [], other = false;
+        items.forEach(function (it) { if (it.track === anchor) ids.push(it.id); else other = true; });
+        var s = { kind: 'clip', track: anchor, clip_ids: ids };
+        if (other) s.items = items.map(function (it) { return { track: it.track, id: it.id }; });
+        return s;
+    }
+
+    // Righe di una selezione di tracce: {kind:'track', track, tracks?} (tracks solo con piu' di una).
+    function selTracks(sel) {
+        if (!sel || sel.kind !== 'track') return [];
+        return sel.tracks && sel.tracks.length ? sel.tracks : [sel.track];
+    }
+
+    // [{track, clip}] delle clip selezionate che esistono ancora.
+    function selectedItems(daw, sel) {
         var out = [];
-        (sel.clip_ids || []).forEach(function (id) {
-            var c = findClip(daw, sel.track, id);
-            if (c) out.push(c);
+        selItems(sel).forEach(function (it) {
+            var c = findClip(daw, it.track, it.id);
+            if (c) out.push({ track: it.track, clip: c });
         });
         return out;
+    }
+
+    function selectedClips(daw, sel) {
+        return selectedItems(daw, sel).map(function (it) { return it.clip; });
+    }
+
+    function spansTracks(items) {
+        for (var i = 1; i < items.length; i++) if (items[i].track !== items[0].track) return true;
+        return false;
+    }
+
+    // Inizio e fine (battiti) di un gruppo di clip.
+    function itemsSpan(items) {
+        var a = Infinity, b = -Infinity;
+        items.forEach(function (it) { a = Math.min(a, it.clip.start_beat); b = Math.max(b, it.clip.end_beat); });
+        return { start: a, end: b };
+    }
+
+    /* Incolla degli appunti di gruppo (kind 'clips') sulla riga `dest`: le clip dello stesso tipo di `dest`
+     * scendono/salgono insieme (la prima riga di quel tipo va su `dest`), quelle dell'altro tipo restano sulle
+     * loro righe. Le righe audio si contano fra le tracce audio che esistono (gli id possono avere buchi).
+     * -> {map: {riga origine: riga arrivo}} oppure {error}. */
+    function pasteTrackMap(daw, cb, dest) {
+        var rows = (cb && cb.tracks) || [];
+        if (!rows.length) return { error: tx('studio_model.appunti_vuoti_prima_copia_o') };
+        var audioRows = ((daw && daw.audio && daw.audio.tracks) || []).map(function (t) { return AUDIO_BASE + t.id; }).sort(function (a, b) { return a - b; });
+        var destAudio = isAudio(dest);
+        var same = rows.filter(function (r) { return isAudio(r) === destAudio; });
+        if (!same.length) return { error: tx(destAudio ? 'studio_model.gruppo_senza_audio' : 'studio_model.gruppo_senza_midi') };
+        var map = {};
+        for (var i = 0; i < rows.length; i++) {
+            var r = rows[i], to = r;
+            if (isAudio(r) === destAudio) {
+                if (destAudio) {
+                    var k = audioRows.indexOf(dest) + audioRows.indexOf(r) - audioRows.indexOf(same[0]);
+                    to = audioRows.indexOf(r) < 0 || k < 0 || k >= audioRows.length ? -1 : audioRows[k];
+                } else to = dest + r - same[0];
+            }
+            var okRow = isAudio(r) ? audioRows.indexOf(to) >= 0 : to >= 0 && to < AUDIO_BASE;
+            if (!okRow) return { error: tx('studio_model.gruppo_non_entra') };
+            map[r] = to;
+        }
+        return { map: map };
     }
 
     function splitPointOk(clip, beat) {
@@ -289,12 +355,15 @@
     /* Stato dei comandi contestuali. ctx: {daw, sel, transport:{is_playing,is_recording}, busy, cursorBeat}.
      * Ritorna {nome: {enabled, reason}}: `reason` e' la motivazione mostrata quando e' disabilitato. */
     var COMMANDS = ['copy', 'cut', 'paste', 'duplicate', 'split', 'merge', 'delete', 'transpose',
-        'create', 'clear_range', 'loop_from_sel', 'move', 'resize', 'duplicate_track', 'clear_track', 'fx'];
+        'create', 'clear_range', 'loop_from_sel', 'move', 'resize', 'duplicate_track', 'clear_track', 'clear_tracks', 'fx'];
 
     function commandStates(ctx) {
         var daw = ctx.daw, sel = ctx.sel || { kind: 'none' }, tr = ctx.transport || {};
         var active = !!(tr.is_playing || tr.is_recording);
-        var clips = selectedClips(daw, sel);
+        var items = selectedItems(daw, sel);
+        var clips = items.map(function (it) { return it.clip; });
+        var many = clips.length > 1, cross = spansTracks(items);
+        var tracks = selTracks(sel), manyTracks = tracks.length > 1;
         var audio = isAudio(sel.track);
         var hasTrack = sel.kind !== 'none' && (sel.track >= 0 && sel.track <= 15 || !!audioTrack(daw, sel.track));
         var isRange = sel.kind === 'range' && sel.end_beat > sel.start_beat;
@@ -305,28 +374,33 @@
         var stopFirst = active ? tx('studio_model.ferma_play_record_per_modificare') : '';
         var noObj = tx('studio_model.seleziona_un_clip_o_un');
 
-        set('copy', busy || (one || isRange ? '' : (clips.length > 1 ? tx('studio_model.copia_un_clip_alla_volta') : noObj)));
-        set('cut', busy || stopFirst || (one || isRange ? '' : (clips.length > 1 ? tx('studio_model.taglia_un_clip_alla_volta') : noObj)));
-        set('paste', busy || stopFirst || (!hasTrack ? tx('studio_model.seleziona_la_traccia_di_destinazio') :
+        set('copy', busy || (one || many || isRange ? '' : noObj));
+        set('cut', busy || stopFirst || (one || many || isRange ? '' : noObj));
+        var groupCb = hasClipboard(daw) && daw.clipboard.kind === 'clips';
+        set('paste', busy || stopFirst || (manyTracks ? tx('studio_model.una_traccia_alla_volta') : !hasTrack ? tx('studio_model.seleziona_la_traccia_di_destinazio') :
             (!hasClipboard(daw) ? tx('studio_model.appunti_vuoti_prima_copia_o') :
+                groupCb ? (pasteTrackMap(daw, daw.clipboard, sel.track).error || '') :
                 !!daw.clipboard.audio !== audio ? tx(audio ? 'audio.appunti_midi' : 'audio.appunti_audio') : '')));
-        // Un gesto = un livello di undo (6.5): con piu' clip selezionati vale solo Unisci.
-        var single = one ? '' : (clips.length > 1 ? tx('studio_model.con_piu_clip_selezionati_e') : tx('studio_model.seleziona_un_clip'));
+        // Un gesto = un livello di undo (6.5): i comandi di gruppo vanno al server in una richiesta sola.
+        var single = one || many ? '' : tx('studio_model.seleziona_un_clip');
         set('duplicate', busy || stopFirst || single);
         var cursor = num(ctx.cursorBeat, NaN);
         set('split', busy || stopFirst || (!one ? tx('studio_model.seleziona_un_solo_clip') :
             (!splitPointOk(one, cursor) ? tx('studio_model.porta_il_cursore_dentro_il') : '')));
-        set('merge', busy || stopFirst || (mergeTargets(daw, sel).length >= 2 ? '' :
+        set('merge', busy || stopFirst || (cross ? tx('studio_model.unisci_una_traccia') : mergeTargets(daw, sel).length >= 2 ? '' :
             (one ? tx('studio_model.nessun_clip_dopo_questo_sulla') : tx('studio_model.seleziona_un_clip_si_unisce'))));
         set('delete', busy || stopFirst || single);
-        set('transpose', busy || stopFirst || (audio ? tx('audio.solo_per_le_note') : single));
+        var anyMidi = items.some(function (it) { return !isAudio(it.track); });
+        set('transpose', busy || stopFirst || (many ? (anyMidi ? '' : tx('audio.solo_per_le_note')) : audio ? tx('audio.solo_per_le_note') : single));
         set('move', busy || stopFirst || (one ? '' : tx('studio_model.seleziona_un_solo_clip')));
         set('resize', busy || stopFirst || (one ? '' : tx('studio_model.seleziona_un_solo_clip')));
         set('create', busy || stopFirst || (audio ? tx('audio.solo_per_le_note') : isRange ? '' : tx('studio_model.seleziona_un_intervallo')));
         set('clear_range', busy || stopFirst || (isRange ? '' : tx('studio_model.seleziona_un_intervallo')));
-        set('loop_from_sel', busy || (isRange || one ? '' : noObj));
-        set('fx', busy || stopFirst || (!audio ? tx('fx.solo_audio') : clips.length ? '' : tx('studio_model.seleziona_un_clip')));
-        set('duplicate_track', busy || stopFirst || (audio ? tx('audio.solo_per_le_note') : hasTrack ? '' : tx('studio_model.seleziona_una_traccia')));
+        set('loop_from_sel', busy || (isRange || one || many ? '' : noObj));
+        set('fx', busy || stopFirst || (cross ? tx('studio_model.effetti_una_traccia') : anyMidi || !audio ? tx('fx.solo_audio') : clips.length ? '' : tx('studio_model.seleziona_un_clip')));
+        set('duplicate_track', busy || stopFirst || (manyTracks ? tx('studio_model.una_traccia_alla_volta') : audio ? tx('audio.solo_per_le_note') : hasTrack ? '' : tx('studio_model.seleziona_una_traccia')));
+        set('clear_tracks', busy || (tr.is_recording ? tx('studio_model.non_disponibile_durante_il_record') : '') ||
+            (manyTracks ? '' : tx('studio_model.seleziona_piu_tracce')));
         set('clear_track', busy || (tr.is_recording ? tx('studio_model.non_disponibile_durante_il_record') : '') ||
             (hasTrack ? '' : tx('studio_model.seleziona_una_traccia')));
         return st;
@@ -337,9 +411,12 @@
     function buildRequest(cmd, daw, sel, opts) {
         opts = opts || {};
         var rev = daw ? daw.revision : undefined;
-        var clips = selectedClips(daw, sel);
+        var items = selectedItems(daw, sel);
+        var clips = items.map(function (it) { return it.clip; });
         var one = clips.length === 1 ? clips[0] : null;
         var t = sel ? sel.track : 0;
+        var group = groupRequest(cmd, daw, sel, items, opts);
+        if (group) return group;
         var needOne = ['split', 'move', 'resize', 'resize_start', 'delete', 'duplicate', 'transpose'];
         if (needOne.indexOf(cmd) >= 0 && !one) return { error: tx('studio_model.seleziona_un_clip') };
         var toMerge = cmd === 'merge' ? mergeTargets(daw, sel) : [];
@@ -420,9 +497,44 @@
         }
     }
 
+    /* Richieste di gruppo (studio_batch.py sul server): piu' clip anche su tracce diverse, appunti di gruppo,
+     * piu' tracce. Una richiesta = un gesto = un passo di annulla. null = non e' un comando di gruppo. */
+    var GROUP_OPS = { copy: 1, cut: 1, duplicate: 1, delete: 1, transpose: 1 };
+    function groupRequest(cmd, daw, sel, items, opts) {
+        var rev = daw ? daw.revision : undefined;
+        function withRev(b) { if (rev !== undefined && rev !== null) b.expected_revision = rev; return b; }
+        var list = function () { return items.map(function (it) { return { track: it.track, id: it.clip.id }; }); };
+        if (items.length > 1 && GROUP_OPS[cmd]) {
+            var b = { op: cmd, items: list() };
+            if (cmd === 'transpose') b.semitones = Math.max(-TRANSPOSE_MAX, Math.min(TRANSPOSE_MAX, Math.round(num(opts.semitones, 0))));
+            return { method: 'POST', url: '/api/daw/clips/batch', body: withRev(b) };
+        }
+        if (cmd === 'move_group') {
+            if (!items.length) return { error: tx('studio_model.seleziona_un_clip') };
+            return { method: 'POST', url: '/api/daw/clips/batch', body: withRev({ op: 'move', items: list(),
+                delta_beats: num(opts.deltaBeats, 0), delta_tracks: Math.round(num(opts.deltaTracks, 0)) }) };
+        }
+        if (cmd === 'paste' && hasClipboard(daw) && daw.clipboard.kind === 'clips') {
+            var pm = pasteTrackMap(daw, daw.clipboard, sel.track);
+            if (pm.error) return { error: pm.error };
+            return { method: 'POST', url: '/api/daw/clips/paste', body: withRev({ track_map: pm.map, beat: Math.max(0, num(opts.cursorBeat, 0)) }) };
+        }
+        if (cmd === 'loop_from_sel' && items.length > 1) {
+            var sp = itemsSpan(items);
+            return { method: 'POST', url: '/api/daw/loop_points', body: { start_beat: sp.start, end_beat: sp.end } };
+        }
+        if (cmd === 'clear_tracks') {
+            var tr = selTracks(sel);
+            if (tr.length < 2) return { error: tx('studio_model.seleziona_piu_tracce') };
+            return { method: 'POST', url: '/api/daw/tracks/clear', body: withRev({ tracks: tr.slice() }) };
+        }
+        return null;
+    }
+
     // Selezione dopo una risposta riuscita: il comando dice cosa diventa selezionato.
     function selectionAfter(cmd, sel, body) {
         body = body || {};
+        if (body.new_items && body.new_items.length) return clipSelOf(body.new_items, body.new_items[0].track);
         if (cmd === 'split' && body.new_clip_id) return { kind: 'clip', track: sel.track, clip_ids: [body.new_clip_id] };
         if (cmd === 'merge' && body.new_clip_id) return { kind: 'clip', track: sel.track, clip_ids: [body.new_clip_id] };
         if (cmd === 'paste' && body.new_clip_id) return { kind: 'clip', track: sel.track, clip_ids: [body.new_clip_id] };
@@ -436,25 +548,52 @@
         if (!sel || sel.kind === 'none') return tx('studio_model.nessuna_selezione');
         var tl = trackLabel(daw, sel.track);
         var fmt = function (b) { return bbt ? bbt(b, beatsPerMeasure, beatUnit).text : String(b); };
+        if (sel.kind === 'track' && selTracks(sel).length > 1) return tx('studio_model.sel_tracce', { count: selTracks(sel).length });
         if (sel.kind === 'track') return tx('studio_model.sel_traccia', { n: sel.track + 1, name: tl });
         if (sel.kind === 'range') return tx('studio_model.sel_intervallo', { from: fmt(sel.start_beat), to: fmt(sel.end_beat), n: sel.track + 1 });
         if (sel.kind === 'clip') {
-            var clips = selectedClips(daw, sel);
+            var its = selectedItems(daw, sel), clips = its.map(function (it) { return it.clip; });
+            if (spansTracks(its)) {
+                var rows = {};
+                its.forEach(function (it) { rows[it.track] = 1; });
+                return tx('studio_model.sel_clips_tracce', { count: clips.length, tracks: Object.keys(rows).length });
+            }
             if (clips.length === 1) return tx('studio_model.sel_clip', { name: clips[0].name || tx('studio_model.clip_id', { id: clips[0].id }), n: sel.track + 1 });
             return tx('studio_model.sel_clips', { count: clips.length, n: sel.track + 1 });
         }
         return tx('studio_model.selezione', { kind: sel.kind });
     }
 
-    // Selezione clip con tocco: tocco semplice = solo quel clip; in modalita' "aggiungi" alterna l'ID
-    // (solo sulla stessa traccia: Unisci lavora su una traccia).
+    // Selezione clip con tocco: tocco semplice = solo quel clip; in modalita' "aggiungi" alterna la clip, anche
+    // su un'altra traccia (la traccia attiva diventa quella toccata).
     function toggleClipSelection(sel, track, id, additive) {
-        if (!additive || !sel || sel.kind !== 'clip' || sel.track !== track) return { kind: 'clip', track: track, clip_ids: [id] };
-        var ids = (sel.clip_ids || []).slice();
-        var i = ids.indexOf(id);
-        if (i >= 0) ids.splice(i, 1); else ids.push(id);
-        if (!ids.length) return { kind: 'track', track: track };
-        return { kind: 'clip', track: track, clip_ids: ids };
+        if (!additive || !sel || sel.kind !== 'clip') return { kind: 'clip', track: track, clip_ids: [id] };
+        var items = selItems(sel).slice(), at = -1;
+        for (var i = 0; i < items.length; i++) if (items[i].track === track && items[i].id === id) { at = i; break; }
+        if (at >= 0) items.splice(at, 1); else items.push({ track: track, id: id });
+        if (!items.length) return { kind: 'track', track: track };
+        var anchor = track;
+        if (at >= 0) anchor = items.some(function (it) { return it.track === sel.track; }) ? sel.track : items[items.length - 1].track;
+        return clipSelOf(items, anchor);
+    }
+
+    // Selezione di tracce: tocco semplice = quella sola; in modalita' "aggiungi" la alterna. Togliere l'ultima = nessuna.
+    function toggleTrackSelection(sel, t, additive) {
+        if (!additive || !sel || sel.kind !== 'track') return { kind: 'track', track: t };
+        var tracks = selTracks(sel).slice(), at = tracks.indexOf(t);
+        if (at >= 0) tracks.splice(at, 1); else tracks.push(t);
+        if (!tracks.length) return { kind: 'none' };
+        tracks.sort(function (a, b) { return a - b; });
+        var anchor = at >= 0 ? (tracks.indexOf(sel.track) >= 0 ? sel.track : tracks[0]) : t;
+        return tracks.length > 1 ? { kind: 'track', track: anchor, tracks: tracks } : { kind: 'track', track: tracks[0] };
+    }
+
+    // La clip e' nella selezione (anche su piu' tracce)?
+    function isClipSelected(sel, track, id) {
+        if (!sel || sel.kind !== 'clip') return false;
+        if (!sel.items) return sel.track === track && (sel.clip_ids || []).indexOf(id) >= 0;
+        for (var i = 0; i < sel.items.length; i++) if (sel.items[i].track === track && sel.items[i].id === id) return true;
+        return false;
     }
 
     // Pannelli ridimensionabili. head = intestazioni tracce (px), inspW = dettagli a destra (px, al massimo
@@ -532,6 +671,14 @@
         buildRequest: buildRequest,
         selectionAfter: selectionAfter,
         describeSelection: describeSelection,
-        toggleClipSelection: toggleClipSelection
+        toggleClipSelection: toggleClipSelection,
+        toggleTrackSelection: toggleTrackSelection,
+        isClipSelected: isClipSelected,
+        selItems: selItems,
+        selTracks: selTracks,
+        selectedItems: selectedItems,
+        spansTracks: spansTracks,
+        pasteTrackMap: pasteTrackMap,
+        clipSelOf: clipSelOf
     };
 });

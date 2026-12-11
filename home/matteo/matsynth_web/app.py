@@ -2671,6 +2671,49 @@ def daw_merge_clips():
         return _respond(err('INTERNAL', str(e)))
 
 
+@app.route('/api/daw/clips/batch', methods=['POST'])
+def daw_clips_batch():
+    """Un comando su piu' clip, anche su tracce diverse e audio (studio_batch.py): un solo annulla."""
+    try:
+        data = _studio_json()
+        rev, bad = _expected_revision(data)
+        if bad:
+            return _respond(bad)
+        res = daw.clips_batch(data.get('op'), data.get('items'), expected_revision=rev,
+                              semitones=data.get('semitones'), delta_beats=data.get('delta_beats'),
+                              delta_tracks=data.get('delta_tracks', 0))
+        return _studio_result(res, 'Comando di gruppo fallito')
+    except Exception as e:
+        return _respond(err('INTERNAL', str(e)))
+
+
+@app.route('/api/daw/clips/paste', methods=['POST'])
+def daw_clips_paste():
+    """Incolla gli appunti di gruppo: track_map {riga di origine: riga di arrivo} + beat."""
+    try:
+        data = _studio_json()
+        rev, bad = _expected_revision(data)
+        if bad:
+            return _respond(bad)
+        return _studio_result(daw.paste_clips(data.get('track_map'), data.get('beat'), expected_revision=rev),
+                              'Incolla fallito')
+    except Exception as e:
+        return _respond(err('INTERNAL', str(e)))
+
+
+@app.route('/api/daw/tracks/clear', methods=['POST'])
+def daw_tracks_clear():
+    """Svuota piu' tracce (MIDI e audio) con un solo annulla."""
+    try:
+        data = _studio_json()
+        rev, bad = _expected_revision(data)
+        if bad:
+            return _respond(bad)
+        return _studio_result(daw.clear_tracks(data.get('tracks'), expected_revision=rev), 'Svuota tracce fallito')
+    except Exception as e:
+        return _respond(err('INTERNAL', str(e)))
+
+
 @app.route('/api/daw/clip/create', methods=['POST'])
 def daw_create_clip():
     """Crea clip da intervallo (8.2): 201 {clip, revision}."""
@@ -2810,7 +2853,8 @@ def _copy_part_config(src, dest):
 
 def _own_synths():
     """Alias degli strumenti che stanno nel Pi: si scelgono traccia per traccia, non sono cablaggio."""
-    return (organ_link.ORGAN_ALIAS, mug73_link.MUG73_ALIAS)
+    return (organ_link.ORGAN_ALIAS, mug73_link.MUG73_ALIAS, epiano_link.EPIANO_ALIAS,
+            solina_link.SOLINA_ALIAS, dx7_link.DX7_ALIAS)
 
 
 @app.route('/api/daw/track/add', methods=['POST'])
@@ -5772,6 +5816,10 @@ def _midi_import(midi_bytes, merge, convert, discard, source_name):
                                                 'is_recording': daw.is_recording}, http=409)
     except DawError as e:
         return _store_error(e)
+    if not merge:
+        # Brano nuovo = General MIDI: le tracce tornano su FluidSynth (anche quelle su Solina, DX7, organo...),
+        # poi i program change del file scelgono i suoni.
+        _reset_project_parts()
     _apply_imported_programs(info.get('channel_programs', {}))
     if not merge:
         # Import sostitutivo: progetto staccato dal file (D12).

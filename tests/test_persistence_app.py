@@ -946,6 +946,24 @@ class MidiRouteTests(_AppCase):
         r = self.client.get('/api/daw/midi/load/fast.mid?convert=true')
         self.assertEqual(self.app.daw.bpm, 300)
 
+    def test_import_puts_pi_instruments_back_on_fluidsynth(self):
+        # Traccia 3 sul Solina (strumento del Pi): un MIDI nuovo riparte in General MIDI su FluidSynth.
+        import solina_link
+        with self.app.router._cfg_lock:
+            self.app.router._devices[solina_link.SOLINA_ALIAS] = dict(solina_link.SOLINA_DEVICE,
+                                                                      alias=solina_link.SOLINA_ALIAS)
+        p3 = midi_router.default_part(3)
+        p3['destination'] = {'kind': 'external', 'device_alias': solina_link.SOLINA_ALIAS, 'channel': 0}
+        p3['sound'], p3['cc'] = midi_router.default_external_sound(), {}
+        self.app.router.apply_part(p3, send='none')
+        self._smf_file('gm.mid', program=5, channel=3)
+        r = self.client.get('/api/daw/midi/load/gm.mid?discard_changes=true')
+        self.assertEqual(r.status_code, 200, r.get_json())
+        part = self.app.router.get_part(3)
+        self.assertEqual(part['destination'], {'kind': 'internal', 'device_alias': None, 'channel': 3})
+        self.assertEqual(part['sound']['program'], 5)
+        self.assertEqual(self._state()['parts'][3]['destination']['kind'], 'internal')
+
     def test_internal_drum_bank_round_trip_uses_track_id_l5(self):
         # Parte 9 interna rimappata sul canale FluidSynth 3 con bank 128 (batteria).
         p9 = midi_router.default_part(9)

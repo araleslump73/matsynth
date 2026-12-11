@@ -145,9 +145,8 @@ test('commandStates: motivazioni con selezione vuota, clip singolo e multipli', 
     assert.match(st.split.reason, /cursore/);
 
     st = m.commandStates({ daw: daw(), sel: clipSel([1, 2]) });
-    assert.equal(st.merge.enabled, true);
-    assert.equal(st.delete.enabled, false);
-    assert.match(st.delete.reason, /solo Unisci/);
+    for (const k of ['merge', 'delete', 'duplicate', 'copy', 'cut', 'transpose', 'loop_from_sel']) assert.equal(st[k].enabled, true, k);
+    for (const k of ['split', 'resize', 'move']) assert.equal(st[k].enabled, false, k);
 });
 
 test('commandStates: trasporto attivo, busy e appunti', () => {
@@ -185,7 +184,9 @@ test('buildRequest: URL, channel, expected_revision e limiti', () => {
     assert.equal(r.body.target_start_beat, 0);
     r = m.buildRequest('loop_from_sel', d, clipSel([2]));
     assert.deepEqual(r.body, { start_beat: 8, end_beat: 12 });
-    assert.ok(m.buildRequest('delete', d, clipSel([1, 2])).error, 'delete multiplo rifiutato');
+    r = m.buildRequest('delete', d, clipSel([1, 2]));
+    assert.deepEqual(r, { method: 'POST', url: '/api/daw/clips/batch',
+        body: { op: 'delete', items: [{ track: 0, id: 1 }, { track: 0, id: 2 }], expected_revision: 7 } });
     assert.ok(m.buildRequest('delete', d, clipSel([99])).error, 'clip sparito (ID non piu\' valido)');
     assert.ok(m.buildRequest('boh', d, clipSel([1])).error);
 });
@@ -202,7 +203,9 @@ test('selectionAfter e toggleClipSelection', () => {
     s = m.toggleClipSelection(s, 0, 1, true);
     assert.deepEqual(s.clip_ids, [2]);
     assert.deepEqual(m.toggleClipSelection(s, 0, 2, true), { kind: 'track', track: 0 });
-    assert.deepEqual(m.toggleClipSelection(s, 3, 4, true), clipSel([4], 3), 'altra traccia: riparte');
+    assert.deepEqual(m.toggleClipSelection(s, 3, 4, true),
+        { kind: 'clip', track: 3, clip_ids: [4], items: [{ track: 0, id: 2 }, { track: 3, id: 4 }] }, 'altra traccia: si aggiunge');
+    assert.deepEqual(m.toggleClipSelection(s, 3, 4, false), clipSel([4], 3), 'tocco semplice: riparte');
     assert.deepEqual(m.toggleClipSelection(clipSel([1, 2]), 0, 2, false), clipSel([2]));
 });
 
@@ -651,4 +654,81 @@ test('zoom verticale: scala le altezze, con limiti e mai sotto la misura compatt
     assert.equal(m.clampZoomY('boh'), 1);
     assert.equal(m.trackGeometry(null, null, null, 2).heights[0], 128);
     assert.equal(m.trackGeometry(['compact'], null, null, 0.6).heights[0], 40);
+});
+
+// ── Selezione multipla su piu' tracce (studio_batch.py) ──
+
+function dawMulti(extra) {
+    return daw(Object.assign({
+        clips: {
+            0: [{ id: 1, start_beat: 0, end_beat: 4 }, { id: 2, start_beat: 8, end_beat: 12 }],
+            1: [{ id: 3, start_beat: 2, end_beat: 6, drums: { kit: 'x' } }],
+            16: [{ id: 5, start_beat: 4, end_beat: 16 }], 18: [{ id: 6, start_beat: 0, end_beat: 2 }]
+        },
+        audio: { tracks: [{ id: 0, clips: [] }, { id: 2, clips: [] }] }
+    }, extra || {}));
+}
+const multiSel = (...pairs) => m.clipSelOf(pairs.map(([track, id]) => ({ track, id })), pairs[pairs.length - 1][0]);
+
+test('toggleClipSelection su piu\' tracce: aggiunge, toglie, la traccia attiva segue', () => {
+    let s = m.toggleClipSelection(clipSel([1]), 16, 5, true);
+    assert.equal(s.track, 16);
+    assert.deepEqual(m.selItems(s), [{ track: 0, id: 1 }, { track: 16, id: 5 }]);
+    assert.ok(m.isClipSelected(s, 0, 1) && m.isClipSelected(s, 16, 5) && !m.isClipSelected(s, 0, 2));
+    s = m.toggleClipSelection(s, 16, 5, true);
+    assert.deepEqual(s, clipSel([1], 0), 'torna su una traccia: forma di sempre');
+});
+
+test('toggleTrackSelection: aggiunge, toglie, nessuna', () => {
+    let s = m.toggleTrackSelection({ kind: 'track', track: 2 }, 5, true);
+    assert.deepEqual(s, { kind: 'track', track: 5, tracks: [2, 5] });
+    assert.deepEqual(m.toggleTrackSelection(s, 17, true).tracks, [2, 5, 17]);
+    assert.deepEqual(m.toggleTrackSelection(s, 5, true), { kind: 'track', track: 2 });
+    assert.deepEqual(m.toggleTrackSelection({ kind: 'track', track: 2 }, 2, true), { kind: 'none' });
+    assert.deepEqual(m.toggleTrackSelection(s, 7, false), { kind: 'track', track: 7 });
+    assert.match(m.describeSelection(dawMulti(), s, 4), /2/);
+});
+
+test('commandStates con clip su piu\' tracce e con piu\' tracce', () => {
+    const d = dawMulti();
+    let st = m.commandStates({ daw: d, sel: multiSel([0, 1], [16, 5]) });
+    for (const k of ['delete', 'duplicate', 'copy', 'cut', 'transpose']) assert.equal(st[k].enabled, true, k);
+    assert.match(st.merge.reason, /traccia/);
+    assert.equal(st.fx.enabled, false);
+    st = m.commandStates({ daw: d, sel: multiSel([16, 5], [18, 6]) });
+    assert.equal(st.transpose.enabled, false, 'solo audio: niente da trasporre');
+    st = m.commandStates({ daw: d, sel: { kind: 'track', track: 0, tracks: [0, 1] } });
+    assert.equal(st.clear_tracks.enabled, true);
+    assert.equal(st.paste.enabled, false);
+    assert.equal(st.duplicate_track.enabled, false);
+    st = m.commandStates({ daw: d, sel: { kind: 'track', track: 0 } });
+    assert.equal(st.clear_tracks.enabled, false);
+});
+
+test('pasteTrackMap: il tipo di riga di arrivo comanda, l\'audio salta i buchi negli id', () => {
+    const d = dawMulti();
+    assert.deepEqual(m.pasteTrackMap(d, { tracks: [0, 1] }, 4).map, { 0: 4, 1: 5 });
+    assert.deepEqual(m.pasteTrackMap(d, { tracks: [0, 16] }, 3).map, { 0: 3, 16: 16 });
+    assert.deepEqual(m.pasteTrackMap(d, { tracks: [16] }, 18).map, { 16: 18 });
+    assert.ok(m.pasteTrackMap(d, { tracks: [16, 18] }, 18).error, 'la seconda traccia audio non c\'e\'');
+    assert.ok(m.pasteTrackMap(d, { tracks: [0, 1] }, 15).error, 'oltre la traccia 16');
+    assert.ok(m.pasteTrackMap(d, { tracks: [0] }, 16).error, 'niente audio negli appunti');
+});
+
+test('buildRequest di gruppo: trasponi, sposta, incolla, loop, svuota', () => {
+    const d = dawMulti({ clipboard: { kind: 'clips', tracks: [0, 1], count: 2 } });
+    const s = multiSel([0, 1], [1, 3]);
+    let r = m.buildRequest('transpose', d, s, { semitones: 40 });
+    assert.equal(r.body.semitones, m.TRANSPOSE_MAX);
+    assert.deepEqual(r.body.items, [{ track: 0, id: 1 }, { track: 1, id: 3 }]);
+    r = m.buildRequest('move_group', d, s, { deltaBeats: 2, deltaTracks: 1 });
+    assert.deepEqual([r.body.op, r.body.delta_beats, r.body.delta_tracks], ['move', 2, 1]);
+    r = m.buildRequest('paste', d, { kind: 'track', track: 4 }, { cursorBeat: 8 });
+    assert.deepEqual(r, { method: 'POST', url: '/api/daw/clips/paste', body: { track_map: { 0: 4, 1: 5 }, beat: 8, expected_revision: 7 } });
+    r = m.buildRequest('loop_from_sel', d, s);
+    assert.deepEqual(r.body, { start_beat: 0, end_beat: 6 });
+    r = m.buildRequest('clear_tracks', d, { kind: 'track', track: 0, tracks: [0, 16] });
+    assert.deepEqual(r.body, { tracks: [0, 16], expected_revision: 7 });
+    assert.deepEqual(m.selectionAfter('duplicate', s, { new_items: [{ track: 0, id: 9 }, { track: 1, id: 10 }] }),
+        { kind: 'clip', track: 0, clip_ids: [9], items: [{ track: 0, id: 9 }, { track: 1, id: 10 }] });
 });
