@@ -1,0 +1,112 @@
+/* ══ Ascolta sul PC (listen.js): verde menta, il colore "in onda" ══════════════════════════════════════════ */
+:root { --ls: #1de9b6; --ls-hi: #a7ffeb; --ls-deep: #00bfa5; --ls-glow: rgba(29, 233, 182, 0.45); }
+
+/* Pulsante nella barra: cuffie; in ascolto si accende e tre barre ondeggiano col livello (--ls-lvl, 0..1) */
+.ms-listen-btn { position: relative; overflow: visible; --ls-lvl: 0; transition: color 0.2s, border-color 0.2s, box-shadow 0.2s, background 0.2s; }
+.ms-listen-btn[aria-expanded="true"] { border-color: var(--ls); color: var(--ls-hi); }
+.ms-listen-btn.is-connecting { color: var(--ls); }
+.ms-listen-btn.is-connecting i.fa-headphones { animation: ls-blink 0.9s ease-in-out infinite; }
+.ms-listen-btn.is-on {
+    color: #002b22; border-color: var(--ls-hi);
+    background: linear-gradient(160deg, var(--ls-hi), var(--ls) 55%, var(--ls-deep));
+    box-shadow: 0 0 calc(8px + 18px * var(--ls-lvl)) var(--ls-glow), inset 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+.ms-listen-btn.is-on[aria-pressed="true"] { box-shadow: 0 0 calc(8px + 18px * var(--ls-lvl)) var(--ls-glow), inset 0 1px 0 rgba(255, 255, 255, 0.5); }
+.ms-listen-wave { position: absolute; right: 4px; bottom: 5px; display: none; gap: 2px; align-items: flex-end; height: 10px; pointer-events: none; }
+.ms-listen-btn.is-on .ms-listen-wave { display: flex; }
+.ms-listen-wave i { display: block; width: 2px; height: 100%; border-radius: 1px; background: #003d30; transform-origin: bottom; transform: scaleY(calc(0.25 + 0.75 * var(--ls-lvl))); }
+.ms-listen-wave i:nth-child(2) { transform: scaleY(calc(0.2 + 0.8 * var(--ls-lvl) * 0.7)); }
+.ms-listen-wave i:nth-child(3) { transform: scaleY(calc(0.2 + 0.8 * var(--ls-lvl) * 0.45)); }
+
+/* Popover */
+.ls-pop {
+    width: min(360px, calc(100vw - 20px)); padding: 16px; border: 1px solid rgba(29, 233, 182, 0.4); border-radius: 18px; overflow: hidden;
+    background:
+        radial-gradient(140% 90% at 0% 0%, rgba(29, 233, 182, 0.15), transparent 55%),
+        radial-gradient(120% 80% at 100% 100%, rgba(0, 176, 255, 0.10), transparent 60%),
+        linear-gradient(180deg, rgba(20, 28, 32, 0.97), rgba(12, 14, 20, 0.98));
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 22px 50px rgba(0, 0, 0, 0.7);
+    -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+}
+.ls-pop.is-on { box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 22px 50px rgba(0, 0, 0, 0.7), 0 0 56px rgba(29, 233, 182, 0.24); }
+.ls-pop::before {
+    content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; pointer-events: none; opacity: 0.35;
+    background: linear-gradient(90deg, transparent, var(--ls), var(--ls-hi), var(--ls), transparent); background-size: 200% 100%;
+}
+.ls-pop.is-on::before { opacity: 1; }
+
+.ls-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.ls-icon {
+    position: relative; flex: 0 0 44px; height: 44px; display: grid; place-items: center; border-radius: 14px; font-size: 1.2rem;
+    color: #5f7a74; background: linear-gradient(160deg, #22302d, #161d1c); border: 1px solid #2f4440; transition: color 0.25s, background 0.25s, box-shadow 0.25s;
+}
+.ls-pop.is-on .ls-icon { color: #002b22; background: linear-gradient(160deg, var(--ls-hi), var(--ls) 55%, var(--ls-deep)); border-color: var(--ls-hi); box-shadow: 0 0 18px var(--ls-glow); }
+.ls-icon::after { content: ""; position: absolute; inset: -2px; border-radius: 16px; border: 2px solid var(--ls); opacity: 0; pointer-events: none; }
+.ls-title { flex: 1 1 auto; min-width: 0; }
+.ls-title h3 { margin: 0; font-size: 1.1rem; font-weight: 800; letter-spacing: 0.3px; color: #fff; }
+.ls-sub { display: block; margin-top: 1px; font-size: 0.74rem; font-weight: 600; color: #8fb3aa; font-variant-numeric: tabular-nums; letter-spacing: 0.3px; }
+.ls-pop.is-on .ls-sub { color: var(--ls-hi); }
+.ls-pop.is-error .ls-sub { color: #ff8a80; }
+
+.ls-go {
+    flex: 0 0 auto; display: inline-flex; align-items: center; gap: 8px; min-height: var(--ms-touch, 44px); padding: 0 16px; border-radius: 999px;
+    border: 1px solid var(--ls); background: rgba(29, 233, 182, 0.12); color: var(--ls-hi); font-weight: 800; font-size: 0.9rem; cursor: pointer;
+    touch-action: manipulation; transition: background 0.2s, box-shadow 0.2s, color 0.2s, transform 0.1s;
+}
+.ls-go:hover { background: rgba(29, 233, 182, 0.22); box-shadow: 0 0 16px var(--ls-glow); }
+.ls-go:active { transform: scale(0.96); }
+.ls-go[aria-pressed="true"] { background: linear-gradient(160deg, var(--ls-hi), var(--ls) 60%, var(--ls-deep)); color: #002b22; border-color: var(--ls-hi); box-shadow: 0 0 18px var(--ls-glow); }
+
+/* Indicatore L/R: barra a gradiente, picco trattenuto; rosso vicino a 0 dB */
+.ls-meter { display: grid; gap: 5px; margin-bottom: 14px; padding: 9px 10px; border-radius: 12px; background: rgba(0, 0, 0, 0.35); border: 1px solid rgba(255, 255, 255, 0.05); }
+.ls-bar { display: flex; align-items: center; gap: 8px; }
+.ls-ch { flex: 0 0 auto; width: 10px; font-size: 0.62rem; font-weight: 800; color: #6f8c86; }
+.ls-track { position: relative; flex: 1 1 auto; height: 7px; border-radius: 4px; overflow: hidden; background: repeating-linear-gradient(90deg, #1b2523 0 6px, #141b1a 6px 7px); }
+.ls-fill {
+    position: absolute; inset: 0; transform-origin: left; transform: scaleX(0); border-radius: 4px;
+    background: linear-gradient(90deg, var(--ls-deep), var(--ls) 60%, #eeff41 85%, #ff5252); background-size: 100% 100%;
+    box-shadow: 0 0 10px var(--ls-glow);
+}
+.ls-peak { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -2px; background: var(--ls-hi); opacity: 0; transition: opacity 0.3s; }
+.ls-peak.is-hot { background: #ff5252; }
+
+.ls-label { margin: 0 0 6px; font-size: 0.68rem; font-weight: 800; letter-spacing: 1.2px; text-transform: uppercase; color: #7f9d96; }
+.ls-formats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+.ls-fmt {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-height: 64px; padding: 9px 11px; text-align: left; cursor: pointer;
+    border-radius: 12px; border: 1px solid #2c3a38; background: linear-gradient(160deg, #1c2524, #141a1a); color: #cfe; touch-action: manipulation;
+    transition: border-color 0.2s, box-shadow 0.2s, background 0.2s, transform 0.1s;
+}
+.ls-fmt strong { font-size: 0.88rem; color: #fff; }
+.ls-fmt small { font-size: 0.68rem; line-height: 1.3; color: #86a29c; }
+.ls-fmt:hover { border-color: #3f5a55; }
+.ls-fmt:active { transform: scale(0.98); }
+.ls-fmt[aria-checked="true"] { border-color: var(--ls); background: linear-gradient(160deg, rgba(29, 233, 182, 0.18), rgba(0, 191, 165, 0.06)); box-shadow: 0 0 0 1px rgba(29, 233, 182, 0.35), 0 0 16px rgba(29, 233, 182, 0.18); }
+.ls-fmt[aria-checked="true"] small { color: var(--ls-hi); }
+
+.ls-row { display: flex; gap: 8px; margin-bottom: 12px; }
+.ls-field { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; margin: 0; font-size: 0.68rem; font-weight: 800; letter-spacing: 1.2px; text-transform: uppercase; color: #7f9d96; }
+.ls-field[hidden] { display: none; }
+.ls-field select {
+    min-height: var(--ms-touch, 44px); padding: 0 10px; border-radius: 10px; border: 1px solid #2c3a38; background: #121918; color: #fff;
+    font-size: 0.85rem; font-weight: 600; letter-spacing: 0; text-transform: none;
+}
+
+.ls-vol { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; color: #7f9d96; }
+.ls-range { flex: 1 1 auto; accent-color: var(--ls); min-height: 32px; }
+.ls-vol output { flex: 0 0 3.2em; text-align: right; font-size: 0.82rem; font-weight: 800; color: var(--ls-hi); font-variant-numeric: tabular-nums; }
+.ls-note { margin: 0; font-size: 0.72rem; line-height: 1.45; color: #7d918d; }
+
+.ls-pop button:focus-visible, .ls-pop select:focus-visible, .ls-pop input:focus-visible { outline: 2px solid var(--ls-hi); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: no-preference) {
+    .ls-pop:not([hidden]) { animation: ls-pop-in 0.26s cubic-bezier(0.2, 1.3, 0.4, 1); }
+    .ls-pop.is-on::before { animation: ls-shine 3s linear infinite; }
+    .ls-pop.is-on .ls-icon::after { animation: ls-ring 2.4s ease-out infinite; }
+    .ls-pop.is-connecting .ls-icon { animation: ls-blink 0.9s ease-in-out infinite; }
+    .ls-fill { transition: transform 0.05s linear; }
+}
+@keyframes ls-pop-in { from { opacity: 0; transform: translateY(-8px) scale(0.94); } }
+@keyframes ls-shine { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@keyframes ls-ring { 0% { opacity: 0.8; transform: scale(1); } 100% { opacity: 0; transform: scale(1.35); } }
+@keyframes ls-blink { 50% { opacity: 0.35; } }

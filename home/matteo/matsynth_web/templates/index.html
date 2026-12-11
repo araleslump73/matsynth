@@ -19,6 +19,7 @@
     <link rel="stylesheet" href="/static/css/audio.css">
     <link rel="stylesheet" href="/static/css/explorer.css">
     <link rel="stylesheet" href="/static/css/instrument_picker.css">
+    <link rel="stylesheet" href="/static/css/listen.css">
     {# Testi della lingua scelta (Impostazioni > Lingua): window.MS_LANG e MS_STRINGS, letti da static/js/i18n.js. #}
     <script src="/lang.js?l={{ lang }}&amp;v={{ lang_version }}"></script>
     <script src="/static/vendor/socket.io/socket.io.min.js"></script>
@@ -66,7 +67,11 @@
                         <button type="button" class="st-btn st-toggle" data-st-cmd="metronome" id="st-click" aria-pressed="false" title="{{ t('shell.metronomo') }}"><i class="fas fa-drum" aria-hidden="true"></i><span class="st-btn-label">{{ t('shell.click') }}</span></button>
                         <button type="button" class="st-btn st-split-caret" data-st-cmd="click-opts" id="st-click-more" aria-expanded="false" aria-controls="st-clickpop" aria-label="{{ t('click.opzioni') }}" title="{{ t('click.opzioni') }}"><i class="fas fa-chevron-down" aria-hidden="true"></i></button>
                     </div>
-                    <button type="button" class="st-btn st-toggle" data-st-cmd="loop" id="st-loop" aria-pressed="false" title="{{ t('shell.loop_l') }}"><i class="fas fa-retweet" aria-hidden="true"></i><span class="st-btn-label">{{ t('shell.loop') }}</span></button>
+                    {# Loop: il tasto accende/spegne, la freccia apre i punti a battute (studio_loop.js), comodi col dito #}
+                    <div class="st-split">
+                        <button type="button" class="st-btn st-toggle" data-st-cmd="loop" id="st-loop" aria-pressed="false" title="{{ t('shell.loop_l') }}"><i class="fas fa-retweet" aria-hidden="true"></i><span class="st-btn-label">{{ t('shell.loop') }}</span></button>
+                        <button type="button" class="st-btn st-split-caret" data-st-cmd="loop-opts" id="st-loop-more" aria-expanded="false" aria-controls="st-looppop" aria-label="{{ t('loop.opzioni') }}" title="{{ t('loop.opzioni') }}"><i class="fas fa-chevron-down" aria-hidden="true"></i></button>
+                    </div>
                 </div>
                 <div class="st-group">
                     <button type="button" class="st-btn st-hist" data-st-cmd="undo" id="st-undo" aria-label="{{ t('shell.annulla') }}" title="{{ t('shell.annulla_ctrl_z') }}"><i class="fas fa-undo" aria-hidden="true"></i><span class="st-hist-txt"><small id="st-undo-what">{{ t('shell.annulla') }}</small></span></button>
@@ -81,6 +86,10 @@
                     <button type="button" class="st-btn st-icon" data-st-cmd="more" id="st-more-btn" aria-expanded="false" aria-controls="st-more" title="{{ t('shell.altre_opzioni') }}" aria-label="{{ t('shell.altre_opzioni') }}"><i class="fas fa-ellipsis-h" aria-hidden="true"></i></button>
                 </div>
             <div class="ms-gb-end">
+                {# Ascolta sul PC (listen.js): l'audio delle casse del Pi in streaming verso questo browser #}
+                <button type="button" class="st-btn st-icon ms-listen-btn" id="ms-listen-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="ms-listenpop" aria-pressed="false" aria-label="{{ t('listen.titolo') }}" title="{{ t('listen.titolo') }}">
+                    <i class="fas fa-headphones" aria-hidden="true"></i><span class="ms-listen-wave" aria-hidden="true"><i></i><i></i><i></i></span>
+                </button>
                 <span id="ms-conn" class="ms-pill ms-conn" data-state="connecting" role="status" title="{{ t('shell.collegamento_a_matsynth') }}">
                     <span class="ms-dot" aria-hidden="true"></span><span id="ms-conn-text">{{ t('shell.connessione') }}</span>
                 </span>
@@ -123,7 +132,32 @@
             </div>
         </div>
         {# Popover del tempo: posizionato da studio.js sotto il suo pulsante (coordinate dello schermo) #}
+        <div id="ms-listenpop" class="st-pop ls-pop" role="dialog" aria-labelledby="ls-title" hidden>
+            <div class="ls-head">
+                <div class="ls-icon" aria-hidden="true"><i class="fas fa-headphones"></i></div>
+                <div class="ls-title"><h3 id="ls-title">{{ t('listen.titolo') }}</h3><span class="ls-sub" id="ls-sub" role="status" aria-live="polite">{{ t('listen.spento') }}</span></div>
+                <button type="button" class="ls-go" id="ls-go" aria-pressed="false"><i class="fas fa-play" aria-hidden="true"></i><span>{{ t('listen.avvia') }}</span></button>
+            </div>
+            <div class="ls-meter" aria-hidden="true">
+                <div class="ls-bar"><span class="ls-ch">L</span><span class="ls-track"><span class="ls-fill" id="ls-fill-l"></span><span class="ls-peak" id="ls-peak-l"></span></span></div>
+                <div class="ls-bar"><span class="ls-ch">R</span><span class="ls-track"><span class="ls-fill" id="ls-fill-r"></span><span class="ls-peak" id="ls-peak-r"></span></span></div>
+            </div>
+            <p class="ls-label" id="ls-fmt-lbl">{{ t('listen.formato') }}</p>
+            <div class="ls-formats" role="radiogroup" aria-labelledby="ls-fmt-lbl">
+                <button type="button" class="ls-fmt" role="radio" data-format="pcm" aria-checked="true"><strong>{{ t('listen.pcm') }}</strong><small>{{ t('listen.pcm_info') }}</small></button>
+                <button type="button" class="ls-fmt" role="radio" data-format="opus" aria-checked="false"><strong>{{ t('listen.opus') }}</strong><small>{{ t('listen.opus_info') }}</small></button>
+            </div>
+            <div class="ls-row">
+                <label class="ls-field" id="ls-kbps-field" hidden><span>{{ t('listen.qualita') }}</span>
+                    <select id="ls-kbps">{% for k in [64, 96, 128, 192] %}<option value="{{ k }}"{% if k == 96 %} selected{% endif %}>{{ k }}</option>{% endfor %}</select></label>
+                <label class="ls-field" id="ls-buf-field"><span>{{ t('listen.margine') }}</span>
+                    <select id="ls-buf">{% for ms in [80, 150, 300, 600] %}<option value="{{ ms }}"{% if ms == 150 %} selected{% endif %}>{{ ms }} ms</option>{% endfor %}</select></label>
+            </div>
+            <div class="ls-vol"><i class="fas fa-volume-up" aria-hidden="true"></i><input type="range" id="ls-vol" class="ls-range" min="0" max="100" value="80" aria-label="{{ t('listen.volume') }}"><output id="ls-vol-val" for="ls-vol">80%</output></div>
+            <p class="ls-note" id="ls-note">{{ t('listen.nota') }}</p>
+        </div>
         <div id="st-clickpop" class="st-pop st-pop-click" role="dialog" aria-label="{{ t('click.opzioni') }}" hidden></div>
+        <div id="st-looppop" class="st-pop st-pop-loop" role="dialog" aria-label="{{ t('loop.opzioni') }}" hidden></div>
         <div id="st-tempo" class="st-pop st-pop-tempo" role="dialog" aria-label="{{ t('shell.tempo_e_metro') }}" hidden>
             <h3 class="st-pop-title">{{ t('shell.tempo') }}</h3>
             {# BPM: - / + (tenere premuto = ripete, poi accelera) oppure scritto a mano #}
@@ -239,8 +273,10 @@
     <script src="/static/js/studio_drums.js"></script>
     <script src="/static/js/studio_tempo.js"></script>
     <script src="/static/js/studio_meter.js"></script>
+    <script src="/static/js/studio_loop.js"></script>
     <script src="/static/js/live_audio.js"></script>
     <script src="/static/js/studio.js"></script>
+    <script src="/static/js/listen.js" defer></script>
 <script src="/static/js/editor_model.js"></script>
 <script src="/static/js/auto_lane.js"></script>
 <script src="/static/js/midi_editor.js"></script>

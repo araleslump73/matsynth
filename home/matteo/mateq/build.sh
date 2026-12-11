@@ -1,6 +1,6 @@
 #!/bin/bash
-# Compila matfx (EQ e riverbero a istanze libere), matrec (registratore per l'export audio) e matape (tracce audio) per il Raspberry Pi (aarch64, Debian Bookworm come il Pi, ottimizzato per il Cortex-A53 del
-# Pi Zero 2 W) e fa girare le prove offline. Serve Docker. Risultato: ./matfx, ./matrec e ./matape (da
+# Compila matfx (EQ e riverbero a istanze libere), matrec (registratore per l'export audio), matape (tracce audio) e matlisten ("Ascolta sul PC") per il Raspberry Pi (aarch64, Debian Bookworm come il Pi, ottimizzato per il Cortex-A53 del
+# Pi Zero 2 W) e fa girare le prove offline. Serve Docker. Risultato: ./matfx, ./matrec, ./matape e ./matlisten (da
 # copiare sul Pi in /home/matteo/mateq/).
 #   sh home/matteo/mateq/build.sh
 set -e
@@ -25,7 +25,11 @@ MSYS_NO_PATHCONV=1 docker run --rm -v "$PWD":/src -w /src mateq-pi-build bash -c
     ./matape_selftest
     gcc $CFLAGS -o matape matape.c -ljack -lpthread -lm
     strip matape
-    ls -la matfx matrec matape
-    objdump -T matfx matrec matape | grep -o "GLIBC_[0-9.]*" | sort -uV | tail -1
+    gcc $CFLAGS -o listen_ogg_selftest listen_ogg_selftest.c
+    ./listen_ogg_selftest
+    gcc $CFLAGS -DMATLISTEN_OPUS -o matlisten matlisten.c -ljack -lopus -lm
+    strip matlisten
+    ls -la matfx matrec matape matlisten
+    objdump -T matfx matrec matape matlisten | grep -o "GLIBC_[0-9.]*" | sort -uV | tail -1
 '
-rm -f eq_selftest rev_selftest fxgraph_selftest matrec_selftest matape_selftest
+rm -f eq_selftest rev_selftest fxgraph_selftest matrec_selftest matape_selftest listen_ogg_selftest

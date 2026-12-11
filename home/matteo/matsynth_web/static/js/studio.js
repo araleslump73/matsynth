@@ -660,6 +660,7 @@
         }
         el.tempoBtn.disabled = playing || rec;
         if (ui.clickPop) ui.clickPop.render();
+        if (ui.loopPop) ui.loopPop.render();
         renderPlayhead();
     }
 
@@ -811,16 +812,18 @@
     function showEmptyHint() { ui.emptyDismissed = false; if (el.root) renderEmpty(); }
 
     /* ── Popover (tempo, altre opzioni, quantizza): uno alla volta, chiusi da Esc o da un tocco fuori ── */
-    var POPS = { tempo: 'st-tempo-btn', more: 'st-more-btn', quant: 'st-quant-btn', clickpop: 'st-click-more' };
+    var POPS = { tempo: 'st-tempo-btn', more: 'st-more-btn', quant: 'st-quant-btn', clickpop: 'st-click-more', looppop: 'st-loop-more' };
     function openPop(name, force) {
         var pop = el[name], btn = $(POPS[name]);
         var open = force === undefined ? pop.hidden : !!force;
         Object.keys(POPS).forEach(function (n) {
             if (n !== name && !el[n].hidden) { el[n].hidden = true; $(POPS[n]).setAttribute('aria-expanded', 'false'); }
         });
+        if (ui.loopPop && (name !== 'looppop' || !open)) ui.loopPop.flush();   // i punti ancora in attesa partono subito
         pop.hidden = !open;
         btn.setAttribute('aria-expanded', String(open));
         if (open && name === 'clickpop' && ui.clickPop) ui.clickPop.open();
+        if (open && name === 'looppop' && ui.loopPop) ui.loopPop.open();
         if (open) {
             // Sotto il pulsante, sempre dentro lo schermo (position: fixed; il tempo vive nella barra in alto).
             var r = btn.getBoundingClientRect(), bw = pop.offsetWidth, bh = pop.offsetHeight;
@@ -1195,8 +1198,8 @@
             g.fillRect(lx, 0, lw, 4);
             g.fillRect(lx, 0, 2, 32);
             g.fillRect(lx + lw - 2, 0, 2, 32);
-            g.fillRect(lx, 18, 6, 14);              // maniglie: i due margini si trascinano
-            g.fillRect(lx + lw - 6, 18, 6, 14);
+            g.fillRect(lx, 16, 8, 16);              // maniglie: i due margini si trascinano
+            g.fillRect(lx + lw - 8, 16, 8, 16);
         }
         g.font = '11px system-ui, sans-serif';
         var mmap = meterMapNow(), flags = [];
@@ -1915,8 +1918,12 @@
     }
 
     // Righello: trascinando un margine del loop si sposta solo quello; trascinando altrove si disegna un loop
-    // nuovo. Sempre con lo snap; al rilascio si imposta la regione e si accende il Loop.
-    var LOOP_GRAB = { mouse: 8, touch: 18 };       // mezza larghezza della zona di presa di un margine (px)
+    // nuovo. Sempre con lo snap; al rilascio si imposta la regione e si accende il Loop. Col dito il tocco lungo
+    // (metro) vale solo nella meta' alta, dove ci sono numeri e bandierine: nella meta' bassa, se il dito resta
+    // fermo un attimo prima di muoversi, si disegna comunque il loop. Vicino ai bordi la timeline scorre da sola.
+    var LOOP_GRAB = { mouse: 8, touch: 22 };       // mezza larghezza della zona di presa di un margine (px)
+    var RULER_HOLD_TOP = 16;                       // col dito il tocco lungo vale sopra questa riga (px)
+    var EDGE_SCROLL_PX = 48;                       // zona vicino ai bordi del righello che fa scorrere la timeline
     function shownLoop() {
         var d = daw();
         return ui.loopDrag || ui.loopPending || { start: d.loop_start, end: d.loop_end };
@@ -1930,11 +1937,12 @@
     function onRulerDown(e) {
         if (e.button !== undefined && e.button !== 0) return;
         var lp = shownLoop();
-        var r = ui.rulerDown = { x: e.clientX, id: e.pointerId, beat: rulerBeat(e.clientX), edge: loopEdge(e), start: lp.start, end: lp.end };
+        var r = ui.rulerDown = { x: e.clientX, sx: el.scroll.scrollLeft, id: e.pointerId, beat: rulerBeat(e.clientX), edge: loopEdge(e),
+            start: lp.start, end: lp.end, mouse: e.pointerType === 'mouse' };
         try { el.ruler.setPointerCapture(e.pointerId); } catch (x) { /* ignore */ }
         // Tocco lungo col dito: lo gestiamo noi, il `contextmenu` del browser col tocco non e' affidabile (o non arriva).
         clearTimeout(ui.rulerHold);
-        if (e.pointerType !== 'mouse' && !r.edge) {
+        if (!r.mouse && !r.edge && e.clientY - el.ruler.getBoundingClientRect().top <= RULER_HOLD_TOP) {
             var cx = e.clientX, cy = e.clientY;
             ui.rulerHold = setTimeout(function () {
                 if (ui.rulerDown !== r || ui.loopDrag) return;
@@ -1946,6 +1954,32 @@
             }, RULER_HOLD_MS);
         }
     }
+    // Il loop disegnato col puntatore a `clientX` (tiene conto di quanto e' scorsa la timeline dal tocco).
+    function updateLoopDrag(r, clientX) {
+        if (r.edge) {
+            ui.loopDrag = model.dragLoopEdge(r.edge, (clientX - r.x + el.scroll.scrollLeft - r.sx) / ui.ppb, r.start, r.end, ui.snap);
+        } else {
+            var rg = model.normalizeRange(r.beat, rulerBeat(clientX));
+            ui.loopDrag = { start: rg.start_beat, end: rg.end_beat };
+        }
+        showReason('Loop ' + fmtBeat(ui.loopDrag.start) + ' – ' + fmtBeat(ui.loopDrag.end));
+        scheduleCanvas();
+    }
+    // Scorrimento automatico mentre si trascina vicino a un bordo: piu' vicino = piu' veloce.
+    function loopAutoScroll() {
+        var r = ui.rulerDown;
+        ui.loopScrollRaf = 0;
+        if (!r || !ui.loopDrag || r.lastX == null) return;
+        var rect = el.ruler.getBoundingClientRect(), v = 0;
+        if (r.lastX > rect.right - EDGE_SCROLL_PX) v = (r.lastX - (rect.right - EDGE_SCROLL_PX)) / EDGE_SCROLL_PX;
+        else if (r.lastX < rect.left + EDGE_SCROLL_PX) v = -((rect.left + EDGE_SCROLL_PX) - r.lastX) / EDGE_SCROLL_PX;
+        if (!v) return;
+        var before = el.scroll.scrollLeft;
+        el.scroll.scrollLeft = Math.max(0, before + Math.max(-1, Math.min(1, v)) * 14);
+        if (el.scroll.scrollLeft === before) return;           // arrivati in fondo (o all'inizio)
+        updateLoopDrag(r, r.lastX);
+        ui.loopScrollRaf = root.requestAnimationFrame(loopAutoScroll);
+    }
     function onRulerMove(e) {
         var r = ui.rulerDown;
         if (!r) {
@@ -1953,16 +1987,12 @@
             return;
         }
         if (e.pointerId !== r.id) return;
-        if (Math.abs(e.clientX - r.x) >= (e.pointerType === 'mouse' ? DRAG_PX : RULER_HOLD_PX)) clearTimeout(ui.rulerHold);
-        if (!ui.loopDrag && Math.abs(e.clientX - r.x) < (e.pointerType === 'mouse' ? DRAG_PX : RULER_HOLD_PX)) return;
-        if (r.edge) {
-            ui.loopDrag = model.dragLoopEdge(r.edge, (e.clientX - r.x) / ui.ppb, r.start, r.end, ui.snap);
-        } else {
-            var rg = model.normalizeRange(r.beat, rulerBeat(e.clientX));
-            ui.loopDrag = { start: rg.start_beat, end: rg.end_beat };
-        }
-        showReason('Loop ' + fmtBeat(ui.loopDrag.start) + ' – ' + fmtBeat(ui.loopDrag.end));
-        scheduleCanvas();
+        var thr = r.mouse ? DRAG_PX : RULER_HOLD_PX;
+        if (Math.abs(e.clientX - r.x) >= thr) clearTimeout(ui.rulerHold);
+        if (!ui.loopDrag && Math.abs(e.clientX - r.x) < thr) return;
+        r.lastX = e.clientX;
+        updateLoopDrag(r, e.clientX);
+        if (!ui.loopScrollRaf && root.requestAnimationFrame) ui.loopScrollRaf = root.requestAnimationFrame(loopAutoScroll);
         e.preventDefault();
     }
     function onRulerUp(e) {
@@ -1976,17 +2006,26 @@
         if (!lp) { onRulerTap(e); return; }
         if (!(lp.end > lp.start) || (!r.edge && lp.end - lp.start < (ui.snap || 0.25))) { scheduleCanvas(); return; }
         if (r.edge && lp.start === r.start && lp.end === r.end) { scheduleCanvas(); return; }   // margine rimasto dov'era
-        var wasOn = !!daw().loop_enabled;
+        applyLoop(lp);
+    }
+    // Disegna subito il loop `lp` ({start, end} in beat) sul righello, senza ancora mandarlo al server.
+    function previewLoop(lp) { ui.loopPending = lp; scheduleCanvas(); }
+    // Imposta i punti di loop e accende il Loop se era spento. `quiet`: senza toast (i -/+ del popover).
+    function applyLoop(lp, quiet) {
         ui.loopPending = lp;                               // resta disegnato il nuovo loop finche' il server risponde
-        simple(null, api.request('POST', '/api/daw/loop_points', { start_beat: lp.start, end_beat: lp.end }), function () {
-            if (!wasOn) transportCmd('toggle_loop', null, el.loop);
-            toast('Loop ' + fmtBeat(lp.start) + ' – ' + fmtBeat(lp.end), 'ok');
+        scheduleCanvas();
+        return simple(null, api.request('POST', '/api/daw/loop_points', { start_beat: lp.start, end_beat: lp.end }), function () {
+            // Lo stato aggiornato puo' arrivare dopo la risposta: per un attimo non si riaccende (lo spegnerebbe).
+            if (!daw().loop_enabled && Date.now() > (ui.loopEnablingUntil || 0)) {
+                ui.loopEnablingUntil = Date.now() + 2000;
+                transportCmd('toggle_loop', null, el.loop).then(function (r) { if (!r || !r.ok) ui.loopEnablingUntil = 0; });
+            }
+            if (!quiet) toast('Loop ' + fmtBeat(lp.start) + ' – ' + fmtBeat(lp.end), 'ok');
             refreshIfNoUpdate();
         }).then(function () {
             if (ui.loopPending === lp) ui.loopPending = null;
             scheduleCanvas();
         });
-        scheduleCanvas();
     }
 
     // Cambi di metro dal righello: la battuta sotto il puntatore (da 1).
@@ -2318,6 +2357,7 @@
             case 'quantize': return toggleQuant();
             case 'tempo': return openPop('tempo');
             case 'click-opts': return openPop('clickpop');
+            case 'loop-opts': return openPop('looppop');
             case 'more': $('st-countin').value = String(countIn()); return openPop('more');   // preferenza condivisa: riallinea
             case 'inspector': return setInspector(!ui.inspector);
             case 'deselect': state.clearSelection(); ui.cursorBeat = null; renderAll(); return;
@@ -2601,6 +2641,7 @@
         el.ruler.addEventListener('pointermove', onRulerMove);
         el.ruler.addEventListener('pointerup', onRulerUp);
         el.ruler.addEventListener('pointercancel', function () { clearTimeout(ui.rulerHold); ui.rulerDown = null; ui.loopDrag = null; scheduleCanvas(); });
+        el.ruler.addEventListener('lostpointercapture', function () { if (ui.loopScrollRaf && root.cancelAnimationFrame) root.cancelAnimationFrame(ui.loopScrollRaf); ui.loopScrollRaf = 0; });
         // Tocco lungo, tasto destro o doppio clic su una battuta: "Metro dalla battuta N"
         el.ruler.addEventListener('contextmenu', function (e) {
             e.preventDefault();
@@ -2823,7 +2864,7 @@
         el.root = $('st-root');
         if (!el.root) return;
         ['rows', 'scroll', 'content', 'playhead', 'cursor', 'density', 'ruler', 'bpm', 'meter', 'snap', 'play',
-            'record', 'undo', 'redo', 'click', 'loop', 'bbt', 'time', 'reason', 'swatches', 'cutline', 'quant', 'selbar', 'inspector', 'empty', 'tempo', 'more', 'clickpop'].forEach(function (k) { el[k] = $('st-' + k); });
+            'record', 'undo', 'redo', 'click', 'loop', 'bbt', 'time', 'reason', 'swatches', 'cutline', 'quant', 'selbar', 'inspector', 'empty', 'tempo', 'more', 'clickpop', 'looppop'].forEach(function (k) { el[k] = $('st-' + k); });
         el.inspector = $('st-inspector'); el.clipOps = $('st-clip-ops'); el.inspVol = $('st-insp-vol'); el.inspVolText = $('st-insp-voltext'); el.inspEq = $('st-insp-eq'); el.inspLoad = $('st-insp-load');
         el.soundAudio = $('st-sound-audio'); el.inputSel = $('st-au-input-insp'); el.inputNote = $('st-au-input-note');
         el.nav = $('st-nav'); el.navThumb = $('st-nav-thumb'); el.navCanvas = $('st-nav-canvas'); el.navPlayhead = $('st-nav-playhead');
@@ -2866,6 +2907,15 @@
         buildRows();
         if (MS.studioClick) ui.clickPop = MS.studioClick.mount(el.clickpop, { api: api, daw: daw, toast: toast, refresh: refreshIfNoUpdate,
             playing: isActive, bpm: chipBpm, meter: function () { return units.meterOf(daw()); } });
+        if (MS.studioLoop) ui.loopPop = MS.studioLoop.mount(el.looppop, { tx: tx, daw: daw, cursorBeat: cursorOrPlayhead,
+            preview: previewLoop, apply: function (lp) { applyLoop(lp, true); },
+            toggle: function () { transportCmd('toggle_loop', null, el.loop); },
+            fromSel: function () { var s = sel(); return !!s && (s.kind === 'range' ? s.end_beat > s.start_beat : model.selectedClips(daw(), s).length === 1); },
+            loopFromSel: function () {
+                var req = model.buildRequest('loop_from_sel', daw(), sel());
+                if (req.error) { showReason(req.error); return; }
+                applyLoop({ start: req.body.start_beat, end: req.body.end_beat });
+            } });
         if (MS.studioMeter) ui.meterPop = MS.studioMeter.mount({ api: api, daw: daw, tx: tx, toast: toast, errorText: errorText,
             busy: function () { return isActive() || daw().is_counting_in ? tx('metro.ferma') : ''; },
             done: function () { refreshIfNoUpdate(); renderAll(); } });

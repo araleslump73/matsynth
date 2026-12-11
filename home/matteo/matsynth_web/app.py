@@ -1,4 +1,4 @@
-from flask import Flask, render_template, request, jsonify, send_file
+from flask import Flask, render_template, request, jsonify, send_file, Response
 from flask_socketio import SocketIO, emit
 import socket
 import os
@@ -19,6 +19,7 @@ import beat_click
 import audio_fx
 import audio_import
 import audio_tracks
+import listen_stream
 import drum_db
 import drum_kits
 import file_store as fs
@@ -77,6 +78,7 @@ AUDIO_TRACKS_DIR = '/home/matteo/matsynth_web/audio_tracks/'  # file delle tracc
 MATAPE_BIN = '/home/matteo/mateq/matape'  # lettore JACK delle tracce audio (home/matteo/mateq/build.sh)
 AUDIO_KEEP_S = 7 * 24 * 3600  # un file audio non piu' nominato si cancella solo dopo una settimana
 MATREC_BIN = '/home/matteo/mateq/matrec'  # registratore JACK dell'esportazione (home/matteo/mateq/build.sh)
+MATLISTEN_BIN = '/home/matteo/mateq/matlisten'  # "Ascolta sul PC": parte solo mentre un browser ascolta
 DEVICES_FILE = '/home/matteo/matsynth_web/midi_devices.json'  # Registro alias dispositivi MIDI (ui-routing)
 PROJECTS_DIR = '/home/matteo/matsynth_web/projects/'  # Progetti nativi .matsynth.json (ui-persistence)
 LIBRARY_FILE = '/home/matteo/matsynth_web/library.json'  # Preferiti/ordine scene, fuori da PRESETS_DIR
@@ -6548,6 +6550,33 @@ def audio_export_start():
 def audio_export_cancel():
     exporter.cancel()
     return jsonify(ok(export=exporter.status()))
+
+
+# ── Ascolta sul PC (listen_stream.py): l'uscita delle casse in streaming verso il browser ──────────────────
+
+listener = listen_stream.Listener(MATLISTEN_BIN, jack_ok=lambda: not os.path.exists(NO_JACK_FLAG))
+
+
+@app.route('/api/listen', methods=['GET'])
+def listen_status():
+    return jsonify(ok(listen=listener.status()))
+
+
+@app.route('/api/listen/stream')
+def listen_stream_audio():
+    """Flusso audio senza fine: ?format=pcm|opus&kbps=N. matlisten vive quanto questa risposta."""
+    try:
+        mimetype, body = listener.open(request.args.get('format', 'pcm'), request.args.get('kbps'))
+    except listen_stream.ListenError as e:
+        return _respond(err(e.code, e.message))
+    return Response(body, mimetype=mimetype, direct_passthrough=True,
+                    headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'})
+
+
+@app.route('/api/listen/stop', methods=['POST'])
+def listen_stop():
+    listener.stop()
+    return jsonify(ok(listen=listener.status()))
 
 
 @app.route('/api/audio_files')
