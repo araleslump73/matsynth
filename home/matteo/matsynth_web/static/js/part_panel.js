@@ -104,12 +104,20 @@
         return CATEGORIES.filter(function (c) { return n[c.id]; }).map(function (c) { return { id: c.id, label: c.label, count: n[c.id] }; });
     }
 
-    // Ricerca per parole (tutte presenti), senza maiuscole/accenti, anche su "bank-program"; `category` opzionale.
-    function filterInstruments(list, query, limit, category) {
+    function instrumentBanks(list) {
+        var counts = {};
+        (list || []).forEach(function (it) { counts[it.bank] = (counts[it.bank] || 0) + 1; });
+        return Object.keys(counts).map(Number).sort(function (a, b) { return a - b; })
+            .map(function (bank) { return { bank: bank, count: counts[bank] }; });
+    }
+
+    // Ricerca per parole, anche su "bank-program"; categoria e banco opzionali (null = tutti).
+    function filterInstruments(list, query, limit, category, bank) {
         var words = norm(query).split(/\s+/).filter(Boolean);
         var out = [], total = 0;
         for (var i = 0; i < list.length; i++) {
             var it = list[i];
+            if (Number.isInteger(bank) && it.bank !== bank) continue;
             if (category && instrumentCategory(it) !== category) continue;
             var hay = norm(it.name) + ' ' + it.bank + '-' + it.program + ' ' + it.bank + ' ' + it.program;
             var ok = true;
@@ -1299,10 +1307,12 @@
                 if (r.body && r.body.part && state) {
                     state.mergePartsUpdate({ parts: [r.body.part], runtime: isObj(r.body.runtime) ? [r.body.runtime] : undefined, conflicts: r.body.conflicts });
                 }
-                var delivery = r.body && r.body.applied ? r.body.applied.delivery : null;
+                var applied = r.body && r.body.applied;
+                var delivery = applied ? applied.delivery : null;
                 if (pid === partId) {
                     if (delivery === 'failed') say(tx('part_panel.configurazione_salvata_ma_invio_no'), 'warn');
                     else if (delivery === 'skipped') say(tx('part_panel.destinazione_non_disponibile_confi'), 'warn');
+                    else if (applied && applied.warnings && applied.warnings.length) say(applied.warnings[0].message, 'warn');
                     else say(okText + tx('part_panel.inviato_non_verificato_sullo_strum'), 'ok');
                 }
                 refresh();
@@ -1476,17 +1486,37 @@
                 return;
             }
             browserEl.appendChild(search);
+            var bankSelect = el('select', { class: 'pp-select', id: u + '-bank', 'aria-label': tx('part_panel.banco_soundfont') });
+            var bank = null, banksKey = null, pageStart = null, shownWindow = { start: 0, end: 0 };
+            browserEl.appendChild(el('label', { for: u + '-bank', text: tx('part_panel.banco_soundfont') }));
+            browserEl.appendChild(bankSelect);
             browserEl.appendChild(cats);
             browserEl.appendChild(kitsEl);
             browserEl.appendChild(info);
             browserEl.appendChild(list);
             var LIMIT = 120;
+            var prevPage = el('button', { type: 'button', class: 'pp-btn', text: tx('part_panel.pagina_precedente') });
+            var nextPage = el('button', { type: 'button', class: 'pp-btn', text: tx('part_panel.pagina_successiva') });
+            var pages = el('div', { class: 'pp-browserpages', hidden: true }, [prevPage, nextPage]);
+            browserEl.appendChild(pages);
+            function drawBanks() {
+                var banks = instrumentBanks(instrumentsStore.list), key = JSON.stringify(banks);
+                if (key === banksKey) return;
+                banksKey = key;
+                if (bank !== null && !banks.some(function (b) { return b.bank === bank; })) bank = null;
+                bankSelect.textContent = '';
+                bankSelect.appendChild(el('option', { value: '', text: tx('part_panel.tutti_i_banchi') }));
+                banks.forEach(function (b) {
+                    bankSelect.appendChild(el('option', { value: b.bank, text: tx('part_panel.banco_n', { n: b.bank }) + ' (' + b.count + ')' }));
+                });
+                bankSelect.value = bank === null ? '' : String(bank);
+            }
             // Le schede dei kit MatSynth: in testa a "Batterie" (e a "Tutti"), sopra i kit del SoundFont.
             function drawKits(p) {
                 kitsEl.textContent = '';
                 var dk = drumKitState();
                 var q = norm(search.value);
-                var kits = dk && dk.kits && isDrumChannel(p) && (category === 'drums' || category === '') ?
+                var kits = bank === null && dk && dk.kits && isDrumChannel(p) && (category === 'drums' || category === '') ?
                     dk.kits.filter(function (k) { return !q || q.split(/\s+/).every(function (w) { return norm(k.name + ' ' + kitDesc(k.id) + ' matsynth').indexOf(w) >= 0; }); }) : [];
                 kitsEl.hidden = !kits.length;
                 if (!kits.length) return false;
@@ -1522,7 +1552,7 @@
             });
             var pickBusy = false;
             function drawCats() {
-                var all = instrumentsStore.loaded ? instrumentsStore.list : [];
+                var all = instrumentsStore.loaded ? filterInstruments(instrumentsStore.list, '', 0, '', bank).items : [];
                 var found = all.length ? instrumentCategories(all) : [];
                 var favN = pickByKeys(all, getKeys('soundFavs')).length;
                 var recN = pickByKeys(all, getKeys('soundRecents')).length;
@@ -1546,6 +1576,8 @@
                 var sound = p && p.sound ? p.sound : {};
                 var oldTop = list.scrollTop;
                 list.textContent = '';
+                pages.hidden = true;
+                drawBanks();
                 drawCats();
                 if (!instrumentsStore.loaded) {
                     info.textContent = instrumentsStore.loading ? tx('part_panel.lettura_degli_strumenti') : (instrumentsStore.error || tx('part_panel.elenco_non_ancora_letto'));
@@ -1560,10 +1592,18 @@
                 var gm = category === 'fav' || category === 'recent' ? '' : category;
                 // Si filtra tutto e poi si disegna una finestra che contiene il suono attuale: con migliaia di voci
                 // il suono in uso non deve finire oltre il limite e restare irraggiungibile.
-                var res = filterInstruments(base, search.value, 0, gm);
+                var res = filterInstruments(base, search.value, 0, gm, bank);
                 var selIdx = -1;
                 for (var q = 0; q < res.items.length && !kitOn; q++) if (res.items[q].bank === sound.bank && res.items[q].program === sound.program) { selIdx = q; break; }
                 var win = windowAround(res.total, selIdx, LIMIT);
+                if (pageStart !== null) {
+                    var start = Math.max(0, Math.min(pageStart, Math.max(0, res.total - LIMIT)));
+                    win = { start: start, end: Math.min(start + LIMIT, res.total) };
+                }
+                shownWindow = win;
+                pages.hidden = res.total <= LIMIT;
+                prevPage.disabled = win.start === 0;
+                nextPage.disabled = win.end >= res.total;
                 var shown = res.items.slice(win.start, win.end);
                 info.textContent = instrumentsStore.error ? instrumentsStore.error :
                     res.total === 0 ? tx('part_panel.nessuno_strumento_corrisponde') :
@@ -1588,12 +1628,22 @@
                 list.scrollTop = cur ? Math.max(0, cur.offsetTop - (list.clientHeight - cur.offsetHeight) / 2) : 0;
             }
             browserDraw = draw;
-            search.addEventListener('input', function () { draw(false); });
+            search.addEventListener('input', function () { pageStart = null; draw(false); });
+            bankSelect.addEventListener('change', function () {
+                bank = bankSelect.value === '' ? null : Number(bankSelect.value);
+                category = '';
+                catByPart[pid] = '';
+                pageStart = null;
+                draw(false);
+            });
+            prevPage.addEventListener('click', function () { pageStart = Math.max(0, shownWindow.start - LIMIT); draw(false); });
+            nextPage.addEventListener('click', function () { pageStart = shownWindow.end; draw(false); });
             cats.addEventListener('click', function (e) {
                 var b = e.target.closest ? e.target.closest('.pp-cat') : null;
                 if (!b) return;
                 category = b.getAttribute('data-cat') || '';
                 catByPart[pid] = category;
+                pageStart = null;
                 draw(false);
             });
             closeB.addEventListener('click', closeBrowser);
@@ -1983,7 +2033,7 @@
         createKnob: createKnob, knobFromDrag: knobFromDrag, knobKey: knobKey, knobArc: knobArc, knobClamp: knobClamp,
         // Parte pura e archivi condivisi (usati da live.js / library_scenes.js e dai test)
         parseInstruments: parseInstruments, filterInstruments: filterInstruments, findInstrument: findInstrument,
-        instrumentCategory: instrumentCategory, instrumentCategories: instrumentCategories,
+        instrumentCategory: instrumentCategory, instrumentCategories: instrumentCategories, instrumentBanks: instrumentBanks,
         indexOfInstrument: indexOfInstrument, stepIndex: stepIndex, windowAround: windowAround,
         soundKeyOf: soundKeyOf, toggleKey: toggleKey, pushRecent: pushRecent, pickByKeys: pickByKeys, RECENT_MAX: RECENT_MAX,
         parseMidiField: parseMidiField, allowedControls: allowedControls, destinationLabel: destinationLabel,

@@ -172,6 +172,8 @@
                 <div class="st-nav-playhead" id="st-nav-playhead" aria-hidden="true"></div>
                 <div class="st-nav-thumb" id="st-nav-thumb" aria-hidden="true"></div>
             </div>
+            {# Leggio: cassetto sotto la timeline, riempito da score_view.js quando si apre #}
+            <section class="sc-drawer" id="st-score" aria-label="{{ t('score.leggio') }}" hidden></section>
 
             {# Avvisi brevi durante i gesti ("Sposta a 3.1.1", motivi di un comando non disponibile). #}
             <span id="st-reason" class="st-reason st-hint" role="status" aria-live="polite"></span>

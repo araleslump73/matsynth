@@ -10,6 +10,7 @@
     color: var(--ms-text); background: var(--ms-bg);
 }
 .st-root[hidden] { display: none !important; }
+body:not([data-view="studio"]) #st-score-btn { display: none; }
 
 /* ── Barre ───────────────────────────────────────────────────────── */
 /* Barre su una riga con scorrimento orizzontale: andando a capo rubavano righe alla timeline. */

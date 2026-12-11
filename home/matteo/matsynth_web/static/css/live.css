@@ -205,6 +205,8 @@
 .pp-search { margin-bottom: 4px; }
 .pp-cats { display: flex; gap: 6px; overflow-x: auto; -webkit-overflow-scrolling: touch; padding: 4px 0 6px; }
 .pp-cats[hidden] { display: none; }
+.pp-browserpages { display: flex; justify-content: space-between; gap: 8px; padding-top: 6px; }
+.pp-browserpages[hidden] { display: none; }
 .pp-cat {
     flex: 0 0 auto; min-height: var(--ms-touch); padding: 4px 12px; border-radius: 999px; border: 1px solid #44445f;
     background: #1a1a2e; color: var(--ms-text); font-size: 0.85rem; white-space: nowrap; cursor: pointer; touch-action: manipulation;

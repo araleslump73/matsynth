@@ -1,5 +1,6 @@
 """Controlli girati sulla tastiera -> parti (UI aggiornata), e azzeramento dei controlli del suono."""
 import copy
+import threading
 import unittest
 
 import mido
@@ -44,6 +45,25 @@ class ResetSoundControlsTest(unittest.TestCase):
         self.assertEqual(mr.input_sound(s, [None, None], 7), {'bank_msb': 1, 'bank_lsb': 0, 'program': 7, 'name': None})
         self.assertEqual(mr.input_sound(s, [0, 1], 3), {'bank_msb': 0, 'bank_lsb': 1, 'program': 3, 'name': None})
 
+    def test_soundfont_catalog_and_fallback_preserve_non_gm_banks(self):
+        presets = mr.parse_inst_output('> 000-005 Piano\n008-005 Detune\n256-005 Custom\n128-000 Drums\n')
+        self.assertEqual(presets[(0, 5)], 'Piano')
+        self.assertEqual(presets[(256, 5)], 'Custom')
+        self.assertEqual(mr.resolve_preset(256, 5, presets, 0), (256, 5))
+        self.assertEqual(mr.resolve_preset(8, 5, presets, 0), (8, 5))
+        self.assertEqual(mr.resolve_preset(9, 5, presets, 0), (0, 5))
+        self.assertEqual(mr.resolve_preset(129, 5, presets, 9), (128, 0))
+        self.assertEqual(mr.resolve_preset(9, 7, presets, 0), (9, 7))  # nessun ripiego disponibile
+        self.assertEqual(mr.resolve_preset(9, 5, {}, 0), (9, 5))  # elenco sconosciuto
+
+    def test_verbose_channels_parse_actual_bank_and_name_with_commas(self):
+        self.assertEqual(mr.parse_channel_sounds(
+            '> chan 0, sfont 4, bank 256, preset 5, Piano, detuned\n'
+            'chan 9, sfont 4, bank 128, preset 0, Standard\n'
+            'chan 1, Piano\nchan 18, sfont 1, bank 0, preset 1, Invalid\n'), {
+                0: {'bank': 256, 'program': 5, 'name': 'Piano, detuned'},
+                9: {'bank': 128, 'program': 0, 'name': 'Standard'}})
+
 
 class InputStateTest(unittest.TestCase):
     def setUp(self):
@@ -79,6 +99,39 @@ class InputStateTest(unittest.TestCase):
         self.assertTrue(self.router.set_sound_name(1, {'bank_msb': 0, 'bank_lsb': 1, 'program': 61}, "Sequenza del '77"))
         self.assertFalse(self.router.set_sound_name(1, {'bank_msb': 0, 'bank_lsb': 0, 'program': 1}, 'altro'))
         self.assertEqual(self.router.get_part(1)['sound']['name'], "Sequenza del '77")
+
+    def test_internal_live_and_playback_program_changes_read_actual_sound(self):
+        sound = {'bank': 256, 'program': 5, 'name': 'Custom'}
+        self.router._internal_sounds = lambda: {0: dict(sound)}
+        inp = self.be.inputs[FANTOM_NAME]
+        inp.feed(mido.Message('program_change', channel=0, program=5))
+        self.assertTrue(helpers.wait_until(lambda: self.router.get_part(0)['sound'] == sound))
+        self.assertEqual(self.calls, [([0], [0])])
+        sound.update(bank=0, program=1, name='Piano')
+        self.router.send_track(0, mido.Message('program_change', channel=0, program=1))
+        self.assertTrue(helpers.wait_until(lambda: self.router.get_part(0)['sound'] == sound))
+        self.assertEqual(self.calls, [([0], [0]), ([0], [0])])
+
+    def test_slow_console_does_not_block_note_off_and_stale_result_is_discarded(self):
+        entered, release, done = threading.Event(), threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def read():
+            entered.set()
+            release.wait(2)
+            return {0: {'bank': 8, 'program': 5, 'name': 'Old'}}
+
+        self.router._internal_sounds = read
+        self.router.send_track(0, mido.Message('program_change', channel=0, program=5))
+        self.assertTrue(entered.wait(2))
+        self.router.call_later(0, done.set)
+        self.assertTrue(done.wait(1), 'la console non deve bloccare il thread dei note-off')
+        part = self.router.get_part(0)
+        self.router.apply_part(part, send='none', force_sound=True)
+        release.set()
+        self.assertTrue(helpers.wait_until(lambda: not self.router._internal_reading))
+        self.assertEqual(self.router.get_part(0)['sound'], part['sound'])
+        self.assertEqual(self.calls, [])
 
 
 if __name__ == '__main__':

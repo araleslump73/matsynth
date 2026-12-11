@@ -64,6 +64,18 @@ test('filterInstruments: parole multiple, accenti e bank-program, limite con tot
     assert.equal(pp.filterInstruments(l, 'xyz', 5).total, 0);
 });
 
+test('banchi SoundFont: distinti, ordinati, filtro esatto anche per banco 0 e oltre 128', () => {
+    const list = pp.parseInstruments(['256-005 Custom', '008-005 Detuned', '000-005 EP', '000-000 Piano', '128-000 Kit']);
+    assert.deepEqual(pp.instrumentBanks(list), [
+        { bank: 0, count: 2 }, { bank: 8, count: 1 }, { bank: 128, count: 1 }, { bank: 256, count: 1 }
+    ]);
+    assert.equal(pp.filterInstruments(list, '', 0, '', 0).total, 2);
+    assert.equal(pp.filterInstruments(list, 'detuned', 0, 'piano', 8).total, 1);
+    assert.equal(pp.filterInstruments(list, '', 0, '', 256).items[0].name, 'Custom');
+    assert.equal(pp.filterInstruments(list, '', 0, '', null).total, 5);
+    assert.equal(pp.filterInstruments(list, 'custom', 0, '', 8).total, 0);
+});
+
 test('stepIndex: avanti/indietro con giro completo e partenza da suono assente', () => {
     assert.equal(pp.stepIndex(5, 0, 1), 1);
     assert.equal(pp.stepIndex(5, 4, 1), 0);          // dopo l'ultimo si torna al primo

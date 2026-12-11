@@ -80,6 +80,56 @@ class InstrumentSoundTest(_AppCase):
             self.assertIsNone(getattr(self.app, '_apply_' + name)(None))
 
 
+class SoundFontBanksTest(_AppCase):
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(self.app, '_sf_catalog', (None, {}))
+        p.start()
+        self.addCleanup(p.stop)
+        original = self.app.send_fluid
+
+        def console(cmd):
+            if cmd.startswith('inst '):
+                return '000-000 Piano\n000-005 EP\n008-005 Detuned\n256-005 Custom\n128-000 Standard\n'
+            return original(cmd)
+
+        self.app.send_fluid = console
+
+    def test_catalog_lists_all_banks_and_reports_unavailable_catalog(self):
+        lines = self.client.get('/get_instruments').get_json()
+        self.assertIn('256-005 Custom', lines)
+        self.assertIn('008-005 Detuned', lines)
+        with mock.patch.object(self.app, 'send_fluid', return_value=''):
+            self.assertEqual(self.client.get('/get_instruments').status_code, 503)
+
+    def test_reselect_same_sound_always_sends_select_and_no_unrelated_cc(self):
+        sound = self.app.router.get_part(0)['sound']
+        for _ in range(2):
+            self.fluid.commands.clear()
+            r = self.client.patch('/api/parts/0', json={'sound': sound})
+            self.assertEqual(r.status_code, 200, r.get_json())
+            self.assertEqual(r.get_json()['applied']['sent'], ['program'])
+            self.assertTrue(any(c.startswith('select 0 ') and c.endswith(' 0 0') for c in self.fluid.commands))
+
+    def test_missing_bank_falls_back_and_persists_effective_sound(self):
+        r = self.client.patch('/api/parts/0', json={'sound': {'bank': 9, 'program': 5, 'name': None}})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        body = r.get_json()
+        self.assertEqual(body['part']['sound'], {'bank': 0, 'program': 5, 'name': 'EP'})
+        self.assertEqual(body['applied']['warnings'][0]['code'], 'PRESET_FALLBACK')
+        self.assertEqual(self._state()['parts'][0]['sound'], body['part']['sound'])
+        for bank in (8, 256, 0):
+            r = self.client.patch('/api/parts/0', json={'sound': {'bank': bank, 'program': 5, 'name': None}})
+            self.assertEqual(r.get_json()['part']['sound']['bank'], bank)
+
+    def test_import_resolves_missing_bank_but_keeps_existing_variations(self):
+        self.app._apply_imported_programs({0: {'bank': 9 << 7, 'program': 5},
+                                           1: {'bank': 8 << 7, 'program': 5}})
+        self.assertEqual(self.app.router.get_part(0)['sound'], {'bank': 0, 'program': 5, 'name': 'EP'})
+        self.assertEqual(self.app.router.get_part(1)['sound']['bank'], 8)
+        self.assertEqual(self._state()['parts'][0]['sound']['bank'], 0)
+
+
 class RecordTest(_AppCase):
     def test_record_goes_on_the_track_playing_the_instrument(self):
         a = self.app

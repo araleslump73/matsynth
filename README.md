@@ -53,7 +53,9 @@
 ## Uso di Suona, Studio ed Editor
 
 - **Suona** gestisce le 16 parti, i suoni, il mixer e le scene preferite.
+- Nel selettore dei suoni **Pi**, **Banco SoundFont** mostra tutti i banchi del file caricato (non solo il banco 0); ricerca e categorie si combinano col banco scelto. Usa **Pagina precedente/successiva** per sfogliare tutti i preset. Riselezionare un suono lo reinvia al synth anche dopo un cambio da MIDI; i Program Change live e in riproduzione aggiornano il suono mostrato leggendo FluidSynth. All'import MIDI, un preset assente ripiega sul banco 0 (128 per la batteria), se disponibile, con segnalazione nel log.
 - **Studio** mostra la timeline. Usa `+`/`−` per lo zoom orizzontale; seleziona una traccia e, nell'inspector **Traccia**, cambia l'altezza o nascondila. Le tracce nascoste si ripristinano dalla barra in fondo alla timeline.
+- **Leggio** (nella barra di Studio) mostra lo spartito delle tracce MIDI selezionate e stima gli accordi in notazione inglese, seguendo la riproduzione. Tocca una battuta per raggiungerla; usa le frecce o scorri orizzontalmente per sfogliare. Puoi regolare griglia, tonalità e qualità o passare a schermo intero: le impostazioni del Leggio non modificano le note MIDI. Le percussioni sono mostrate a rombi e non entrano nel calcolo degli accordi.
 - **Editor note** apre il piano roll della traccia o del clip selezionato. I controlli `↔` e `↕` regolano lo zoom orizzontale e verticale; **Adatta** inquadra il clip o le note.
 - La **scena** salva suoni, parti e controlli del synth; il **progetto MatSynth** salva la sessione DAW (note, clip, tracce, tempo e routing); un file **MIDI** contiene eventi musicali portabili ma non conserva tutti i dati MatSynth, per esempio i confini dei clip e gli alias delle porte. Importa/esporta MIDI e salva/apri progetto sono operazioni diverse.
 

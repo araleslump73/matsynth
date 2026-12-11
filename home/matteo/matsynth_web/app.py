@@ -261,6 +261,49 @@ def _console(command):
     # Risolve send_fluid a ogni chiamata (i test la sostituiscono dopo l'import).
     return send_fluid(command)
 
+
+_sf_catalog = (None, {})
+
+
+def _soundfont_presets(force=False):
+    global _sf_catalog
+    with _FONTS_LOCK:
+        if force or _sf_catalog[0] != sf_id or not _sf_catalog[1]:
+            presets = midi_router.parse_inst_output(send_fluid(f"inst {sf_id}"))
+            _sf_catalog = (sf_id, presets)
+            if not presets:
+                print(f'[SoundFont] Elenco preset non disponibile per ID {sf_id}')
+        return _sf_catalog[1]
+
+
+def _resolve_internal_preset(part, presets):
+    if part['destination']['kind'] != 'internal':
+        return None
+    sound = part['sound']
+    requested = (sound['bank'], sound['program'])
+    selected = midi_router.resolve_preset(*requested, presets, part['destination']['channel'])
+    if selected == requested:
+        if presets and requested not in presets:
+            message = f'Preset {requested[0]}-{requested[1]} assente e nessun ripiego disponibile'
+            print(f'[SoundFont] {message}')
+            return {'code': 'PRESET_UNAVAILABLE', 'message': message}
+        return None
+    part['sound'] = {'bank': selected[0], 'program': selected[1],
+                     'name': presets[selected][:64]}
+    message = f'Preset {requested[0]}-{requested[1]} assente: selezionato {selected[0]}-{selected[1]}'
+    print(f'[SoundFont] {message}')
+    return {'code': 'PRESET_FALLBACK', 'message': message}
+
+
+def _read_internal_sounds():
+    sounds = midi_router.parse_channel_sounds(send_fluid('channels -verbose'))
+    if not sounds:
+        print('[SoundFont] Stato dei canali non disponibile')
+    if drum_sf_id is not None:
+        sounds.pop(9, None)   # il kit non sostituisce il suono SoundFont ricordato per la parte
+    return sounds
+
+
 _boot_state = get_last_state()
 router = midi_router.MidiRouter(
     backend=midi_router.MidoBackend(),
@@ -271,6 +314,7 @@ router = midi_router.MidiRouter(
     console=_console,
     sf_id=lambda: sf_id,
     drum_sf_id=lambda: drum_sf_id,
+    internal_sounds=_read_internal_sounds,
 )
 router.start(poll=True)
 del _boot_state
@@ -732,16 +776,11 @@ def load_sf2(filename):
 
 @app.route('/get_instruments')
 def get_instruments():
-    
-    # 2. Chiediamo gli strumenti DI QUEL ID SPECIFICO
-    data = send_fluid(f"inst {sf_id}")
-    
-    lines = data.split('\n')
-    instruments = []
-    for line in lines:
-        if "-" in line and any(char.isdigit() for char in line):
-            instruments.append(line.strip())
-    return jsonify(instruments)
+    presets = _soundfont_presets(force=True)
+    if not presets:
+        return _respond(err('SYNTH_UNAVAILABLE', 'Elenco SoundFont non disponibile'))
+    return jsonify([f'{bank:03d}-{program:03d} {name}'
+                    for (bank, program), name in sorted(presets.items())])
 
 @app.route('/select_prog/<int:chan>/<int:bank>/<int:prog>')
 def select_prog(chan, bank, prog):
@@ -4035,12 +4074,18 @@ def api_part_patch(t):
         if 'path' in details:
             details['path'] = f"parts[{t}].{details['path']}" if details['path'] else f'parts[{t}]'
         return _respond(err(e.code, e.message, details))
+    warning = None
+    if 'sound' in data and new['destination']['kind'] == 'internal':
+        warning = _resolve_internal_preset(new, _soundfont_presets())
     midi_router.reset_sound_controls(current, new, data)   # nuovo strumento: attacco, filtro... iniziali
     if new['input'] != current['input'] and daw.is_recording:
         return _respond(err('RECORDING_ACTIVE', "Non si cambia l'ingresso durante la registrazione",
                             {'part_id': t}))
     try:
-        applied = router.apply_part(new, send='diff')
+        applied = router.apply_part(new, send='diff',
+                                    force_sound='sound' in data and new['destination']['kind'] == 'internal')
+        if warning:
+            applied['warnings'] = [warning]
     except midi_router.RouterError as e:
         return _respond(from_router_error(e))
     try:
@@ -4225,9 +4270,10 @@ def _run_soundfont_load(filename, mark_dirty=True):
 
 
 def _do_soundfont_load(filename, mark_dirty):
-    global sf_id
+    global sf_id, _sf_catalog
     path = os.path.join(SF2_DIR, filename)
     with _FONTS_LOCK:
+        _sf_catalog = (None, {})
         raw = send_fluid("fonts")
         for fid, _ in ps.parse_fonts_output(raw):         # anche il kit di batteria: si ricarica dopo il banco
             send_fluid(f"unload {fid}")
@@ -5818,15 +5864,19 @@ def _apply_imported_programs(channel_programs):
     parti esterne (A22). Router + parts + channels coerenti in UNA scrittura
     (M1: il flush degli slider legge il router, quindi non annulla l'import)."""
     changed = []
+    presets = None
     for ch, prog in sorted(channel_programs.items()):
         t = int(ch)
         if not 0 <= t <= 15:
             continue
         part = router.get_part(t)
         if part['destination']['kind'] == 'internal':
+            if presets is None:
+                presets = _soundfont_presets()
             # Stesso criterio dell'export: canale SMF = ID traccia (deviazione 10, review L5).
             part['sound'] = {'bank': ps.smf_to_fluid_bank(prog.get('bank'), t),
                              'program': prog.get('program', 0), 'name': None}
+            _resolve_internal_preset(part, presets)
         else:
             part['sound'] = ps.smf_to_external_sound(part['sound'], prog.get('bank'), prog.get('program'))
         try:

@@ -447,6 +447,47 @@ def input_sound(sound, bank, program):
     return out
 
 
+# ── Banchi del SoundFont (parti interne) ────────────────────────────────
+
+DRUM_BANK = 128
+_INST_LINE_RE = re.compile(r'^\s*(?:>\s*)?(\d+)\s*-\s*(\d+)\s+(.+?)\s*$')
+
+
+def parse_inst_output(text):
+    """Uscita del comando console `inst <id>` ("000-005 Nome" per riga) -> {(bank, program): nome}."""
+    out = {}
+    for line in (text or '').splitlines():
+        m = _INST_LINE_RE.match(line)
+        if m:
+            bank, prog = int(m.group(1)), int(m.group(2))
+            if 0 <= bank <= 16383 and 0 <= prog <= 127:
+                out.setdefault((bank, prog), m.group(3))
+    return out
+
+
+def resolve_preset(bank, program, presets, channel):
+    """Conserva i preset esistenti, anche nei banchi non GM; ripiego solo se assenti."""
+    if not presets or (bank, program) in presets:
+        return bank, program
+    tries = ((DRUM_BANK, program), (DRUM_BANK, 0)) if channel == 9 else ((0, program), (0, 0))
+    for k in tries:
+        if k in presets:
+            return k
+    return bank, program
+
+
+def parse_channel_sounds(text):
+    """`channels -verbose`: legge il preset effettivo, senza indovinare lo stile Bank Select."""
+    out = {}
+    for line in (text or '').splitlines():
+        m = re.match(r'^\s*(?:>\s*)?chan (\d+), sfont \d+, bank (\d+), preset (\d+), (.+?)\s*$', line)
+        if m:
+            ch, bank, program = map(int, m.group(1, 2, 3))
+            if 0 <= ch <= 15 and 0 <= bank <= 16383 and 0 <= program <= 127:
+                out[ch] = {'bank': bank, 'program': program, 'name': m.group(4)[:64]}
+    return out
+
+
 def legacy_channel_entry(part):
     """Voce legacy `channels[part_id]` per una parte interna (sez. 3.3)."""
     entry = {'bank': part['sound']['bank'], 'program': part['sound']['program']}
@@ -753,13 +794,17 @@ class MidiRouter:
     """
 
     def __init__(self, backend=None, parts=None, registry=None,
-                 devices_file=None, emit=None, console=None, sf_id=None, drum_sf_id=None):
+                 devices_file=None, emit=None, console=None, sf_id=None, drum_sf_id=None, internal_sounds=None):
         self.backend = backend or MidoBackend()
         self.devices_file = devices_file
         self._emit_fn = emit
         self._console = console            # callable(cmd) -> str ("" = errore socket)
         self._sf_id = sf_id                # callable() -> id SoundFont attivo
         self._drum_sf_id = drum_sf_id      # callable() -> id del kit di batteria caricato o None
+        self._internal_sounds = internal_sounds  # lettura differita dei preset effettivi per canale
+        self._sound_revision = [0] * 16
+        self._internal_pending = {}
+        self._internal_reading = False
         self._enum_lock = threading.Lock()   # ordine: _enum_lock -> _cfg_lock -> op.lock
         self._cfg_lock = threading.RLock()
         self._parts = copy.deepcopy(parts) if parts is not None else default_parts()
@@ -1405,6 +1450,8 @@ class MidiRouter:
             if failed is not None:
                 self._schedule_out_failed(op, failed)
                 return None
+            if res is not False and msg.type == 'program_change' and self._parts[t]['destination']['kind'] == 'internal':
+                self._queue_internal_sound(t, route)
             return op if res is not False else None
         return None
 
@@ -1733,8 +1780,6 @@ class MidiRouter:
                 changed.update(self._share_cc(t, key, v))
             for t, pc in pcs.items():
                 part = self._parts[t]
-                # parte interna: FluidSynth cambia programma da se', ma il banco dipende dal suo stile di
-                # Bank Select; non si indovina: il suono mostrato resta quello della parte
                 if part['destination']['kind'] != 'external':
                     continue
                 new = input_sound(part['sound'], banks.get(t, [None, None]), pc)
@@ -1748,6 +1793,49 @@ class MidiRouter:
                 fn(sorted(changed), sorted(sound))
             except Exception as e:
                 print(f'[Router] Aggiornamento dai controlli della tastiera: {e}')
+
+    def _queue_internal_sound(self, t, route):
+        if self._internal_sounds is None:
+            return
+        with self._in_lock:
+            self._sound_revision[t] += 1
+            self._internal_pending[t] = (route, self._sound_revision[t])
+        self._deferred.call_later(ACTIVITY_INTERVAL_S, self._flush_internal_sounds, key='internal_sound')
+
+    def _flush_internal_sounds(self):
+        with self._in_lock:
+            if self._internal_reading or not self._internal_pending:
+                return
+            pending, self._internal_pending = self._internal_pending, {}
+            self._internal_reading = True
+        # La console puo' attendere il socket: non blocca MIDI, playback o note-off differiti.
+        threading.Thread(target=self._read_internal_sounds, args=(pending,), daemon=True).start()
+
+    def _read_internal_sounds(self, pending):
+        try:
+            sounds = self._internal_sounds()
+            changed = []
+            with self._cfg_lock:
+                with self._in_lock:
+                    for t, (route, revision) in pending.items():
+                        part = self._parts[t]
+                        sound = sounds.get(route[1])
+                        if (revision != self._sound_revision[t] or self._routes[t] != route
+                                or part['destination']['kind'] != 'internal' or sound is None):
+                            continue
+                        if part['sound'] != sound:
+                            part['sound'] = dict(sound)
+                            changed.append(t)
+            if changed and self._on_input_state is not None:
+                self._on_input_state(sorted(changed), sorted(changed))
+        except Exception as e:
+            print(f'[Router] Lettura dei suoni FluidSynth fallita: {e}')
+        finally:
+            with self._in_lock:
+                self._internal_reading = False
+                again = bool(self._internal_pending)
+            if again:
+                self._deferred.call_later(ACTIVITY_INTERVAL_S, self._flush_internal_sounds, key='internal_sound')
 
     def set_sound_name(self, t, sound, name):
         """Nome del suono letto dopo (preset di Mug-73 scelto dalla tastiera): solo se nel frattempo il
@@ -1793,11 +1881,13 @@ class MidiRouter:
 
     # ── configurazione parti ───────────────────────────────────────────
 
-    def apply_part(self, part, send='diff', cc_keys=None):
+    def apply_part(self, part, send='diff', cc_keys=None, force_sound=False):
         """Sostituisce la parte e invia cio' che serve alla destinazione.
 
         send: 'diff' (cio' che e' cambiato), 'all' (suono + tutti i CC, uso
-        richiamo scena), 'none'. Se la destinazione cambia, note e sustain
+        richiamo scena), 'none'. `force_sound`: con 'diff' il suono si invia
+        anche se uguale (un Bank Select/Program Change arrivato da un MIDI puo'
+        aver cambiato il canale senza passare dalla parte). Se la destinazione cambia, note e sustain
         vengono rilasciati sulla VECCHIA destinazione dopo il cambio di
         tabella (nessun note-on puo' finire sulla vecchia dopo il rilascio:
         send_track ricontrolla la coppia porta/canale sotto il lock della porta).
@@ -1817,6 +1907,10 @@ class MidiRouter:
             route_changed = dest_changed or old['input'] != new['input'] \
                 or old['monitor'] != new['monitor']
             self._parts[t] = new
+            if old['sound'] != new['sound'] or dest_changed or force_sound:
+                with self._in_lock:
+                    self._sound_revision[t] += 1
+                    self._internal_pending.pop(t, None)
             self._rebuild_tables()
         if route_changed and old_op is not None:
             # Destinazione cambiata: tutto (trasporto e live) sulla vecchia.
@@ -1828,7 +1922,7 @@ class MidiRouter:
         elif send == 'all' or dest_changed:
             include_sound, keys = True, None
         else:
-            include_sound = old['sound'] != new['sound']
+            include_sound = force_sound or old['sound'] != new['sound']
             keys = [k for k in CC_KEYS if new['cc'].get(k) != old['cc'].get(k) and k in new['cc']]
         if cc_keys is not None:
             keys = [k for k in CC_KEYS if k in cc_keys and k in new['cc']]

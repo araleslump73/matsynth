@@ -205,6 +205,117 @@
     function fmtBeat(b) { return meterMapNow().bbt(b).text; }
     // Battuta.pulsazione.sedicesimo della testina, con i cambi di metro.
     function fmtPos(b) { return meterMapNow().bbt(b).text; }
+
+    var scoreAssets = {};
+    var scoreSelection = [];
+    var scoreNotesVersion = 0;
+    var scoreFrameOff = null;
+    function loadScoreAsset(path, css) {
+        if (!scoreAssets[path]) {
+            scoreAssets[path] = new Promise(function (resolve, reject) {
+                var asset = doc.createElement(css ? 'link' : 'script');
+                if (css) { asset.rel = 'stylesheet'; asset.href = path; }
+                else asset.src = path;
+                asset.onload = resolve;
+                asset.onerror = function () { asset.remove(); reject(new Error(path)); };
+                doc.head.appendChild(asset);
+            }).catch(function (err) { delete scoreAssets[path]; throw err; });
+        }
+        return scoreAssets[path];
+    }
+
+    function scoreTrackIds() {
+        var s = sel(), ids = model.selTracks(s);
+        if (s.kind === 'clip') ids = model.selectedItems(daw(), s).map(function (item) { return item.track; });
+        if (s.kind === 'range') ids = [s.track];
+        ids = Array.from(new Set(ids.filter(function (t) { return Number.isInteger(t) && trackActive(t); })));
+        if (ids.length) scoreSelection = ids.sort(function (a, b) { return a - b; });
+        return scoreSelection.filter(trackActive);
+    }
+
+    function scoreTracks() {
+        var d = daw(), ids = scoreTrackIds(), list = [];
+        var noteTracks = ui.noteMap && ui.noteMap.tracks || {};
+        var sm = MS.scoreModel;
+        ids.forEach(function (t) {
+            if (model.isAudio(t)) return;
+            var name = model.trackLabel(d, t), color = trackColor(d, t);
+            var notes = noteTracks[t] ? noteTracks[t].notes : [];
+            var live = ui.recNotes && ui.recNotes[t];
+            if (live && live.length) notes = notes.concat(live.map(function (n) {
+                return [n[2], n[0], n[1] === null ? n[0] + 0.25 : n[1]];
+            }));
+            function add(id, rows, drums) {
+                list.push({ id: id, name: name, color: color, notes: rows, sig: sm.signature(rows), drums: drums });
+            }
+            if (t === 9) { add(t, notes, true); return; }
+            var clips = model.clipsOf(d, t).filter(function (c) { return c.drums; });
+            if (!clips.length) { add(t, notes, false); return; }
+            var pitched = [], hits = [];
+            notes.forEach(function (n) {
+                var drum = clips.some(function (c) { return n[1] >= c.start_beat && n[1] < c.end_beat; });
+                (drum ? hits : pitched).push(n);
+            });
+            if (pitched.length) add(t, pitched, false);
+            add(t + '-drums', hits, true);
+        });
+        return { list: list, audioOnly: ids.length > 0 && !list.length };
+    }
+
+    function scoreBars(end, limit) {
+        var map = meterMapNow(), bars = [];
+        for (var start = 0; start < end && bars.length < limit;) {
+            var bar = map.barAt(start), m = bar.meter;
+            bars.push({ index: bar.index, start: bar.start, length: bar.length, num: m.num, den: m.den,
+                groups: m.groups || units.defaultGroups(m.num, m.den) });
+            start = bar.start + bar.length;
+        }
+        return bars;
+    }
+
+    function syncScore() { if (ui.score && ui.score.isOpen() && visible()) ui.score.sync(); }
+    function showScore(on, remember) {
+        if (!on) {
+            if (scoreFrameOff) { scoreFrameOff(); scoreFrameOff = null; }
+            if (ui.score) ui.score.close();
+            el.scoreBtn.setAttribute('aria-pressed', 'false');
+            if (remember) state.setPref('score.open', false);
+            return;
+        }
+        if (!visible() || ui.scoreLoading || (ui.score && ui.score.isOpen())) return;
+        ui.scoreLoading = true;
+        el.scoreBtn.disabled = true;
+        Promise.all([
+            loadScoreAsset('/static/css/score.css', true),
+            loadScoreAsset('/static/js/score_model.js').then(function () { return loadScoreAsset('/static/js/score_view.js'); })
+        ]).then(function () {
+            if (!visible()) return;
+            if (!ui.score) ui.score = MS.scoreView.mount(el.score, {
+                tx: tx, tracks: scoreTracks, bars: scoreBars, visible: visible, playing: isActive,
+                posBeat: function () { return isActive() ? posBeat() : cursorOrPlayhead(); },
+                bbt: fmtPos, seek: seekBeat,
+                signature: function () {
+                    var d = daw();
+                    var ids = scoreTrackIds();
+                    return JSON.stringify([d.revision, scoreNotesVersion, meterKey(), ids.map(function (t) {
+                        return [t, model.trackLabel(d, t), trackColor(d, t)];
+                    })]);
+                },
+                close: function () { showScore(false, true); el.scoreBtn.focus(); },
+                togglePlay: function () { onTransport(transport().is_recording ? 'stop' : 'play'); },
+                stop: function () { onTransport('stop'); },
+                getPref: state.getPref, setPref: state.setPref
+            });
+            ui.score.open();
+            if (state.onFrame) scoreFrameOff = state.onFrame(ui.score.frame);
+            el.scoreBtn.setAttribute('aria-pressed', 'true');
+            if (remember) state.setPref('score.open', true);
+        }).catch(function (err) {
+            showScore(false, false);
+            root.console.error('[score] apertura', err);
+            toast(tx('score.errore'), 'error');
+        }).finally(function () { ui.scoreLoading = false; el.scoreBtn.disabled = false; });
+    }
     function trackLayout() { return model.trackGeometry(ui.rowSizes, hiddenNow(), laneExtra(), ui.zoomY); }
     function laneExtra() { var ex = []; if (lanes) for (var t = 0; t < 16; t++) ex[t] = lanes.extra(t); return ex; }
 
@@ -852,6 +963,7 @@
         setText(el.selText, model.describeSelection(daw(), s, daw().beats_per_measure || 4, units.beatsToBBT, daw().beat_unit || 4));
         setText(el.cursorText, tx('studio.cursore') + fmtBeat(cursorOrPlayhead()) + (ui.cursorBeat === null ? tx('studio.posizione_2') : ''));
         renderHistory(isActive());
+        syncScore();
     }
 
     // Tipo di selezione per la barra flottante: one | many | range | track | null (niente selezione).
@@ -1425,6 +1537,8 @@
             else for (var i = arr.length - 1; i >= 0; i--) if (arr[i][2] === note && arr[i][1] === null) { arr[i][1] = beat; break; }
         });
         scheduleCanvas();
+        scoreNotesVersion++;
+        syncScore();
     }
     function drawRecNotes(c, d, geometry, from, to, sl) {
         if (!ui.recNotes) return;
@@ -1581,6 +1695,8 @@
                 ui.noteMap = r.body.map;
                 ui.noteMapRev = r.body.revision;
                 if (!transport().is_recording && ui.noteMapRev === daw().revision) ui.recNotes = {};   // la mappa vera prende il posto delle note in arrivo
+                scoreNotesVersion++;
+                syncScore();
                 scheduleCanvas();
                 refreshClipPreview();
                 if (ui.noteMapRev !== daw().revision) scheduleNoteMap();
@@ -2193,6 +2309,9 @@
         if (flag) { openMeterAt(flag, e); return; }
         var rect = el.ruler.getBoundingClientRect();
         var beat = model.snapBeat(model.xToBeat(e.clientX - rect.left + el.scroll.scrollLeft, ui.ppb), ui.snap);
+        seekBeat(beat);
+    }
+    function seekBeat(beat) {
         if (transport().is_recording) { showReason(tx('studio.spostare_la_posizione_durante_il')); return; }
         ui.cursorBeat = beat;
         transportCmd('seek_beat', { beat: beat });
@@ -2445,6 +2564,7 @@
     function onTransport(cmd, btn) {
         var t = transport();
         switch (cmd) {
+            case 'score': return showScore(!(ui.score && ui.score.isOpen()), true);
             case 'rewind':
                 if (t.is_recording) { showReason(tx('studio.ferma_il_record_prima_di')); return; }
                 ui.cursorBeat = null;
@@ -2954,13 +3074,14 @@
                     if (trackFlag(daw(), 'arm', aa)) api.request('POST', model.isAudio(aa) ? audioUrl(aa) + '/arm' : '/api/daw/track/' + aa + '/arm', { armed: false });
                 }
             }
-            if (!wasRec && rec) ui.recNotes = {};
+            if (!wasRec && rec) { ui.recNotes = {}; scoreNotesVersion++; }
             var recChanged = wasRec !== rec;
             wasRec = rec;
             renderTransport();                                                  // barra in alto: in ogni vista
             if (!visible()) return;
             if (recChanged) renderEmpty();      // "Il brano è vuoto" si nasconde mentre si registra (lo stato daw arriva prima del trasporto)
             if (!(meta && meta.tick)) renderCommands();
+            else if (recChanged) syncScore();
         });
         api.on('daw_tick', function (t) { if (t && t.rec && transport().is_recording) ingestRecNotes(t.rec); });
         api.on('audio_level', function (m) {
@@ -3017,16 +3138,18 @@
             if (e.detail && e.detail.view === 'studio') {
                 root.requestAnimationFrame(function () {
                     renderAll(); scheduleNoteMap();
+                    if (state.getPref('score.open', false)) showScore(true, false);
                     // Con la vista nascosta le misure erano 0: alla prima apparizione si ricalcolano le sfumature.
                     watched.forEach(function (n) { n.dispatchEvent(new root.Event('st:overflow')); });
                 });
-            }
+            } else if (ui.score && ui.score.isOpen()) showScore(false, false);
         });
     }
 
     function init() {
         el.root = $('st-root');
         if (!el.root) return;
+        el.score = $('st-score'); el.scoreBtn = $('st-score-btn');
         ['rows', 'scroll', 'content', 'playhead', 'cursor', 'density', 'ruler', 'bpm', 'meter', 'snap', 'play',
             'record', 'undo', 'redo', 'click', 'loop', 'bbt', 'time', 'reason', 'swatches', 'cutline', 'quant', 'selbar', 'multi', 'inspector', 'empty', 'tempo', 'more', 'clickpop', 'looppop'].forEach(function (k) { el[k] = $('st-' + k); });
         el.multiText = $('st-multi-text');

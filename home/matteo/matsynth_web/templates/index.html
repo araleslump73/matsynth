@@ -72,6 +72,8 @@
                         <button type="button" class="st-btn st-toggle" data-st-cmd="loop" id="st-loop" aria-pressed="false" title="{{ t('shell.loop_l') }}"><i class="fas fa-retweet" aria-hidden="true"></i><span class="st-btn-label">{{ t('shell.loop') }}</span></button>
                         <button type="button" class="st-btn st-split-caret" data-st-cmd="loop-opts" id="st-loop-more" aria-expanded="false" aria-controls="st-looppop" aria-label="{{ t('loop.opzioni') }}" title="{{ t('loop.opzioni') }}"><i class="fas fa-chevron-down" aria-hidden="true"></i></button>
                     </div>
+                    {# Leggio: spartito e accordi delle tracce selezionate (score_view.js, caricato al primo uso) #}
+                    <button type="button" class="st-btn st-toggle" data-st-cmd="score" id="st-score-btn" aria-pressed="false" aria-controls="st-score" aria-label="{{ t('score.leggio') }}" title="{{ t('score.leggio_aiuto') }}"><i class="fas fa-music" aria-hidden="true"></i><span class="st-btn-label">{{ t('score.leggio') }}</span></button>
                 </div>
                 <div class="st-group">
                     <button type="button" class="st-btn st-hist" data-st-cmd="undo" id="st-undo" aria-label="{{ t('shell.annulla') }}" title="{{ t('shell.annulla_ctrl_z') }}"><i class="fas fa-undo" aria-hidden="true"></i><span class="st-hist-txt"><small id="st-undo-what">{{ t('shell.annulla') }}</small></span></button>
