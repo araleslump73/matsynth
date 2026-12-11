@@ -15,6 +15,7 @@ import subprocess
 import threading
 import time
 
+import cc_learn
 import organ_params
 import organ_setup
 
@@ -52,61 +53,22 @@ class OrganState:
             return new
 
 
-LEARN_TIMEOUT_S = 20.0
+LEARN_TIMEOUT_S = cc_learn.LEARN_TIMEOUT_S
 
 
-class OrganMidi:
-    """Assegnazioni dei controller (MIDI learn) e traduzione dei messaggi diretti all'organo.
-    `translate` gira nel thread del MIDI in ingresso: solo ricerche in dizionario sotto un lock proprio."""
+class OrganMidi(cc_learn.CcLearn):
+    """Assegnazioni dei controller (MIDI learn, cc_learn.py) e traduzione dei messaggi diretti all'organo.
+    I drawbar assegnati valgono per il manuale della parte che riceve; i CC che setBfree capisce da se'
+    (drawbar 70-78, Leslie...) passano com'erano se non assegnati."""
 
     def __init__(self, state, saved=None, on_change=None, on_map=None, now=time.monotonic):
         self.state = state
-        self._lock = threading.Lock()
-        self._map = organ_params.normalize_map(saved)
-        self._learn = None                       # (bersaglio, scadenza)
         self._on_change = on_change or (lambda changes: None)
-        self._on_map = on_map or (lambda: None)
-        self._now = now
+        super().__init__(organ_params.TARGETS, organ_params.DEFAULT_MAP, self._apply_entry, saved=saved,
+                         on_map=on_map, now=now)
 
-    def mapping(self):
-        with self._lock:
-            return {str(cc): dict(e) for cc, e in self._map.items()}
-
-    def learning(self):
-        with self._lock:
-            if self._learn and self._now() > self._learn[1]:
-                self._learn = None
-            return self._learn[0] if self._learn else None
-
-    def learn(self, target):
-        """Il prossimo controller mosso va a `target`; None annulla."""
-        with self._lock:
-            self._learn = (target, self._now() + LEARN_TIMEOUT_S) if target else None
-
-    def assign(self, target, cc=None, mode='abs'):
-        """Un controller per funzione: `cc` None toglie l'assegnazione."""
-        with self._lock:
-            self._map = {k: v for k, v in self._map.items() if v['target'] != target and k != cc}
-            if cc is not None:
-                self._map[cc] = {'target': target, 'mode': mode}
-
-    def reset(self):
-        with self._lock:
-            self._map = organ_params.normalize_map(None)
-            self._learn = None
-
-    def translate(self, channel, cc, value):
-        """Controller in arrivo per il manuale `channel` -> False: passa com'e'; None: si scarta;
-        (cc, valore): da mandare all'organo al suo posto."""
-        target = self.learning()
-        if target and cc not in organ_params.NOT_LEARNABLE:
-            self.learn(None)
-            self.assign(target, cc, 'abs')
-            self._on_map()
-            return None
-        with self._lock:
-            entry = self._map.get(cc)
-        if entry is None or channel not in (0, 1, 2):
+    def _apply_entry(self, entry, channel, value):
+        if channel not in (0, 1, 2):
             return False
         change = organ_params.mapped_change(entry, channel, value, self.state.values())
         if change is None:

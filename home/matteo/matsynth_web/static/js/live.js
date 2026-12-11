@@ -869,9 +869,23 @@
                 if (b) { b.focus(); b.click(); }
             });
             $('lv-mug73-full').addEventListener('click', function () { if (pp.openMug73Panel) pp.openMug73Panel(null, { full: true }); });
+            // MIDI learn (cc_learn.js): pulsanti e fumetto qui, i comandi dentro la pagina (mug73_embed.js li contorna
+            // e dice quale si e' toccato). Le assegnazioni sono di MatSynth: la tastiera e' collegata al Pi.
+            var mugNames = {}, mugSwitches = {}, mugLearnState = null;
+            var mugLearn = MS.ccLearn ? MS.ccLearn.mount({ api: api, inst: 'mug73', host: mugSec.querySelector('.lv-mug73-card'),
+                bar: mugSec.querySelector('.lv-mug73-head'), label: function (t) { return mugNames[t] || t; },
+                switches: mugSwitches, say: mixSay, errorText: pp.errorText,
+                onState: function (st) { mugLearnState = st; mugPost({ mug73Learn: st }); } }) : null;
             root.addEventListener('message', function (e) {
                 if (!mugFrame || e.source !== mugFrame.contentWindow || e.origin !== root.location.origin) return;
                 var d = e.data || {};
+                if (d.mug73LearnHello && mugLearnState) mugPost({ mug73Learn: mugLearnState });
+                if (mugLearn && typeof d.mug73LearnOn === 'boolean') mugLearn.setOn(d.mug73LearnOn);
+                if (mugLearn && typeof d.mug73LearnSel === 'string') {
+                    if (typeof d.name === 'string') mugNames[d.mug73LearnSel] = d.name;
+                    if (d.sw) mugSwitches[d.mug73LearnSel] = true;
+                    mugLearn.select(d.mug73LearnSel);
+                }
                 if (typeof d.mug73Height === 'number' && d.mug73Height > 0) mugFrame.style.height = Math.ceil(d.mug73Height) + 'px';
                 if (d.mug73Saved && pp.mug73 && pp.mug73.load) pp.mug73.load(true);   // il preset salvato compare nell'elenco
             });

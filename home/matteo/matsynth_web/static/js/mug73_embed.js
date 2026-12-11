@@ -12,7 +12,12 @@
  *      in   {mug73Tab: 'osc'|'filter'|'fx'|'arp'}   linguetta
  *           {mug73View: px}                          altezza utile della vista (sceglie la disposizione dei moduli)
  *      out  {mug73Height: px}                        altezza del contenuto, per l'iframe
- *           {mug73Saved: true}                       preset salvato nei tuoi (l'elenco dei suoni si rilegge) */
+ *           {mug73Saved: true}                       preset salvato nei tuoi (l'elenco dei suoni si rilegge)
+ *  - MIDI learn guidato da MatSynth (cc_learn.js in live.js; la tastiera e' collegata al Pi, non al browser):
+ *      in   {mug73Learn: {on, map, waiting, sel}}    stato: contorni e CC sui comandi, display "MIDI LEARN"
+ *      out  {mug73LearnSel: id, name, sw}            comando toccato col learn acceso
+ *           {mug73LearnOn: bool}                     Esc nella pagina
+ *           {mug73LearnHello: true}                  pagina pronta: rimandami lo stato */
 (function (root, factory) {
     'use strict';
     var mod = factory();
@@ -49,6 +54,25 @@
     }
     // scala (in %) dopo un pinch: quella di partenza per il rapporto tra le distanze delle dita
     function pinchScale(start, d0, d) { return d0 > 0 && d > 0 ? clampScale(start * d / d0) : clampScale(start); }
+
+    // {"cc": {target, mode}} (MatSynth) -> {cc: target} (midiMap della pagina)
+    function pageMap(map) {
+        var out = {};
+        Object.keys(map || {}).forEach(function (cc) { if (map[cc] && typeof map[cc].target === 'string') out[cc] = map[cc].target; });
+        return out;
+    }
+
+    var LEARN_CSS = '.learning .synth .ccl-ok{outline:1px dashed rgba(240,164,58,.45);outline-offset:3px;border-radius:8px}' +
+        '.learning .synth .mapped{outline:1px solid rgba(240,164,58,.85)!important}' +
+        '.learning .synth [data-ccl]{position:relative}' +
+        '.learning .synth [data-ccl]::after{content:"CC " attr(data-ccl);position:absolute;top:-9px;right:-9px;z-index:5;padding:1px 6px;' +
+        'border-radius:999px;font:800 10px/1.4 ui-monospace,Menlo,monospace;color:#1a1108;background:#f0a43a;pointer-events:none;' +
+        'box-shadow:0 0 0 1px rgba(0,0,0,.6),0 0 10px rgba(240,164,58,.8)}' +
+        '.learning .learn-sel{box-shadow:0 0 0 5px rgba(240,164,58,.22),0 0 22px rgba(240,164,58,.55)}' +
+        '.learning .ccl-waiting{animation:ccl-pulse 1.1s ease-in-out infinite}.ccl-flash{animation:ccl-flash .9s ease-out}' +
+        '@keyframes ccl-pulse{50%{box-shadow:0 0 0 9px rgba(240,164,58,.08),0 0 30px rgba(240,164,58,.75)}}' +
+        '@keyframes ccl-flash{0%{box-shadow:0 0 0 0 rgba(240,164,58,.9),0 0 30px #f0a43a}100%{box-shadow:0 0 0 16px transparent}}' +
+        '@media (prefers-reduced-motion:reduce){.learning .ccl-waiting,.ccl-flash{animation:none}}';
 
     /* ══════════════════ Dentro la pagina ══════════════════ */
 
@@ -170,7 +194,64 @@
                 var k = knobFor(doc.documentElement.clientWidth);
                 if (k !== S.knob) { S.knob = k; if (typeof win.applySettings === 'function') win.applySettings(); }
             });
+            // MIDI learn: la pagina ne ha uno suo (contorni, scelta col clic, display), ma col MIDI del browser.
+            // Qui lo stato arriva da MatSynth e il comando toccato torna a MatSynth, che lo impara dalla tastiera del Pi.
+            function setupLearn() {
+                /* global learn, midiMap, refreshMapped, targetOf, targetName, show, tr, P */
+                if (typeof learn === 'undefined' || typeof midiMap === 'undefined' || typeof refreshMapped !== 'function' ||
+                    typeof targetOf !== 'function' || typeof P === 'undefined' || typeof win.selectTarget !== 'function') return;
+                var st = doc.createElement('style');
+                st.textContent = LEARN_CSS;
+                doc.head.appendChild(st);
+                var origSelect = win.selectTarget, prev = null;
+                function say(v) { if (typeof show === 'function') show('MIDI LEARN', v); }
+                function nameOf(t) { return typeof targetName === 'function' ? targetName(t) : t; }
+                function trx(v) { return typeof tr === 'function' ? tr(v) : v; }
+                win.setLearn = function (on) { post({ mug73LearnOn: !!on }); };      // Esc
+                win.selectTarget = function (t, el) {
+                    // le frasi di say() sono chiavi del dizionario della pagina (le traduce lei, come le sue)
+                    if (typeof t !== 'string' || t.charAt(0) === '@' || !P[t]) { say('questo controllo non \u00e8 assegnabile'); return; }
+                    origSelect(t, el);
+                    post({ mug73LearnSel: t, name: nameOf(t), sw: !!(P[t].opts && P[t].opts.length === 2) });
+                };
+                function apply(s) {
+                    var m = pageMap(s.map), rev = {};
+                    Object.keys(m).forEach(function (cc) { rev[m[cc]] = cc; });
+                    midiMap = m;                                   // eslint-disable-line no-global-assign
+                    var was = learn.on;
+                    learn.on = !!s.on;
+                    doc.body.classList.toggle('learning', learn.on);
+                    if (!s.sel) {
+                        if (learn.el) learn.el.classList.remove('learn-sel');
+                        learn.target = null;
+                        learn.el = null;
+                    }
+                    refreshMapped();
+                    doc.querySelectorAll('.synth [data-help]').forEach(function (el) {
+                        var t = targetOf(el), cc = t ? rev[t] : undefined;
+                        el.classList.toggle('ccl-ok', !!t && t.charAt(0) !== '@');       // assegnabile da MatSynth
+                        if (cc !== undefined) el.setAttribute('data-ccl', cc); else el.removeAttribute('data-ccl');
+                        el.classList.toggle('ccl-waiting', !!(s.on && s.waiting && s.waiting === s.sel && el === learn.el));
+                    });
+                    if (learn.on && !was) say('clicca un controllo');
+                    else if (!learn.on && was) say('off');
+                    else if (learn.on && s.sel && s.waiting !== s.sel && prev && prev.waiting === s.sel) {
+                        // appena imparato (o scaduto)
+                        if (rev[s.sel] !== undefined) {
+                            say('CC ' + rev[s.sel] + ' → ' + nameOf(s.sel));
+                            if (learn.el) { learn.el.classList.remove('ccl-flash'); void learn.el.offsetWidth; learn.el.classList.add('ccl-flash'); }
+                        }
+                    } else if (learn.on && s.sel && s.waiting === s.sel) say(nameOf(s.sel) + ' → ' + trx('muovi il controller'));
+                    prev = s;
+                }
+                win.addEventListener('message', function (e) {
+                    if (e.origin !== origin || !e.data || typeof e.data !== 'object' || !e.data.mug73Learn) return;
+                    apply(e.data.mug73Learn);
+                });
+                post({ mug73LearnHello: true });
+            }
             setupPinch();
+            setupLearn();
             if (typeof win.applySettings === 'function') win.applySettings(); else win.fit();
             // i font arrivano dopo: le misure cambiano
             if (doc.fonts && doc.fonts.ready) doc.fonts.ready.then(function () { win.fit(); });
@@ -180,5 +261,5 @@
     }
 
     return { TABS: TABS, normTab: normTab, tabOf: tabOf, groups: groups, knobFor: knobFor, clampScale: clampScale,
-        pinchScale: pinchScale, SCALE_MIN: SCALE_MIN, SCALE_MAX: SCALE_MAX, start: start };
+        pinchScale: pinchScale, pageMap: pageMap, SCALE_MIN: SCALE_MIN, SCALE_MAX: SCALE_MAX, start: start };
 });

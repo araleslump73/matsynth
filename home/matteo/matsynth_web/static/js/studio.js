@@ -785,7 +785,7 @@
         var any = false;
         for (var t = 0; t < model.ROWS && !any; t++) any = flag(d, 'has_data', t) || model.clipsOf(d, t).length > 0;
         if (any) ui.emptyDismissed = false;          // il brano ha qualcosa: al prossimo brano vuoto l'avviso torna
-        el.empty.hidden = any || !!transport().is_recording || !!ui.emptyDismissed;
+        el.empty.hidden = true;  // messaggio "brano vuoto" disattivato
     }
     // L'avviso "Il brano è vuoto" sparisce con un tocco fuori; torna con un nuovo progetto.
     function showEmptyHint() { ui.emptyDismissed = false; if (el.root) renderEmpty(); }

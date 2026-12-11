@@ -5,6 +5,8 @@ valgono per il manuale del canale; Leslie e overdrive acceso rispondono su tutti
 canale 0 (mappa CC predefinita di setBfree 0.8.13, elencata con `setBfree -d`).
 """
 
+import cc_learn
+
 MANUALS = ('upper', 'lower', 'pedal')
 DRAWBARS = 9
 DRAWBAR_CC = 70                                  # 70..78, da 16' a 1'
@@ -120,30 +122,19 @@ def from_cc(channel, cc, value, state):
 # Bersagli senza manuale: il drawbar e' quello del manuale della parte che riceve.
 TARGETS = tuple('drawbar.%d' % i for i in range(DRAWBARS)) + tuple(k for k in CONTROLS if '.' not in k)
 # abs = il comando segue il valore (manopole, rotelle, pulsanti a due stati); press = ogni pressione cambia
-MODES = ('abs', 'press')
+MODES = cc_learn.MODES
 # Mappa iniziale per il Fantom, dai comandi a scatto che trasmette (misurati il 2026-12-07): CC80 e CC81 mandano
 # solo 127 a ogni pressione; CC17, CC91 e CC93 alternano 0 e 127. La leva di modulazione (CC1) resta libera:
 # senza assegnazione setBfree la usa da se' per il Leslie.
 DEFAULT_MAP = {80: {'target': 'leslie', 'mode': 'press'}, 81: {'target': 'perc_on', 'mode': 'press'},
                17: {'target': 'od_on', 'mode': 'abs'}, 91: {'target': 'vib_upper', 'mode': 'abs'},
                93: {'target': 'perc_third', 'mode': 'abs'}}
-NOT_LEARNABLE = frozenset((0, 6, 32, 38, 98, 99, 100, 101)) | frozenset(range(120, 128))
+NOT_LEARNABLE = cc_learn.NOT_LEARNABLE
 
 
 def normalize_map(saved):
     """Mappa salvata ({"cc": {target, mode}}) -> {cc: {...}}; senza nulla di salvato quella iniziale."""
-    if not isinstance(saved, dict):
-        return {k: dict(v) for k, v in DEFAULT_MAP.items()}
-    out = {}
-    for key, e in saved.items():
-        try:
-            cc = int(key)
-        except (TypeError, ValueError):
-            continue
-        if 0 <= cc <= 127 and cc not in NOT_LEARNABLE and isinstance(e, dict) \
-                and e.get('target') in TARGETS and e.get('mode') in MODES:
-            out[cc] = {'target': e['target'], 'mode': e['mode']}
-    return out
+    return cc_learn.normalize_map(saved, TARGETS, DEFAULT_MAP)
 
 
 def mapped_change(entry, channel, value, state):

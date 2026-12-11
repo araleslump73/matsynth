@@ -1124,11 +1124,6 @@
 .og-bar-white .og-cap { background: #ececf2; color: #111; }
 .og-bar-black .og-cap { background: #2b2b36; color: #fff; border: 1px solid #77778c; }
 .og-learn-title { min-height: var(--ms-touch); display: flex; align-items: center; cursor: pointer; font-weight: 700; }
-.og-learn-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
-.og-learn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.og-learn-name { flex: 1 1 110px; min-width: 0; font-size: 0.85rem; }
-.og-learn-cc { flex: 0 0 3.4em; color: var(--ms-text-dim); font-size: 0.85rem; white-space: nowrap; }
-.og-learn-row .og-btn { flex: 0 0 auto; }
 .og-figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .og-pic { display: block; width: 100%; max-width: 360px; height: auto; }
 .og-caption { color: var(--ms-text-dim); font-size: 0.8rem; }
@@ -1732,10 +1727,7 @@
 @media (prefers-reduced-motion: reduce) {
     .og-console .og-stem, .og-console .og-cap, .og-console .og-btn, .og-led { transition: none; }
 }
-.og-console .og-learn { border-top: 1px solid rgba(255, 200, 120, 0.12); padding-top: 8px; }
 .og-console .og-learn-title { color: #e8c99a; }
-.og-console .og-learn-name, .og-console .og-learn-cc { color: #d9c3a0; }
-.og-console .og-learn-row .og-btn { min-height: 36px; }
 
 /* ── Master Pi: strip a destra delle parti, allargabile dal bordo sinistro ──────────────────────────────
  * Oro = identita' del master. --lvm-w (live.js, ricordata) e' la larghezza; i livelli dentro li decidono le container
@@ -1937,3 +1929,100 @@
 }
 .lv-fx-card .fx-save-b { flex: none; white-space: nowrap; }
 .lv-fx-card .fx-save input { width: 0; }        /* niente larghezza propria: il campo si stringe, Salva resta nella scheda */
+
+/* ── MIDI learn nei pannelli degli strumenti (cc_learn.js) ──
+   --ccl: colore d'identita' dello strumento; acceso, i comandi assegnabili hanno il contorno e il CC in un bollino. */
+.ccl-host { position: relative; --ccl: #ffb347; }
+.dx.ccl-host { --ccl: #3fd0c0; }
+.ep.ccl-host { --ccl: #ff7a59; }
+.ep.sl.ccl-host { --ccl: #7fd3ff; }
+.og-console.ccl-host { --ccl: #f0b35e; }
+.ccl-tools { display: flex; align-items: center; gap: 6px; align-self: center; flex: 0 0 auto; }
+.ccl-btn, .ccl-reset {
+    display: inline-flex; align-items: center; gap: 7px; min-height: 34px; padding: 4px 13px; border-radius: 999px; cursor: pointer;
+    border: 1px solid rgba(255, 255, 255, 0.14); color: #e9e4da; font-size: 0.7rem; font-weight: 800; letter-spacing: 1.6px; text-transform: uppercase;
+    background: linear-gradient(180deg, #2c2826, #141211); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 1px 0 #000, 0 2px 6px rgba(0, 0, 0, 0.4);
+    transition: border-color 0.2s, box-shadow 0.25s, color 0.2s, transform 0.08s;
+}
+.ccl-btn:active, .ccl-reset:active { transform: translateY(1px); }
+.ccl-dot { width: 8px; height: 8px; border-radius: 50%; background: #4a4440; box-shadow: inset 0 0 0 1px #000; transition: background 0.2s, box-shadow 0.2s; }
+.ccl-btn[aria-pressed="true"] {
+    border-color: var(--ccl); color: #fff;
+    box-shadow: inset 0 0 10px color-mix(in srgb, var(--ccl) 35%, transparent), 0 0 14px color-mix(in srgb, var(--ccl) 55%, transparent);
+}
+.ccl-btn[aria-pressed="true"] .ccl-dot { background: var(--ccl); box-shadow: 0 0 8px 2px var(--ccl); animation: ccl-blink 1.2s ease-in-out infinite; }
+.ccl-reset { display: none; letter-spacing: 1px; color: #cfc8ba; }
+.ccl-reset .fas { font-size: 0.75rem; color: var(--ccl); }
+.ccl-on .ccl-reset { display: inline-flex; animation: ccl-in 0.2s ease-out; }
+.dx-rail:has(.ccl-tools), .ep-rail:has(.ccl-tools) { flex-wrap: wrap; row-gap: 6px; }
+@media (max-width: 600px) {
+    .ccl-reset > span { display: none; }
+    .ccl-reset { padding: 4px 11px; }
+    .ccl-reset .fas { font-size: 0.85rem; }
+    .dx-rail .dx-lamp, .ep-rail .ep-lamp { display: none; }
+    .dx-rail .ccl-tools, .ep-rail .ccl-tools { margin-left: auto; }
+}
+.ccl-hint {
+    display: none; padding: 7px 14px; font-size: 0.78rem; font-weight: 600; color: #f3eee6; border-left: 3px solid var(--ccl);
+    background: linear-gradient(90deg, color-mix(in srgb, var(--ccl) 22%, transparent), transparent 85%);
+}
+.ccl-on .ccl-hint { display: block; animation: ccl-in 0.2s ease-out; }
+/* comandi assegnabili */
+.ccl-bound { position: relative; }
+.ccl-on .ccl-bound {
+    cursor: crosshair; border-radius: 10px; outline: 1px dashed color-mix(in srgb, var(--ccl) 50%, transparent); outline-offset: 3px;
+    transition: outline-color 0.15s, box-shadow 0.2s;
+}
+.ccl-on .ccl-bound:hover { outline-color: var(--ccl); }
+.ccl-on .ccl-bound.ccl-mapped { outline-style: solid; outline-color: color-mix(in srgb, var(--ccl) 70%, transparent); }
+.ccl-badge {
+    display: none; position: absolute; top: -9px; right: -9px; z-index: 4; padding: 1px 6px; border-radius: 999px; pointer-events: none;
+    font: 800 0.6rem/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: #120f0d; background: var(--ccl);
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 0 10px color-mix(in srgb, var(--ccl) 80%, transparent);
+}
+.ccl-badge::before { content: "CC"; margin-right: 2px; opacity: 0.65; }
+.og-bar > .ccl-badge { top: auto; bottom: -9px; right: 50%; transform: translateX(50%); }   /* drawbar: sopra c'e' il piedaggio */
+.ccl-on .ccl-mapped > .ccl-badge { display: block; animation: ccl-in 0.2s ease-out; }
+.ccl-on .ccl-bound.ccl-sel {
+    outline: 2px solid var(--ccl);
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--ccl) 22%, transparent), 0 0 22px color-mix(in srgb, var(--ccl) 55%, transparent);
+}
+.ccl-on .ccl-bound.ccl-waiting { animation: ccl-pulse 1.1s ease-in-out infinite; }
+.ccl-bound.ccl-flash { animation: ccl-flash 0.9s ease-out; }
+/* fumetto del comando scelto */
+.ccl-chip {
+    position: absolute; z-index: 30; display: none; flex-wrap: wrap; align-items: center; gap: 8px; max-width: calc(100% - 12px);
+    padding: 6px 44px 6px 12px; border-radius: 14px; border: 1px solid var(--ccl); color: #f3eee6; font-size: 0.8rem; min-height: 44px;
+    background: linear-gradient(180deg, rgba(34, 30, 28, 0.96), rgba(14, 12, 11, 0.97));
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65), 0 0 18px color-mix(in srgb, var(--ccl) 35%, transparent);
+    -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+}
+.ccl-chip.is-open { display: flex; animation: ccl-in 0.18s ease-out; }
+.ccl-chip-name { font-weight: 800; }
+.ccl-chip-state { font: 800 0.8rem ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ccl); text-shadow: 0 0 8px color-mix(in srgb, var(--ccl) 60%, transparent); }
+.ccl-chip[data-kind="wait"] .ccl-chip-state { font-family: inherit; font-weight: 600; animation: ccl-blink 1.2s ease-in-out infinite; }
+.ccl-chip[data-kind="none"] .ccl-chip-state { color: #8d867a; text-shadow: none; font-family: inherit; font-weight: 600; }
+.ccl-chip-act {
+    min-height: 32px; padding: 2px 12px; border-radius: 999px; cursor: pointer; color: #f3eee6; font-size: 0.74rem; font-weight: 700;
+    border: 1px solid rgba(255, 255, 255, 0.18); background: rgba(255, 255, 255, 0.06);
+}
+.ccl-chip-act:hover { border-color: var(--ccl); }
+.ccl-chip-x {
+    position: absolute; top: 5px; right: 6px;
+    width: 32px; height: 32px; border-radius: 50%; cursor: pointer; border: 0; color: #cfc8ba; font-size: 1.1rem; line-height: 1;
+    background: rgba(255, 255, 255, 0.06);
+}
+.ccl-chip.ccl-flash { animation: ccl-flash 0.9s ease-out; }
+@keyframes ccl-blink { 50% { opacity: 0.45; } }
+@keyframes ccl-in { from { opacity: 0; transform: translateY(-3px); } }
+@keyframes ccl-pulse {
+    50% { box-shadow: 0 0 0 9px color-mix(in srgb, var(--ccl) 8%, transparent), 0 0 30px color-mix(in srgb, var(--ccl) 75%, transparent); }
+}
+@keyframes ccl-flash {
+    0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ccl) 90%, transparent), 0 0 30px var(--ccl); }
+    100% { box-shadow: 0 0 0 16px transparent, 0 0 0 transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .ccl-btn[aria-pressed="true"] .ccl-dot, .ccl-on .ccl-bound.ccl-waiting, .ccl-chip[data-kind="wait"] .ccl-chip-state,
+    .ccl-bound.ccl-flash, .ccl-chip.ccl-flash, .ccl-chip.is-open, .ccl-on .ccl-hint, .ccl-on .ccl-reset, .ccl-on .ccl-mapped > .ccl-badge { animation: none; }
+}

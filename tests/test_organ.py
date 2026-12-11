@@ -240,7 +240,7 @@ class TranslateRoutingTest(_AppCase):
         r = self.app.router
         r.apply_part(_external_part(2, 1, alias='organ'), send='none')
         r.set_input_transform('organ', lambda ch, cc, v: (1, 127) if cc == 17 else None if cc == 80 else False)
-        self.addCleanup(r.set_input_transform, None, None)
+        self.addCleanup(r.set_input_transform, 'organ', None)
         msg = mido.Message('control_change', control=17, value=5)
         out = r._translate_cc((0, 2), msg, {})
         self.assertEqual([(m.control, m.value, tuple(p)) for m, p in out], [(1, 127, (2,)), (17, 5, (0,))])

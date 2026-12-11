@@ -62,10 +62,10 @@
         host.appendChild(box);
         // listello col nome e spia, poi il pannello serigrafato, sotto il feltro: come i piani elettrici anni '70
         var rail = el('div', 'ep-rail');
-        rail.setAttribute('aria-hidden', 'true');
         rail.appendChild(el('span', 'ep-logo', 'MatSynth'));
         rail.appendChild(el('span', 'ep-model', 'String Machine'));
         rail.appendChild(el('span', 'ep-lamp'));
+        Array.prototype.forEach.call(rail.children, function (c) { c.setAttribute('aria-hidden', 'true'); });
         box.appendChild(rail);
         var face = el('div', 'ep-face');
         box.appendChild(face);
@@ -192,6 +192,15 @@
         box.appendChild(felt);
         paint();
 
+        // MIDI learn (cc_learn.js): quale controller della tastiera muove ogni comando
+        var CL = root.MatSynth && root.MatSynth.ccLearn;
+        var learn = CL ? CL.mount({ api: api, inst: 'solina', host: box, bar: rail, switches: { ensemble: true },
+            label: function (t) { return tx(CONTROL_KEYS[t]); }, say: opts.say, errorText: opts.errorText }) : null;
+        if (learn) {
+            Object.keys(knobs).forEach(function (k) { learn.bind(knobs[k].el, k); });
+            Object.keys(switches).forEach(function (k) { learn.bind(switches[k], k); });
+        }
+
         var unsub = api.on ? api.on('solina_changed', function (m) {
             if (!m || !m.values || m.origin === me) return;
             Object.keys(m.values).forEach(function (k) { if (k in values) values[k] = m.values[k]; });
@@ -206,7 +215,7 @@
             if (!dead) take(r.body);
         });
 
-        return { destroy: function () { dead = true; unsub(); unsubPresets(); coal.flush(); box.remove(); } };
+        return { destroy: function () { if (learn) learn.destroy(); dead = true; unsub(); unsubPresets(); coal.flush(); box.remove(); } };
     }
 
     return { knobText: knobText, presetLabel: presetLabel, mountConsole: mountConsole, GROUPS: GROUPS, DEFAULTS: DEFAULTS };

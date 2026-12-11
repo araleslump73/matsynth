@@ -98,11 +98,11 @@
 
         // testata: nome, modello e spia
         var rail = el('div', 'dx-rail');
-        rail.setAttribute('aria-hidden', 'true');
         rail.appendChild(el('span', 'dx-brand', 'MatSynth'));
         rail.appendChild(el('span', 'dx-mark', 'DX7'));
         rail.appendChild(el('span', 'dx-sub', 'Digital FM · 6 Operator'));
         rail.appendChild(el('span', 'dx-lamp'));
+        Array.prototype.forEach.call(rail.children, function (c) { c.setAttribute('aria-hidden', 'true'); });
         box.appendChild(rail);
         var face = el('div', 'dx-face');
         box.appendChild(face);
@@ -252,6 +252,17 @@
         mgrp.appendChild(monoBtn);
         ctl.appendChild(mgrp);
 
+        // MIDI learn (cc_learn.js): quale controller della tastiera muove brillantezza, risonanza e mono
+        var CL = root.MatSynth && root.MatSynth.ccLearn;
+        var learn = CL ? CL.mount({ api: api, inst: 'dx7', host: box, bar: rail, switches: { mono: true },
+            label: function (t) { return t === 'mono' ? tx('dx7.mono') : tx(KNOB_KEYS[t]); },
+            say: opts.say, errorText: opts.errorText }) : null;
+        if (learn) {
+            learn.bind(knobs.cutoff.el, 'cutoff');
+            learn.bind(knobs.resonance.el, 'resonance');
+            learn.bind(monoBtn, 'mono');
+        }
+
         var stripe = el('div', 'dx-stripe');
         stripe.setAttribute('aria-hidden', 'true');
         box.appendChild(stripe);
@@ -387,7 +398,7 @@
             if (!dead) take(r.body);
         });
 
-        return { destroy: function () { dead = true; unsub(); coal.flush(); box.remove(); } };
+        return { destroy: function () { if (learn) learn.destroy(); dead = true; unsub(); coal.flush(); box.remove(); } };
     }
 
     /* Voce in uso per chi la mostra soltanto (mobile nel mixer di Suona, intestazioni di Studio): una lettura sola

@@ -11,6 +11,9 @@ import socket
 import threading
 import time
 
+import cc_learn
+import mug73_params
+
 HOST, PORT = '127.0.0.1', 7373
 MUG73_ALIAS = 'mug73'
 MUG73_DEVICE = {'label': 'Mug-73', 'input': None,
@@ -296,3 +299,50 @@ class ParamSender:
                     if now - self._last_log > 10.0:        # mug73d spento: una riga ogni tanto, non 50 al secondo
                         self._last_log = now
                         print(f'[Mug-73] Parametri non inviati: {e}')
+
+
+# ── MIDI learn (cc_learn.py): i controller della tastiera comandano le manopole della pagina ─────────────
+# mug73d non legge i CC: le assegnazioni le traduce MatSynth in parametri {"t":"p"}. La pagina di Mug-73 ha un
+# suo learn, ma usa il MIDI del browser (nascosto in MatSynth): qui vale quello della tastiera collegata al Pi.
+# Mappa iniziale = quella della pagina (MAP_DEF di ladder72.html), senza la rotella di modulazione.
+LEARN_DEFAULT = {5: {'target': 'glide', 'mode': 'abs'}, 71: {'target': 'emph', 'mode': 'abs'},
+                 74: {'target': 'cutoff', 'mode': 'abs'}}
+
+
+class Mug73Learn(cc_learn.CcLearn):
+    """submit({id: valore}): da mandare a mug73d senza aspettare (ParamSender); on_change({id: valore}): per
+    registrazione e pannelli, dal thread del MIDI. I controller assegnati non arrivano a mug73d."""
+
+    def __init__(self, submit, on_change, saved=None, on_map=None, now=time.monotonic):
+        self._submit = submit
+        self._on_change = on_change
+        self._last = {}                          # ultimo valore noto per parametro (per "press")
+        self._last_lock = threading.Lock()
+        targets = tuple(p[0] for p in mug73_params.PARAMS)
+        super().__init__(targets, LEARN_DEFAULT, self._apply_entry, saved=saved, on_map=on_map, now=now)
+
+    def remember(self, values):
+        """Valori mandati dal pannello: il prossimo "press" parte da li'."""
+        if isinstance(values, dict):
+            with self._last_lock:
+                self._last.update({k: v for k, v in values.items() if k in mug73_params.INDEX
+                                   and isinstance(v, (int, float)) and not isinstance(v, bool)})
+
+    def _apply_entry(self, entry, _channel, value):
+        pid = entry['target']
+        _id, lo, hi, is_int = mug73_params.PARAMS[mug73_params.INDEX[pid]]
+        if entry['mode'] == 'press':
+            if value < 64:
+                return None
+            with self._last_lock:
+                cur = self._last.get(pid, lo)
+            v = float(cc_learn.next_step(cur, int(lo), int(hi))) if is_int else (lo if cur > (lo + hi) / 2 else hi)
+        elif is_int:
+            v = float(cc_learn.scaled(value, int(lo), int(hi), steps=True))
+        else:
+            v = round(cc_learn.scaled(value, lo, hi), 5)
+        with self._last_lock:
+            self._last[pid] = v
+        self._submit({pid: v})
+        self._on_change({pid: v})
+        return None

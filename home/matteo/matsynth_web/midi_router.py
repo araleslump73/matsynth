@@ -798,7 +798,7 @@ class MidiRouter:
         self._in_pc = {}                    # parte -> programma
         self._on_input_state = None         # callable(parti cambiate, parti con suono cambiato)
         self._tap_alias, self._tap_fn, self._tap_cc = None, None, {}   # set_input_tap
-        self._xf_alias, self._xf_fn = None, None                       # set_input_transform
+        self._xf = {}                       # alias -> (fn, per canale): set_input_transform
         self._shared_cc = {}                # alias -> chiavi CC uniche per lo strumento (set_shared_cc)
         self._deferred = _Deferred()
         self._poll_stop = threading.Event()
@@ -1598,7 +1598,7 @@ class MidiRouter:
                 now = time.time()
                 ch = msg.channel
                 gate = self._live_gate
-                if self._xf_fn is not None and msg.type == 'control_change':
+                if self._xf and msg.type == 'control_change':
                     cache = {}
                     mon = self._translate_cc(ip.mon[ch], msg, cache)
                     match = self._translate_cc(ip.match[ch], msg, cache)
@@ -1639,28 +1639,38 @@ class MidiRouter:
             except Exception as e:
                 print(f'[Router] Ascolto dei controlli di {self._tap_alias}: {e}')
 
-    def set_input_transform(self, alias, fn):
+    def set_input_transform(self, alias, fn, per_channel=True):
         """fn(canale di destinazione, cc, valore) per i controller diretti a parti che suonano con `alias`:
         False = passa com'e', None = scartato, (cc, valore) = sostituito (per monitor e registrazione).
-        Chiamata nel thread del MIDI in ingresso: deve essere breve."""
-        self._xf_alias, self._xf_fn = alias, fn
+        Una chiamata per messaggio e canale (`per_channel`, i manuali dell'organo) o per messaggio e basta (uno
+        strumento con un solo stato: due parti sullo stesso strumento non fanno scattare "press" due volte).
+        `fn` None toglie la traduzione. Chiamata nel thread del MIDI in ingresso: deve essere breve."""
+        xf = dict(self._xf)
+        if fn is None:
+            xf.pop(alias, None)
+        else:
+            xf[alias] = (fn, per_channel)
+        self._xf = xf                           # sostituita intera: il thread del MIDI legge senza lock
 
     def _translate_cc(self, parts, msg, cache):
         """[(messaggio da usare, parti)] per un controller; le parti con il messaggio scartato mancano."""
         same, out = [], []
+        xfs = self._xf
         for t in parts:
             d = self._parts[t]['destination']
-            if d['device_alias'] != self._xf_alias:
+            xf = xfs.get(d['device_alias'])
+            if xf is None:
                 same.append(t)
                 continue
             ch = d['channel']
-            if ch not in cache:                 # una sola volta per manuale: "press" non scatta due volte
+            key = (d['device_alias'], ch if xf[1] else None)
+            if key not in cache:                # una sola volta per manuale: "press" non scatta due volte
                 try:
-                    cache[ch] = self._xf_fn(ch, msg.control, msg.value)
+                    cache[key] = xf[0](ch, msg.control, msg.value)
                 except Exception as e:
-                    print(f'[Router] Traduzione dei controller di {self._xf_alias}: {e}')
-                    cache[ch] = False
-            res = cache[ch]
+                    print(f'[Router] Traduzione dei controller di {d["device_alias"]}: {e}')
+                    cache[key] = False
+            res = cache[key]
             if res is False:
                 same.append(t)
             elif res is not None:

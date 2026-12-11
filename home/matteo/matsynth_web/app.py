@@ -29,6 +29,7 @@ import fx_link
 import rev_link
 import jack_routes
 import mug73_link
+import cc_learn
 import epiano_link
 import epiano_params
 import epiano_presets
@@ -1671,6 +1672,7 @@ def api_mug73_panel_send():
     for m in msgs:
         if m['t'] == 'p':
             daw.record_mug73_params(m.get('v'))      # una manopola girata durante il Record entra nel take
+            cc_learns['mug73'].remember(m.get('v'))
     if any(m['t'] == 'p' for m in msgs):
         _sound_changed()                         # le manopole di Mug-73 si salvano con scene e brani
         # gli altri pannelli aperti si riallineano (al massimo ~3 volte al secondo)
@@ -1684,6 +1686,77 @@ _mug73_params_origin_ts = [0.0]
 
 def _emit_mug73_params():
     socketio.emit('mug73_changed', {'reason': 'params', 'origin': _mug73_params_origin[0]})
+
+
+# ── MIDI learn di DX7, piano elettrico, Solina e Mug-73 (cc_learn.py; l'organo ha il suo, organ_link.OrganMidi) ──
+# Il router passa a ogni strumento i controller della tastiera diretti alle sue parti: quelli assegnati
+# diventano la funzione scelta. Le assegnazioni sono dell'impianto (`<strumento>_midi_map`), non di scene e brani.
+cc_learns = {}
+_learn_pending = {}
+_learn_pending_lock = threading.Lock()
+
+def _learn_view(inst):
+    return cc_learns[inst].view()
+
+def _learn_map_saved(inst):
+    def done():
+        save_state(inst + '_midi_map', cc_learns[inst].mapping())
+        socketio.emit(inst + '_midi', _learn_view(inst))
+    router.call_later(0, done, key=inst + '_map')
+
+def _learn_moved(inst, notify):
+    """on_change dal thread del MIDI: pagine e salvataggio dopo, a gruppi (al massimo 10 volte al secondo)."""
+    def flush():
+        with _learn_pending_lock:
+            changes = _learn_pending.pop(inst, {})
+        if changes:
+            _sound_changed()                   # i comandi si salvano con scene e brani
+            notify(changes)
+    def on_change(changes):
+        with _learn_pending_lock:
+            _learn_pending.setdefault(inst, {}).update(changes)
+        router.call_later(0.1, flush, key=inst + '_learn_keys')
+    return on_change
+
+for _inst, _enabled, _alias, _native, _state, _changed in (
+        ('dx7', dx7_enabled, dx7_link.DX7_ALIAS, {k: v[0] for k, v in dx7_params.KNOBS.items()}, dx7_state,
+         _dx7_changed),
+        ('epiano', epiano_enabled, epiano_link.EPIANO_ALIAS, {k: v[0] for k, v in epiano_params.CONTROLS.items()},
+         epiano_state, _epiano_changed),
+        ('solina', solina_enabled, solina_link.SOLINA_ALIAS, {k: v[0] for k, v in solina_params.CONTROLS.items()},
+         solina_state, _solina_changed)):
+    cc_learns[_inst] = cc_learn.cc_instrument(
+        _native, _state, _learn_moved(_inst, lambda ch, fn=_changed: fn(ch, '')),
+        saved=get_last_state().get(_inst + '_midi_map'), on_map=lambda i=_inst: _learn_map_saved(i))
+    if _enabled:
+        router.set_input_transform(_alias, cc_learns[_inst].translate, per_channel=False)
+
+_mug73_learn_notify = _learn_moved('mug73', lambda ch: socketio.emit('mug73_changed', {'reason': 'params', 'origin': ''}))
+
+def _mug73_learn_moved(values):
+    daw.record_mug73_params(values)              # subito: il beat e' quello del movimento
+    _mug73_learn_notify(values)
+
+cc_learns['mug73'] = mug73_link.Mug73Learn(mug73_params_sender.submit, _mug73_learn_moved,
+                                           saved=get_last_state().get('mug73_midi_map'),
+                                           on_map=lambda: _learn_map_saved('mug73'))
+if mug73 is not None:
+    router.set_input_transform(mug73_link.MUG73_ALIAS, cc_learns['mug73'].translate, per_channel=False)
+
+
+@app.route('/api/<any(dx7,epiano,solina,mug73):inst>/midi', methods=['GET', 'POST'])
+def api_instrument_midi(inst):
+    """GET: assegnazioni. POST: {learn: funzione | null} | {target, cc: n | null, mode} | {reset: true}."""
+    learn = cc_learns[inst]
+    if request.method == 'POST':
+        action, args = cc_learn.check_request(request.get_json(silent=True), learn.targets)
+        if action is None:
+            return _respond(err('BAD_REQUEST', args, {'field': ''}))
+        if learn.handle(action, args):
+            _learn_map_saved(inst)
+        elif action == 'learn':
+            socketio.emit(inst + '_midi', _learn_view(inst))
+    return jsonify(ok(**_learn_view(inst)))
 
 @app.route('/api/mug73/panel/state')
 def api_mug73_panel_state():

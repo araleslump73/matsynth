@@ -161,7 +161,7 @@
 
     /* ══════════════════ Stato condiviso tra i pannelli montati ══════════════════ */
 
-    var values = null, listeners = [], midiListeners = [], subscribed = false, uid = 0;
+    var values = null, listeners = [], subscribed = false, uid = 0;
 
     function publish(changes, origin) {
         if (!values) return;
@@ -272,6 +272,7 @@
     function mount(host, opts) {
         var d = root.document;
         var api = opts.api, me = 'organ' + (++uid), dead = false, dragging = {}, painters = [];
+        var learnBinds = [];                    // [elemento, funzione] per il MIDI learn (cc_learn.js)
         function el(tag, cls, text) {
             var n = d.createElement(tag);
             if (cls) n.className = cls;
@@ -356,6 +357,7 @@
             track.appendChild(stem);
             wrap.appendChild(track);
             row.appendChild(wrap);
+            learnBinds.push([wrap, 'drawbar.' + def.name.split('.')[1]]);
             painters.push(function () {
                 if (dragging[def.name]) return;
                 paint(values[def.name]);
@@ -411,11 +413,11 @@
         }
         function choice(row, name, labels) {
             labels.forEach(function (label, i) {
-                button(row, label, function () { return values[name] === i; }, function () { set(name, i, true); });
+                learnBinds.push([button(row, label, function () { return values[name] === i; }, function () { set(name, i, true); }), name]);
             });
         }
         function toggle(row, name, label) {
-            button(row, label, function () { return values[name] === 1; }, function () { set(name, values[name] ? 0 : 1, true); });
+            learnBinds.push([button(row, label, function () { return values[name] === 1; }, function () { set(name, values[name] ? 0 : 1, true); }), name]);
         }
         function knob(row, name, label, hint, def) {
             var k = opts.createKnob({ label: label, ariaLabel: label, min: 0, max: 127, def: def || 0, color: '#d99a4e',
@@ -423,6 +425,7 @@
                 onDrag: function (on) { dragging[name] = on; } });
             if (hint) k.el.title = hint;
             row.appendChild(k.el);
+            learnBinds.push([k.el, name]);
             painters.push(function () { if (!dragging[name]) k.set(values[name]); });
         }
 
@@ -611,58 +614,13 @@
             refresh();
         });
 
-        /* ── MIDI learn ── */
-        var learnBox = el('details', 'og-learn');
-        learnBox.appendChild(el('summary', 'og-learn-title', tx('organ.assegna')));
-        learnBox.appendChild(el('p', 'pp-note', tx('organ.assegna_aiuto')));
-        var learnList = el('div', 'og-learn-list');
-        learnBox.appendChild(learnList);
-        var reset = el('button', 'pp-btn', tx('organ.ripristina'));
-        reset.type = 'button';
-        reset.addEventListener('click', function () { midi({ reset: true }); });
-        learnBox.appendChild(reset);
-        box.appendChild(learnBox);
-
-        function midi(body) {
-            api.request('POST', '/api/organ/midi', body).then(function (r) {
-                if (dead) return;
-                if (!r.ok) { opts.say(opts.errorText(r), 'error'); return; }
-                drawMidi(r.body);
-            });
-        }
-        var learnTimer = null;
-        function drawMidi(m) {
-            if (dead || !m || !m.targets) return;
-            learnList.textContent = '';
-            clearTimeout(learnTimer);
-            // l'attesa scade sul server dopo 20 s: la lista si rilegge subito dopo
-            if (m.learning) learnTimer = setTimeout(function () { if (!dead) load(); }, 21000);
-            m.targets.forEach(function (target) {
-                var a = assignedTo(m.midi_map, target);
-                var row = el('div', 'og-learn-row');
-                row.appendChild(el('span', 'og-learn-name', targetLabel(target)));
-                row.appendChild(el('span', 'og-learn-cc', a ? 'CC' + a.cc : '—'));
-                function act(label, pressed, fn) {
-                    var b = el('button', 'pp-btn og-btn', label);
-                    b.type = 'button';
-                    if (pressed !== null) b.setAttribute('aria-pressed', pressed ? 'true' : 'false');
-                    b.addEventListener('click', fn);
-                    row.appendChild(b);
-                }
-                var waiting = m.learning === target;
-                act(waiting ? tx('organ.muovi') : tx('organ.impara'), waiting, function () { midi({ learn: waiting ? null : target }); });
-                if (a) {
-                    if (target.indexOf('drawbar.') !== 0) {
-                        act(a.mode === 'press' ? tx('organ.a_pressione') : tx('organ.segue_valore'), null, function () {
-                            midi({ target: target, cc: a.cc, mode: a.mode === 'press' ? 'abs' : 'press' });
-                        });
-                    }
-                    act('✕', null, function () { midi({ target: target, cc: null }); });
-                }
-                learnList.appendChild(row);
-            });
-        }
-        midiListeners.push(drawMidi);
+        /* ── MIDI learn (cc_learn.js): Learn, poi si tocca un comando e si muove il controller ── */
+        var CL = root.MatSynth && root.MatSynth.ccLearn;
+        var learn = CL ? CL.mount({ api: api, inst: 'organ', host: box, bar: actions, label: targetLabel,
+            switches: { leslie: true, od_on: true, perc_on: true, perc_soft: true, perc_fast: true, perc_third: true,
+                vib_mode: true, vib_upper: true, vib_lower: true },
+            say: opts.say, errorText: opts.errorText }) : null;
+        if (learn) learnBinds.forEach(function (b) { learn.bind(b[0], b[1]); });
 
         function refresh() {
             if (dead || !values) return;           // le leve trascinate ora non si toccano (`dragging`)
@@ -676,7 +634,6 @@
         if (!subscribed && api.on) {
             subscribed = true;
             api.on('organ_changed', function (m) { if (m && m.values) publish(m.values, m.origin); });
-            api.on('organ_midi', function (m) { midiListeners.slice().forEach(function (fn) { fn(m); }); });
         }
         function load() {
             api.request('GET', '/api/organ').then(function (r) {
@@ -684,7 +641,6 @@
                 if (!r.ok || !r.body || !r.body.values) { opts.say(opts.errorText(r), 'error'); return; }
                 values = r.body.values;
                 publish({}, 'load');              // tutti i pannelli e chi segue i valori (watch)
-                drawMidi(r.body);
                 if (!r.body.enabled && !box.querySelector('.pp-note-warn')) box.insertBefore(el('p', 'pp-note pp-note-warn', tx('organ.spento')), box.firstChild);
             });
         }
@@ -699,8 +655,7 @@
                 listeners = listeners.filter(function (f) { return f !== refresh; });
                 setupListeners = setupListeners.filter(function (f) { return f !== refresh; });
                 unsubPresets();
-                midiListeners = midiListeners.filter(function (f) { return f !== drawMidi; });
-                clearTimeout(learnTimer);
+                if (learn) learn.destroy();
             }
         };
     }
