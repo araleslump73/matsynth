@@ -1759,6 +1759,13 @@ class MidiRouter:
                 return True
         return False
 
+    def mark_activity(self, t):
+        """Accende la spia della parte `t` (note suonate dal playback): stesso evento `input_activity`
+        della tastiera, coalescato a 10 Hz."""
+        self._activity[t] = 1
+        if self._emit_fn is not None:
+            self._deferred.call_later(ACTIVITY_INTERVAL_S, self._flush_activity, key='activity')
+
     def _flush_activity(self):
         parts = [t for t in range(16) if self._activity[t]]
         self._activity[:] = bytes(16)

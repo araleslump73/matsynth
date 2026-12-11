@@ -4333,6 +4333,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         tempo del Record. Con l'audio il giro di loop avviene alla fine del loop (non dopo l'ultima nota) e
         l'istante del giro successivo si CALCOLA dal precedente, cosi' MIDI e audio non si allontanano."""
         send_track = self.router.send_track
+        mark_activity = getattr(self.router, 'mark_activity', None) or (lambda t: None)
         gate = self._audible
         initial_position = self.timeline_position if start_position is None else start_position
         
@@ -4426,6 +4427,9 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                                 # Il router rimappa sul canale della destinazione della parte
                                 if hasattr(msg, 'channel'):
                                     send_track(channel, msg, mutable=True, gate=gate)
+                                    # spia della traccia: solo note udibili (mutata/solo altrui = spenta)
+                                    if msg.type == 'note_on' and msg.velocity and gate[channel]:
+                                        mark_activity(channel)
                             except Exception:
                                 pass
                             event_index += 1
