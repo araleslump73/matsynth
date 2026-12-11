@@ -81,3 +81,12 @@ test('studio_meter.requestFor: battuta 1 = metro del brano, altrimenti PUT dei c
     assert.strictEqual(sm.requestFor(d, 9, { num: 4, den: 3 }), null);           // non valido
     assert.deepStrictEqual(sm.listItems(d), [{ bar: 3, text: '6/8', beat: 8 }, { bar: 5, text: '4/4', beat: 14 }]);
 });
+
+test('studio_meter.requestFor con `from`: sposta il cambio (-/+ nel popover)', () => {
+    const d = { revision: 3, beats_per_measure: 7, beat_unit: 8, meter_changes: [{ bar: 9, beats_per_measure: 4 }] };
+    assert.deepStrictEqual(sm.requestFor(d, 8, { num: 4, den: 4 }, 9), { method: 'PUT', url: '/api/daw/meter',
+        body: { changes: [{ bar: 8, beats_per_measure: 4 }], expected_revision: 3 } });
+    assert.deepStrictEqual(sm.requestFor(d, 10, { num: 3, den: 4 }, 9).body.changes, [{ bar: 10, beats_per_measure: 3 }]);
+    assert.strictEqual(sm.requestFor(d, 9, { num: 4, den: 4 }, 9), null);        // non spostato, uguale: niente
+    assert.deepStrictEqual(sm.requestFor(d, 9, { num: 5, den: 4 }, 9).body.changes, [{ bar: 9, beats_per_measure: 5 }]);
+});

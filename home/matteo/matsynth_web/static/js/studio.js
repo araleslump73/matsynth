@@ -23,6 +23,8 @@
     var HEAD_W = 236;          // larghezza intestazione traccia (px), impostata nel CSS --st-head da studio.js (headWidth)
     var ROW_H = 64;            // altezza corsia (px), uguale al CSS --st-row
     var DRAG_PX = 6;           // soglia oltre la quale un tocco diventa trascinamento
+    var RULER_HOLD_MS = 450;   // tocco lungo sul righello (dito/penna): "Metro dalla battuta N"
+    var RULER_HOLD_PX = 12;    // il dito puo' tremare di tanto senza annullare il tocco lungo
     var DENSITY_DEBOUNCE = 150;
 
     var el = {};
@@ -1928,8 +1930,21 @@
     function onRulerDown(e) {
         if (e.button !== undefined && e.button !== 0) return;
         var lp = shownLoop();
-        ui.rulerDown = { x: e.clientX, id: e.pointerId, beat: rulerBeat(e.clientX), edge: loopEdge(e), start: lp.start, end: lp.end };
+        var r = ui.rulerDown = { x: e.clientX, id: e.pointerId, beat: rulerBeat(e.clientX), edge: loopEdge(e), start: lp.start, end: lp.end };
         try { el.ruler.setPointerCapture(e.pointerId); } catch (x) { /* ignore */ }
+        // Tocco lungo col dito: lo gestiamo noi, il `contextmenu` del browser col tocco non e' affidabile (o non arriva).
+        clearTimeout(ui.rulerHold);
+        if (e.pointerType !== 'mouse' && !r.edge) {
+            var cx = e.clientX, cy = e.clientY;
+            ui.rulerHold = setTimeout(function () {
+                if (ui.rulerDown !== r || ui.loopDrag) return;
+                ui.rulerDown = null;
+                ui.rulerHeld = Date.now();
+                if (root.navigator && root.navigator.vibrate) { try { root.navigator.vibrate(15); } catch (x) { /* ignore */ } }
+                openMeterAt(meterFlagAt({ clientX: cx, clientY: cy }) || rulerBar(cx), { clientX: cx });
+                scheduleCanvas();
+            }, RULER_HOLD_MS);
+        }
     }
     function onRulerMove(e) {
         var r = ui.rulerDown;
@@ -1938,7 +1953,8 @@
             return;
         }
         if (e.pointerId !== r.id) return;
-        if (!ui.loopDrag && Math.abs(e.clientX - r.x) < DRAG_PX) return;
+        if (Math.abs(e.clientX - r.x) >= (e.pointerType === 'mouse' ? DRAG_PX : RULER_HOLD_PX)) clearTimeout(ui.rulerHold);
+        if (!ui.loopDrag && Math.abs(e.clientX - r.x) < (e.pointerType === 'mouse' ? DRAG_PX : RULER_HOLD_PX)) return;
         if (r.edge) {
             ui.loopDrag = model.dragLoopEdge(r.edge, (e.clientX - r.x) / ui.ppb, r.start, r.end, ui.snap);
         } else {
@@ -1950,6 +1966,7 @@
         e.preventDefault();
     }
     function onRulerUp(e) {
+        clearTimeout(ui.rulerHold);
         var r = ui.rulerDown;
         if (!r || e.pointerId !== r.id) return;
         ui.rulerDown = null;
@@ -2583,9 +2600,14 @@
         el.ruler.addEventListener('pointerdown', onRulerDown);
         el.ruler.addEventListener('pointermove', onRulerMove);
         el.ruler.addEventListener('pointerup', onRulerUp);
-        el.ruler.addEventListener('pointercancel', function () { ui.rulerDown = null; ui.loopDrag = null; scheduleCanvas(); });
+        el.ruler.addEventListener('pointercancel', function () { clearTimeout(ui.rulerHold); ui.rulerDown = null; ui.loopDrag = null; scheduleCanvas(); });
         // Tocco lungo, tasto destro o doppio clic su una battuta: "Metro dalla battuta N"
-        el.ruler.addEventListener('contextmenu', function (e) { e.preventDefault(); ui.rulerDown = null; ui.loopDrag = null; openMeterAt(rulerBar(e.clientX), e); });
+        el.ruler.addEventListener('contextmenu', function (e) {
+            e.preventDefault();
+            clearTimeout(ui.rulerHold);
+            if (ui.rulerHeld && Date.now() - ui.rulerHeld < 1500) return;      // gia' aperto dal nostro tocco lungo
+            ui.rulerDown = null; ui.loopDrag = null; openMeterAt(rulerBar(e.clientX), e);
+        });
         el.ruler.addEventListener('dblclick', function (e) { e.preventDefault(); openMeterAt(rulerBar(e.clientX), e); });
         var mlist = $('st-meter-changes');
         if (mlist) mlist.addEventListener('click', function (e) {

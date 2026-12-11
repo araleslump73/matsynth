@@ -71,7 +71,8 @@
     flex: 1 1 0; min-width: 0; height: 30px; padding: 0 6px; border-radius: 8px; cursor: pointer;
     border: 1px solid var(--ms-border); background: var(--ms-surface-2); color: var(--ms-text); font-size: 0.85rem; font-weight: 600;
 }
-.st-ruler { position: relative; flex: 1 1 auto; overflow: hidden; cursor: pointer; touch-action: manipulation; }
+.st-ruler { position: relative; flex: 1 1 auto; overflow: hidden; cursor: pointer; touch-action: manipulation;
+    -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .st-ruler canvas { display: block; height: 32px; }
 .st-ruler-playhead, .st-playhead, .st-cursor { position: absolute; top: 0; left: 0; width: 2px; pointer-events: none; will-change: transform; }
 .st-ruler-playhead { height: 32px; background: var(--ms-danger); }
@@ -1328,6 +1329,19 @@
 .mt-sub { display: block; margin-top: 1px; font-size: 0.74rem; font-weight: 600; color: #b9a8d8; }
 .mt-close { flex: 0 0 auto; width: 38px; height: 38px; border-radius: 50%; border: 1px solid #3c3354; background: rgba(255, 255, 255, 0.04); color: #b9a8d8; cursor: pointer; }
 .mt-close:hover { color: #fff; border-color: var(--mt); }
+.mt-head { flex-wrap: wrap; }
+.mt-head .mt-title { flex-basis: 0; min-width: 60%; }
+.mt-head .mt-close { order: 2; }
+.mt-head .mt-step { order: 3; margin-left: 56px; }
+.mt-step { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; padding: 3px; border-radius: 999px;
+    background: rgba(179, 136, 255, 0.08); border: 1px solid rgba(179, 136, 255, 0.35); box-shadow: 0 0 14px rgba(179, 136, 255, 0.15) inset; }
+.mt-stepb { width: 40px; height: 40px; border-radius: 50%; border: 0; cursor: pointer; touch-action: manipulation;
+    color: #1a0b33; background: linear-gradient(160deg, #d6c2ff, var(--mt)); box-shadow: 0 0 10px rgba(179, 136, 255, 0.45);
+    transition: transform 0.12s ease, box-shadow 0.2s, opacity 0.2s; }
+.mt-stepb:active { transform: scale(0.9); box-shadow: 0 0 18px rgba(179, 136, 255, 0.8); }
+.mt-stepb:disabled { opacity: 0.3; cursor: default; box-shadow: none; }
+.mt-bar { min-width: 2.4em; text-align: center; font-size: 1.25rem; font-weight: 800; color: #fff; font-variant-numeric: tabular-nums;
+    text-shadow: 0 0 10px rgba(179, 136, 255, 0.8); }
 .mt-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
 .mt-chip {
     display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 54px; border-radius: 12px; cursor: pointer;

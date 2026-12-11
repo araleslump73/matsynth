@@ -20,9 +20,22 @@
     function validMeter(m) { return m && Number.isInteger(m.num) && m.num >= 1 && m.num <= 16 && DENS.indexOf(m.den) >= 0; }
 
     // La richiesta per mettere `meter` ({num, den}; null = togliere) dalla battuta `bar` (da 1). Alla battuta 1 e'
-    // il metro del brano. null se non cambia niente.
-    function requestFor(state, bar, meter) {
+    // il metro del brano. `from` (facoltativo, da 2): il cambio che si sta spostando, tolto da li'.
+    // null se non cambia niente.
+    function requestFor(state, bar, meter, from) {
         var s = state || {}, b = Math.max(1, Math.floor(Number(bar) || 1));
+        var f = Math.floor(Number(from) || 0);
+        if (f >= 2 && f !== b && b >= 2) {
+            s = Object.assign({}, s, { meter_changes: (s.meter_changes || []).filter(function (c) { return c.bar !== f; }) });
+            if (!meter) return null;
+            var moved = requestFor(s, b, meter);
+            var orig = meterMap.of(state || {}).changes();
+            var next = moved ? moved.body.changes : meterMap.of(s).changes();
+            if (JSON.stringify(orig) === JSON.stringify(next)) return null;
+            var mb = { changes: next };
+            if (typeof (state || {}).revision === 'number') mb.expected_revision = state.revision;
+            return { method: 'PUT', url: '/api/daw/meter', body: mb };
+        }
         if (b === 1) {
             if (!validMeter(meter)) return null;
             return { method: 'POST', url: '/api/daw/time_signature', body: { beats_per_measure: meter.num, beat_unit: meter.den } };
@@ -53,6 +66,10 @@
         pop.innerHTML =
             '<div class="mt-head"><span class="mt-icon" aria-hidden="true"><b></b><i></i></span>' +
             '<div class="mt-title"><h3></h3><span class="mt-sub"></span></div>' +
+            '<div class="mt-step" role="group">' +
+            '<button type="button" class="mt-stepb" data-mt="prev" aria-label="' + tx('metro.battuta_prima') + '"><i class="fas fa-minus" aria-hidden="true"></i></button>' +
+            '<span class="mt-bar" aria-live="polite"></span>' +
+            '<button type="button" class="mt-stepb" data-mt="next" aria-label="' + tx('metro.battuta_dopo') + '"><i class="fas fa-plus" aria-hidden="true"></i></button></div>' +
             '<button type="button" class="mt-close" data-mt="close" aria-label="' + tx('metro.chiudi') + '"><i class="fas fa-times" aria-hidden="true"></i></button></div>' +
             '<div class="mt-grid" role="radiogroup"></div>' +
             '<div class="mt-other"><span>' + tx('shell.metro_altro') + '</span>' +
@@ -65,7 +82,8 @@
         doc.body.appendChild(pop);
         var grid = pop.querySelector('.mt-grid'), title = pop.querySelector('h3'), sub = pop.querySelector('.mt-sub');
         var num = pop.querySelector('.mt-num'), den = pop.querySelector('.mt-den'), remove = pop.querySelector('.mt-remove');
-        var icon = pop.querySelector('.mt-icon');
+        var icon = pop.querySelector('.mt-icon'), barEl = pop.querySelector('.mt-bar');
+        var prev = pop.querySelector('[data-mt="prev"]');
         PRESETS.forEach(function (p) {
             var b = doc.createElement('button');
             b.type = 'button'; b.className = 'mt-chip'; b.setAttribute('role', 'radio'); b.setAttribute('data-meter', p);
@@ -74,7 +92,8 @@
             b.setAttribute('aria-label', p);
             grid.appendChild(b);
         });
-        var bar = 1, sending = false;
+        var bar = 1, from = 0, sending = false;     // from: battuta del cambio aperto (da spostare con -/+), 0 = nessuno
+        var MAX_BAR = 10000;
 
         function current() {
             var map = meterMap.of(env.daw());
@@ -83,8 +102,12 @@
         function render() {
             var d = env.daw(), m = current();
             var has = bar > 1 && listItems(d).some(function (it) { return it.bar === bar; });
+            var moving = from >= 2 && from !== bar;
             title.textContent = bar === 1 ? tx('metro.del_brano') : tx('metro.dalla_battuta', { n: bar });
-            sub.textContent = has ? tx('metro.cambio_qui', { meter: m.text }) : tx('metro.ora', { meter: m.text });
+            sub.textContent = moving ? tx('metro.sposta', { from: from, n: bar })
+                : has ? tx('metro.cambio_qui', { meter: m.text }) : tx('metro.ora', { meter: m.text });
+            barEl.textContent = String(bar);
+            prev.disabled = bar <= (from >= 2 ? 2 : 1);
             icon.querySelector('b').textContent = String(m.num);
             icon.querySelector('i').textContent = String(m.den);
             Array.prototype.forEach.call(grid.children, function (b) {
@@ -92,14 +115,14 @@
             });
             if (doc.activeElement !== num) num.value = String(m.num);
             if (doc.activeElement !== den) den.value = String(m.den);
-            remove.hidden = !has;
+            remove.hidden = !has || moving;
             remove.querySelector('span').textContent = tx('metro.togli', { n: bar });
             pop.classList.toggle('is-busy', sending);
         }
         function send(meter) {
             var why = env.busy();
             if (why) { env.toast(why, 'error'); return; }
-            var req = requestFor(env.daw(), bar, meter);
+            var req = requestFor(env.daw(), bar, meter, from);
             if (!req) { close(); return; }
             sending = true; render();
             env.api.request(req.method, req.url, req.body).then(function (r) {
@@ -118,6 +141,10 @@
             if (!act) return;
             var a = act.getAttribute('data-mt');
             if (a === 'close') close();
+            else if (a === 'prev' || a === 'next') {
+                bar = Math.max(from >= 2 ? 2 : 1, Math.min(MAX_BAR, bar + (a === 'prev' ? -1 : 1)));
+                render();
+            }
             else if (a === 'remove') send(null);
             else if (a === 'other') {
                 var m = { num: Number(num.value), den: Number(den.value) };
@@ -129,6 +156,7 @@
         // Apre alla battuta `b` (da 1) vicino al punto (x, y) dello schermo.
         function open(b, x, y) {
             bar = Math.max(1, Math.floor(b) || 1);
+            from = bar > 1 && listItems(env.daw()).some(function (it) { return it.bar === bar; }) ? bar : 0;
             sending = false;
             pop.hidden = false;
             render();
