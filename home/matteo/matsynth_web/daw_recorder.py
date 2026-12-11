@@ -234,6 +234,12 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         self._rec_tracks = frozenset()
         self._rec_start_time = 0.0
         self._rec_initial_pos = 0.0
+        # Record in loop (solo MIDI): (inizio, fine) del loop in secondi, fissati alla partenza del take, o None.
+        # Le note entrano nel loop alla posizione che si sente e dal giro dopo si riascoltano (overdub).
+        self._rec_cycle = None
+        self._rec_lap = 0
+        self._rec_open = {}         # (traccia, nota) -> [(giro, beat)] delle note-on ancora aperte
+        self._rec_sustain = {}      # traccia -> (giro, beat) del pedale premuto
         self.last_error = None       # {code, message, details, http} dell'ultimo rifiuto
         self.last_warnings = []
         self.last_panic = []
@@ -682,6 +688,11 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             reason = self._audio_begin_take(initial_position)
             if reason:
                 return self._fail('AUDIO_UNAVAILABLE', reason)
+        # Loop acceso (e niente audio in registrazione): il Record gira nel loop come il Play. Partendo
+        # dopo la fine del loop si comincia dal suo inizio, come fa il Play.
+        cycle = (self.tempo.b2s(self.loop_start), self.tempo.b2s(self.loop_end)) if self._loop_active() else None
+        if cycle and initial_position >= cycle[1]:
+            initial_position = cycle[0]
         if any(self.has_data[ch] for ch in range(16)):
             # Stesso motivo di start_playback: gli eventi si preparano prima di fissare il tempo del take.
             self._warm_playback(initial_position, taking={ch: len(self.tracks[ch]) for ch in recording_channels})
@@ -706,6 +717,12 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             # registrazione: le loro note precedenti al take suonano (overdub: si girano le manopole
             # sentendo la traccia); gli eventi del take in corso restano fuori dal playback.
             has_other_tracks = any(self.has_data[ch] for ch in range(16)) or self.audio_active()
+            # In loop il playback gira comunque: dal secondo giro fa sentire le note del take.
+            has_other_tracks = has_other_tracks or cycle is not None
+            self._rec_cycle = cycle
+            self._rec_lap = 0
+            self._rec_open = {}
+            self._rec_sustain = {}
             # solo audio armato: nessun canale MIDI registra
             self._rec_touched = {}
             self._rec_mug73_last = {}
@@ -849,9 +866,20 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             self._drum_before = {}
             # Prima le manopole toccate: il vecchio andamento nel tratto registrato viene sostituito
             # (gli indici di partenza del take si aggiornano di conseguenza).
-            self._purge_replaced_controllers(stop_beat)
+            if self._rec_cycle is not None:
+                if self._rec_lap > 0:
+                    # Piu' di un giro: le manopole mosse hanno riscritto tutto il loop.
+                    start_b = self.tempo.s2b(self._rec_cycle[0])
+                    self._rec_touched = {k: start_b for k in self._rec_touched}
+                    self._purge_replaced_controllers(self.tempo.s2b(self._rec_cycle[1]))
+                else:
+                    self._purge_replaced_controllers(stop_beat)
+                self._rec_cycle_close(stop_beat)
+            else:
+                self._purge_replaced_controllers(stop_beat)
             for ch in self._recording_channels:
                 self._close_open_recorded_notes(ch, stop_beat)
+            self._rec_cycle = None
             # Clip del take sugli eventi in coda (ancora non ordinati), poi un
             # solo sort permutato per traccia (ui-persistence: D3).
             pre_snap, self._record_pre_snap = self._record_pre_snap, None
@@ -3995,10 +4023,24 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         start_time = self._rec_start_time or time.time()
         try:
             while not self.stop_event.is_set():
-                self.timeline_position = initial_position + (time.time() - start_time)
+                self.timeline_position, self._rec_lap = self._rec_place(time.time() - start_time)
                 time.sleep(0.005)
         except Exception as e:
             print(f"[DAW] Errore nel loop di registrazione: {e}")
+
+    def _rec_place(self, elapsed):
+        """(posizione in secondi, giro) del take dopo `elapsed` secondi di Record. Senza loop il giro e' sempre
+        0; in loop, passata la fine si riparte dall'inizio (come _playback_loop, che gira allo stesso istante)."""
+        pos = self._rec_initial_pos + elapsed
+        cycle = self._rec_cycle
+        if cycle is None or pos < cycle[1]:
+            return pos, 0
+        laps, rest = divmod(pos - cycle[1], cycle[1] - cycle[0])
+        return cycle[0] + rest, int(laps) + 1
+
+    def _rec_cycle_end_beat(self):
+        """Beat a cui si chiude una nota tenuta oltre la fine del loop: appena prima, cosi' resta nel loop."""
+        return max(self.tempo.s2b(self._rec_cycle[0]), self.tempo.s2b(self._rec_cycle[1]) - 1e-4)
 
     def record_control(self, part, msg):
         """Una manopola mossa dall'interfaccia (slider, Studio): se la parte e' in registrazione, l'evento
@@ -4053,7 +4095,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         elapsed = time.time() - self._rec_start_time
         if elapsed < RECORD_GRACE_S:
             return
-        beat = self.tempo.s2b(self._rec_initial_pos + elapsed)
+        beat = self.tempo.s2b(self._rec_place(elapsed)[0])
         with self._rec_lock:
             if self._rec_tracks is not rec:
                 return
@@ -4077,7 +4119,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         elapsed = time.time() - self._rec_start_time
         if elapsed < RECORD_GRACE_S:
             return
-        beat = self.tempo.s2b(self._rec_initial_pos + elapsed)
+        beat = self.tempo.s2b(self._rec_place(elapsed)[0])
         with self._rec_lock:
             if self._rec_tracks is not rec:
                 return
@@ -4098,8 +4140,10 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         elapsed = t - self._rec_start_time
         if elapsed < RECORD_GRACE_S:
             return
-        beat_position = self.tempo.s2b(self._rec_initial_pos + elapsed)
+        pos, lap = self._rec_place(elapsed)
+        beat_position = self.tempo.s2b(pos)
         targets = [ch for ch in parts if ch in rec]
+        cycling = self._rec_cycle is not None
         if not targets:
             return
         emitted = []
@@ -4109,12 +4153,13 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             for ch in targets:
                 data = msg.bytes()
                 data[0] = (data[0] & 0xF0) | ch     # evento salvato sul canale della traccia
+                beat = self._rec_cycle_beat(ch, msg, lap, beat_position) if cycling else beat_position
                 ids = self._ids(ch)                 # PRIMA dell'append (stessa lunghezza)
-                self.tracks[ch].append((beat_position, data))
+                self.tracks[ch].append((beat, data))
                 ids.append(0)                       # parallelo (D3): ID assegnato allo stop
                 cc = knob_cc(data)
                 if cc is not None and (ch, cc) not in self._rec_touched:
-                    self._rec_touched[(ch, cc)] = beat_position     # da qui il vecchio andamento tace
+                    self._rec_touched[(ch, cc)] = beat              # da qui il vecchio andamento tace
                 emitted.append((ch, len(self.tracks[ch]) - 1))
                 if msg.type == 'note_on' and msg.velocity > 0:
                     self.active_notes[ch] += 1
@@ -4127,6 +4172,40 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
             if len(self._rec_view) < REC_VIEW_MAX:          # solo per vedere: oltre il tetto si perde la vista, non la nota
                 for ch, _idx in emitted:
                     self._rec_view.append([ch, round(beat_position, 4), msg.note, vel])
+
+    def _rec_cycle_beat(self, ch, msg, lap, beat):
+        """Sotto _rec_lock, Record in loop: il beat di un evento della traccia `ch` arrivato al giro `lap`.
+        Una nota (o il pedale) premuta in un giro e lasciata in un altro si chiude alla fine del loop: il
+        rilascio al punto riavvolto cadrebbe PRIMA della sua note-on."""
+        kind = msg.type
+        if kind == 'note_on' and msg.velocity > 0:
+            self._rec_open.setdefault((ch, msg.note), []).append((lap, beat))
+        elif kind in ('note_on', 'note_off'):
+            held = self._rec_open.get((ch, msg.note))
+            if held and held.pop(0)[0] != lap:
+                return self._rec_cycle_end_beat()
+        elif kind == 'control_change' and msg.control == 64:
+            if msg.value >= 64:
+                self._rec_sustain.setdefault(ch, (lap, beat))
+            else:
+                pressed = self._rec_sustain.pop(ch, None)
+                if pressed is not None and pressed[0] != lap:
+                    return self._rec_cycle_end_beat()
+        return beat
+
+    def _rec_cycle_close(self, stop_beat):
+        """Sotto _edit(), allo Stop di un Record in loop: le note e il pedale ancora tenuti si chiudono allo
+        stop se premuti in quest'ultimo giro, altrimenti alla fine del loop."""
+        lap, end = self._rec_lap, self._rec_cycle_end_beat()
+        closing = [(ch, [0x80 | ch, note, 0], on) for (ch, note), held in self._rec_open.items() for on in held]
+        closing += [(ch, [0xB0 | ch, 64, 0], on) for ch, on in self._rec_sustain.items()]
+        for ch, data, (on_lap, on_beat) in closing:
+            if ch not in self._recording_channels:
+                continue
+            ids = self._ids(ch)
+            self.tracks[ch].append((max(stop_beat, on_beat) if on_lap == lap else end, data))
+            ids.append(0)
+        self._rec_open, self._rec_sustain = {}, {}
 
     def _loop_active(self):
         """Il loop vale per il Play in corso (acceso, con punti validi, e non si sta esportando l'audio)."""
@@ -4208,20 +4287,42 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                 continue
             track = self.tracks[channel]
             if channel in taking:
-                track = track[:taking[channel]]      # il take in corso non si riascolta (il suo loop riparte)
-            looping = loop and self._loop_active()
-            i, n = 0, len(track)
-            while i < n:
-                beat_position, msg_bytes = track[i]
-                step = 1
-                grp = mug73_params.group_at(track, i)
-                if grp is not None:                  # manopola di Mug-73: un solo evento ('M', indice, valore)
-                    msg_bytes, step = MugEvent(grp[0], grp[1]), 4
-                i += step
-                if looping and (beat_position < self.loop_start or beat_position >= self.loop_end):
-                    continue
-                events.append((b2s(beat_position), channel, msg_bytes))
+                track = track[:taking[channel]]      # il take in corso si aggiunge a parte (_with_take)
+            self._track_events(events, channel, track, loop and self._loop_active(), b2s)
         return events
+
+    def _track_events(self, events, channel, track, looping, b2s):
+        """Aggiunge a `events` gli eventi di riproduzione (secondi, traccia, dati) di `track`."""
+        i, n = 0, len(track)
+        while i < n:
+            beat_position, msg_bytes = track[i]
+            step = 1
+            grp = mug73_params.group_at(track, i)
+            if grp is not None:                  # manopola di Mug-73: un solo evento ('M', indice, valore)
+                msg_bytes, step = MugEvent(grp[0], grp[1]), 4
+            i += step
+            if looping and (beat_position < self.loop_start or beat_position >= self.loop_end):
+                continue
+            events.append((b2s(beat_position), channel, msg_bytes))
+
+    def _with_take(self, events):
+        """Record in loop: gli eventi di riproduzione piu' quelli gia' registrati nel take (dal giro dopo si
+        riascoltano). `events` (in cache) non si tocca: si ritorna una copia ordinata."""
+        lo, hi = self._rec_cycle
+        with self._rec_lock:
+            takes = [(ch, self.tracks[ch][start:]) for ch, start in self._record_start_event_index.items()]
+        extra = []
+        for ch, take in takes:
+            # ordinamento stabile: i 4 eventi di una manopola di Mug-73 (stesso beat) restano insieme
+            self._track_events(extra, ch, sorted(take, key=lambda e: e[0]), False, self.tempo.b2s)
+        # le manopole che si stanno registrando le salta gia' l'invio (_rec_touched)
+        extra = [e for e in extra if lo <= e[0] < hi]
+        if not extra:
+            return events
+        merged = list(events)
+        for e in extra:
+            bisect.insort(merged, e, key=lambda x: x[0])
+        return merged
 
     def _playback_loop(self, start_position=None, anchor=None):
         """Loop di riproduzione con supporto solo/mute e loop points. `start_position` (secondi): nel Record
@@ -4238,6 +4339,13 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
         audio = self.audio_active()
         start_time = anchor
         audio_loop = False                       # loop con cui matape sta suonando (False = non ancora partito)
+        # Record in loop: si gira sui punti fissati alla partenza del take, anche senza altre tracce, e
+        # ogni giro riparte all'istante calcolato (lo stesso di _rec_place): note e posizione non scivolano.
+        cycle = self._rec_cycle if self.is_recording else None
+
+        def load():
+            events, key = self._playback_events()
+            return (self._with_take(events), None) if cycle else (events, key)
 
         try:
             while not self.stop_event.is_set():
@@ -4245,15 +4353,15 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                     start_time = time.monotonic()
                                 
                 gen = self._drum_live_gen                       # PRIMA dell'elenco: se cambia nel mezzo si ricarica
-                all_events, ekey = self._playback_events()      # in cache: l'avvio lo ha gia' preparato
+                all_events, ekey = load()                       # in cache: l'avvio lo ha gia' preparato
                 drum_gen = gen
                 event_index = bisect.bisect_left(all_events, initial_position, key=lambda x: x[0])
 
-                if event_index >= len(all_events) and not audio:
+                if event_index >= len(all_events) and not audio and not cycle:
                     break
 
-                loop_on = self._loop_active()
-                loop_end_sec = self.tempo.b2s(self.loop_end) if loop_on else float('inf')
+                loop_on = cycle is not None or self._loop_active()
+                loop_end_sec = cycle[1] if cycle else self.tempo.b2s(self.loop_end) if loop_on else float('inf')
                 audio_end = 0.0
                 if audio:
                     if loop_on and initial_position >= loop_end_sec:
@@ -4282,13 +4390,15 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                         # dall'elenco nuovo, dal punto attuale, senza ripetere
                         # ne' saltare eventi.
                         gen = self._drum_live_gen
-                        all_events, ekey = self._playback_events()
+                        all_events, ekey = load()
                         event_index = bisect.bisect_right(all_events, current_time, key=lambda x: x[0])
                         drum_gen = gen
                     if event_index >= len(all_events):
                         # finite le note: senza audio si chiude il giro; con l'audio si aspetta la sua fine
                         # (o quella del loop)
-                        if not audio or (not loop_on and current_time >= audio_end):
+                        if cycle:
+                            pass                        # in loop si aspetta la fine del giro
+                        elif not audio or (not loop_on and current_time >= audio_end):
                             break
                     self.timeline_position = max(initial_position, current_time)
 
@@ -4332,15 +4442,15 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin):
                 
                 if self.stop_event.is_set():
                     break
-                if not self._loop_active():
+                if not cycle and not self._loop_active():
                     break
                 # Restart from loop_start: rilascio note/sustain del giro (sez. 3.7)
                 self.router.release_tracks(range(16))
-                if audio and current_time >= loop_end_sec:
-                    start_time += loop_end_sec - initial_position       # matape ha gia' girato al campione
+                if (audio or cycle) and current_time >= loop_end_sec:
+                    start_time += loop_end_sec - initial_position       # matape / il Record hanno gia' girato
                 else:
                     start_time, audio_loop = None, False                # riparte adesso, anche l'audio
-                initial_position = self.tempo.b2s(self.loop_start)
+                initial_position = cycle[0] if cycle else self.tempo.b2s(self.loop_start)
                 self.timeline_position = initial_position
 
             if audio and not self.is_recording:
