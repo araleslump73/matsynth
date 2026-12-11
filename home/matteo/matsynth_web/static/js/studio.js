@@ -432,7 +432,7 @@
                 '<span class="st-head-color"></span>' +
                 '<div class="st-head-main">' +
                 '<button type="button" class="st-head-name" data-st-select-track="' + t + '"><span class="st-head-num">' + (t + 1) + '</span><span class="st-led" aria-hidden="true"></span><span class="st-head-label"></span></button>' +
-                '<button type="button" class="st-head-sound" data-st-sound-track="' + t + '" title="' + tx('studio.suono_traccia_tocca') + '"><span class="st-head-src"></span><span class="st-head-snd"></span></button>' +
+                '<button type="button" class="st-head-sound" data-st-sound-track="' + t + '" title="' + tx('studio.suono_traccia_tocca') + '"><span class="st-head-src" title="' + tx('ipk.tocca_per_scegliere') + '"></span><span class="st-head-snd"></span></button>' +
                 '<input type="range" class="st-head-vol pp-range" min="0" max="127" value="100" data-st-vol="' + t + '" aria-label="' + tx('studio.volume_traccia_n', { n: t + 1 }) + '">' +
                 '<button type="button" class="st-auto-btn" data-st-auto="' + t + '" aria-pressed="false" title="' + tx('studio.auto_pulsante') + '" aria-label="' + tx('studio.auto_pulsante_n', { n: t + 1 }) + '"><i class="fas fa-chart-line" aria-hidden="true"></i></button>' +
                 '</div>' +
@@ -1046,6 +1046,13 @@
     }
 
     // Suono della traccia selezionata: dettagli sulla scheda Suono e, sopra, il menu dei suoni.
+    // Griglia degli strumenti (instrument_picker.js, regole di Suona) per la traccia `t`, vicino a `anchor`.
+    function pickInstrument(t, anchor) {
+        var IP = MS.instrumentPicker;
+        if (!IP || !MS.partPanel || model.isAudio(t)) return;
+        IP.open({ t: t, anchor: anchor, api: api, state: state, pp: MS.partPanel, say: toast });
+    }
+
     function openSounds() {
         if (model.isAudio(sel().track)) { showReason(tx('audio.solo_per_le_note')); return; }
         setTab('sound');
@@ -2533,6 +2540,12 @@
             if (b.hasAttribute('data-st-tool')) return setTool(b.getAttribute('data-st-tool'));
             if (b.hasAttribute('data-st-tab')) return setTab(b.getAttribute('data-st-tab'));
             if (b.hasAttribute('data-st-show-track')) return showTrack(Number(b.getAttribute('data-st-show-track')));
+            if (b.hasAttribute('data-st-sound-track') && e.target.closest('.st-head-src')) {
+                // Pillola dello strumento (Pi, Organo, DX7...): seleziona la traccia e apre la griglia degli strumenti.
+                var it = Number(b.getAttribute('data-st-sound-track'));
+                state.setSelection({ kind: 'track', track: it });
+                return pickInstrument(it, e.target.closest('.st-head-src'));
+            }
             if (b.hasAttribute('data-st-sound-track')) {
                 // Riga "sorgente · suono" dell'intestazione: seleziona la traccia e apre il menu dei suoni.
                 state.setSelection({ kind: 'track', track: Number(b.getAttribute('data-st-sound-track')) });

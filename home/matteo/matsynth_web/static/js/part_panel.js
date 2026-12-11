@@ -798,6 +798,13 @@
         var titleEl = el('span', { class: 'pp-title' });
         var destEl = el('span', { class: 'pp-dest' });
         var alertBtn = el('button', { type: 'button', class: 'pp-alert', hidden: true });
+        // Strumento della parte (Pi, Tastiera, Organo, DX7...): la griglia di instrument_picker.js, regole di Suona.
+        var instBtn = el('button', { type: 'button', class: 'pp-btn pp-inst', 'aria-haspopup': 'dialog', title: tx('ipk.tocca_per_scegliere') },
+            [el('i', { class: 'fas fa-exchange-alt', 'aria-hidden': 'true' }), ' ' + tx('ipk.strumento')]);
+        instBtn.addEventListener('click', function () {
+            var IP = root.MatSynth && root.MatSynth.instrumentPicker;
+            if (IP) IP.open({ t: partId, anchor: instBtn, api: api, state: state, pp: root.MatSynth.partPanel, say: say });
+        });
         var soundName = el('strong', { class: 'pp-soundname' });
         var soundDetail = el('small', { class: 'pp-sounddetail' });
         var soundIcon = el('i', { class: 'fas fa-chevron-down pp-soundcaret', 'aria-hidden': 'true' });
@@ -830,7 +837,7 @@
         var statusEl = el('p', { class: 'pp-status', role: 'status', 'aria-live': 'polite' });
 
         container.appendChild(el('div', { class: 'pp-head' }, [
-            el('div', { class: 'pp-titlerow' }, [titleEl, destEl, alertBtn]),
+            el('div', { class: 'pp-titlerow' }, [titleEl, destEl, alertBtn, instBtn]),
             el('div', { class: 'pp-soundrow' }, [prevBtn, changeBtn, nextBtn, editBtn]),
             volHost
         ]));

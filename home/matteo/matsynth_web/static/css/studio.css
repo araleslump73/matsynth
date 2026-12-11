@@ -344,6 +344,11 @@
 }
 .st-head-sound:hover { background: #1b2531; color: #fff; }
 .st-head-src { flex: 0 0 auto; padding: 0 6px; border-radius: 999px; border: 1px solid #3c5568; color: #cfe8f3; font-weight: 700; font-size: 0.66rem; line-height: 16px; }
+/* la pillola apre la griglia degli strumenti (instrument_picker.js): freccina e bersaglio piu' grande del disegno */
+.st-head-src { position: relative; }
+.st-head-src::after { content: "\25BE"; margin-left: 3px; opacity: 0.75; }
+.st-head-src::before { content: ""; position: absolute; inset: -10px -6px; }
+.st-head-src:hover { filter: brightness(1.25); box-shadow: 0 0 8px rgba(0, 212, 255, 0.35); }
 .st-head-src[data-src="keyboard"] { border-color: #b388ff; color: #e2d2ff; }
 .st-head-src[data-src="external"] { border-color: #c9a227; color: #f0dc95; }
 /* Organo e Mug-73: l'intestazione veste il mobile dello strumento (stessi materiali del mixer di Suona, live.css).
@@ -413,8 +418,6 @@
 }
 .st-head[data-inst="dx7"] .st-head-num { color: #3fd0c0; text-shadow: 0 0 6px rgba(63, 208, 192, 0.45); }
 .st-head[data-inst="dx7"] .st-head-sound:hover { background: rgba(63, 208, 192, 0.08); }
-/* con la voce nell'LCD il mobile dice gia' "DX7": la pillola lascia il posto al nome */
-.st-head[data-inst="dx7"] .st-head-sound:has(.st-head-snd:not(:empty)) .st-head-src { display: none; }
 .st-head-src[data-src="dx7"] {
     padding: 0 4px; border-color: #0b3a35; border-radius: 3px; color: #10302c; font-family: "Courier New", ui-monospace, monospace; font-weight: 900; font-size: 0.64rem; letter-spacing: 0.5px;
     background: linear-gradient(180deg, #7fe6da, #3bb8aa); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 1px 0 #000;

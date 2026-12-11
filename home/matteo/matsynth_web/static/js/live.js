@@ -557,7 +557,7 @@
             var sLed = h('span', { class: 'lv-led', 'aria-hidden': 'true' });
             var sel = h('button', { type: 'button', class: 'lv-strip-sel', 'data-act': 'select', 'aria-pressed': 'false' }, [
                 h('span', { class: 'lv-strip-top' }, [h('span', { class: 'lv-strip-n', text: String(i + 1) }), sLed, sFlag]), sName]);
-            var src = h('button', { type: 'button', class: 'lv-strip-src', 'data-act': 'source' });
+            var src = h('button', { type: 'button', class: 'lv-strip-src', 'data-act': 'source', 'aria-haspopup': 'dialog' });
             var fill = h('span', { class: 'lv-fader-fill' });
             var fader = h('div', { class: 'lv-fader', role: 'slider', tabindex: '0', 'aria-valuemin': '0', 'aria-valuemax': '127',
                 'aria-valuenow': '100', 'aria-orientation': 'vertical', 'aria-label': tx('live.volume_parte') + (i + 1) }, [
@@ -933,8 +933,8 @@
                     r.srcKey = sk;
                     r.src.textContent = so.label;
                     r.src.setAttribute('data-src', so.kind);
-                    r.src.setAttribute('aria-label', tx('live.parte') + (k + 1) + tx('live.suona_con') + so.label + '. Tocca per cambiare sorgente');
-                    r.src.title = tx('live.suona_con_2') + (so.kind === 'pi' ? tx('live.il_pi_fluidsynth') : so.label) + tx('live.tocca_per_cambiare_pi_tastiera');
+                    r.src.setAttribute('aria-label', tx('live.parte') + (k + 1) + tx('live.suona_con') + so.label + '. ' + tx('ipk.tocca_per_scegliere'));
+                    r.src.title = tx('live.suona_con_2') + (so.kind === 'pi' ? tx('live.il_pi_fluidsynth') : so.label) + '. ' + tx('ipk.tocca_per_scegliere');
                 }
                 r.src.disabled = !part || !!srcBusy[k];
                 var dev = pp.isExternal(part) ? pp.devices.get(part.destination.device_alias) : null;
@@ -1052,53 +1052,14 @@
             });
         }
 
-        /* Sorgente Pi / Tastiera: un tocco. L'ultimo suono interno si ricorda per parte (preferenze), cosi' tornando
-         * al Pi la parte riprende il suono che aveva invece del predefinito del canale. */
+        /* Strumento della traccia: il tocco sulla pillola apre la griglia degli strumenti (instrument_picker.js). L'ultimo
+         * suono interno si ricorda per parte (preferenze), cosi' tornando al Pi la parte riprende il suono che aveva. */
 
-        function toggleSource(t) {
-            var part = state.getPart(t);
-            if (!part || srcBusy[t]) return;
-            var cur = sourceOf(part).kind;
-            var mem = state.getPref('livePiSound', {}) || {};
-            var inAlias = part.input ? part.input.device_alias : null;
-            var target;
-            function go() {
-                var kbDev = inAlias ? pp.devices.get(inAlias) : null;
-                var daw = state.get('daw'), others = [];
-                for (var k = 0; k < 16; k++) if (k !== t && trackActive(daw, k)) others.push(state.getPart(k));
-                target = nextSource(cur, { keyboard: deviceReady(kbDev), mug73: deviceReady(pp.devices.get(MUG73_ALIAS)),
-                    epiano: deviceReady(pp.devices.get(EPIANO_ALIAS)), solina: deviceReady(pp.devices.get(SOLINA_ALIAS)),
-                    dx7: deviceReady(pp.devices.get(DX7_ALIAS)),
-                    // tre tastiere, tre tracce al massimo: oltre, l'organo non si propone
-                    organ: deviceReady(pp.devices.get(ORGAN_ALIAS)) && freeManual(others) !== null });
-                var plan = sourcePatch(part, target, inAlias && pp.devices.loaded ? kbDev : undefined, mem[t], others);
-                if (plan.error) { mixSay(plan.error, 'warn'); return; }
-                if (cur === 'pi' && part.sound) {
-                    var next = Object.assign({}, mem);
-                    next[t] = { sound: part.sound, cc: part.cc || {} };
-                    state.setPref('livePiSound', next);
-                }
-                srcBusy[t] = true;
-                strips[t].src.disabled = true;
-                api.request('PATCH', '/api/parts/' + t, plan.patch).then(function (r) {
-                    srcBusy[t] = false;
-                    strips[t].src.disabled = false;
-                    if (!r.ok) { mixSay(tx('live.parte') + (t + 1) + ': ' + pp.errorText(r), 'error'); return; }
-                    if (r.body && r.body.part) state.mergePartsUpdate({ parts: [r.body.part], runtime: r.body.runtime ? [r.body.runtime] : undefined, conflicts: r.body.conflicts });
-                    var dch = plan.patch.destination.channel + 1;
-                    mixSay(target === 'keyboard' ? tx('live.parte') + (t + 1) + tx('live.suona_con_la_tastiera_canale') + dch + tx('live.il_pi_registra_e_in')
-                        : target === 'organ' ? tx('live.parte') + (t + 1) + tx('live.suona_con_l_organo') + dch + ').'
-                        : target === 'epiano' ? tx('live.parte') + (t + 1) + tx('live.suona_con_il_piano_elettrico') + dch + ').'
-                        : target === 'solina' ? tx('live.parte') + (t + 1) + tx('live.suona_con_la_solina') + dch + ').'
-                        : target === 'dx7' ? tx('live.parte') + (t + 1) + tx('live.suona_con_il_dx7') + dch + ').'
-                        : target === 'mug73' ? tx('live.parte') + (t + 1) + tx('live.suona_con_mug_73_canale') + dch + ').'
-                        : tx('live.parte') + (t + 1) + tx('live.suona_con_il_pi'), 'ok');
-                    // prima traccia dell'organo: una, due tastiere o l'organo completo (organ_panel.js)
-                    var OP = MS.organPanel;
-                    if (target === 'organ' && OP && OP.offerPlan) OP.offerPlan({ api: api, state: state, say: mixSay, errorText: pp.errorText });
-                });
-            }
-            if (!pp.devices.loaded) pp.devices.load(false).then(go); else go();
+        function pickSource(t) {
+            var IP = MS.instrumentPicker;
+            if (!IP || !state.getPart(t) || IP.isBusy(t)) return;
+            IP.open({ t: t, anchor: strips[t].src, api: api, state: state, pp: pp, say: mixSay,
+                onBusy: function (k, on) { srcBusy[k] = on; if (strips[k]) strips[k].src.disabled = on; } });
         }
 
 
@@ -1193,7 +1154,7 @@
             if (act === 'add') { askNewTrack(); return; }
             var t = stripOf(b);
             if (act === 'select') { selectPart(t); return; }
-            if (act === 'source') { toggleSource(t); return; }
+            if (act === 'source') { pickSource(t); return; }
             // la targhetta porta al pannello in fondo alla vista: prima si seleziona una traccia Mug-73
             if (act === 'mug73') {
                 if (sourceOf(state.getPart(selected)).kind !== 'mug73' || (audio && audio.selected() !== null)) selectPart(t);

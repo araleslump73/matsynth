@@ -1,0 +1,102 @@
+/* MatSynth - instrument_picker.css
+ * Griglia degli strumenti (instrument_picker.js). Ogni casella veste i materiali del suo strumento, gli stessi delle
+ * intestazioni di Studio e del mixer di Suona: legno per l'organo, ardesia e arancio per Mug-73, tolex e feltro rosso
+ * per il piano elettrico, pannello scuro con LCD per il DX7. Lo strumento in uso si accende (bordo e alone). */
+
+.ipk-back { position: fixed; inset: 0; z-index: 1090; background: rgba(4, 6, 12, 0); transition: background 0.18s ease; }
+.ipk-back.is-in { background: rgba(4, 6, 12, 0.35); }
+
+.ipk {
+    position: fixed; z-index: 1091; width: min(460px, calc(100vw - 16px)); padding: 10px;
+    border: 1px solid #2f3a52; border-radius: 14px; color: var(--ms-text, #e6e6ee);
+    background:
+        radial-gradient(120% 80% at 0% 0%, rgba(0, 212, 255, 0.10), transparent 60%),
+        linear-gradient(180deg, #161a26 0%, #0f121b 100%);
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(0, 212, 255, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    opacity: 0; transform: translateY(-6px) scale(0.98); transform-origin: top left;
+    transition: opacity 0.16s ease, transform 0.16s cubic-bezier(0.2, 0.8, 0.3, 1.2);
+}
+.ipk.is-in { opacity: 1; transform: none; }
+.ipk.is-sheet {
+    left: 0; right: 0; bottom: 0; top: auto; width: auto; max-height: 85vh; overflow-y: auto;
+    border-radius: 18px 18px 0 0; padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    transform: translateY(24px);
+}
+.ipk.is-sheet.is-in { transform: none; }
+
+.ipk-head { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; }
+.ipk-title { flex: 1 1 auto; font-weight: 800; font-size: 0.9rem; letter-spacing: 0.04em; text-transform: uppercase; color: #cfe8f3; }
+.ipk-close {
+    flex: 0 0 auto; width: var(--ms-touch, 44px); height: var(--ms-touch, 44px); margin: -6px -4px -6px 0;
+    border: 0; border-radius: 50%; background: transparent; color: var(--ms-text-dim, #9a9cb0); font-size: 1rem;
+}
+.ipk-close:hover { background: rgba(255, 255, 255, 0.06); color: #fff; }
+
+.ipk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 8px; }
+.ipk.is-sheet .ipk-grid { grid-template-columns: repeat(2, 1fr); }
+
+.ipk-tile {
+    --ipk-glow: 0, 212, 255;
+    position: relative; display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-end; gap: 2px;
+    min-height: 78px; padding: 10px 10px 9px; overflow: hidden; text-align: left; cursor: pointer; touch-action: manipulation;
+    border: 1px solid #2c3548; border-radius: 11px; color: #eef3f8;
+    background: linear-gradient(160deg, #1d2433 0%, #141925 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 2px 6px rgba(0, 0, 0, 0.35);
+    transition: transform 0.12s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+.ipk-tile:hover { transform: translateY(-1px); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 6px 16px rgba(0, 0, 0, 0.45), 0 0 14px rgba(var(--ipk-glow), 0.22); }
+.ipk-tile:active { transform: translateY(1px) scale(0.985); }
+.ipk-tile:focus-visible { outline: none; box-shadow: var(--ms-focus, 0 0 0 3px rgba(0, 212, 255, 0.55)); }
+.ipk-tile[aria-pressed="true"] {
+    border-color: rgb(var(--ipk-glow));
+    box-shadow: 0 0 0 1px rgb(var(--ipk-glow)), 0 0 18px rgba(var(--ipk-glow), 0.45), inset 0 0 22px rgba(var(--ipk-glow), 0.14);
+    animation: ipk-pulse 2.4s ease-in-out infinite;
+}
+@keyframes ipk-pulse {
+    50% { box-shadow: 0 0 0 1px rgb(var(--ipk-glow)), 0 0 26px rgba(var(--ipk-glow), 0.6), inset 0 0 26px rgba(var(--ipk-glow), 0.2); }
+}
+@media (prefers-reduced-motion: reduce) { .ipk, .ipk-back, .ipk-tile { transition: none; } .ipk-tile[aria-pressed="true"] { animation: none; } }
+.ipk-tile[aria-disabled="true"] { cursor: not-allowed; filter: grayscale(0.85) brightness(0.6); box-shadow: none; transform: none; }
+
+.ipk-icon { position: absolute; top: 9px; right: 10px; font-size: 1.35rem; opacity: 0.85; color: rgb(var(--ipk-glow)); text-shadow: 0 0 10px rgba(var(--ipk-glow), 0.5); }
+.ipk-on { position: absolute; top: 9px; left: 10px; font-size: 0.8rem; color: rgb(var(--ipk-glow)); }
+.ipk-plate { font-weight: 800; font-size: 0.95rem; line-height: 1.15; }
+.ipk-sub, .ipk-why { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.7rem; }
+.ipk-sub { color: rgba(238, 243, 248, 0.7); }
+.ipk-why { color: #ffcf6b; font-weight: 600; }
+
+/* ── materiali per strumento ── */
+.ipk-tile[data-ipk="pi"] { --ipk-glow: 0, 212, 255; background: radial-gradient(120% 120% at 100% 0%, rgba(0, 212, 255, 0.18), transparent 55%), linear-gradient(160deg, #13283a, #0c1724); }
+.ipk-tile[data-ipk="keyboard"] { --ipk-glow: 179, 136, 255; background: radial-gradient(120% 120% at 100% 0%, rgba(179, 136, 255, 0.2), transparent 55%), linear-gradient(160deg, #2d1f3d, #1a1226); }
+.ipk-tile[data-ipk="mug73"] { --ipk-glow: 240, 164, 58; border-color: #3b4d4b; background: linear-gradient(180deg, #2a403e 0%, #1a2827 100%); box-shadow: inset 0 -3px 0 #6a3b1f, inset 0 1px 0 rgba(238, 228, 204, 0.08); }
+.ipk-tile[data-ipk="mug73"] .ipk-plate { color: #f0a43a; font-family: "Barlow Condensed", "Arial Narrow", sans-serif; letter-spacing: 0.08em; text-transform: uppercase; }
+.ipk-tile[data-ipk="organ"] {
+    --ipk-glow: 233, 199, 125; border-color: #2a1608;
+    background:
+        repeating-linear-gradient(90deg, rgba(0, 0, 0, 0) 0 9px, rgba(0, 0, 0, 0.08) 9px 10px, rgba(0, 0, 0, 0) 10px 23px, rgba(255, 210, 160, 0.05) 23px 24px),
+        linear-gradient(180deg, #5a3218 0%, #46260f 55%, #3a1f0c 100%);
+}
+.ipk-tile[data-ipk="organ"] .ipk-plate { color: #f6e6cc; text-shadow: 0 1px 0 #000; }
+.ipk-tile[data-ipk="epiano"] {
+    --ipk-glow: 230, 70, 60; border-color: #2b2b2a;
+    background: repeating-radial-gradient(circle at 2px 3px, rgba(255, 255, 255, 0.05) 0 1px, transparent 1px 5px), linear-gradient(180deg, #1d1b1a 0%, #121110 100%);
+    box-shadow: inset 0 -4px 0 #7c140e, inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.ipk-tile[data-ipk="epiano"] .ipk-plate { font-family: Georgia, "Times New Roman", serif; font-style: italic; color: #ece6d6; }
+.ipk-tile[data-ipk="solina"] {
+    --ipk-glow: 255, 140, 60; border-color: #4a2a12;
+    background: radial-gradient(130% 120% at 100% 0%, rgba(255, 160, 80, 0.22), transparent 55%), linear-gradient(160deg, #3a2414 0%, #20140b 100%);
+}
+.ipk-tile[data-ipk="solina"] .ipk-plate { color: #ffd9b0; letter-spacing: 0.06em; }
+.ipk-tile[data-ipk="dx7"] {
+    --ipk-glow: 63, 208, 192; border-color: #0b3a35;
+    background: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.025) 0 1px, transparent 1px 3px), linear-gradient(180deg, #2d2925 0%, #141210 100%);
+    box-shadow: inset 0 -3px 0 #3fd0c0, inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.ipk-tile[data-ipk="dx7"] .ipk-plate {
+    padding: 0 5px; border-radius: 2px; font-family: "Courier New", ui-monospace, monospace; letter-spacing: 0.08em; color: #17220a;
+    background: linear-gradient(180deg, #c3dd62, #9cc23d); box-shadow: 0 0 8px rgba(170, 220, 80, 0.3);
+}
+
+/* Pulsante "Strumento" nella testata del pannello traccia */
+.pp-titlerow .pp-inst { flex: 0 0 auto; align-self: center; margin: -10px 0; white-space: nowrap; font-size: 0.78rem; }
