@@ -222,7 +222,7 @@
         var fills = [$('ls-fill-l'), $('ls-fill-r')], pk = [$('ls-peak-l'), $('ls-peak-r')];
         function frame() {
             meterRaf = 0;
-            if (!s) { fills.forEach(function (f) { f.style.transform = 'scaleX(0)'; }); pk.forEach(function (p) { p.style.opacity = 0; }); btn.style.removeProperty('--ls-lvl'); return; }
+            if (!s) { fills.forEach(function (f) { f.style.clipPath = 'inset(0 100% 0 0)'; }); pk.forEach(function (p) { p.style.opacity = 0; }); btn.style.removeProperty('--ls-lvl'); return; }
             housekeeping(s, Date.now());
             var lv = [level(anL), level(anR)], loud = 0;
             for (var c = 0; c < 2; c++) {
@@ -232,7 +232,7 @@
                 if (x >= peakHold[c]) peakHold[c] = x; else peakHold[c] = Math.max(0, peakHold[c] - 0.006);
                 loud = Math.max(loud, peaks[c]);
                 if (!pop.hidden) {
-                    fills[c].style.transform = 'scaleX(' + peaks[c].toFixed(3) + ')';
+                    fills[c].style.clipPath = 'inset(0 ' + ((1 - peaks[c]) * 100).toFixed(1) + '% 0 0)';
                     pk[c].style.left = (peakHold[c] * 100).toFixed(1) + '%';
                     pk[c].style.opacity = peakHold[c] > 0.02 ? 1 : 0;
                     pk[c].classList.toggle('is-hot', peakHold[c] > 0.97);

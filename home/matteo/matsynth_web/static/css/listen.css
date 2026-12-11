@@ -63,7 +63,7 @@
 .ls-ch { flex: 0 0 auto; width: 10px; font-size: 0.62rem; font-weight: 800; color: #6f8c86; }
 .ls-track { position: relative; flex: 1 1 auto; height: 7px; border-radius: 4px; overflow: hidden; background: repeating-linear-gradient(90deg, #1b2523 0 6px, #141b1a 6px 7px); }
 .ls-fill {
-    position: absolute; inset: 0; transform-origin: left; transform: scaleX(0); border-radius: 4px;
+    position: absolute; inset: 0; clip-path: inset(0 100% 0 0); border-radius: 4px;
     background: linear-gradient(90deg, var(--ls-deep), var(--ls) 60%, #eeff41 85%, #ff5252); background-size: 100% 100%;
     box-shadow: 0 0 10px var(--ls-glow);
 }
@@ -104,7 +104,6 @@
     .ls-pop.is-on::before { animation: ls-shine 3s linear infinite; }
     .ls-pop.is-on .ls-icon::after { animation: ls-ring 2.4s ease-out infinite; }
     .ls-pop.is-connecting .ls-icon { animation: ls-blink 0.9s ease-in-out infinite; }
-    .ls-fill { transition: transform 0.05s linear; }
 }
 @keyframes ls-pop-in { from { opacity: 0; transform: translateY(-8px) scale(0.94); } }
 @keyframes ls-shine { from { background-position: 200% 0; } to { background-position: -200% 0; } }
