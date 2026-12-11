@@ -4,7 +4,7 @@
  * Stop, chiudere la pagina o perdere la rete lo spengono.
  *
  * Due formati:
- * - pcm  : fetch in streaming, "MLPC" + frequenza poi PCM 16 bit stereo; blocchi da 40 ms messi in coda con
+ * - pcm  : fetch in streaming, "MLPC" + frequenza poi PCM 16 bit stereo; blocchi da 20 ms messi in coda con
  *          AudioBufferSourceNode a istanti precisi. Il "margine" e' il ritardo voluto contro i vuoti del WiFi.
  *          Funziona anche su http:// (niente AudioWorklet ne' WebCodecs, che vogliono https).
  * - opus : Ogg Opus in un <audio>: lo decodifica il browser. Ritardo piu' alto; se resta troppo indietro si salta
@@ -15,7 +15,7 @@
     var I = window.MatSynth && window.MatSynth.i18n;
     function t(k, p) { return I ? I.t(k, p) : k; }
 
-    var CHUNK_S = 0.04;          // durata di un blocco PCM
+    var CHUNK_S = 0.02;          // durata di un blocco PCM (piu' corto = meno ritardo minimo)
     var MAX_AHEAD_S = 0.8;       // oltre margine + questo si scarta (orologi del Pi e del PC diversi, raffiche)
     var STORE = 'ms.listen';
 
@@ -36,7 +36,7 @@
     function ensureCtx() {
         if (ctx) return ctx;
         var AC = window.AudioContext || window.webkitAudioContext;
-        ctx = new AC({ latencyHint: 'playback' });
+        ctx = new AC({ latencyHint: 'interactive' });
         gain = ctx.createGain();
         gain.gain.value = volGain();
         var split = ctx.createChannelSplitter(2);

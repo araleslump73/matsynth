@@ -151,7 +151,7 @@
                 <label class="ls-field" id="ls-kbps-field" hidden><span>{{ t('listen.qualita') }}</span>
                     <select id="ls-kbps">{% for k in [64, 96, 128, 192] %}<option value="{{ k }}"{% if k == 96 %} selected{% endif %}>{{ k }}</option>{% endfor %}</select></label>
                 <label class="ls-field" id="ls-buf-field"><span>{{ t('listen.margine') }}</span>
-                    <select id="ls-buf">{% for ms in [80, 150, 300, 600] %}<option value="{{ ms }}"{% if ms == 150 %} selected{% endif %}>{{ ms }} ms</option>{% endfor %}</select></label>
+                    <select id="ls-buf">{% for ms in [20, 40, 60, 80, 150, 300, 600] %}<option value="{{ ms }}"{% if ms == 150 %} selected{% endif %}>{{ ms }} ms</option>{% endfor %}</select></label>
             </div>
             <div class="ls-vol"><i class="fas fa-volume-up" aria-hidden="true"></i><input type="range" id="ls-vol" class="ls-range" min="0" max="100" value="80" aria-label="{{ t('listen.volume') }}"><output id="ls-vol-val" for="ls-vol">80%</output></div>
             <p class="ls-note" id="ls-note">{{ t('listen.nota') }}</p>
