@@ -4,8 +4,9 @@
 
 Gira solo sul PC (come tools/guitar_compare.py, di cui usa le misure). Per ogni tocco, mediando note 45/55/64 a velocity
 80 e 120: spettro dei primi 30 ms a terzi d'ottava (relativo al totale) e centroide spettrale a 0,05 / 0,5 / 1 s.
-Il centroide a 0,5 s e' il timbro che resta all'orecchio: obiettivo polpastrello ~0,7x e plettro ~1,3-1,4x l'unghia
-(due nylon vere differiscono gia' del 30%, sotto quella soglia il tocco non si sente). Volumi: guitar_test level.
+Il centroide a 0,5 s e' il timbro che resta all'orecchio: obiettivo polpastrello ~0,7-0,9x e plettro ~1,1-1,4x l'unghia
+(due nylon vere differiscono gia' del 30%, sotto quella soglia il tocco non si sente; sui campioni CC0 di Meta-open-sound
+a 0,5 s: dito 470 Hz, plettro leggero 590, plettro forte 690). Volumi: guitar_test level.
 """
 
 import argparse

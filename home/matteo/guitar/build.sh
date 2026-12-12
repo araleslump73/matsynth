@@ -1,5 +1,6 @@
 #!/bin/bash
-# Compila guitard (chitarra classica di MatSynth, guitard.cpp: DSP proprio, nessuna sorgente esterna) per il Pi Zero 2 W:
+# Compila guitard (chitarra classica di MatSynth, guitard.cpp + guitard_flat_engine.h, la classica di prima per il
+# tocco "Nessuno": DSP proprio, nessuna sorgente esterna) per il Pi Zero 2 W:
 # Debian 13, aarch64, Cortex-A53. Serve Docker con qemu (come home/matteo/epiano/build.sh). Risultato: ./guitard,
 # da copiare sul Pi in /home/matteo/guitar/.
 #   bash home/matteo/guitar/build.sh

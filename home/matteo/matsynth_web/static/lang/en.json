@@ -2407,6 +2407,7 @@
  "guitar.t_finger": "Fingertip",
  "guitar.t_nail": "Nail",
  "guitar.t_pick": "Pick",
+ "guitar.t_none": "None",
  "guitar.preset_pick": "Pick",
  "guitar.g_strum": "Strum",
  "guitar.g_filtro": "Filter",

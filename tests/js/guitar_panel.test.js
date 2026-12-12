@@ -42,6 +42,13 @@ test('segmentOf: stesse fasce di guitard.cpp', () => {
     Object.keys(GT.SEGMENTS).forEach((k) => GT.SEGMENTS[k].forEach((o) => assert.equal(GT.segmentOf(k, o[1]), o[0], k)));
 });
 
+test('touchChoice: "Nessuno" (flat da 64, la classica di prima) prevale sulle fasce del tocco', () => {
+    assert.equal(GT.touchChoice({ touch: 110, flat: 0 }), 'pick');
+    assert.equal(GT.touchChoice({ touch: 110, flat: 63 }), 'pick');
+    assert.equal(GT.touchChoice({ touch: 110, flat: 64 }), 'none');
+    assert.equal(GT.touchChoice({ touch: 20 }), 'finger');   // stato salvato prima del comando flat
+});
+
 test('knobText: grandezze vere (durata del Mi basso come guitard.cpp)', () => {
     assert.equal(GT.knobText('decay', 0), '2,0 s');
     assert.equal(GT.knobText('decay', 127), '22,0 s');

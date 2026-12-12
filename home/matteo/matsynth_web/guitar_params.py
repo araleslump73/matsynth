@@ -14,6 +14,7 @@ Comandi e preset di fabbrica sono gli stessi di guitard.cpp (tabelle GUITAR-*): 
 # fasce dei comandi a scatti (guitard.cpp): valori che il pannello manda per ogni scelta
 STRUM_STEPS = {'off': 0, 'down': 40, 'alternate': 80, 'up': 112}
 TOUCH_STEPS = {'finger': 20, 'nail': 64, 'pick': 110}   # polpastrello / unghia / plettro
+# tocco "Nessuno" = comando a parte `flat` (CC83), non una fascia del CC82: preset e scene salvati restano validi
 BEND_STEPS = {2: 0, 5: 64, 12: 110}
 SWITCH_ON = 127
 
@@ -80,14 +81,15 @@ CLASSICAL = ModelParams('cguitar', 'Classica', {
     'bend_range':  (79, 0),     # escursione del pitch bend: 2 / 5 / 12 semitoni (BEND_STEPS)
     'palm':        (81, 0),     # palm mute (si somma alla ruota di modulazione)
     'touch':       (82, 64),    # tocco: polpastrello / unghia / plettro (TOUCH_STEPS)
+    'flat':        (83, 0),     # tocco "Nessuno": da 64 suona la classica di prima, senza tocchi (stesso guitard)
 }, (
-    # bright, pluck, body, decay, strum, strum_speed, legato, noise, harmonics, bend_range, palm, touch
-    ('nylon',    'Nylon',       (64, 64, 64, 64, 0, 50, 0, 40, 0, 0, 0, 64)),
-    ('dark',     'Nylon scuro', (35, 90, 90, 60, 0, 50, 0, 25, 0, 0, 0, 20)),
-    ('flamenco', 'Flamenco',    (100, 30, 60, 50, 80, 90, 0, 60, 0, 0, 0, 64)),
-    ('arpeggio', 'Arpeggio',    (70, 70, 70, 85, 0, 50, 20, 30, 0, 0, 0, 64)),
-    ('harmonic', 'Armonici',    (80, 64, 64, 90, 0, 50, 0, 20, 127, 0, 0, 64)),
-    ('pick',     'Plettro',     (75, 40, 50, 64, 0, 60, 0, 40, 0, 0, 0, 110)),
+    # bright, pluck, body, decay, strum, strum_speed, legato, noise, harmonics, bend_range, palm, touch, flat
+    ('nylon',    'Nylon',       (64, 64, 64, 64, 0, 50, 0, 40, 0, 0, 0, 64, 0)),
+    ('dark',     'Nylon scuro', (35, 90, 90, 60, 0, 50, 0, 25, 0, 0, 0, 20, 0)),
+    ('flamenco', 'Flamenco',    (100, 30, 60, 50, 80, 90, 0, 60, 0, 0, 0, 64, 0)),
+    ('arpeggio', 'Arpeggio',    (70, 70, 70, 85, 0, 50, 20, 30, 0, 0, 0, 64, 0)),
+    ('harmonic', 'Armonici',    (80, 64, 64, 90, 0, 50, 0, 20, 127, 0, 0, 64, 0)),
+    ('pick',     'Plettro',     (75, 40, 50, 64, 0, 60, 0, 40, 0, 0, 0, 110, 0)),
 ))
 
 MODELS = {CLASSICAL.KEY: CLASSICAL}

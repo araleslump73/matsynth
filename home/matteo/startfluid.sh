@@ -75,7 +75,8 @@ SOLINA_BIN="/home/matteo/solina/solinad"
 DX7=$(jq -r '.dx7 // false' "$STATE_FILE" 2>/dev/null)
 DX7_BIN="/home/matteo/dx7/dx7d"
 # "cguitar": true  avvia la chitarra classica guitard (home/matteo/guitar, DSP proprio, porta MIDI ALSA "Classica").
-# Le altre chitarre dello strumento Chitarra sono del SoundFont (FluidSynth).
+# Le altre chitarre dello strumento Chitarra sono del SoundFont (FluidSynth). La classica di prima (tocco "Nessuno",
+# CC83) e' dentro lo stesso guitard.
 CGUITAR=$(jq -r '.cguitar // false' "$STATE_FILE" 2>/dev/null)
 GUITAR_BIN="/home/matteo/guitar/guitard"
 # "organ": true  avvia l'organo Hammond setBfree (apt install setbfree a2jmidid).

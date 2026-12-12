@@ -30,10 +30,10 @@
     var STRUM = ['strum', 'strum_speed'];               // in cima, per ogni modello
     // comandi della Classica fuori dallo strum, a gruppi (guitar_params.CLASSICAL)
     var LAYOUT = [['tono', ['bright', 'pluck', 'body', 'decay']], ['tecnica', ['legato', 'bend_range', 'harmonics']],
-        ['mano', ['touch', 'palm', 'noise']]];
+        ['mano', ['touch', 'flat', 'palm', 'noise']]];   // `flat` = il pulsante "Nessuno" del tocco, non un comando a se'
     // valori iniziali = preset "Nylon" (guitar_params.py)
     var DEFAULTS = { bright: 64, pluck: 64, body: 64, decay: 64, strum: 0, strum_speed: 50, legato: 0, noise: 40,
-        harmonics: 0, bend_range: 0, palm: 0, touch: 64 };
+        harmonics: 0, bend_range: 0, palm: 0, touch: 64, flat: 0 };
     // comandi a scatti: [id della scelta, valore mandato], stesse fasce di guitard.cpp (guitar_params.*_STEPS)
     var SEGMENTS = {
         strum: [['off', 0], ['down', 40], ['alternate', 80], ['up', 112]],
@@ -57,6 +57,9 @@
         var i = v < 43 ? 0 : v < 86 ? 1 : 2;
         return SEGMENTS[name][i][0];
     }
+
+    // Scelta del tocco da mostrare: "Nessuno" (la classica di prima, CC83 `flat` da 64) prevale sulle tre fasce del CC82.
+    function touchChoice(values) { return (Number(values.flat) || 0) >= 64 ? 'none' : segmentOf('touch', values.touch); }
 
     function pct(v) { return Math.round(v * 100 / 127) + '%'; }
     function secs(t) { return (t < 1 ? Math.round(t * 1000) + ' ms' : t.toFixed(1).replace('.', ',') + ' s'); }
@@ -89,7 +92,7 @@
         harmonics: 'guitar.c_harmonics', bend_range: 'guitar.c_bend_range', palm: 'guitar.c_palm', touch: 'guitar.c_touch' };
     var GROUP_KEYS = { tono: 'guitar.g_tono', tecnica: 'guitar.g_tecnica', mano: 'guitar.g_mano' };
     var CHOICE_KEYS = { off: 'guitar.s_off', down: 'guitar.s_down', alternate: 'guitar.s_alternate', up: 'guitar.s_up',
-        finger: 'guitar.t_finger', nail: 'guitar.t_nail', pick: 'guitar.t_pick' };
+        finger: 'guitar.t_finger', nail: 'guitar.t_nail', pick: 'guitar.t_pick', none: 'guitar.t_none' };
     var STRUM_ICON = { off: 'fa-ban', down: 'fa-arrow-down', alternate: 'fa-exchange-alt', up: 'fa-arrow-up' };
 
     function presetLabel(p) { return !p.user && PRESET_KEYS[p.id] ? tx(PRESET_KEYS[p.id]) : String(p.name || p.id); }
@@ -125,8 +128,9 @@
     /* ══════════════════ DOM ══════════════════ */
 
     var uid = 0;
-    // icone del tocco: dito, unghia, plettro (disegnate, cosi' non dipendono dal set di icone)
+    // icone del tocco: nessuno, dito, unghia, plettro (disegnate, cosi' non dipendono dal set di icone)
     var TOUCH_SVG = {
+        none: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 2.4c1.7 0 3.3.6 4.6 1.5L5.9 16.6A7.6 7.6 0 0 1 12 4.4zm0 15.2c-1.7 0-3.3-.6-4.6-1.5L18.1 7.4A7.6 7.6 0 0 1 12 19.6z',
         finger: 'M9 22c-2.8 0-5-2.2-5-5v-6c0-.8.7-1.5 1.5-1.5S7 10.2 7 11v2V4.5C7 3.7 7.7 3 8.5 3S10 3.7 10 4.5V11l.1-1.5c0-.8.7-1.5 1.5-1.5s1.5.7 1.5 1.5V11V10c0-.8.7-1.5 1.5-1.5s1.4.7 1.4 1.5v1.2c0-.8.7-1.4 1.5-1.4S19 11.4 19 12.2V16c0 3.3-2.7 6-6 6H9z',
         nail: 'M12 2c2.6 0 4.5 2.2 4.5 4.8V20c0 1.1-.9 2-2 2h-5c-1.1 0-2-.9-2-2V6.8C7.5 4.2 9.4 2 12 2zm0 1.6c-1.6 0-2.8 1.3-2.8 3.2 0 1.2 1.2 2 2.8 2s2.8-.8 2.8-2c0-1.9-1.2-3.2-2.8-3.2z',
         pick: 'M12 22C8 18.5 3 12 3 7.5 3 4 6.8 2 12 2s9 2 9 5.5C21 12 16 18.5 12 22z'
@@ -329,10 +333,10 @@
             Object.keys(switches).forEach(function (k) { switches[k].setAttribute('aria-pressed', values[k] >= 64 ? 'true' : 'false'); });
             Object.keys(segs).forEach(function (k) {
                 if (k === 'strum') return;
-                var on = segmentOf(k, values[k]);
+                var on = k === 'touch' ? touchChoice(values) : segmentOf(k, values[k]);
                 Object.keys(segs[k]).forEach(function (id) { segs[k][id].setAttribute('aria-pressed', id === on ? 'true' : 'false'); });
             });
-            if (classical) box.setAttribute('data-touch', segmentOf('touch', values.touch));
+            if (classical) box.setAttribute('data-touch', touchChoice(values));
         }
         function take(body) {
             if (!body) return;
@@ -416,19 +420,24 @@
                 var gr = group(tx(GROUP_KEYS[g[0]]), 'gt-g-' + g[0]);
                 g[1].forEach(function (name) {
                     var label = controlLabel(name);
-                    if (name === 'touch') {           // tre icone grandi
+                    if (name === 'flat') return;      // e' il primo pulsante del tocco, qui sotto
+                    if (name === 'touch') {           // quattro icone grandi: nessuno (la classica di prima) + tre tocchi
                         var tw = el('div', 'gt-touch');
                         tw.setAttribute('role', 'group');
                         tw.setAttribute('aria-label', label);
                         tw.appendChild(el('span', 'gt-seg-lbl', label));
                         var tb = el('div', 'gt-touch-btns');
                         segs.touch = {};
-                        SEGMENTS.touch.forEach(function (o) {
+                        [['none', null]].concat(SEGMENTS.touch).forEach(function (o) {
                             var b = btn('gt-tbtn');
                             b.setAttribute('data-v', o[0]);
                             b.appendChild(svgIcon(d, TOUCH_SVG[o[0]]));
                             b.appendChild(el('span', '', tx(CHOICE_KEYS[o[0]])));
-                            b.addEventListener('click', function () { set(name, o[1]); });
+                            b.addEventListener('click', function () {
+                                if (o[1] === null) { set('flat', 127); return; }
+                                if (values.flat >= 64) set('flat', 0);
+                                set(name, o[1]);
+                            });
                             segs.touch[o[0]] = b;
                             tb.appendChild(b);
                         });
@@ -604,6 +613,6 @@
     }
 
     return { STRUM: STRUM, LAYOUT: LAYOUT, DEFAULTS: DEFAULTS, SEGMENTS: SEGMENTS, SWITCHES: SWITCHES, SF_GROUPS: SF_GROUPS,
-        segmentOf: segmentOf, knobText: knobText, sfKnobText: sfKnobText, presetLabel: presetLabel, modelChips: modelChips,
+        segmentOf: segmentOf, touchChoice: touchChoice, knobText: knobText, sfKnobText: sfKnobText, presetLabel: presetLabel, modelChips: modelChips,
         strumOrder: strumOrder, fretPos: fretPos, mountConsole: mountConsole };
 });
