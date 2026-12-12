@@ -1,10 +1,12 @@
 /* MatSynth - instrument_picker.js
  * Selettore dello strumento di una traccia MIDI: un tocco apre la griglia (Pi, Tastiera, Mug-73, Organo, Piano
- * elettrico, Solina, DX7), un secondo tocco sceglie. Lo usano Suona (pillola della strip), Studio (pillola
+ * elettrico, Solina, DX7, Chitarra), un secondo tocco sceglie. Lo usano Suona (pillola della strip), Studio (pillola
  * nell'intestazione) e il pannello traccia (pulsante "Strumento").
  *  - Le regole del cambio sono quelle di live.js (sourcePatch, freeManual, deviceReady): qui non si duplicano.
  *  - Le caselle non disponibili restano visibili, spente, con il motivo scritto sotto.
  *  - Schermo largo: riquadro vicino al pulsante che lo apre; schermo stretto: foglio dal basso (CSS).
+ *  - La Chitarra e' una casella sola per tutti i modelli (guitar_models.js): Classica di MatSynth o chitarre del
+ *    SoundFont. Al tocco riprende l'ultimo modello della traccia, se no la Classica (se libera), se no la Nylon.
  * Parte pura in testa (provata con node --test tests/js). */
 (function (root, factory) {
     'use strict';
@@ -21,17 +23,32 @@
     var tx = (NODE ? require('./i18n.js') : window.MatSynth.i18n).t;
     // live.js e' caricato dopo (defer): si legge al momento dell'uso.
     function L() { return NODE ? require('./live.js') : root.MatSynth.live; }
+    function GM() { return NODE ? require('./guitar_models.js') : root.MatSynth.guitarModels; }
 
     /* ══════════════════ Parte pura ══════════════════ */
 
-    var ORDER = ['pi', 'keyboard', 'mug73', 'organ', 'epiano', 'solina', 'dx7'];
+    var ORDER = ['pi', 'keyboard', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'guitar'];
     var ALIAS = { mug73: 'mug73', organ: 'organ', epiano: 'epiano', solina: 'solina', dx7: 'dx7' };
     var ICON = { pi: 'fa-microchip', keyboard: 'fa-keyboard', mug73: 'fa-sliders-h', organ: 'fa-grip-lines-vertical',
-        epiano: 'fa-music', solina: 'fa-water', dx7: 'fa-wave-square' };
+        epiano: 'fa-music', solina: 'fa-water', dx7: 'fa-wave-square', guitar: 'fa-guitar' };
 
     function label(id) {
         return id === 'pi' ? 'Pi' : id === 'keyboard' ? tx('live.tastiera_2') : id === 'mug73' ? 'Mug-73'
-            : id === 'organ' ? tx('live.organo') : id === 'epiano' ? tx('live.piano_elettrico') : id === 'solina' ? 'Solina' : 'DX7';
+            : id === 'organ' ? tx('live.organo') : id === 'epiano' ? tx('live.piano_elettrico') : id === 'solina' ? 'Solina'
+            : id === 'guitar' ? tx('guitar.chitarra') : 'DX7';
+    }
+
+    // Casella in uso per la parte: 'guitar' per ogni modello di chitarra, se no la sorgente di live.js.
+    function tileOf(part) {
+        return GM().modelOf(part) ? 'guitar' : L().sourceOf(part).kind;
+    }
+
+    // Modello che la casella Chitarra applica: l'ultimo della traccia (memoria), se no la Classica se accesa e
+    // libera, se no la Nylon del SoundFont (sempre disponibile).
+    function guitarTarget(memory, classicalOk) {
+        var m = memory && memory.model && GM().model(memory.model) ? memory.model : null;
+        if (m && (m !== 'classical' || classicalOk)) return m;
+        return classicalOk ? 'classical' : 'nylon';
     }
 
     // Caselle per la parte: [{id, label, sub, icon, current, ok, reason}].
@@ -41,7 +58,7 @@
         ctx = ctx || {};
         var live = L();
         var dev = ctx.device || function () { return null; };
-        var cur = live.sourceOf(part).kind;
+        var cur = tileOf(part);
         var inAlias = part && part.input ? part.input.device_alias : null;
         return ORDER.map(function (id) {
             var c = { id: id, label: label(id), sub: '', icon: ICON[id], current: id === cur, ok: true, reason: '' };
@@ -55,6 +72,9 @@
                 else if (!ctx.loaded) { c.ok = false; c.reason = tx('ipk.lettura'); }
                 else if (kb && !kb.output) { c.ok = false; c.reason = tx('ipk.tastiera_senza_uscita'); }
                 else if (!live.deviceReady(kb)) { c.ok = false; c.reason = tx('ipk.non_collegato'); }
+            } else if (id === 'guitar') {
+                var gm = GM().modelOf(part);
+                c.sub = gm ? GM().label(gm) : tx('ipk.sub_guitar');   // le chitarre del SoundFont ci sono sempre
             } else {
                 c.sub = id === 'mug73' ? tx('ipk.sub_mug73') : id === 'organ' ? tx('ipk.sub_organ') : id === 'epiano' ? tx('ipk.sub_epiano')
                     : id === 'solina' ? tx('ipk.sub_solina') : tx('ipk.sub_dx7');
@@ -74,13 +94,14 @@
     }
 
     // Messaggio dopo il cambio (stessi testi di Suona).
-    function doneText(t, target, ch) {
+    function doneText(t, target, ch, model) {
         var p = tx('live.parte') + (t + 1);
         return target === 'keyboard' ? p + tx('live.suona_con_la_tastiera_canale') + ch + tx('live.il_pi_registra_e_in')
             : target === 'organ' ? p + tx('live.suona_con_l_organo') + ch + ').'
             : target === 'epiano' ? p + tx('live.suona_con_il_piano_elettrico') + ch + ').'
             : target === 'solina' ? p + tx('live.suona_con_la_solina') + ch + ').'
             : target === 'dx7' ? p + tx('live.suona_con_il_dx7') + ch + ').'
+            : target === 'guitar' ? p + tx('live.suona_con_la_chitarra', { m: GM().label(model || 'classical') }) + ch + ').'
             : target === 'mug73' ? p + tx('live.suona_con_mug_73_canale') + ch + ').'
             : p + tx('live.suona_con_il_pi');
     }
@@ -100,12 +121,22 @@
         var live = L(), state = ctx.state, pp = ctx.pp, say = ctx.say || function () {};
         var part = state.getPart(t);
         if (!part || busy[t]) return Promise.resolve(null);
-        var cur = live.sourceOf(part).kind;
+        var gm = GM(), gCur = gm.modelOf(part);
+        var cur = tileOf(part);
         if (target === cur) return Promise.resolve(null);
+        var others = othersOf(state, t);
+        if (target === 'guitar') return applyGuitar(t, ctx, others);
+        if (gCur) {                     // lasciando la chitarra: se ne ricorda il modello (casella Chitarra)
+            var gms = Object.assign({}, state.getPref('liveGuitarModel', {}) || {});
+            gms[t] = gm.memoryOf(part);
+            state.setPref('liveGuitarModel', gms);
+        }
         var mem = state.getPref('livePiSound', {}) || {};
         var inAlias = part.input ? part.input.device_alias : null;
         var kbDev = inAlias ? pp.devices.get(inAlias) : null;
-        var plan = live.sourcePatch(part, target, inAlias && pp.devices.loaded ? kbDev : undefined, mem[t], othersOf(state, t));
+        // da una chitarra del SoundFont al Pi: stesso canale, ma torna il suono del Pi ricordato (o il pianoforte)
+        var piMem = mem[t] || (gCur && gCur !== 'classical' ? { sound: { bank: 0, program: 0, name: null }, cc: {} } : undefined);
+        var plan = live.sourcePatch(part, target, inAlias && pp.devices.loaded ? kbDev : undefined, piMem, others);
         if (plan.error) { say(plan.error, 'warn'); return Promise.resolve(null); }
         if (cur === 'pi' && part.sound) {
             var next = Object.assign({}, mem);
@@ -125,6 +156,30 @@
             if (target === 'organ' && OP && OP.offerPlan) OP.offerPlan({ api: ctx.api, state: state, say: say, errorText: pp.errorText });
             return r;
         });
+    }
+    function applyGuitar(t, ctx, others) {
+        var live = L(), gm = GM(), state = ctx.state, pp = ctx.pp, say = ctx.say || function () {};
+        var part = state.getPart(t);
+        var classicalOk = pp.devices.loaded && live.deviceReady(pp.devices.get(gm.CLASSICAL_ALIAS)) && gm.classicalTakenBy(others) === null;
+        var mems = state.getPref('liveGuitarModel', {}) || {};
+        var model = guitarTarget(mems[t], classicalOk);
+        if (live.sourceOf(part).kind === 'pi' && part.sound) {     // il suono del Pi si ritrova tornando al Pi
+            var pm = Object.assign({}, state.getPref('livePiSound', {}) || {});
+            pm[t] = { sound: part.sound, cc: part.cc || {} };
+            state.setPref('livePiSound', pm);
+        }
+        busy[t] = true;
+        if (ctx.onBusy) ctx.onBusy(t, true);
+        function done() { busy[t] = false; if (ctx.onBusy) ctx.onBusy(t, false); }
+        return gm.apply(t, model, { api: ctx.api, state: state, others: others, say: say,
+            errorText: function (r) { return tx('live.parte') + (t + 1) + ': ' + pp.errorText(r); } }).then(function (r) {
+            done();
+            if (r && r.ok) {
+                var np = state.getPart(t);
+                say(doneText(t, 'guitar', ((np && np.destination ? np.destination.channel : 0) | 0) + 1, model), 'ok');
+            }
+            return r;
+        }, function (e) { done(); throw e; });
     }
     function isBusy(t) { return !!busy[t]; }
 
@@ -257,5 +312,5 @@
         if (!pp.devices.loaded) pp.devices.load(false).then(function () { if (cur && cur.box === box) { draw(); place(); } });
     }
 
-    return { ORDER: ORDER, choices: choices, moveFocus: moveFocus, doneText: doneText, apply: apply, isBusy: isBusy, open: open, close: close, isOpen: isOpen };
+    return { ORDER: ORDER, tileOf: tileOf, guitarTarget: guitarTarget, choices: choices, moveFocus: moveFocus, doneText: doneText, apply: apply, isBusy: isBusy, open: open, close: close, isOpen: isOpen };
 });

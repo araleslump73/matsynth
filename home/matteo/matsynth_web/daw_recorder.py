@@ -19,6 +19,7 @@ import midi_router
 import epiano_link
 import mug73_link
 import solina_link
+import guitar_params
 import dx7_link
 import mug73_params
 import project_store
@@ -228,6 +229,10 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
         # Porte MIDI: tutte tramite il router (unico lettore per input,
         # unica risoluzione delle destinazioni, tracciamento note).
         self._audible = bytearray(b'\x01' * 16)   # gate mute/solo letto sotto il lock della porta
+        # Gate del monitor live (D35). Con mute_live='all' coincide con _audible; con 'song' il muto zittisce solo
+        # il brano registrato e la tastiera suona ancora (solo e tracce inattive valgono sempre).
+        self._live_audible = bytearray(b'\x01' * 16)
+        self.mute_live = 'all'
         # La callback di Record appende a tracks[t] e event_clips[t] sotto lo
         # STESSO lock delle mutazioni e degli snapshot (ui-persistence): una
         # copia per salvataggio/undo non vede mai le due strutture disallineate.
@@ -258,7 +263,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
             self.router.start(poll=False, check_alsa=False)
         self.router.set_recorder(self._on_router_input)
         if hasattr(self.router, 'set_live_gate'):
-            self.router.set_live_gate(self._audible)   # D35: mute/solo valgono anche per cio' che si suona dal vivo
+            self.router.set_live_gate(self._live_audible)   # D35: mute/solo valgono anche per cio' che si suona dal vivo (vedi mute_live)
         print(f"[DAW] MIDI input: {getattr(self.midi_input, 'name', None)}, "
               f"interno: {self.router.internal_status()}")
 
@@ -298,13 +303,20 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
         any_solo = any(self.solo.values()) or any(t['solo'] for t in self.__dict__.get('audio_tracks', ())) \
             or (self.__dict__.get('click_solo', False) and not self.exporting)
         self._any_solo = any_solo
+        song_only = self.mute_live == 'song'
         for ch in range(16):
             audible = self.solo[ch] if any_solo else not self.muted[ch]
             self._audible[ch] = 1 if (audible and self.track_active[ch]) else 0   # slot inattivo = inerte, come mutato
+            live = (self.solo[ch] if any_solo else True) if song_only else audible
+            self._live_audible[ch] = 1 if (live and self.track_active[ch]) else 0
 
     def active_tracks(self):
         """Indici delle tracce attive, in ordine."""
         return [ch for ch in range(16) if self.track_active[ch]]
+
+    def _audible_snapshot(self):
+        """Copia dei due gate (brano 0-15, live 16-31) da passare a `_release_silenced` dopo il cambio."""
+        return bytes(self._audible) + bytes(self._live_audible)
 
     def _release_silenced(self, before):
         """Rilascia note e sustain delle tracce che da `before` (copia di `_audible`) sono diventate mute/inattive.
@@ -312,8 +324,9 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
         silenced = [ch for ch in range(16) if before[ch] and not self._audible[ch]]
         if silenced and self.is_playing:
             self.router.release_tracks(silenced)
-        if silenced and hasattr(self.router, 'release_live_tracks'):
-            self.router.release_live_tracks(silenced)
+        live = [ch for ch in range(16) if before[16 + ch] and not self._live_audible[ch]]
+        if live and hasattr(self.router, 'release_live_tracks'):
+            self.router.release_live_tracks(live)
 
     # ── stato per-thread ──────────────────────────────────────────────
 
@@ -759,7 +772,8 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
             self._rec_mug73_last = {}
             self._rec_mug73_part = self._first_mug73_part(recording_channels)
             self._rec_device_part = {a: self._first_device_part(recording_channels, a)
-                                     for a in (epiano_link.EPIANO_ALIAS, solina_link.SOLINA_ALIAS, dx7_link.DX7_ALIAS)}
+                                     for a in (epiano_link.EPIANO_ALIAS, solina_link.SOLINA_ALIAS, dx7_link.DX7_ALIAS)
+                                     + guitar_params.KEYS}
             self.is_recording = True
             self.stop_event.clear()
             self._record_take_start_beat = max(0.0, self.tempo.s2b(initial_position))
@@ -1283,6 +1297,15 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
         self._content_changed()
         return True
     
+    def set_mute_live(self, mode):
+        """Cosa zittisce il muto: 'all' = brano e tastiera (D35), 'song' = solo il brano registrato."""
+        if mode not in ('all', 'song'):
+            return self._fail('BAD_REQUEST', "mute_live: 'all' o 'song'", {'mode': mode})
+        self.mute_live = mode
+        self._apply_audibility()
+        self._emit_state_change()
+        return True
+
     def solo_track(self, channel, solo=True):
         """
         Attiva/disattiva il solo su una traccia.
@@ -1298,7 +1321,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
         """Mute/solo con effetto immediato (A25): il gate viene letto dal
         router sotto il lock della porta a ogni invio (playback e, da D35,
         monitor live); le tracce diventate mute rilasciano subito note e sustain."""
-        before = bytes(self._audible)
+        before = self._audible_snapshot()
         self._update_audible()
         # D35: il gate vale anche per il monitor live; le note tenute sulla parte appena mutata si spengono subito.
         self._release_silenced(before)
@@ -1423,7 +1446,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
         self.last_error = None
         if not self._channel_ok(channel):
             return None
-        before = bytes(self._audible)
+        before = self._audible_snapshot()
         with self._edit():
             if self._refuse_clear_in_record():
                 return None
@@ -1555,7 +1578,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
 
     def undo(self):
         """Annulla l'ultima operazione distruttiva."""
-        before = bytes(self._audible)
+        before = self._audible_snapshot()
         with self._edit():
             if self.is_recording or self.is_playing:
                 return False
@@ -1571,7 +1594,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
 
     def redo(self):
         """Ripristina l'ultima operazione annullata."""
-        before = bytes(self._audible)
+        before = self._audible_snapshot()
         with self._edit():
             if self.is_recording or self.is_playing:
                 return False
@@ -2989,6 +3012,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
             'drums_meter': self._drum_playable(),     # il batterista sa suonare (almeno uno dei) metri del brano
             'armed': self.armed.copy(),
             'muted': self.muted.copy(),
+            'mute_live': self.mute_live,
             'solo': self.solo.copy(),
             'any_solo': self._any_solo,
             'has_data': self.has_data.copy(),
@@ -3955,7 +3979,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
 
     def toggle_metronome(self):
         """Attiva/disattiva il click (e' il muto della traccia Click)."""
-        before = bytes(self._audible)
+        before = self._audible_snapshot()
         with self._edit():
             self.metronome_enabled = not self.metronome_enabled
             if not self.metronome_enabled:
@@ -3978,7 +4002,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
         if not isinstance(changes, dict) or not changes or any(
                 not (isinstance(v, bool) if k == 'solo' else beat_click.valid(k, v)) for k, v in changes.items()):
             return self._fail('BAD_REQUEST', 'Campi ammessi: outputs, volume, sound, solo', {'field': ''}) or None
-        before = bytes(self._audible)
+        before = self._audible_snapshot()
         with self._edit():
             self.click_cfg = beat_click.settings(dict(self.click_cfg, **{k: v for k, v in changes.items() if k != 'solo'}))
             if 'solo' in changes:
@@ -5059,7 +5083,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
         """Mixer e tempo di una scena richiamata (trasporto fermo): tracce in uso, muto, solo, BPM e metro.
         Una traccia con note resta in uso e tiene nome e colore, e con delle note in Studio BPM e metro non
         cambiano: appartengono al brano, non alla scena."""
-        before = bytes(self._audible)
+        before = self._audible_snapshot()
         with self._edit():
             if self.is_playing or self.is_recording:
                 raise DawError('TRANSPORT_ACTIVE', 'Ferma Play/Record prima di richiamare',

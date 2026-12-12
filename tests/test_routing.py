@@ -224,6 +224,38 @@ class RoutingDawTests(unittest.TestCase):
         self.assertFalse(daw.is_counting_in)
         self.assertFalse(daw.is_recording)
 
+    def test_d35_mute_live_song_keeps_keyboard_sounding(self):
+        router, be = make_router()
+        daw = MultiTrackDAW(router=router)
+        out = be.outputs[FLUID_NAME]
+        self.assertFalse(daw.set_mute_live('boh'))
+        self.assertEqual(daw.mute_live, 'all')
+        self.assertTrue(daw.set_mute_live('song'))
+        be.inputs[FANTOM_NAME].feed(mido.Message('note_on', channel=0, note=60, velocity=90))
+        del out.sent[:]
+        daw.mute_track(0, True)
+        self.assertEqual(daw._audible[0], 0)              # il brano della traccia tace...
+        self.assertEqual(daw._live_audible[0], 1)         # ...la tastiera no
+        self.assertNotIn('note_off', [m.type for m in out.notes()])     # nota tenuta non tagliata
+        be.inputs[FANTOM_NAME].feed(mido.Message('note_on', channel=0, note=62, velocity=90))
+        self.assertEqual([(m.type, m.note) for m in out.notes()], [('note_on', 62)])
+        daw.solo_track(3, True)                           # il solo altrui zittisce comunque il live
+        self.assertEqual(daw._live_audible[0], 0)
+        daw.solo_track(3, False)
+        daw.set_mute_live('all')                          # tornando a 'all' il muto torna totale
+        self.assertEqual(daw._live_audible[0], 0)
+
+    def test_d35_mute_does_not_release_live_notes_of_other_tracks(self):
+        router, be = make_router()
+        daw = MultiTrackDAW(router=router)
+        daw.reset_active_tracks(())                       # come all'avvio: tutte inattive, senza rilascio
+        daw.reset_active_tracks((0, 5))
+        out = be.outputs[FLUID_NAME]
+        be.inputs[FANTOM_NAME].feed(mido.Message('note_on', channel=0, note=60, velocity=90))
+        del out.sent[:]
+        daw.mute_track(5, True)                           # muto di un'altra traccia: la nota tenuta sulla 0 resta
+        self.assertNotIn('note_off', [m.type for m in out.notes()])
+
     def test_d35_muted_part_still_records(self):
         router, be = make_router()
         daw = MultiTrackDAW(router=router)

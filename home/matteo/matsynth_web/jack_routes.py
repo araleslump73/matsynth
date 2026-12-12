@@ -43,6 +43,7 @@ SOURCES = {
     'epiano': ('Piano elettrico', 'EPiano'),
     'solina': ('Solina', 'Solina'),
     'dx7': ('DX7', 'DX7'),
+    'cguitar': ('Chitarra classica', 'Classica'),
     'matape': ('Tracce audio', 'matape'),
 }
 # matape gira solo quando il progetto ha tracce audio (lo collega app.py appena parte): all'avvio la sua
@@ -80,7 +81,7 @@ def default_routes(state):
     (FluidSynth su 1-2 con l'autoconnect, Mug-73 sulla coppia `mug73_outputs`)."""
     state = state if isinstance(state, dict) else {}
     m = state.get('mug73_outputs')
-    return {'fluidsynth': ['1,2'], 'mug73': [m if valid_pair(m) else '1,2'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'dx7': ['1,2'], 'matape': ['1,2']}
+    return {'fluidsynth': ['1,2'], 'mug73': [m if valid_pair(m) else '1,2'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'dx7': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']}
 
 
 def routes_view(state):
@@ -98,7 +99,7 @@ def routes_view(state):
 
 def enabled_routes(routes, state):
     """Senza i motori facoltativi spenti (Mug-73, organo, piano elettrico): non vanno aspettati ne' segnalati mancanti."""
-    return {k: v for k, v in routes.items() if k not in ('mug73', 'organ', 'epiano', 'solina', 'dx7') or state.get(k) is True}
+    return {k: v for k, v in routes.items() if k not in ('mug73', 'organ', 'epiano', 'solina', 'dx7', 'cguitar') or state.get(k) is True}
 
 
 def routes_update(data):

@@ -22,6 +22,11 @@ class PresetsTest(unittest.TestCase):
             for p in fx_presets.FACTORY[t]:
                 self.assertEqual(fx_presets.clean_params(t, p['params']), p['params'], p['id'])
 
+    def test_guitar_reverb_preset(self):
+        g = next(p for p in fx_presets.FACTORY['rev'] if p['id'] == 'guitar')
+        self.assertEqual(g['name'], 'Chitarra')
+        self.assertLess(g['params']['decay'], 0.5)       # stanza, non sala: la chitarra resta definita
+
     def test_save_replace_delete_roundtrip(self):
         user, nxt = fx_presets.read_user(self.path)
         self.assertEqual((user, nxt), ({'eq': [], 'rev': []}, 1))

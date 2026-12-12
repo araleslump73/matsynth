@@ -209,7 +209,10 @@
 
     // Accordo da pesi per classe di altezza (12 numeri) e basso (classe della nota piu' grave, o -1).
     // Restituisce {root, suffix, bass, name} oppure null (niente da dire, anche con una nota sola).
-    function chordOf(weights, bass, fifths) {
+    // Modalita' "principali" (simple): 9/maj9/m9/add9/7sus4 tornano alla forma base, il basso con slash resta
+    // solo se e' un vero rivolto (una nota dell'accordo).
+    var SIMPLE = { '9': '7', 'maj9': 'maj7', 'm9': 'm7', 'add9': '', '7sus4': '7' };
+    function chordOf(weights, bass, fifths, simple) {
         var max = 0, i;
         for (i = 0; i < 12; i++) max = Math.max(max, weights[i]);
         if (max <= 0) return null;
@@ -235,19 +238,57 @@
             }
         }
         if (!best || best.score <= 0.3) return null;
-        var name = pcName(best.root, fifths) + best.suffix;
-        if (bass >= 0 && bass !== best.root) name += '/' + pcName(bass, fifths);
-        return { root: best.root, suffix: best.suffix, bass: bass, name: name };
+        var suffix = best.suffix;
+        if (simple && SIMPLE[suffix] !== undefined) suffix = SIMPLE[suffix];
+        var name = pcName(best.root, fifths) + suffix;
+        if (bass >= 0 && bass !== best.root) {
+            var tone = true;
+            if (simple) {
+                tone = false;
+                for (var c2 = 0; c2 < CHORDS.length; c2++) if (CHORDS[c2][0] === suffix) {
+                    for (var j2 = 0; j2 < CHORDS[c2][1].length; j2++) if ((best.root + CHORDS[c2][1][j2]) % 12 === bass) tone = true;
+                    break;
+                }
+            }
+            if (tone) name += '/' + pcName(bass, fifths);
+        }
+        return { root: best.root, suffix: suffix, bass: bass, name: name };
     }
 
     // Linea degli accordi: una finestra per gruppo di travatura (pulsazione o gruppo dei metri dispari),
     // le finestre uguali consecutive si fondono. lists = liste di note quantizzate di tutte le tracce.
     // -> [{start, end, name}] (name '' = niente accordo)
-    function chords(lists, bars, fifths) {
-        return finish(chordSteps(lists, bars, fifths));
+    function chords(lists, bars, fifths, detail) {
+        return finish(chordSteps(lists, bars, fifths, detail));
     }
 
-    function* chordSteps(lists, bars, fifths) {
+    // Finestre "principali": al massimo due per battuta, spezzate sul confine di gruppo piu' vicino a meta' battuta.
+    function mainGroups(gs, length) {
+        if (gs.length <= 3) return gs;
+        if (length <= 3 + EPS) return [gs[0], gs[gs.length - 1]];
+        var mid = gs[1];
+        for (var i = 1; i < gs.length - 1; i++) if (Math.abs(gs[i] - length / 2) < Math.abs(mid - length / 2)) mid = gs[i];
+        return [gs[0], mid, gs[gs.length - 1]];
+    }
+
+    // Accordi piu' corti di un tempo si fondono con quello prima (il primo, con quello dopo); poi le uguali adiacenti.
+    function absorbShort(line) {
+        var out = [];
+        for (var i = 0; i < line.length; i++) {
+            var c = { start: line[i].start, end: line[i].end, name: line[i].name };
+            var last = out[out.length - 1];
+            if (last && last.name === c.name && Math.abs(last.end - c.start) < EPS) { last.end = c.end; continue; }
+            if (last && c.end - c.start < 1 - EPS && Math.abs(last.end - c.start) < EPS) { last.end = c.end; continue; }
+            out.push(c);
+        }
+        if (out.length > 1 && out[0].end - out[0].start < 1 - EPS && Math.abs(out[0].end - out[1].start) < EPS) {
+            out[1].start = out[0].start; out.shift();
+        }
+        return out;
+    }
+
+    function* chordSteps(lists, bars, fifths, detail) {
+        var simple = detail === 'main';
         var all = [];
         lists.forEach(function (l) { for (var i = 0; i < l.length; i++) all.push(l[i]); });
         all.sort(function (a, b) { return a[1] - b[1]; });
@@ -258,6 +299,7 @@
             if (bi && bi % 32 === 0) yield;
             var bar = bars[bi];
             var gs = groupsOf(bar);
+            if (simple) gs = mainGroups(gs, bar.length);
             for (var g = 0; g < gs.length - 1; g++) {
                 var a = bar.start + gs[g], b = bar.start + gs[g + 1], len = b - a;
                 for (var q = 0; q < 12; q++) w[q] = 0;
@@ -273,14 +315,15 @@
                     w[pc] += weight;
                     if (ov >= len * 0.25 - EPS && n[0] < low) low = n[0];
                 }
-                var ch = chordOf(w, low < 999 ? low % 12 : -1, fifths);
+                var ch = chordOf(w, low < 999 ? low % 12 : -1, fifths, simple);
                 var name = ch ? ch.name : only >= 0 ? pcName(only, fifths) : '';
                 var last = out[out.length - 1];
                 if (last && last.name === name && Math.abs(last.end - a) < EPS) last.end = b;
                 else out.push({ start: a, end: b, name: name });
             }
         }
-        return out.filter(function (c) { return c.name; });
+        out = out.filter(function (c) { return c.name; });
+        return simple ? absorbShort(out) : out;
     }
 
     /* ── Righi e figure ─────────────────────────────────────────────── */
@@ -467,11 +510,11 @@
         var from = bars[0].start, last = bars[bars.length - 1], end = last.start + last.length;
         var tracks = req.tracks.map(function (t) {
             return {
-                id: t.id, drums: t.drums, clef: clefFor(t.notes),
+                id: t.id, drums: t.drums, hidden: t.hidden, clef: clefFor(t.notes),
                 notes: t.notes.filter(function (n) { return n[2] >= from - 0.5 && n[1] < end + 0.5; })
             };
         });
-        return { bars: bars, result: compile({ bars: bars, mode: req.mode, tracks: tracks }, null, key) };
+        return { bars: bars, result: compile({ bars: bars, mode: req.mode, chordDetail: req.chordDetail, tracks: tracks }, null, key) };
     }
 
     function* compileSteps(req, cache, key) {
@@ -479,21 +522,26 @@
         var bars = req.bars || [], mode = req.mode || 'auto';
         key = key || chooseKey(req);
         var barsSig = JSON.stringify(bars.map(function (b) { return [b.start, b.length, b.num, b.den, b.groups]; }));
-        var tracks = [];
+        var tracks = [], lists = [];
         for (var i = 0; i < req.tracks.length; i++) {
             var t = req.tracks[i];
-            var ck = t.id + '|' + t.sig + '|' + mode + '|' + key.fifths + '|' + barsSig + '|' + (t.drums ? 'd' : '');
+            // hidden: traccia che non si disegna, serve solo agli accordi (basta la quantizzazione)
+            var ck = t.id + '|' + t.sig + '|' + mode + '|' + key.fifths + '|' + barsSig + '|' + (t.drums ? 'd' : t.hidden ? 'h' : '');
             var hit = cache[t.id];
-            if (hit && hit.key === ck) { tracks.push(hit.value); continue; }
-            var value = t.drums ? { drums: true, hits: drumHits(t.notes, bars, mode) }
-                : yield* trackSteps(t, bars, mode, key.fifths);
-            value.id = t.id;
-            cache[t.id] = { key: ck, value: value };
-            tracks.push(value);
-            yield;
+            var value;
+            if (hit && hit.key === ck) value = hit.value;
+            else {
+                value = t.drums ? { drums: true, hits: drumHits(t.notes, bars, mode) }
+                    : t.hidden ? { qnotes: quantize(t.notes || [], bars, mode) }
+                    : yield* trackSteps(t, bars, mode, key.fifths);
+                value.id = t.id;
+                cache[t.id] = { key: ck, value: value };
+                yield;
+            }
+            if (!t.hidden) tracks.push(value);
+            if (!t.drums) lists.push(value.qnotes);
         }
-        var lists = tracks.filter(function (t) { return !t.drums; }).map(function (t) { return t.qnotes; });
-        var line = yield* chordSteps(lists, bars, key.fifths);
+        var line = yield* chordSteps(lists, bars, key.fifths, req.chordDetail);
         return { key: key, tracks: tracks, chords: line };
     }
 
@@ -510,7 +558,7 @@
     return {
         gridFor: gridFor, groupsOf: groupsOf, quantize: quantize, splitDurations: splitDurations,
         estimateKey: estimateKey, parseKey: parseKey, keyList: keyList, keyAcc: keyAcc, spell: spell, stepOf: stepOf,
-        pcName: pcName, chordOf: chordOf, chords: chords, clefFor: clefFor, compileTrack: compileTrack,
+        pcName: pcName, chordOf: chordOf, chords: chords, absorbShort: absorbShort, clefFor: clefFor, compileTrack: compileTrack,
         compile: compile, compileSteps: compileSteps, chooseKey: chooseKey, preview: preview, signature: signature, barIndexAt: barIndexAt
     };
 });

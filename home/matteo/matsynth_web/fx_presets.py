@@ -33,6 +33,8 @@ FACTORY = {
         {'id': 'hall', 'name': 'Sala', 'params': {'mix': 0.25, 'decay': 0.72, 'damp': 0.45, 'pre': 0.3, 'lowcut': 0.55}},
         {'id': 'church', 'name': 'Chiesa', 'params': {'mix': 0.3, 'decay': 0.95, 'damp': 0.55, 'pre': 0.4, 'lowcut': 0.5}},
         {'id': 'ambient', 'name': 'Ambiente', 'params': {'mix': 0.12, 'decay': 0.2, 'damp': 0.6, 'pre': 0.0, 'lowcut': 0.65}},
+        # chitarra (classica e SoundFont): stanza media, coda ~1,2 s, smorzata, pre-delay corto, niente fango sotto
+        {'id': 'guitar', 'name': 'Chitarra', 'params': {'mix': 0.2, 'decay': 0.42, 'damp': 0.62, 'pre': 0.12, 'lowcut': 0.6}},
     ],
 }
 

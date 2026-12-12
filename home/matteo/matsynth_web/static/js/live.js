@@ -108,6 +108,7 @@
     // alias d'ingresso), 'mug73' (il synth Mug-73 sul Pi, alias MUG73_ALIAS), 'external' (altro strumento esterno).
     // `label` e' il testo breve della strip.
     var MUG73_ALIAS = 'mug73', ORGAN_ALIAS = 'organ', EPIANO_ALIAS = 'epiano', SOLINA_ALIAS = 'solina', DX7_ALIAS = 'dx7';
+    var CGUITAR_ALIAS = 'cguitar';
     function sourceOf(part) {
         if (!part || !part.destination) return { kind: 'pi', label: 'Pi' };
         var d = part.destination;
@@ -116,6 +117,7 @@
         if (d.device_alias === EPIANO_ALIAS) return { kind: 'epiano', label: tx('live.piano_elettrico') };
         if (d.device_alias === SOLINA_ALIAS) return { kind: 'solina', label: 'Solina' };
         if (d.device_alias === DX7_ALIAS) return { kind: 'dx7', label: 'DX7' };
+        if (d.device_alias === CGUITAR_ALIAS) return { kind: 'cguitar', label: tx('guitar.classica_breve') };
         if (d.device_alias === ORGAN_ALIAS) {
             // un solo organo, tre tastiere: il nome dice quale (canali 1-3)
             var manual = ['live.organo_sup', 'live.organo_inf', 'live.organo_ped'][d.channel];
@@ -165,6 +167,7 @@
         if (target === 'epiano') return { patch: { destination: { kind: 'external', device_alias: EPIANO_ALIAS, channel: ch }, monitor: true } };
         if (target === 'solina') return { patch: { destination: { kind: 'external', device_alias: SOLINA_ALIAS, channel: ch }, monitor: true } };
         if (target === 'dx7') return { patch: { destination: { kind: 'external', device_alias: DX7_ALIAS, channel: ch }, monitor: true } };
+        if (target === 'cguitar') return { patch: { destination: { kind: 'external', device_alias: target, channel: ch }, monitor: true } };
         // l'organo ascolta solo i canali 1-3 (upper, lower, pedali): la parte va sulla prima tastiera libera
         if (target === 'organ') return { patch: { destination: { kind: 'external', device_alias: ORGAN_ALIAS, channel: freeManual(others) || 0 }, monitor: true } };
         if (target === 'keyboard') {
@@ -186,7 +189,7 @@
     // Prossima sorgente al tocco: Pi -> Tastiera -> Mug-73 -> Pi, saltando quelle non disponibili. Se oltre al Pi non
     // c'e' nulla si propone la tastiera, cosi' sourcePatch spiega cosa manca.
     function nextSource(cur, ok) {
-        var order = ['pi', 'keyboard', 'mug73', 'organ', 'epiano', 'solina', 'dx7'];
+        var order = ['pi', 'keyboard', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'cguitar'];
         var i = order.indexOf(cur);
         if (i < 0) i = order.length - 1;       // da un altro strumento esterno si torna al Pi
         for (var k = 1; k <= order.length; k++) {

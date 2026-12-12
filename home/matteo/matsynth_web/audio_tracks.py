@@ -668,7 +668,7 @@ class AudioTracksMixin:
 
     def audio_remove_track(self, track_id, expected_revision=None):
         self.last_error = None
-        before = bytes(self._audible)
+        before = self._audible_snapshot()
         with self._edit():
             if self._audio_busy() is None or not self.check_revision(expected_revision):
                 return None
@@ -688,7 +688,7 @@ class AudioTracksMixin:
         self.last_error = None
         if not isinstance(changes, dict) or not changes or set(changes) - set(EDITABLE):
             return self._nope('BAD_REQUEST', f'Campi ammessi: {", ".join(EDITABLE)}', {'field': ''})
-        before = bytes(self._audible)
+        before = self._audible_snapshot()
         with self._edit():
             old = self._audio_find(track_id)
             if not old:

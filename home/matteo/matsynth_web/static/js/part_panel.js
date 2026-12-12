@@ -201,6 +201,12 @@
     function isEpiano(part) { return isExternal(part) && part.destination.device_alias === EPIANO_ALIAS; }
     var SOLINA_ALIAS = 'solina';
     function isSolina(part) { return isExternal(part) && part.destination.device_alias === SOLINA_ALIAS; }
+    // Chitarra (guitar_panel.js): la Classica (cguitar) o una chitarra del SoundFont (Pi, GM 24-31). -> id del modello o null
+    function guitarOf(part) {
+        var gm = root.MatSynth && root.MatSynth.guitarModels;
+        if (gm) return gm.modelOf(part);
+        return isExternal(part) && part.destination.device_alias === 'cguitar' ? 'classical' : null;
+    }
     var DX7_ALIAS = 'dx7';
     function isDX7(part) { return isExternal(part) && part.destination.device_alias === DX7_ALIAS; }
     // Parti con un elenco di suoni (frecce e menu): FluidSynth, Mug-73 (suoi preset), organo (preset di organ_panel.js).
@@ -942,7 +948,8 @@
         function signature(part) {
             var dev = curDevice(part);
             return [partId, isExternal(part) ? 'e' : 'i', part && part.destination ? part.destination.device_alias : '',
-                    allowedControls(part, dev).join(','), isOrgan(part) ? part.destination.channel : '', part ? 'p' : 'n', devicesStore.loaded ? 'd' : '-'].join('|');
+                    allowedControls(part, dev).join(','), isOrgan(part) ? part.destination.channel : '', part ? 'p' : 'n', devicesStore.loaded ? 'd' : '-',
+                    guitarOf(part) || ''].join('|');
         }
 
         function note(text, cls) { return el('p', { class: 'pp-note' + (cls ? ' ' + cls : ''), text: text }); }
@@ -973,6 +980,14 @@
                 if (sl && sl.mountConsole && api) epUi = sl.mountConsole(host, { api: api, createKnob: createKnob, createCoalescer: createCoalescer,
                     say: say, errorText: errorText });
                 else host.appendChild(note(tx('part_panel.il_suono_della_solina')));
+                return;
+            }
+            if (guitarOf(part)) {                                    // il suo pannello (guitar_panel.js), come la Solina
+                var gt = root.MatSynth && root.MatSynth.guitarPanel;
+                if (gt && gt.mountConsole && api) epUi = gt.mountConsole(host, { api: api, state: state, partId: partId, model: guitarOf(part),
+                    getPart: curPart, sendCC: function (cc, v, final) { coal.push(String(cc), v, { part: partId }, !!final); },
+                    createKnob: createKnob, createCoalescer: createCoalescer, say: say, errorText: errorText });
+                else host.appendChild(note(tx('part_panel.il_suono_della_chitarra')));
                 return;
             }
             if (isDX7(part)) {                                       // il suo pannello (dx7_panel.js): banchi, voci, filtro
@@ -1089,7 +1104,7 @@
             editBtn.hidden = !isMug73(part);
             container.classList.toggle('pp-ext', ext);
             // Piano elettrico: niente scelta del suono dalla testata, i suoi preset sono i pulsanti del pannello (scheda Suono).
-            container.classList.toggle('pp-ep', isEpiano(part) || isSolina(part) || isDX7(part));
+            container.classList.toggle('pp-ep', isEpiano(part) || isSolina(part) || isDX7(part) || guitarOf(part) === 'classical');
         }
 
         /* ── routing ── */
@@ -1272,6 +1287,7 @@
                 show(cc, v);
                 if (c.unsent) c.unsent.hidden = !(ext && !has);
             });
+            if (epUi && epUi.sync) epUi.sync(part);          // chitarra del SoundFont: manopole dai CC della parte
             renderNotes();
         }
 

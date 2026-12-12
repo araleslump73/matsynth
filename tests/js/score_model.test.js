@@ -82,3 +82,32 @@ test('la pagina prioritaria usa la tonalità del brano e comprende le note dalla
     assert.deepEqual(first.result.chords, [{ start: 4, end: 5, name: 'C' }]);
     assert.equal(first.result.tracks[0].clef, 'bass');
 });
+
+test('accordi dal brano intero: le tracce nascoste contano per gli accordi ma non si disegnano', () => {
+    const hidden = (id, rows) => ({ ...track(id, rows), hidden: true });
+    const req = { bars: [common], mode: 'auto', key: 'C', tracks: [track(0, notes([64], 0, 4)), hidden(1, notes([60, 67], 0, 4))] };
+    const result = score.compile(req, {});
+    assert.deepEqual(result.chords, [{ start: 0, end: 4, name: 'C' }]);
+    assert.deepEqual(result.tracks.map(t => t.id), [0]);
+    const alone = score.compile({ ...req, tracks: [req.tracks[0]] }, {});
+    assert.deepEqual(alone.chords, [{ start: 0, end: 4, name: 'E' }]);
+});
+
+test('accordi principali: semplifica le sigle, toglie i bassi estranei e accorpa i cambi brevi', () => {
+    const fifths = score.parseKey('C').fifths;
+    const full = score.chords([notes([60, 64, 67, 71, 74], 0, 2)], [common], fifths);
+    assert.equal(full[0].name, 'Cmaj9');
+    const main = score.chords([notes([60, 64, 67, 71, 74], 0, 2)], [common], fifths, 'main');
+    assert.equal(main[0].name, 'Cmaj7');
+    // basso estraneo all'accordo: C/D in dettaglio, C nei principali
+    const rows = [[50, 0, 2], [60, 0, 2], [64, 0, 2], [67, 0, 2]];
+    assert.ok(/^C.*\/D$/.test(score.chords([rows], [common], fifths)[0].name));
+    assert.equal(score.chords([rows], [common], fifths, 'main')[0].name, 'C');
+    // al massimo due accordi per battuta
+    const four = [].concat(notes([60, 64, 67], 0, 1), notes([65, 69, 72], 1, 2), notes([67, 71, 74], 2, 3), notes([60, 64, 67], 3, 4));
+    assert.equal(score.chords([four], [common], fifths).length, 4);
+    assert.equal(score.chords([four], [common], fifths, 'main').length, 2);
+    // un cambio sotto il tempo si fonde col precedente
+    const merged = score.absorbShort([{ start: 0, end: 2, name: 'C' }, { start: 2, end: 2.5, name: 'F' }, { start: 2.5, end: 4, name: 'G' }]);
+    assert.deepEqual(merged, [{ start: 0, end: 2.5, name: 'C' }, { start: 2.5, end: 4, name: 'G' }]);
+});

@@ -12,6 +12,7 @@ Stato: piano approvato il 2026-12-08, da implementare.
 | 4 | Accordatore | uso sul palco, ingresso JACK | da zero | quasi nullo | piccolo |
 | 5 | Basso TB-303 | slide e accento | Open303 | molto basso | medio |
 | 6 | String machine (Solina) | tappeti | DSP proprio (`home/matteo/solina/solinad.cpp`, scelto il 2026-12-09 al posto di jpcima: nessuna dipendenza, ~1% di un core su x86) | molto basso | fatto in locale, da provare sul Pi |
+| 7 | Chitarre classica ed elettrica | due strumenti separati: 6 corde, strum da accordo, legato/slide, armonici, palm mute, bending; elettrica con pickup, drive e cabinet | DSP proprio (`home/matteo/guitar/guitard.cpp`, un programma con `--model`, due processi), approvato il 2026-12-12 | sul Pi (A53, 6 corde tenute): classica 1,8-2,0% di un core, elettrica 3,3-4,0%; intonazione entro 0,6 cent | fatto in locale, da provare sul Pi |
 
 Si parte dal piano elettrico, che fa da modello per gli altri strumenti.
 
@@ -23,7 +24,7 @@ Si parte dal piano elettrico, che fa da modello per gli altri strumenti.
 
 ## Esclusi
 
-ZynAddSubFX e Yoshimi (CPU e RAM), Guitarix (troppo pesante), pianoforti SFZ grandi (512 MB), amsynth (doppia in gran parte Mug-73).
+ZynAddSubFX e Yoshimi (CPU e RAM), Guitarix (troppo pesante, ed e' un simulatore d'ampli: al suo posto `guitard`), pianoforti SFZ grandi (512 MB), amsynth (doppia in gran parte Mug-73).
 
 ## Da verificare prima di implementare
 

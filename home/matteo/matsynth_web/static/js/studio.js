@@ -233,8 +233,10 @@
         return scoreSelection.filter(trackActive);
     }
 
-    function scoreTracks() {
-        var d = daw(), ids = scoreTrackIds(), list = [];
+    // opts.chordSrc: 'song' (default) = gli accordi vengono da tutte le tracce MIDI attive, anche mutate o non mostrate:
+    // le altre tracce finiscono in `hidden` (non si disegnano, servono solo agli accordi).
+    function scoreTracks(opts) {
+        var d = daw(), ids = scoreTrackIds(), list = [], hidden = [];
         var noteTracks = ui.noteMap && ui.noteMap.tracks || {};
         var sm = MS.scoreModel;
         ids.forEach(function (t) {
@@ -259,7 +261,18 @@
             if (pitched.length) add(t, pitched, false);
             add(t + '-drums', hits, true);
         });
-        return { list: list, audioOnly: ids.length > 0 && !list.length };
+        if (list.length && !(opts && opts.chordSrc === 'tracks')) {
+            for (var t = 0; t < 16; t++) {
+                if (ids.indexOf(t) >= 0 || t === 9 || !trackActive(t) || model.isAudio(t)) continue;
+                var rows = noteTracks[t] ? noteTracks[t].notes : [];
+                var clips = model.clipsOf(d, t).filter(function (c) { return c.drums; });
+                if (clips.length) rows = rows.filter(function (n) {
+                    return !clips.some(function (c) { return n[1] >= c.start_beat && n[1] < c.end_beat; });
+                });
+                if (rows.length) hidden.push({ id: t, sig: sm.signature(rows), notes: rows, hidden: true });
+            }
+        }
+        return { list: list, hidden: hidden, audioOnly: ids.length > 0 && !list.length };
     }
 
     function scoreBars(end, limit) {
@@ -327,11 +340,13 @@
         var d = part.destination || {};
         var inAlias = part.input ? part.input.device_alias : null;
         var kind = d.kind !== 'external' ? 'pi' : d.device_alias === 'organ' ? 'organ' : d.device_alias === 'mug73' ? 'mug73'
-            : d.device_alias === 'epiano' ? 'epiano' : d.device_alias === 'solina' ? 'solina' : d.device_alias === 'dx7' ? 'dx7' : (inAlias && d.device_alias === inAlias ? 'keyboard' : 'external');
+            : d.device_alias === 'epiano' ? 'epiano' : d.device_alias === 'solina' ? 'solina' : d.device_alias === 'dx7' ? 'dx7'
+            : d.device_alias === 'cguitar' ? 'cguitar' : (inAlias && d.device_alias === inAlias ? 'keyboard' : 'external');
         // organo: il legno dice gia' "organo", la pillola nomina solo la tastiera (come nel mobile di Suona)
         var manual = ['live.organo_man_sup', 'live.organo_man_inf', 'live.organo_man_ped'][d.channel];
         var src = kind === 'pi' ? 'Pi' : kind === 'keyboard' ? tx('studio.tastiera_2') : kind === 'mug73' ? 'Mug-73'
-            : kind === 'organ' ? tx(manual || 'live.organo') : kind === 'epiano' ? 'E-Piano' : kind === 'solina' ? 'Solina' : kind === 'dx7' ? 'DX7' : (d.device_alias || tx('studio.esterno'));
+            : kind === 'organ' ? tx(manual || 'live.organo') : kind === 'epiano' ? 'E-Piano' : kind === 'solina' ? 'Solina' : kind === 'dx7' ? 'DX7'
+            : kind === 'cguitar' ? tx('guitar.classica_breve') : (d.device_alias || tx('studio.esterno'));
         var title = pp.soundTitle(part, pp.instruments && pp.instruments.loaded ? pp.instruments.list : null);
         return { src: src, snd: title.name, kind: kind, kit: title.kit || null };   // kit: batteria AVL (Pearl, Zeppelin) sul canale 10
     }
@@ -362,7 +377,8 @@
         // batteria MatSynth: l'intestazione prende i colori del kit (studio.css, come nel pannello di Suona)
         if (head.getAttribute('data-kit') !== hs.kit) { if (hs.kit) head.setAttribute('data-kit', hs.kit); else head.removeAttribute('data-kit'); }
         // DX7: il nome della voce in uso, nel piccolo LCD verde dell'intestazione (studio.css)
-        var snd = hs.kind === 'dx7' ? dx7VoiceText() : hs.kind === 'keyboard' || hs.kind === 'epiano' || hs.kind === 'solina' ? '' : hs.snd;
+        var snd = hs.kind === 'dx7' ? dx7VoiceText() : hs.kind === 'keyboard' || hs.kind === 'epiano' || hs.kind === 'solina'
+            || hs.kind === 'cguitar' ? '' : hs.snd;
         setText(head.querySelector('.st-head-snd'), snd);
         var vol = head.querySelector('.st-head-vol');
         if (doc.activeElement !== vol && !ui.ccTimers[t]) {
@@ -802,6 +818,7 @@
         el.meter.disabled = playing || rec;
         el.click.setAttribute('aria-pressed', String(!!d.metronome_enabled));
         el.loop.setAttribute('aria-pressed', String(!!d.loop_enabled));
+        el.muteLive.setAttribute('aria-pressed', String(d.mute_live === 'song'));
         if (doc.activeElement !== el.bpm && ui.bpmPending == null && d.bpm && String(Math.round(d.bpm)) !== el.bpm.value) el.bpm.value = String(Math.round(d.bpm));
         var mt = units.meterOf(d);
         if (d.beats_per_measure) syncMeterSelect(mt);
@@ -2564,6 +2581,14 @@
     function onTransport(cmd, btn) {
         var t = transport();
         switch (cmd) {
+            case 'mute-live':       // il muto zittisce solo il brano: la tastiera suona ancora la traccia mutata
+                var mode = daw().mute_live === 'song' ? 'all' : 'song';
+                return api.request('POST', '/api/daw/mute_live', { mode: mode }).then(function (r) {
+                    if (!r || !r.ok) { showReason(tx('studio.muto_tastiera_errore')); return; }
+                    var now = r.body && r.body.mute_live || mode;
+                    el.muteLive.setAttribute('aria-pressed', String(now === 'song'));
+                    toast(tx(now === 'song' ? 'studio.muto_tastiera_on' : 'studio.muto_tastiera_off'));
+                });
             case 'score': return showScore(!(ui.score && ui.score.isOpen()), true);
             case 'rewind':
                 if (t.is_recording) { showReason(tx('studio.ferma_il_record_prima_di')); return; }
@@ -3149,7 +3174,7 @@
     function init() {
         el.root = $('st-root');
         if (!el.root) return;
-        el.score = $('st-score'); el.scoreBtn = $('st-score-btn');
+        el.score = $('st-score'); el.scoreBtn = $('st-score-btn'); el.muteLive = $('st-mute-live');
         ['rows', 'scroll', 'content', 'playhead', 'cursor', 'density', 'ruler', 'bpm', 'meter', 'snap', 'play',
             'record', 'undo', 'redo', 'click', 'loop', 'bbt', 'time', 'reason', 'swatches', 'cutline', 'quant', 'selbar', 'multi', 'inspector', 'empty', 'tempo', 'more', 'clickpop', 'looppop'].forEach(function (k) { el[k] = $('st-' + k); });
         el.multiText = $('st-multi-text');

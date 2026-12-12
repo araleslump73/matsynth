@@ -39,6 +39,9 @@ import fx_presets
 import solina_link
 import solina_params
 import solina_presets
+import guitar_link
+import guitar_params
+import guitar_presets
 import dx7_banks
 import dx7_link
 import dx7_params
@@ -324,6 +327,9 @@ del _boot_state
 
 # Inizializza il sistema DAW Multi-Track
 daw = MultiTrackDAW(bpm=120, socketio=socketio, router=router)
+if get_last_state().get('mute_live') == 'song':
+    daw.mute_live = 'song'                    # preferenza d'uso (non del progetto): il muto zittisce solo il brano
+    daw._update_audible()
 daw.reset_active_tracks(())    # si parte senza tracce, come un progetto nuovo: si aggiungono con Aggiungi traccia
 
 # Synth Mug-73 (startfluid.sh, sez. 8): strumento "mug73" nel registro (destinazione delle parti); tempo del
@@ -410,6 +416,30 @@ if solina_enabled:
             print("[Solina] Strumento 'solina' aggiunto ai dispositivi MIDI")
     except Exception as e:
         print(f"[Solina] Registrazione dello strumento non riuscita: {e}")
+
+# ── Chitarra classica (guitard, guitar_link.py): `cguitar`, il modello Classica dello strumento Chitarra ──
+# Chiave = alias MIDI = sorgente JACK = blocco di scene e brani. Comandi tenuti da MatSynth in `<chiave>_settings`.
+guitar_enabled = {k: get_last_state().get(k) is True for k in guitar_params.KEYS}
+guitar_state = {k: guitar_link.GuitarState(k, get_last_state().get(k + '_settings')) for k in guitar_params.KEYS}
+
+def _guitar_send_all(key):
+    """Comandi di un guitard appena avviato (non conserva nulla)."""
+    for cc, val in guitar_params.MODELS[key].all_messages(guitar_state[key].values()):
+        if not router.send_device(key, mido.Message('control_change', channel=0, control=cc, value=val)):
+            return False
+    return True
+
+def _guitar_changed(key, changes, origin=''):
+    router.call_later(1.0, lambda: save_state(key + '_settings', guitar_state[key].values()), key=key + '_save')
+    socketio.emit(key + '_changed', {'values': changes, 'origin': origin})
+
+for _k in guitar_params.KEYS:
+    if guitar_enabled[_k]:
+        try:
+            if guitar_link.ensure_device(router, _k):
+                print(f"[Chitarra] Strumento '{_k}' aggiunto ai dispositivi MIDI")
+        except Exception as e:
+            print(f"[Chitarra] Registrazione di '{_k}' non riuscita: {e}")
 
 # DX7 (startfluid.sh): voce scelta e manopole li tiene MatSynth (`dx7_settings`); la voce va a dx7d come SysEx
 dx7_enabled = get_last_state().get('dx7') is True
@@ -1314,6 +1344,8 @@ def api_audio():
     engine['epiano_available'] = engine['available'] and os.access(EPIANO_BIN, os.X_OK)
     engine['solina_available'] = engine['available'] and os.access(SOLINA_BIN, os.X_OK)
     engine['dx7_available'] = engine['available'] and os.access(DX7_BIN, os.X_OK)
+    for _k in guitar_params.KEYS:
+        engine[_k + '_available'] = engine['available'] and os.access(guitar_link.GUITAR_BIN, os.X_OK)
     engine['organ_available'] = engine['available'] and bool(shutil.which('setBfree') and shutil.which('a2jmidid'))
     engine['fallback'] = os.path.exists(NO_JACK_FLAG)                 # ripiego: solo FluidSynth su ALSA
     return jsonify({"devices": devices, "current": current, "engine": engine})
@@ -1388,7 +1420,7 @@ def _routes_body(state, jack):
             "sources": [{"id": k, "label": v[0]} for k, v in jack_routes.SOURCES.items()],
             "mug73": state.get('mug73') is True, "organ": state.get('organ') is True,
             "epiano": state.get('epiano') is True, "solina": state.get('solina') is True,
-            "dx7": state.get('dx7') is True, "jack": jack,
+            "dx7": state.get('dx7') is True, "cguitar": state.get('cguitar') is True, "jack": jack,
             "fx": {"instances": jack_routes.fx_of(state), "max": fx_link.MAX_INSTANCES, "max_rev": fx_link.MAX_REV,
                    "present": bool(isinstance(jack, dict) and (jack.get('fx') or {}).get('present'))}}
 
@@ -1817,7 +1849,9 @@ for _inst, _enabled, _alias, _native, _state, _changed in (
         ('epiano', epiano_enabled, epiano_link.EPIANO_ALIAS, {k: v[0] for k, v in epiano_params.CONTROLS.items()},
          epiano_state, _epiano_changed),
         ('solina', solina_enabled, solina_link.SOLINA_ALIAS, {k: v[0] for k, v in solina_params.CONTROLS.items()},
-         solina_state, _solina_changed)):
+         solina_state, _solina_changed),
+        *((k, guitar_enabled[k], k, {n: v[0] for n, v in guitar_params.MODELS[k].CONTROLS.items()}, guitar_state[k],
+           functools.partial(_guitar_changed, k)) for k in guitar_params.KEYS)):
     cc_learns[_inst] = cc_learn.cc_instrument(
         _native, _state, _learn_moved(_inst, lambda ch, fn=_changed: fn(ch, '')),
         saved=get_last_state().get(_inst + '_midi_map'), on_map=lambda i=_inst: _learn_map_saved(i))
@@ -1837,7 +1871,7 @@ if mug73 is not None:
     router.set_input_transform(mug73_link.MUG73_ALIAS, cc_learns['mug73'].translate, per_channel=False)
 
 
-@app.route('/api/<any(dx7,epiano,solina,mug73):inst>/midi', methods=['GET', 'POST'])
+@app.route('/api/<any(dx7,epiano,solina,mug73,cguitar):inst>/midi', methods=['GET', 'POST'])
 def api_instrument_midi(inst):
     """GET: assegnazioni. POST: {learn: funzione | null} | {target, cc: n | null, mode} | {reset: true}."""
     learn = cc_learns[inst]
@@ -2175,6 +2209,17 @@ def daw_mute_track(channel):
                           muted=daw.muted[channel]))  # Ritorna lo stato effettivo
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@app.route('/api/daw/mute_live', methods=['POST'])
+def daw_mute_live():
+    """Il muto zittisce 'all' (brano e tastiera) o 'song' (solo il brano registrato). Si ricorda tra i riavvii."""
+    mode = (request.get_json(silent=True) or {}).get('mode')
+    if not daw.set_mute_live(mode):
+        e = daw.last_error or {}
+        return _respond(err(e.get('code', 'BAD_REQUEST'), e.get('message', "mode: 'all' o 'song'"), e.get('details')))
+    save_state('mute_live', mode)
+    return jsonify(ok(f"Il muto zittisce: {mode}", mute_live=daw.mute_live))
 
 
 @app.route('/api/daw/track/<int:channel>/solo', methods=['POST'])
@@ -2945,7 +2990,7 @@ def _copy_part_config(src, dest):
 def _own_synths():
     """Alias degli strumenti che stanno nel Pi: si scelgono traccia per traccia, non sono cablaggio."""
     return (organ_link.ORGAN_ALIAS, mug73_link.MUG73_ALIAS, epiano_link.EPIANO_ALIAS,
-            solina_link.SOLINA_ALIAS, dx7_link.DX7_ALIAS)
+            solina_link.SOLINA_ALIAS, dx7_link.DX7_ALIAS) + guitar_params.KEYS
 
 
 @app.route('/api/daw/track/add', methods=['POST'])
@@ -3709,6 +3754,100 @@ if solina_enabled:
     router.call_later(2.0, _solina_send_all, key='solina_boot')
 
 
+# ── Chitarra classica: comandi e preset (come la Solina: /api/cguitar) ──
+GUITAR_PRESETS_FILE = '/home/matteo/matsynth_web/{}_presets.json'   # i tuoi preset, un file per chitarra
+_guitar_presets_lock = threading.Lock()
+
+
+def _guitar_presets_body(key, user=None):
+    """Elenco (di fabbrica e tuoi) e preset in uso."""
+    params = guitar_params.MODELS[key]
+    if user is None:
+        user, _n = guitar_presets.read_user(params, GUITAR_PRESETS_FILE.format(key))
+    return dict(presets=guitar_presets.listing(params, user),
+                preset=guitar_presets.current(params, guitar_state[key].values(), user))
+
+
+@app.route('/api/<any(cguitar):key>')
+def api_guitar(key):
+    return jsonify(ok(enabled=guitar_enabled[key], values=guitar_state[key].values(), **_guitar_presets_body(key)))
+
+
+@app.route('/api/<any(cguitar):key>', methods=['POST'])
+def api_guitar_set(key):
+    """{changes: {comando: 0..127}} oppure {preset: id}; origin facoltativo (il pannello che ha mosso)."""
+    params = guitar_params.MODELS[key]
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _respond(err('BAD_REQUEST', 'corpo JSON atteso', {'field': ''}))
+    if 'preset' in data:
+        user, _n = guitar_presets.read_user(params, GUITAR_PRESETS_FILE.format(key))
+        p = guitar_presets.resolve(params, data['preset'], user)
+        if p is None:
+            return _respond(err('BAD_REQUEST', 'preset sconosciuto', {'field': 'preset'}))
+        changes = dict(p['values'])
+    else:
+        changes = data.get('changes')
+        bad = params.check_changes(changes)
+        if bad:
+            return _respond(err('BAD_REQUEST', bad, {'field': 'changes'}))
+    for name, value in changes.items():
+        cc, val = params.message(name, value)
+        if not router.send_device(key, mido.Message('control_change', channel=0, control=cc, value=val)):
+            return _respond(err('SYNTH_UNAVAILABLE', f'{params.LABEL} non raggiungibile'))
+    changed = guitar_state[key].update(changes)
+    if changed:
+        daw.record_device_cc(key, [params.message(k, v) for k, v in changed.items()])
+        _sound_changed()                       # le manopole si salvano con scene e brani
+        origin = data.get('origin')
+        _guitar_changed(key, changed, origin[:40] if isinstance(origin, str) else '')
+    return jsonify(ok(values=guitar_state[key].values(), **_guitar_presets_body(key)))
+
+
+@app.route('/api/<any(cguitar):key>/presets', methods=['POST'])
+def api_guitar_preset_save(key):
+    """{name}: salva le manopole della chitarra come preset tuo. Un nome gia' usato (maiuscole a parte)
+    sostituisce quel preset."""
+    params, path = guitar_params.MODELS[key], GUITAR_PRESETS_FILE.format(key)
+    data = request.get_json(silent=True)
+    name = data.get('name') if isinstance(data, dict) else None
+    with _guitar_presets_lock:
+        user, nxt = guitar_presets.read_user(params, path)
+        user, nxt, entry, bad = guitar_presets.save_user(params, user, nxt, name, guitar_state[key].values())
+        if bad:
+            return _respond(err('BAD_REQUEST', bad, {'field': 'name'}))
+        try:
+            guitar_presets.write_user(params, path, user, nxt)
+        except OSError as e:
+            return _respond(err('DISK_ERROR', 'preset non salvato: %s' % e))
+    body = _guitar_presets_body(key, user)
+    socketio.emit(key + '_presets', body)
+    return jsonify(ok(id='u:%d' % entry['id'], **body))
+
+
+@app.route('/api/<any(cguitar):key>/presets/<pid>', methods=['DELETE'])
+def api_guitar_preset_delete(key, pid):
+    """Cancella uno dei tuoi ("u:<n>"); il numero non torna in uso."""
+    params, path = guitar_params.MODELS[key], GUITAR_PRESETS_FILE.format(key)
+    with _guitar_presets_lock:
+        user, nxt = guitar_presets.read_user(params, path)
+        keep = guitar_presets.delete_user(user, pid)
+        if keep is None:
+            return _respond(err('NOT_FOUND', 'preset sconosciuto', {'field': 'id'}))
+        try:
+            guitar_presets.write_user(params, path, keep, nxt)
+        except OSError as e:
+            return _respond(err('DISK_ERROR', 'preset non cancellato: %s' % e))
+    body = _guitar_presets_body(key, keep)
+    socketio.emit(key + '_presets', body)
+    return jsonify(ok(**body))
+
+
+for _k in guitar_params.KEYS:
+    if guitar_enabled[_k]:
+        router.call_later(2.0, functools.partial(_guitar_send_all, _k), key=_k + '_boot')
+
+
 def _dx7_body():
     values = dx7_state.values()
     return dict(values=values, name=dx7_banks_store.voice_name(values['bank'], values['voice']))
@@ -4062,6 +4201,20 @@ def api_part_get(t):
     return jsonify(ok(part=part, runtime=router.part_runtime(t, part)))
 
 
+def _guitar_busy_track(t, current, new):
+    """La Classica (guitard) ha sei corde sole: una traccia alla volta. -> traccia attiva che la usa gia', o None.
+    Le chitarre del SoundFont non hanno limiti."""
+    key = guitar_params.CLASSICAL.KEY
+    d = new['destination']
+    if d['kind'] != 'external' or d['device_alias'] != key or current['destination'] == d:
+        return None
+    parts = router.get_parts()
+    for k in sorted(daw.active_tracks()):
+        if k != t and parts[k]['destination']['kind'] == 'external' and parts[k]['destination']['device_alias'] == key:
+            return k
+    return None
+
+
 @app.route('/api/parts/<int:t>', methods=['PATCH'])
 def api_part_patch(t):
     if _part_id_or_none(t) is None:
@@ -4077,6 +4230,10 @@ def api_part_patch(t):
         if 'path' in details:
             details['path'] = f"parts[{t}].{details['path']}" if details['path'] else f'parts[{t}]'
         return _respond(err(e.code, e.message, details))
+    busy = _guitar_busy_track(t, current, new)
+    if busy is not None:
+        return _respond(err('GUITAR_BUSY', f'La chitarra classica suona gia\' sulla traccia {busy + 1}',
+                            {'part_id': t, 'track': busy}))
     warning = None
     if 'sound' in data and new['destination']['kind'] == 'internal':
         warning = _resolve_internal_preset(new, _soundfont_presets())
@@ -4776,6 +4933,12 @@ def _apply_solina(block):
                                    _solina_send_all, 'SOLINA_NOT_APPLIED', 'Solina')
 
 
+def _apply_guitar(key, block):
+    return _apply_instrument_block(block, guitar_enabled[key], guitar_state[key], guitar_params.MODELS[key],
+                                   functools.partial(_guitar_changed, key), functools.partial(_guitar_send_all, key),
+                                   key.upper() + '_NOT_APPLIED', guitar_params.MODELS[key].LABEL)
+
+
 def _apply_dx7(block):
     return _apply_instrument_block(block, dx7_enabled, dx7_state, dx7_params, _dx7_changed,
                                    _dx7_send_all, 'DX7_NOT_APPLIED', 'DX7')
@@ -4818,7 +4981,8 @@ def _capture_scene(scene_id, name, created=None, previous=None):
     elif (previous or {}).get('organ'):
         extras['organ'] = previous['organ']       # salvando a organo spento il suo suono resta
     for key, enabled, state in (('epiano', epiano_enabled, epiano_state), ('solina', solina_enabled, solina_state),
-                                ('dx7', dx7_enabled, dx7_state)):
+                                ('dx7', dx7_enabled, dx7_state),
+                                *((k, guitar_enabled[k], guitar_state[k]) for k in guitar_params.KEYS)):
         if enabled:
             extras[key] = state.values()
         elif (previous or {}).get(key):
@@ -5322,7 +5486,8 @@ def _apply_sound(sound, preflight, scene=None, reset_controllers=False):
                         'delivery': delivery})
     warnings = [w for w in (kit_warning, _apply_mug73(sound.get('mug73'), sound['parts']),
                             _apply_organ(sound.get('organ')), _apply_epiano(sound.get('epiano')),
-                            _apply_solina(sound.get('solina')), _apply_dx7(sound.get('dx7'))) if w]
+                            _apply_solina(sound.get('solina')), _apply_dx7(sound.get('dx7')),
+                            *(_apply_guitar(k, sound.get(k)) for k in guitar_params.KEYS)) if w]
     disk = None
     try:
         _persist_sound(parts=sound['parts'], globals_=g, scene=scene)
@@ -5449,7 +5614,10 @@ def _stored_sound_block(pid, key):
         return None
     try:
         block = ps.read_json_file(_project_file(pid), ps.MAX_PROJECT_BYTES)['sound'][key]
-        {'epiano': ps.validate_epiano, 'solina': ps.validate_solina, 'dx7': ps.validate_dx7}[key](block)
+        if key in guitar_params.KEYS:
+            ps.validate_guitar(key, block)
+        else:
+            {'epiano': ps.validate_epiano, 'solina': ps.validate_solina, 'dx7': ps.validate_dx7}[key](block)
         return block
     except (ps.ContractError, ps.StoreError, KeyError, TypeError, AttributeError):
         return None
@@ -5556,7 +5724,8 @@ def _build_current_project_doc(pid, name, created, source_scene, previous_pid=No
     if organ:
         sound['organ'] = organ
     for key, enabled, state in (('epiano', epiano_enabled, epiano_state), ('solina', solina_enabled, solina_state),
-                                ('dx7', dx7_enabled, dx7_state)):
+                                ('dx7', dx7_enabled, dx7_state),
+                                *((k, guitar_enabled[k], guitar_state[k]) for k in guitar_params.KEYS)):
         block = state.values() if enabled else _stored_sound_block(previous_pid, key)
         if block:
             sound[key] = block

@@ -60,19 +60,27 @@ import time
 import mido
 
 import drum_kits
+import strum
 
 # ── Costanti di contratto (sez. 1.1, 3.1, 3.2, 3.4, 3.5, 10) ────────────
 
 # Reverb (91) e Chorus (93) sono mandate per parte, OPZIONALI: una parte che non le ha non le invia (nessun
 # cambio per i progetti, le scene e le tastiere esistenti) finche' non si toccano; le altre sono obbligatorie.
 REQUIRED_CC_KEYS = ('7', '10', '71', '72', '73', '74', '75')
-CC_KEYS = REQUIRED_CC_KEYS + ('91', '93')
+# Comandi del router (CC non definiti dal MIDI, facoltativi come 91/93), mai mandati cosi' a FluidSynth:
+# 85 sustain delle parti interne (NRPN di FluidSynth sul generatore 37 sustainVolEnv, sustain_nrpn),
+# 86/87 strum e sua velocita' per le chitarre del SoundFont (strum.py).
+SUSTAIN_KEY = '85'
+ROUTER_KEYS = (SUSTAIN_KEY, strum.STRUM_KEY, strum.SPEED_KEY)
+ROUTER_CCS = frozenset(int(k) for k in ROUTER_KEYS)
+CC_KEYS = REQUIRED_CC_KEYS + ('91', '93') + ROUTER_KEYS
 DEFAULT_CC = {'7': 100, '10': 64, '71': 64, '72': 64, '73': 64, '74': 64, '75': 64}
 # Controlli del suono (risonanza, rilascio, attacco, brillantezza, decay): tornano al valore iniziale quando
 # cambia il suono di una parte interna. Volume e pan sono del mixer e restano.
 SOUND_CC_KEYS = ('71', '72', '73', '74', '75')
 CC_NAMES = {7: 'volume', 10: 'pan', 71: 'resonance', 72: 'release',
-            73: 'attack', 74: 'cutoff', 75: 'decay', 91: 'reverb', 93: 'chorus'}
+            73: 'attack', 74: 'cutoff', 75: 'decay', 91: 'reverb', 93: 'chorus', 85: 'sustain', 86: 'strum',
+            87: 'strum_speed'}
 ALIAS_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
 DEFAULT_INPUT_ALIAS = 'keyboard-main'
 DEFAULT_INPUT_LABEL = 'Tastiera principale'
@@ -357,6 +365,16 @@ def default_external_sound():
     return {'bank_msb': None, 'bank_lsb': None, 'program': None, 'name': None}
 
 
+def sustain_nrpn(value):
+    """Sustain di una parte interna (0..127) -> [(CC, valore)]: NRPN di FluidSynth (CC99=120, CC98=37) che sposta il
+    generatore sustainVolEnv (centibel di attenuazione). 0 = come il SoundFont (le chitarre si spengono fino al
+    silenzio), 1..127 = la nota resta a un livello da -40 dB a 0 dB (misure con FluidSynth su MatSynth_Eq.sf2: offset
+    minori di ~-1000 cB non si sentono, perche' il SoundFont parte gia' dall'attenuazione massima)."""
+    off = 0 if value <= 0 else -1440 + int(400 * (1 - value / 127.0) + 0.5)
+    data = 8192 + off
+    return [(99, 120), (98, 37), (38, data & 0x7F), (6, data >> 7)]   # LSB prima: FluidSynth lo legge al CC6
+
+
 def default_part(n):
     """Parte di default (sez. 3.2): input canale N -> FluidSynth canale N."""
     return {'part_id': n,
@@ -431,6 +449,9 @@ def reset_sound_controls(current, new, patch):
     changed = [k for k in SOUND_CC_KEYS if new['cc'].get(k) != DEFAULT_CC[k]]
     for k in SOUND_CC_KEYS:
         new['cc'][k] = DEFAULT_CC[k]
+    if new['cc'].get(SUSTAIN_KEY):          # il sustain e' del suono; lo strum resta (vale per tutte le chitarre)
+        new['cc'][SUSTAIN_KEY] = 0
+        changed.append(SUSTAIN_KEY)
     return changed
 
 
@@ -627,7 +648,7 @@ def external_sound_messages(part, include_sound=True, cc_keys=None):
         if s.get('program') is not None:
             msgs.append(('program', mido.Message('program_change', channel=ch, program=s['program'])))
     for k in (CC_KEYS if cc_keys is None else [k for k in CC_KEYS if k in cc_keys]):
-        if k in part['cc']:
+        if k in part['cc'] and k not in ROUTER_KEYS:
             msgs.append(('cc' + k, mido.Message('control_change', channel=ch, control=int(k),
                                                 value=part['cc'][k])))
     return msgs
@@ -644,7 +665,11 @@ def internal_console_commands(part, sf_id, include_sound=True, cc_keys=None, dru
         cmds.append(('program', drum_kits.select_command(ch, sf_id, part['sound']['bank'],
                                                          part['sound']['program'], drum_sf)))
     for k in (CC_KEYS if cc_keys is None else [k for k in CC_KEYS if k in cc_keys]):
-        if k in part['cc']:
+        if k not in part['cc']:
+            continue
+        if k == SUSTAIN_KEY:
+            cmds.extend(('cc' + k, f'cc {ch} {c} {v}') for c, v in sustain_nrpn(part['cc'][k]))
+        elif k not in ROUTER_KEYS:      # strum: lo fa il router, FluidSynth non lo vede
             cmds.append(('cc' + k, f"cc {ch} {k} {part['cc'][k]}"))
     return cmds
 
@@ -846,6 +871,7 @@ class MidiRouter:
         self._xf = {}                       # alias -> (fn, per canale): set_input_transform
         self._shared_cc = {}                # alias -> chiavi CC uniche per lo strumento (set_shared_cc)
         self._deferred = _Deferred()
+        self._strum = strum.Strummer(time.monotonic)   # strum delle chitarre del SoundFont (strum.py)
         self._poll_stop = threading.Event()
         self._poll_thread = None
         self._last_signature = None
@@ -1413,7 +1439,7 @@ class MidiRouter:
             self._schedule_out_failed(op, failed)
         return res is not False
 
-    def send_track(self, t, msg, mutable=False, gate=None, live=False):
+    def send_track(self, t, msg, mutable=False, gate=None, live=False, _raw=False):
         """Invia `msg` alla destinazione della parte `t`, rimappato sul suo canale.
 
         `mutable=True`: il messaggio e' usa-e-getta (playback) e il canale viene
@@ -1422,7 +1448,24 @@ class MidiRouter:
         un mute + rilascio concorrente non lascia passare un note-on dopo il
         rilascio. `live=True`: evento del monitor (contatori live, M3).
         Ritorna l'_OutPort usata o None.
+        Parti interne: lo strum delle chitarre del SoundFont trattiene e sfalsa le note, il sustain (CC85) diventa la
+        NRPN di FluidSynth, i comandi dello strum (CC86/87) non arrivano a FluidSynth. `_raw`: invio gia' preparato.
         """
+        if not _raw:
+            typ = msg.type
+            if typ == 'note_on' or typ == 'note_off':
+                part = self._parts[t]
+                if strum.active_for(part) and self._strum_note(t, msg, gate, live):
+                    return self._routes[t][0]
+            elif typ == 'control_change' and msg.control in ROUTER_CCS \
+                    and self._parts[t]['destination']['kind'] == 'internal':
+                if msg.control != int(SUSTAIN_KEY):
+                    return self._routes[t][0]
+                res = None
+                for c, v in sustain_nrpn(msg.value):
+                    res = self.send_track(t, mido.Message('control_change', channel=msg.channel, control=c, value=v),
+                                          mutable=True, gate=gate, live=live, _raw=True)
+                return res
         for _ in range(3):
             route = self._routes[t]
             op, ch = route
@@ -1454,6 +1497,38 @@ class MidiRouter:
                 self._queue_internal_sound(t, route)
             return op if res is not False else None
         return None
+
+    # ── strum delle chitarre del SoundFont (strum.py) ──
+
+    def _strum_note(self, t, msg, gate, live):
+        """-> True se lo strum si tiene la nota (note-on raccolto, o note-off di una nota non ancora partita)."""
+        if msg.type == 'note_on' and msg.velocity:
+            if self._strum.note_on(t, msg.note, msg.velocity, (gate, live)):
+                self._deferred.call_later(strum.WINDOW_MS / 1000.0, lambda: self._strum_collect(t))
+            return True
+        return self._strum.note_off(t, msg.note)
+
+    def _strum_collect(self, t):
+        cc = self._parts[t]['cc']
+        gen, events = self._strum.collect(t, strum.mode_of(cc.get(strum.STRUM_KEY)), cc.get(strum.SPEED_KEY, 64))
+        for delay, note, vel, ctx in events:
+            fire = (lambda n=note, v=vel, c=ctx: self._strum_fire(t, n, v, c, gen))
+            if delay <= 0:
+                fire()
+            else:
+                self._deferred.call_later(delay, fire)
+
+    def _strum_fire(self, t, note, vel, ctx, gen):
+        ok, close = self._strum.fired(t, note, gen)
+        if not ok:
+            return
+        gate, live = ctx
+        ch = self._routes[t][1]
+        self.send_track(t, mido.Message('note_on', channel=ch, note=note, velocity=vel), mutable=True,
+                        gate=gate, live=live, _raw=True)
+        if close:
+            self.send_track(t, mido.Message('note_off', channel=ch, note=note, velocity=0), mutable=True,
+                            gate=gate, live=live, _raw=True)
 
     def send_internal(self, msg):
         """Invio alla destinazione interna (click): nessun fallback esterno."""
@@ -1565,6 +1640,8 @@ class MidiRouter:
     def release_tracks(self, tracks):
         """Rilascia note/sustain del TRASPORTO sulle destinazioni (porta, canale)
         delle parti (stop, loop, mute). Le note live del monitor restano (M3)."""
+        for t in tracks:
+            self._strum.clear(t)                   # niente note dello strum ancora in coda
         routes = self._routes                      # un'unica lettura atomica (L1)
         by_op = {}
         for t in tracks:
@@ -1577,6 +1654,8 @@ class MidiRouter:
     def release_live_tracks(self, tracks):
         """Rilascia le note/sustain del MONITOR LIVE delle parti (mute dal vivo, D35).
         Le note del trasporto restano: per quelle c'e' release_tracks."""
+        for t in tracks:
+            self._strum.clear(t)
         routes = self._routes
         by_op = {}
         for t in tracks:
@@ -1592,6 +1671,7 @@ class MidiRouter:
     def release_all(self):
         """Rilascio del trasporto su tutte le porte aperte, solo sui canali
         toccati da MatSynth (avvio/stop di Play e Record)."""
+        self._strum.clear()
         with self._cfg_lock:
             ops = list(self._outs.values())
         for op in ops:
@@ -1601,6 +1681,7 @@ class MidiRouter:
         """PANIC (sez. 3.7): su ogni destinazione aperta, tutti i 16 canali:
         note-off tracciati (trasporto e live), CC64=0, CC123, CC120. Ritorna
         l'esito per porta."""
+        self._strum.clear()
         with self._cfg_lock:
             ops = list(self._outs.values())
         report = []
@@ -1912,6 +1993,8 @@ class MidiRouter:
                     self._sound_revision[t] += 1
                     self._internal_pending.pop(t, None)
             self._rebuild_tables()
+        if route_changed or old['sound'] != new['sound']:
+            self._strum.clear(t)
         if route_changed and old_op is not None:
             # Destinazione cambiata: tutto (trasporto e live) sulla vecchia.
             # Solo input/monitor cambiati: solo le note live, il cui note-off
@@ -1945,7 +2028,8 @@ class MidiRouter:
                 if not self._console(cmd):
                     report['delivery'] = 'failed'
                     return report
-                report['sent'].append(label)
+                if label not in report['sent']:    # il sustain sono quattro comandi
+                    report['sent'].append(label)
             report['delivery'] = 'sent'
             return report
         if status != 'available':
@@ -1999,9 +2083,14 @@ class MidiRouter:
             kind, ch = part['destination']['kind'], part['destination']['channel']
             alias = part['destination']['device_alias']
         if kind == 'internal':
+            if key in ROUTER_KEYS and key != SUSTAIN_KEY:
+                return 'sent'                   # strum: lo applica il router alle note
             if self._console is None:
                 return 'skipped'
-            return 'sent' if self._console(f'cc {ch} {cc} {value}') else 'failed'
+            cmds = [f'cc {ch} {c} {v}' for c, v in sustain_nrpn(value)] if key == SUSTAIN_KEY else [f'cc {ch} {cc} {value}']
+            return 'sent' if all(self._console(c) for c in cmds) else 'failed'
+        if key in ROUTER_KEYS:
+            return 'skipped'
         if self.port_status(alias, 'output') != 'available':
             return 'skipped'
         msg = mido.Message('control_change', channel=ch, control=cc, value=value)

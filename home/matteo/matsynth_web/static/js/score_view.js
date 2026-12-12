@@ -223,6 +223,10 @@
             '<label class="sc-sel" title="' + tx('score.tonalita') + '"><span class="sc-sel-lbl">' + tx('score.tonalita') + '</span><select data-sc="key" aria-label="' + tx('score.tonalita') + '"></select></label>' +
             '<label class="sc-sel" title="' + tx('score.qualita_aiuto') + '"><span class="sc-sel-lbl">' + tx('score.qualita') + '</span><select data-sc="quality" aria-label="' + tx('score.qualita') + '">' +
             '<option value="auto">' + tx('score.auto') + '</option><option value="full">' + tx('score.piena') + '</option><option value="lite">' + tx('score.leggera') + '</option></select></label>' +
+            '<label class="sc-sel" title="' + tx('score.accordi_da_aiuto') + '"><span class="sc-sel-lbl">' + tx('score.accordi_da') + '</span><select data-sc="chordsrc" aria-label="' + tx('score.accordi_da') + '">' +
+            '<option value="song">' + tx('score.da_brano') + '</option><option value="tracks">' + tx('score.da_tracce') + '</option></select></label>' +
+            '<label class="sc-sel" title="' + tx('score.dettaglio_aiuto') + '"><span class="sc-sel-lbl">' + tx('score.dettaglio') + '</span><select data-sc="chorddetail" aria-label="' + tx('score.dettaglio') + '">' +
+            '<option value="full">' + tx('score.dettagliati') + '</option><option value="main">' + tx('score.principali') + '</option></select></label>' +
             '<button type="button" class="sc-chip sc-icon" data-sc="full" aria-pressed="false" aria-label="' + tx('score.schermo_intero') + '" title="' + tx('score.schermo_intero') + '"><i class="fas fa-expand" aria-hidden="true"></i></button>' +
             '<button type="button" class="sc-chip sc-icon" data-sc="close" aria-label="' + tx('score.chiudi') + '" title="' + tx('score.chiudi') + '"><i class="fas fa-times" aria-hidden="true"></i></button>' +
             '</div></div>' +
@@ -239,7 +243,7 @@
             chord: q('.sc-chord'), next: q('.sc-next'), tracks: q('.sc-tracks'), pos: q('.sc-pos'), play: q('.sc-play'),
             prog: q('.sc-prog i'), body: q('.sc-body'), stage: q('.sc-stage'), over: q('.sc-over'),
             pages: host.querySelectorAll('.sc-page'), skel: q('.sc-skel'), empty: q('.sc-empty'),
-            key: q('[data-sc="key"]'), quality: q('[data-sc="quality"]'), full: q('[data-sc="full"]'), grip: q('.sc-grip')
+            key: q('[data-sc="key"]'), chordsrc: q('[data-sc="chordsrc"]'), chorddetail: q('[data-sc="chorddetail"]'), quality: q('[data-sc="quality"]'), full: q('[data-sc="full"]'), grip: q('.sc-grip')
         };
         var octx = el.over.getContext('2d');
 
@@ -250,10 +254,13 @@
 
         var opts = {
             grid: env.getPref('score.grid', 'auto'), key: env.getPref('score.key', 'auto'),
-            quality: env.getPref('score.quality', 'auto'), height: env.getPref('score.h', 0)
+            quality: env.getPref('score.quality', 'auto'), height: env.getPref('score.h', 0),
+            chordSrc: env.getPref('score.chordSrc', 'song') === 'tracks' ? 'tracks' : 'song',
+            chordDetail: env.getPref('score.chordDetail', 'full') === 'main' ? 'main' : 'full'
         };
         el.key.value = opts.key; if (el.key.value !== opts.key) { opts.key = 'auto'; el.key.value = 'auto'; }
         el.quality.value = opts.quality;
+        el.chordsrc.value = opts.chordSrc; el.chorddetail.value = opts.chordDetail;
 
         var st = {
             open: false, full: false, score: null, req: 0, pending: false, timer: null, sig: '',
@@ -309,15 +316,15 @@
             if (!st.open) return;
             st.req++;
             st.lastMsg = null; st.pending = false;
-            var info = env.tracks();
+            var info = env.tracks({ chordSrc: opts.chordSrc });
             if (!info.list.length) { st.score = null; showEmpty(info.audioOnly ? tx('score.solo_midi') : tx('score.seleziona')); return; }
             var end = 0;
-            info.list.forEach(function (t) { var n = t.notes; for (var i = 0; i < n.length; i++) if (n[i][2] > end) end = n[i][2]; });
+            info.list.concat(info.hidden || []).forEach(function (t) { var n = t.notes; for (var i = 0; i < n.length; i++) if (n[i][2] > end) end = n[i][2]; });
             if (!end) { st.score = null; showEmpty(tx('score.nessuna_nota')); return; }
             var bars = env.bars(Math.max(end, env.posBeat()) + 0.01, MAX_BARS);
             var msg = {
-                id: st.req, bars: bars, mode: opts.grid, key: opts.key,
-                tracks: info.list.map(function (t) { return { id: t.id, sig: t.sig, notes: t.notes, drums: t.drums }; })
+                id: st.req, bars: bars, mode: opts.grid, key: opts.key, chordDetail: opts.chordDetail,
+                tracks: info.list.concat(info.hidden || []).map(function (t) { return { id: t.id, sig: t.sig, notes: t.notes, drums: t.drums, hidden: t.hidden }; })
             };
             if (!st.score && bars.length >= 64) {
                 var pages = paginate(bars, Math.max(120, el.body.clientWidth - 100), PX_PER_BEAT);
@@ -789,7 +796,7 @@
                 // accordo attuale nella riga in alto
                 var chs = st.entry.chords;
                 for (var k = 0; k < chs.length; k++) {
-                    if (beat >= chs[k].start - EPS && beat < chs[k].end - EPS) {
+                    if (beat >= chs[k].start - EPS && (k + 1 >= chs.length || beat < chs[k + 1].start - EPS)) {
                         octx.fillStyle = 'rgba(255, 211, 110, 0.16)';
                         roundRect(octx, chs[k].x - 6, 4, chs[k].w + 12, CHORD_H - 8, 7); octx.fill();
                         mark(chs[k].x - 6, 4, chs[k].w + 12, CHORD_H - 8);
@@ -836,7 +843,7 @@
             while (i < ch.length && ch[i].end <= beat + EPS) i++;
             st.chordBeat = beat;
             st.chordPtr = i;
-            var cur = i < ch.length && ch[i].start <= beat + EPS ? i : -1;
+            var cur = i < ch.length && ch[i].start <= beat + EPS ? i : i - 1;     // nei buchi resta l'ultimo partito
             if (cur === st.chordIdx) return;
             st.chordIdx = cur;
             var nextI = cur >= 0 ? cur + 1 : i;
@@ -914,6 +921,8 @@
             }
         });
         el.key.addEventListener('change', function () { opts.key = el.key.value; env.setPref('score.key', opts.key); request(); });
+        el.chordsrc.addEventListener('change', function () { opts.chordSrc = el.chordsrc.value; env.setPref('score.chordSrc', opts.chordSrc); request(); });
+        el.chorddetail.addEventListener('change', function () { opts.chordDetail = el.chorddetail.value; env.setPref('score.chordDetail', opts.chordDetail); request(); });
         el.quality.addEventListener('change', function () {
             opts.quality = el.quality.value; env.setPref('score.quality', opts.quality);
             st.autoLite = false; st.dprSet = false; applyQuality();

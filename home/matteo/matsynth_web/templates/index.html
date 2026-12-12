@@ -19,6 +19,7 @@
     <link rel="stylesheet" href="/static/css/audio.css">
     <link rel="stylesheet" href="/static/css/explorer.css">
     <link rel="stylesheet" href="/static/css/instrument_picker.css">
+    <link rel="stylesheet" href="/static/css/guitar.css">
     <link rel="stylesheet" href="/static/css/listen.css">
     {# Testi della lingua scelta (Impostazioni > Lingua): window.MS_LANG e MS_STRINGS, letti da static/js/i18n.js. #}
     <script src="/lang.js?l={{ lang }}&amp;v={{ lang_version }}"></script>
@@ -72,6 +73,8 @@
                         <button type="button" class="st-btn st-toggle" data-st-cmd="loop" id="st-loop" aria-pressed="false" title="{{ t('shell.loop_l') }}"><i class="fas fa-retweet" aria-hidden="true"></i><span class="st-btn-label">{{ t('shell.loop') }}</span></button>
                         <button type="button" class="st-btn st-split-caret" data-st-cmd="loop-opts" id="st-loop-more" aria-expanded="false" aria-controls="st-looppop" aria-label="{{ t('loop.opzioni') }}" title="{{ t('loop.opzioni') }}"><i class="fas fa-chevron-down" aria-hidden="true"></i></button>
                     </div>
+                    {# Muto "solo brano": mutando una traccia la tastiera continua a suonarla (D35, mute_live) #}
+                    <button type="button" class="st-btn st-toggle" data-st-cmd="mute-live" id="st-mute-live" aria-pressed="false" aria-label="{{ t('studio.muto_tastiera') }}" title="{{ t('studio.muto_tastiera_aiuto') }}"><i class="fas fa-hand-paper" aria-hidden="true"></i><span class="st-btn-label">{{ t('studio.muto_tastiera') }}</span></button>
                     {# Leggio: spartito e accordi delle tracce selezionate (score_view.js, caricato al primo uso) #}
                     <button type="button" class="st-btn st-toggle" data-st-cmd="score" id="st-score-btn" aria-pressed="false" aria-controls="st-score" aria-label="{{ t('score.leggio') }}" title="{{ t('score.leggio_aiuto') }}"><i class="fas fa-music" aria-hidden="true"></i><span class="st-btn-label">{{ t('score.leggio') }}</span></button>
                 </div>
@@ -262,6 +265,8 @@
     <script src="/static/js/organ_setup.js"></script>
     <script src="/static/js/epiano_panel.js"></script>
     <script src="/static/js/solina_panel.js"></script>
+    <script src="/static/js/guitar_models.js"></script>
+    <script src="/static/js/guitar_panel.js"></script>
     <script src="/static/js/dx7_panel.js"></script>
     <script src="/static/js/part_panel.js"></script>
     <script src="/static/js/library.js"></script>

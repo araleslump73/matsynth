@@ -137,6 +137,8 @@
                 dn = node('d:solina', 2, 'solina', 'Solina', { off: inp.solinaOn === false, open: { type: 'settings', section: 'audio' } });
             } else if (d.kind === 'external' && d.device_alias === DX7_ALIAS) {
                 dn = node('d:dx7', 2, 'dx7', 'DX7', { off: inp.dx7On === false, open: { type: 'settings', section: 'audio' } });
+            } else if (d.kind === 'external' && d.device_alias === 'cguitar') {
+                dn = node('d:cguitar', 2, 'cguitar', tx('guitar.classica'), { off: inp.cguitarOn === false, open: { type: 'settings', section: 'audio' } });
             } else if (d.kind === 'external' && d.device_alias === ORGAN_ALIAS) {
                 dn = node('d:organ', 2, 'organ', tx('live.organo'), { off: inp.organOn === false, open: { type: 'settings', section: 'audio' } });
             } else if (d.kind === 'external') {
@@ -183,7 +185,7 @@
                     off: !live, fxId: i.id, fxType: i.type, open: { type: 'fx', id: i.id }
                 });
             });
-            [['d:pi', 'fluidsynth'], ['d:mug73', 'mug73'], ['d:organ', 'organ'], ['d:epiano', 'epiano'], ['d:solina', 'solina'], ['d:dx7', 'dx7'], ['d:matape', 'matape']].forEach(function (pair) {
+            [['d:pi', 'fluidsynth'], ['d:mug73', 'mug73'], ['d:organ', 'organ'], ['d:epiano', 'epiano'], ['d:solina', 'solina'], ['d:dx7', 'dx7'], ['d:cguitar', 'cguitar'], ['d:matape', 'matape']].forEach(function (pair) {
                 var src = byId[pair[0]];
                 if (!src || src.off) return;
                 var list = Array.isArray(routes[pair[1]]) ? routes[pair[1]] : [];
@@ -279,7 +281,7 @@
      * coppia). Un cavo va da un'uscita a un ingresso; il server (POST /api/audio_graph, fx_link.graph_edit) lo traduce
      * in collegamenti JACK ed effetti. Qui: modello dei nodi e dei cavi, disposizione e forma dei cavi. */
 
-    var SRC_COLORS = { fluidsynth: '#29b6f6', mug73: '#ff9f43', organ: '#e8c547', epiano: '#ff6b9d', solina: '#4cd99a', dx7: '#3fd0c0', matape: '#9aa4b8' };
+    var SRC_COLORS = { fluidsynth: '#29b6f6', mug73: '#ff9f43', organ: '#e8c547', epiano: '#ff6b9d', solina: '#4cd99a', dx7: '#3fd0c0', cguitar: '#e0a95a', matape: '#9aa4b8' };
     var FX_COLORS = { eq: '#ffb347', rev: '#b794ff' };
     var SYS_COLOR = '#8892a6';
     var PB = { W: 200, HEAD: 38, ROW: 28, PAD: 40, GAPX: 120, GAPY: 28, VIZ: 40 };
@@ -289,7 +291,7 @@
         return x - y || (a.indexOf(',') < 0) - (b.indexOf(',') < 0);
     }
 
-    // inp: { routes, fx: {instances, present}, sources: [{id, label}], on: {mug73, organ, epiano, solina, dx7}, jack: {running, outputs} }
+    // inp: { routes, fx: {instances, present}, sources: [{id, label}], on: {mug73, organ, epiano, solina, dx7, cguitar}, jack: {running, outputs} }
     // -> { nodes: [{id, kind, label, sub, color, ins: [porta], outs: [porta], portLabels, off, warn, fxId, type}], wires: [{from, to, kind, level, dim, color}] }
     function patchModel(inp) {
         var routes = isObj(inp.routes) ? inp.routes : {};
@@ -453,7 +455,8 @@
         function graph() {
             var ps = state.get('parts') || {};
             return buildGraph({
-                parts: ps.items, daw: state.get('daw'), devices: data.devices, routes: data.routes, mug73On: data.mug73On, organOn: data.organOn, epianoOn: data.epianoOn, solinaOn: data.solinaOn, dx7On: data.dx7On, fx: data.fx,
+                parts: ps.items, daw: state.get('daw'), devices: data.devices, routes: data.routes, mug73On: data.mug73On, organOn: data.organOn, epianoOn: data.epianoOn, solinaOn: data.solinaOn, dx7On: data.dx7On,
+                cguitarOn: data.cguitarOn, fx: data.fx,
                 jack: data.jack, conflicts: ps.conflicts, nameOf: nameOf
             });
         }
@@ -499,7 +502,7 @@
             if (isObj(b.fx) && Array.isArray(b.fx.instances)) data.fx = b.fx;
             if (Array.isArray(b.sources)) data.sources = b.sources;
             if (isObj(b.jack)) data.jack = { running: b.jack.running === true, outputs: +b.jack.outputs || 0 };
-            ['mug73', 'organ', 'epiano', 'solina', 'dx7'].forEach(function (k) { if (typeof b[k] === 'boolean') data[k + 'On'] = b[k]; });
+            ['mug73', 'organ', 'epiano', 'solina', 'dx7', 'cguitar'].forEach(function (k) { if (typeof b[k] === 'boolean') data[k + 'On'] = b[k]; });
         }
         function refreshStatus() {
             var my = gen;
@@ -556,7 +559,8 @@
 
         function patchInput() {
             return { routes: data.routes, fx: data.fx, sources: data.sources, jack: data.jack,
-                on: { mug73: data.mug73On, organ: data.organOn, epiano: data.epianoOn, solina: data.solinaOn, dx7: data.dx7On } };
+                on: { mug73: data.mug73On, organ: data.organOn, epiano: data.epianoOn, solina: data.solinaOn, dx7: data.dx7On,
+                    cguitar: data.cguitarOn } };
         }
         function nodeName(id) {
             var m = patchEls && patchEls.byId[id.indexOf('out:') === 0 ? 'sys' : id];
@@ -942,7 +946,7 @@
 
         function draw(force) {
             if (tab === 'patch') {
-                var psig = 'p|' + JSON.stringify([data.routes, data.fx, data.jack, data.sources, sel, armedPort, note, data.mug73On, data.organOn, data.epianoOn, data.solinaOn, data.dx7On]);
+                var psig = 'p|' + JSON.stringify([data.routes, data.fx, data.jack, data.sources, sel, armedPort, note, data.mug73On, data.organOn, data.epianoOn, data.solinaOn, data.dx7On, data.cguitarOn]);
                 if (!force && psig === lastSig) return;
                 lastSig = psig;
                 body.textContent = '';
@@ -1037,6 +1041,7 @@
                 data.epianoOn = r.body.epiano === true;
                 data.solinaOn = r.body.solina === true;
                 data.dx7On = r.body.dx7 === true;
+                data.cguitarOn = r.body.cguitar === true;
                 data.fx = isObj(r.body.fx) && Array.isArray(r.body.fx.instances) ? r.body.fx : null;
                 data.sources = Array.isArray(r.body.sources) ? r.body.sources : [];
                 data.jack = isObj(r.body.jack) ? { running: r.body.jack.running === true, outputs: +r.body.jack.outputs || 0 } : null;

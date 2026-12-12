@@ -10,7 +10,7 @@ const ip = require(path.join(WEB, 'static/js/instrument_picker.js'));
 
 const READY = { output: true, status: { output: 'available' } };
 function devs(map) { return (alias) => (alias in map ? map[alias] : null); }
-const ALL = devs({ kb: Object.assign({ label: 'Nord' }, READY), mug73: READY, organ: READY, epiano: READY, solina: READY, dx7: READY });
+const ALL = devs({ kb: Object.assign({ label: 'Nord' }, READY), mug73: READY, organ: READY, epiano: READY, solina: READY, dx7: READY, cguitar: READY });
 function piPart(extra) {
     return Object.assign({ part_id: 2, input: { device_alias: 'kb', channel: null }, destination: { kind: 'internal', device_alias: null, channel: 2 },
         sound: { bank: 0, program: 4, name: 'E.Piano 1' } }, extra || {});
@@ -18,9 +18,9 @@ function piPart(extra) {
 const organOn = (ch) => ({ destination: { kind: 'external', device_alias: 'organ', channel: ch } });
 const byId = (list) => Object.fromEntries(list.map((c) => [c.id, c]));
 
-test('choices: sette caselle nell\'ordine fisso, quella in uso segnata', () => {
+test('choices: otto caselle nell\'ordine fisso, quella in uso segnata', () => {
     const list = ip.choices(piPart(), { device: ALL, loaded: true, others: [] });
-    assert.deepEqual(list.map((c) => c.id), ['pi', 'keyboard', 'mug73', 'organ', 'epiano', 'solina', 'dx7']);
+    assert.deepEqual(list.map((c) => c.id), ['pi', 'keyboard', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'guitar']);
     assert.deepEqual(list.filter((c) => c.current).map((c) => c.id), ['pi']);
     assert.ok(list.every((c) => c.ok && !c.reason));
     const m = byId(list);
@@ -98,4 +98,72 @@ test('apply: stesso strumento = nessuna richiesta; organo sulla tastiera libera'
     const org = fakeCtx(piPart({ part_id: 0 }), [organOn(0)]);
     await ip.apply(0, 'organ', org);
     assert.deepEqual(org.calls[0].body.destination, { kind: 'external', device_alias: 'organ', channel: 1 });
+});
+
+const sfGuitar = (program, extra) => piPart(Object.assign({ part_id: 0, sound: { bank: 0, program, name: 'Steel Guitar' }, cc: { 7: 100 } }, extra || {}));
+const classical = (pid) => ({ part_id: pid, destination: { kind: 'external', device_alias: 'cguitar', channel: pid } });
+
+test('choices: una sola casella Chitarra, in uso per la Classica e per le chitarre del SoundFont', () => {
+    const sf = byId(ip.choices(sfGuitar(25), { device: ALL, loaded: true }));
+    assert.equal(sf.guitar.current, true);
+    assert.equal(sf.pi.current, false);                 // e' una chitarra, non "un suono del Pi"
+    assert.equal(sf.guitar.sub, 'Acciaio');
+    const cl = byId(ip.choices(piPart(classical(2)), { device: ALL, loaded: true }));
+    assert.equal(cl.guitar.current, true);
+    assert.equal(cl.guitar.sub, 'Classica');
+    const no = byId(ip.choices(piPart(), { device: devs({}), loaded: true }));
+    assert.equal(no.guitar.ok, true);                   // il SoundFont c'e' sempre
+    assert.equal(no.guitar.current, false);
+    assert.equal(ip.tileOf(sfGuitar(26)), 'guitar');
+    assert.equal(ip.tileOf(piPart()), 'pi');
+});
+
+test('guitarTarget: memoria, poi Classica se libera, poi Nylon', () => {
+    assert.equal(ip.guitarTarget(null, true), 'classical');
+    assert.equal(ip.guitarTarget(null, false), 'nylon');
+    assert.equal(ip.guitarTarget({ model: 'jazz' }, true), 'jazz');
+    assert.equal(ip.guitarTarget({ model: 'classical' }, false), 'nylon');
+    assert.equal(ip.guitarTarget({ model: 'boh' }, true), 'classical');
+});
+
+test('apply guitar: Classica libera -> cguitar, e lo strum passa a guitard', async () => {
+    const ctx = fakeCtx(piPart({ part_id: 0 }));
+    await ip.apply(0, 'guitar', ctx);
+    assert.equal(ctx.calls[0].m, 'PATCH');
+    assert.deepEqual(ctx.calls[0].body.destination, { kind: 'external', device_alias: 'cguitar', channel: 2 });
+    assert.equal(ctx.calls[1].url, '/api/cguitar');
+    assert.deepEqual(ctx.calls[1].body, { changes: { strum: 0, strum_speed: 50 } });
+    assert.equal(ctx.prefs.livePiSound[0].sound.name, 'E.Piano 1');   // il suono del Pi si ritrova
+    assert.deepEqual(ctx.said, ['ok']);
+});
+
+test('apply guitar: Classica occupata da un\'altra traccia -> Nylon del SoundFont, stesso canale', async () => {
+    const ctx = fakeCtx(piPart({ part_id: 0, cc: { 7: 100, 10: 30 } }), [classical(1)]);
+    await ip.apply(0, 'guitar', ctx);
+    assert.equal(ctx.calls.length, 1);
+    const b = ctx.calls[0].body;
+    assert.deepEqual(b.sound, { bank: 0, program: 24, name: null });
+    assert.equal(b.destination, undefined);              // gia' sul Pi
+    assert.equal(b.cc['91'], 35);
+    assert.equal(b.cc['10'], 30);                         // pan mantenuto
+});
+
+test('apply guitar: riprende il modello ricordato della traccia', async () => {
+    const ctx = fakeCtx(piPart({ part_id: 0 }));
+    ctx.prefs.liveGuitarModel = { 0: { model: 'jazz', cc: { 74: 20 } } };
+    await ip.apply(0, 'guitar', ctx);
+    assert.equal(ctx.calls[0].body.sound.program, 26);
+    assert.equal(ctx.calls[0].body.cc['74'], 20);
+});
+
+test('apply pi da una chitarra del SoundFont: torna il suono del Pi, la chitarra si ricorda', async () => {
+    const ctx = fakeCtx(sfGuitar(25));
+    await ip.apply(0, 'pi', ctx);
+    assert.equal(ctx.calls.length, 1);
+    assert.deepEqual(ctx.calls[0].body.sound, { bank: 0, program: 0, name: null });
+    assert.equal(ctx.prefs.liveGuitarModel[0].model, 'steel');
+    assert.equal(ctx.prefs.livePiSound, undefined);      // la chitarra non diventa "il suono del Pi"
+    const again = fakeCtx(sfGuitar(25));
+    await ip.apply(0, 'guitar', again);                  // gia' una chitarra: niente
+    assert.equal(again.calls.length, 0);
 });
