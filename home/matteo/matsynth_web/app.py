@@ -251,7 +251,10 @@ def get_active_sf_id():
     """ID del banco degli strumenti caricato (es. 4, 5, ecc.): il primo font di `fonts` che non e' un kit
     di batteria (FluidSynth elenca per primo l'ultimo caricato, e il kit si carica dopo il banco)."""
     fid = drum_kits.bank_font_id(ps.parse_fonts_output(send_fluid("fonts")))
-    return fid if fid is not None else "1"  # Fallback nel caso peggiore
+    if fid is None:
+        print(f"[SoundFont] Impossibile rilevare l'ID attivo, mantengo {sf_id}")
+        return sf_id
+    return fid
 
 # ==========================================
 # ROUTER MIDI + DAW (ui-routing)

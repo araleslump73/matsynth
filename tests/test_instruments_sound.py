@@ -102,6 +102,10 @@ class SoundFontBanksTest(_AppCase):
         with mock.patch.object(self.app, 'send_fluid', return_value=''):
             self.assertEqual(self.client.get('/get_instruments').status_code, 503)
 
+    def test_active_font_lookup_preserves_loaded_id_if_console_unavailable(self):
+        with mock.patch.object(self.app, 'sf_id', '2'), mock.patch.object(self.app, 'send_fluid', return_value=''):
+            self.assertEqual(self.app.get_active_sf_id(), '2')
+
     def test_reselect_same_sound_always_sends_select_and_no_unrelated_cc(self):
         sound = self.app.router.get_part(0)['sound']
         for _ in range(2):
