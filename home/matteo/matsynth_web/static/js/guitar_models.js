@@ -7,8 +7,8 @@
  * Ogni modello del SoundFont ha una ricetta (CC della parte): suono e mandate. I livelli (`level`, CC7 che rende il
  * modello forte quanto la Nylon a 90) li ha misurati FluidSynth su MatSynth_Eq.sf2: cambiando modello il volume della
  * parte si scala del loro rapporto, cosi' il fader dell'utente resta suo e Overdrive non salta su di 5 dB.
- * Lo strum vale per tutti: per la Classica lo fa guitard (CC74/75 del suo pannello), per il SoundFont il router
- * (CC86/87 della parte, strum.py). Cambiando modello lo strum resta.
+ * Strum e "corde reali" valgono per tutti: per la Classica li fa guitard (CC74/75/76 del suo pannello), per il SoundFont
+ * il router (CC86/87 e CC88 della parte, strum.py e strings.py). Cambiando modello restano.
  * Parte pura in testa (provata con node --test tests/js), poi `apply` che parla col server. */
 (function (root, factory) {
     'use strict';
@@ -27,8 +27,9 @@
 
     var CLASSICAL_ALIAS = 'cguitar';
     var STRUM_CC = '86', SPEED_CC = '87', SUSTAIN_CC = '85';   // comandi del router (midi_router.ROUTER_KEYS)
+    var REAL_CC = '88', TONE_CC = '89';                      // corde reali (interruttore, da 64) e tono (64 = com'e')
     var REF_LEVEL = 90;                                      // CC7 della Nylon nella misura dei livelli
-    var SF_DEFAULT = { '71': 64, '72': 64, '73': 64, '74': 64, '75': 64, '85': 0, '91': 0, '93': 0 };
+    var SF_DEFAULT = { '71': 64, '72': 64, '73': 64, '74': 64, '75': 64, '85': 0, '89': 64, '91': 0, '93': 0 };   // + '88' (corde reali, 127) segue la parte
 
     // theme: colore della scheda (guitar.css .gm-<theme>)
     var MODELS = [
@@ -81,14 +82,15 @@
         return clamp7(cur * to.level / fromLevel);
     }
 
-    // Strum della parte: {strum, speed} (0..127) dai CC della parte o, per la Classica, dai valori di guitard.
+    // Strum e corde reali della parte: {strum, speed, real} (0..127) dai CC della parte o, per la Classica, dai valori di guitard.
     function strumOf(part, classicalValues) {
         if (modelOf(part) === 'classical') {
             var v = classicalValues || {};
-            return { strum: v.strum | 0, speed: v.strum_speed === undefined ? 50 : v.strum_speed | 0 };
+            return { strum: v.strum | 0, speed: v.strum_speed === undefined ? 64 : v.strum_speed | 0, real: v.real === undefined ? 127 : v.real | 0 };
         }
         var cc = (part && part.cc) || {};
-        return { strum: cc[STRUM_CC] | 0, speed: cc[SPEED_CC] === undefined ? 50 : cc[SPEED_CC] | 0 };
+        return { strum: cc[STRUM_CC] | 0, speed: cc[SPEED_CC] === undefined ? 64 : cc[SPEED_CC] | 0,
+            real: cc[REAL_CC] === undefined ? 127 : cc[REAL_CC] | 0 };
     }
 
     // CC della parte per un modello del SoundFont: suono e mandate della ricetta (o della memoria), strum, volume.
@@ -102,6 +104,7 @@
         var st = (opts && opts.strum) || strumOf(part);
         cc[STRUM_CC] = st.strum;
         cc[SPEED_CC] = st.speed;
+        cc[REAL_CC] = st.real === undefined ? 127 : st.real;
         cc['7'] = scaledVolume(part, cur, toId);
         if (part && part.destination && part.destination.kind === 'internal' && part.cc && Number.isInteger(part.cc['10'])) cc['10'] = part.cc['10'];
         return cc;
@@ -162,13 +165,13 @@
                 if (!res.ok) { say(ctx.errorText ? ctx.errorText(res) : tx('guitar.errore'), 'error'); return res; }
                 if (res.body && res.body.part) state.mergePartsUpdate({ parts: [res.body.part], runtime: res.body.runtime ? [res.body.runtime] : undefined, conflicts: res.body.conflicts });
                 if (pl.strumToClassical)          // lo strum segue la parte anche sulla Classica
-                    api.request('POST', '/api/cguitar', { changes: { strum: pl.strumToClassical.strum, strum_speed: pl.strumToClassical.speed } });
+                    api.request('POST', '/api/cguitar', { changes: { strum: pl.strumToClassical.strum, strum_speed: pl.strumToClassical.speed, real: pl.strumToClassical.real } });
                 return res;
             });
         });
     }
 
-    return { MODELS: MODELS, CLASSICAL_ALIAS: CLASSICAL_ALIAS, STRUM_CC: STRUM_CC, SPEED_CC: SPEED_CC, SUSTAIN_CC: SUSTAIN_CC,
+    return { MODELS: MODELS, CLASSICAL_ALIAS: CLASSICAL_ALIAS, STRUM_CC: STRUM_CC, SPEED_CC: SPEED_CC, SUSTAIN_CC: SUSTAIN_CC, REAL_CC: REAL_CC, TONE_CC: TONE_CC,
         REF_LEVEL: REF_LEVEL, model: model, label: label, modelOf: modelOf, classicalTakenBy: classicalTakenBy,
         scaledVolume: scaledVolume, strumOf: strumOf, recipeCc: recipeCc, plan: plan, memoryOf: memoryOf, apply: apply };
 });

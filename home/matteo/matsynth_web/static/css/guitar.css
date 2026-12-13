@@ -58,7 +58,6 @@
     position: absolute; left: 0; right: 0; top: calc(13px + var(--i) * 15.5px); height: var(--w);
     background: linear-gradient(180deg, #ffffff, #b9b9b9 55%, #6e6e6e);
     box-shadow: 0 1.5px 1.5px rgba(0, 0, 0, 0.65);
-    transform-origin: 50% 50%; will-change: transform;
 }
 .gt-classical .gt-str:not(.gt-wound), .gt-wood .gt-str:not(.gt-wound) {          /* nylon: corde chiare */
     background: linear-gradient(180deg, #fffbee, #e3d8bd 60%, #9d927a);
@@ -68,35 +67,38 @@
         repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.25) 0 1px, transparent 1px 2.5px),
         linear-gradient(180deg, #fbf3dc, #c9a86a 55%, #7a5e2c);
 }
-.gt-str::after {                                         /* bagliore della corda che suona */
-    content: ""; position: absolute; inset: -3px 0; border-radius: 3px; opacity: 0;
-    background: linear-gradient(90deg, transparent, rgba(var(--gt-rgb), 0.95) 30%, #fff 50%, rgba(var(--gt-rgb), 0.95) 70%, transparent);
-    filter: blur(1.5px);
+/* ── dita e corda che vibra (guitar_panel.js: note vere dal router, evento guitar_notes) ── */
+.gt-vib {                                                /* tratto dal dito al ponte: un path SVG mosso da un rAF */
+    position: absolute; left: 0; right: 0; height: 20px; pointer-events: none; opacity: 0;
+    top: calc(13px + var(--i) * 15.5px + var(--w) * 0.5px - 10px);
 }
-.gt-str.gt-pluck { animation: gt-vibe 0.75s cubic-bezier(0.2, 0.6, 0.3, 1) both; }
-.gt-str.gt-pluck::after { animation: gt-shine 0.75s ease-out both; animation-delay: inherit; }
-@keyframes gt-vibe {
-    0% { transform: none; }
-    7% { transform: translateY(-2px) scaleY(2.8); }
-    16% { transform: translateY(1.6px) scaleY(2.4); }
-    27% { transform: translateY(-1.1px) scaleY(1.9); }
-    40% { transform: translateY(0.8px) scaleY(1.5); }
-    60% { transform: translateY(-0.4px) scaleY(1.2); }
-    100% { transform: none; }
+.gt-vib.gt-on { opacity: 1; }
+.gt-vib svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.gt-vib path { fill: none; vector-effect: non-scaling-stroke; stroke-linecap: round; }
+.gt-vib-glow { stroke: rgba(var(--gt-rgb), 0.6); stroke-width: calc(var(--w) * 1px + 7px); }
+.gt-vib-core { stroke: #fffaf0; stroke-width: calc(var(--w) * 1px + 0.4px); }
+.gt-finger {                                             /* il polpastrello sulla corda, fra i due tasti */
+    position: absolute; width: 15px; height: 15px; margin-left: -7.5px; border-radius: 50%; pointer-events: none;
+    top: calc(13px + var(--i) * 15.5px + var(--w) * 0.5px - 7.5px);
+    background: radial-gradient(circle at 35% 30%, #fff, var(--gt-accent) 55%, rgba(var(--gt-rgb), 0.55));
+    box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.55), 0 0 10px 2px rgba(var(--gt-rgb), 0.75), 0 0 22px rgba(var(--gt-rgb), 0.45);
+    opacity: 0; transform: scale(0.4); transition: opacity 0.18s ease-out, transform 0.18s ease-out;
 }
-@keyframes gt-shine { 0% { opacity: 0; } 8% { opacity: 1; } 100% { opacity: 0; } }
-.gt-glare {                                             /* riflesso che passa sul manico a ogni colpo */
-    position: absolute; top: 0; bottom: 0; left: -30%; width: 30%; opacity: 0; pointer-events: none;
-    background: linear-gradient(100deg, transparent, rgba(var(--gt-rgb), 0.22), transparent);
+.gt-finger.gt-on { opacity: 1; transform: scale(1); transition-duration: 0.06s; }
+.gt-finger.gt-open {                                     /* corda a vuoto: anello al capotasto */
+    background: transparent; margin-left: 0;
+    box-shadow: inset 0 0 0 2.5px var(--gt-accent), 0 0 10px 2px rgba(var(--gt-rgb), 0.6);
 }
-.gt.gt-hit .gt-glare { animation: gt-glare 0.6s ease-out; }
-@keyframes gt-glare { 0% { opacity: 1; transform: translateX(0); } 100% { opacity: 0; transform: translateX(460%); } }
+.gt-hero.gt-playing .gt-plate:not(:hover):not(:focus-within) { opacity: 0.18; }   /* mentre suona lascia vedere i tasti alti */
+.gt-finger.gt-press { animation: gt-press 0.35s cubic-bezier(0.2, 0.7, 0.2, 1); }
+@keyframes gt-press { 0% { transform: scale(1.55); } 100% { transform: scale(1); } }
 
 .gt-plate {                                             /* nome del modello sul manico */
     position: absolute; right: 10px; bottom: 8px; display: flex; align-items: center; gap: 10px;
     padding: 6px 12px 6px 10px; border-radius: 12px;
     background: rgba(10, 9, 12, 0.72); backdrop-filter: blur(4px);
     box-shadow: 0 0 0 1px rgba(var(--gt-rgb), 0.45), 0 0 18px rgba(var(--gt-rgb), 0.25);
+    transition: opacity 0.35s ease-out;
 }
 .gt-plate .ccl-tools { margin-left: 6px; }
 .gt-plate-icon { font-size: 1.35rem; color: var(--gt-accent); filter: drop-shadow(0 0 6px rgba(var(--gt-rgb), 0.8)); }
@@ -276,6 +278,8 @@
 @media (max-width: 560px) {
     .gt-neck { height: 92px; }
     .gt-str { top: calc(11px + var(--i) * 14px); }
+    .gt-vib { top: calc(11px + var(--i) * 14px + var(--w) * 0.5px - 10px); }
+    .gt-finger { width: 13px; height: 13px; margin-left: -6.5px; top: calc(11px + var(--i) * 14px + var(--w) * 0.5px - 6.5px); }
     .gt-plate { right: 6px; bottom: 6px; padding: 4px 10px 4px 8px; }
     .gt-plate-name { font-size: 1rem; }
     .gt-models { grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 10px 8px 2px; }
@@ -287,7 +291,7 @@
     .gt-tbtn { width: 68px; }
 }
 @media (prefers-reduced-motion: reduce) {
-    .gt, .gt-str.gt-pluck, .gt-str.gt-pluck::after, .gt.gt-hit .gt-glare, .gt-chip.gt-chip-go::after,
+    .gt, .gt-finger.gt-press, .gt-chip.gt-chip-go::after,
     .gt-chip[aria-pressed="true"]::before, .gt-sbtn[aria-pressed="true"] i { animation: none !important; }
-    .gt-chip, .gt-sbtn, .gt-tbtn, .gt-ticon, .gt-palm, .gt-seg-btn { transition: none; }
+    .gt-chip, .gt-sbtn, .gt-tbtn, .gt-ticon, .gt-palm, .gt-seg-btn, .gt-finger { transition: none; }
 }

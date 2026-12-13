@@ -67,6 +67,7 @@
 .pb-btn-danger:hover:not(:disabled) { border-color: #7a3445; }
 
 .pb-stage { position: relative; overflow: auto; max-height: min(62vh, 640px); border-radius: 18px; border: 1px solid #23233a;
+    scroll-behavior: auto;
     background: radial-gradient(1200px 600px at 20% 0%, #191930 0%, #0d0d17 60%, #0a0a12 100%); box-shadow: 0 1px 0 #2a2a44 inset;
     -webkit-overflow-scrolling: touch; overscroll-behavior: contain; color-scheme: dark; scrollbar-color: #34344f transparent; }
 .pb-svg { display: block; max-width: none; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
@@ -132,7 +133,59 @@
 .pb-pill-t { fill: #fff; font-size: 10.5px; font-weight: 800; font-variant-numeric: tabular-nums; pointer-events: none; }
 .pb-cable { fill: none; stroke: var(--wc); stroke-width: 3; stroke-linecap: round; stroke-dasharray: 8 6; opacity: 0.95; }
 
-/* riquadro sotto il grafo */
+/* Patchbay a tutta altezza: barra in alto, grafo che riempie il resto, dettaglio di lato (o sotto sugli schermi
+ * stretti) con il suo scorrimento. Niente da scorrere nella pagina per vedere quello che si e' scelto. */
+#ms-panel-routing.is-patch .ms-panel-sheet { height: 92vh; height: 92dvh; }
+#ms-panel-routing.is-patch .rt-body { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 12px; }
+#ms-panel-routing.is-patch .pb-bar { flex: none; }
+.pb-work { flex: 1 1 auto; min-height: 0; display: flex; gap: 12px; }
+.pb-stagewrap { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; }
+#ms-panel-routing.is-patch .pb-stage { flex: 1 1 auto; max-height: none; min-height: 0; }
+.pb-work .pb-insp { flex: 0 0 400px; min-height: 0; margin: 0; overflow-y: auto; overscroll-behavior: contain; align-content: start;
+    padding: 10px; border-radius: 18px; border: 1px solid #26263e; background: linear-gradient(180deg, #141424, #10101b);
+    box-shadow: -8px 0 30px rgba(0, 0, 0, 0.35); -webkit-overflow-scrolling: touch; }
+.pb-work .pb-insp.is-new { animation: pb-insp-in 0.16s ease-out; }
+@keyframes pb-insp-in { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: none; } }
+.pb-insp-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px 0 6px; }
+.pb-insp-k { font-size: 0.68rem; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ms-text-dim); }
+.pb-insp-x { width: 40px; height: 40px; border-radius: 11px; border: 1px solid #30304a; background: #171726; color: var(--ms-text-dim); cursor: pointer; font-size: 1rem; }
+.pb-insp-x:hover { color: #fff; border-color: #4a4a70; }
+.pb-insp-x:focus-visible { outline: none; box-shadow: var(--ms-focus); }
+.pb-work .pb-insp .pb-name { width: 100%; }
+.pb-work .pb-insp .pb-insp-title { flex: 1 1 100%; margin-right: 0; }
+.pb-work .pb-insp .pb-level { flex: 1 1 100%; }
+.pb-work .pb-insp .pb-level input { flex: 1 1 auto; width: auto; }
+.pb-work .pb-insp .lv-rev .au-eq-band .kb-dial { --ksize: 50px; }
+.pb-work .pb-insp .fx-wide .fx-send { grid-template-columns: 110px minmax(0, 1fr) 3.4em; }
+
+/* zoom: pulsanti fluttuanti nell'angolo del grafo */
+.pb-zoom { position: absolute; right: 12px; bottom: 12px; z-index: 2; display: inline-flex; align-items: center; gap: 2px; padding: 4px;
+    border-radius: 14px; border: 1px solid #30304a; background: rgba(18, 18, 30, 0.88); backdrop-filter: blur(8px);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(183, 148, 255, 0.06); }
+.pb-zoom-b, .pb-zoom-v { min-width: 44px; height: 44px; border: 0; border-radius: 10px; background: transparent; color: #d6d6ea; font: inherit; cursor: pointer; }
+.pb-zoom-b { font-size: 1rem; }
+.pb-zoom-v { min-width: 58px; font-size: 0.8rem; font-weight: 800; font-variant-numeric: tabular-nums; color: #b794ff; }
+.pb-zoom-b:hover:not(:disabled), .pb-zoom-v:hover { background: #22223a; color: #fff; }
+.pb-zoom-b:active:not(:disabled) { transform: scale(0.94); }
+.pb-zoom-b:disabled { opacity: 0.35; cursor: default; }
+.pb-zoom-b:focus-visible, .pb-zoom-v:focus-visible { outline: none; box-shadow: var(--ms-focus); }
+
+/* messaggio in basso a sinistra sul grafo (aiuto, avvisi, errori): non copre i tocchi */
+.pb-toast { position: absolute; left: 12px; bottom: 12px; right: 260px; z-index: 1; margin: 0; padding: 8px 12px; border-radius: 12px; pointer-events: none;
+    font-size: 0.8rem; line-height: 1.4; border: 1px solid #2c2c46; background: rgba(22, 22, 36, 0.9); color: var(--ms-text); backdrop-filter: blur(6px); width: fit-content; }
+.pb-toast.pb-note-hint { color: var(--ms-text-dim); background: rgba(16, 16, 26, 0.72); border-color: #22223a; }
+.pb-toast.pb-note-error { border-color: #5a2a36; background: rgba(36, 20, 27, 0.95); color: #ffb3bf; }
+.pb-toast.pb-note-warn { border-color: #5a4a2a; background: rgba(35, 29, 18, 0.95); color: #ffd591; }
+
+@media (max-width: 899px) {
+    .pb-work { flex-direction: column; }
+    .pb-work .pb-insp { flex: 0 1 auto; max-height: 52%; box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.35); }
+    @keyframes pb-insp-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+    .pb-toast { right: 12px; bottom: 70px; }
+}
+@media (prefers-reduced-motion: reduce) { .pb-work .pb-insp.is-new { animation: none; } }
+
+/* riquadro di dettaglio */
 .pb-insp { display: grid; gap: 12px; margin-top: 14px; }
 .pb-insp-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; padding: 12px 14px; border-radius: 16px;
     border: 1px solid #26263e; background: linear-gradient(180deg, #171727, #131320); }

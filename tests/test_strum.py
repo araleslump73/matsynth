@@ -28,10 +28,16 @@ class PureTest(unittest.TestCase):
         with open(CPP, encoding='utf-8') as f:
             src = f.read()
         m = re.search(r'kStrumWindowMs = ([\d.]+), kStrumMinMs = ([\d.]+), kStrumMaxMs = ([\d.]+), '
-                      r'kStrumVelDrop = ([\d.]+)f, kStrumResetMs = ([\d.]+);', src)
+                      r'kStrumVelDrop = ([\d.]+)f, kStrumResetMs = ([\d.]+),\s*kStrumLateMs = ([\d.]+);', src)
         self.assertIsNotNone(m, 'costanti GUITAR-STRUM di guitard.cpp')
         self.assertEqual([float(x) for x in m.groups()],
-                         [strum.WINDOW_MS, strum.MIN_MS, strum.MAX_MS, strum.VEL_DROP, strum.RESET_MS])
+                         [strum.WINDOW_MS, strum.MIN_MS, strum.MAX_MS, strum.VEL_DROP, strum.RESET_MS, strum.LATE_MS])
+
+    def test_spacing_is_exponential(self):
+        self.assertAlmostEqual(strum.spacing_ms(127), strum.MIN_MS)
+        self.assertAlmostEqual(strum.spacing_ms(0), strum.MAX_MS)
+        self.assertAlmostEqual(strum.spacing_ms(64), 25, delta=1)
+        self.assertGreaterEqual(strum.WINDOW_MS, 25)       # un accordo suonato a mano sparge le note di 10-40 ms
 
     def test_steps_match_guitar_params(self):
         import guitar_params
@@ -67,20 +73,58 @@ class PureTest(unittest.TestCase):
         self.assertEqual(strum.active_for(p), 0)
 
     def test_strummer_note_off_of_queued_note(self):
-        s = strum.Strummer(lambda: 0.0)
+        now = [0.0]
+        s = strum.Strummer(lambda: now[0])
         self.assertTrue(s.note_on(0, 60, 90, 'ctx'))
         self.assertFalse(s.note_on(0, 64, 90, 'ctx'))
         self.assertTrue(s.note_off(0, 64))            # non ancora partita: la chiude lo strum
         self.assertFalse(s.note_off(0, 70))
         gen, ev = s.collect(0, 1, 127)
         self.assertEqual([(n, v) for _d, n, v, _c in ev], [(60, 90), (64, 86)])
-        self.assertEqual(s.fired(0, 60, gen), (True, False))
-        self.assertEqual(s.fired(0, 64, gen), (True, True))
+        self.assertEqual(s.fired(0, 60, gen), (True, False, 0.0))
+        now[0] = 0.004
+        self.assertEqual(s.fired(0, 64, gen), (True, True, 0.0))
         # clear: le note in coda non partono piu'
+        s.clear(0)
         s.note_on(0, 60, 90, 'ctx')
         gen, ev = s.collect(0, 1, 127)
         s.clear(0)
-        self.assertEqual(s.fired(0, 60, gen), (False, False))
+        self.assertEqual(s.fired(0, 60, gen), (False, False, 0.0))
+
+    def test_late_note_joins_the_strum_in_order(self):
+        now = [10.0]
+        s = strum.Strummer(lambda: now[0])
+        for n in (55, 48, 64):                        # accordo in raccolta
+            s.note_on(0, n, 100, 'c')
+        gen, ev = s.collect(0, 1, 64)                 # giu': 48 55 64
+        gap = strum.spacing_s(64)
+        self.assertEqual([n for _d, n, _v, _c in ev], [48, 55, 64])
+        now[0] += 0.004                               # 60 arriva 4 ms dopo: ritardataria, va fra 55 e 64
+        r = s.note_on(0, 60, 100, 'c')
+        self.assertIsInstance(r, tuple)
+        g2, delay, note, vel, _c = r
+        self.assertEqual((g2, note, vel), (gen, 60, 92))
+        self.assertAlmostEqual(delay, 2 * gap - 0.004)
+        # 64 slitta di un passo: alla sua ora vecchia deve aspettare ancora
+        now[0] = 10.0 + 2 * gap
+        ok, _close, wait = s.fired(0, 64, gen)
+        self.assertFalse(ok)
+        self.assertAlmostEqual(wait, gap)
+        self.assertEqual(s.fired(0, 60, gen), (True, False, 0.0))
+        now[0] = 10.0 + 3 * gap
+        self.assertEqual(s.fired(0, 64, gen), (True, False, 0.0))
+        # finita la finestra delle ritardatarie, una nota apre un accordo nuovo
+        now[0] += strum.LATE_MS / 1000.0
+        self.assertIs(s.note_on(0, 67, 100, 'c'), True)
+
+    def test_late_note_in_an_up_strum(self):
+        now = [0.0]
+        s = strum.Strummer(lambda: now[0])
+        s.note_on(0, 52, 100, 'c')
+        s.note_on(0, 64, 100, 'c')
+        s.collect(0, 3, 127)                          # su: 64 52
+        _g, _d, _n, vel, _c = s.note_on(0, 59, 100, 'c')
+        self.assertEqual(vel, 96)                     # posto 1: dopo il 64
 
 
 class RouterStrumTest(unittest.TestCase):
@@ -91,7 +135,7 @@ class RouterStrumTest(unittest.TestCase):
         return router, be.outputs[FLUID_NAME]
 
     def test_chord_comes_out_staggered_low_to_high(self):
-        router, out = self._router(_guitar_part(speed=0))     # 40 ms fra le note
+        router, out = self._router(_guitar_part(speed=40))    # ~50 ms fra le note
         for n in (64, 52, 59):
             router.send_track(0, mido.Message('note_on', channel=0, note=n, velocity=100))
         self.assertEqual(out.notes(), [])                    # trattenute nella finestra
@@ -130,6 +174,118 @@ class RouterStrumTest(unittest.TestCase):
         router.send_track(0, mido.Message('control_change', channel=0, control=86, value=80))
         router.send_track(0, mido.Message('control_change', channel=0, control=87, value=10))
         self.assertEqual(out.of_type('control_change'), [])
+
+
+class StringsTest(unittest.TestCase):
+    """Corde reali delle chitarre del SoundFont (strings.py, CC88 della parte)."""
+
+    def test_pick_like_guitard(self):
+        import strings
+        self.assertEqual(strings.pick(40, [None] * 6), 0)            # il Mi basso c'e' solo sulla prima corda
+        self.assertEqual(strings.pick(64, [None] * 6), 5)            # Mi acuto a vuoto: la corda libera piu' acuta
+        self.assertEqual(strings.pick(64, [None, None, None, None, 1, 2]), 3)   # Mi e Si occupate: il Sol (9° tasto)
+        self.assertEqual(strings.pick(64, [None, None, None, 7, 1, 2]), 2)      # anche il Sol occupato: il Re
+        self.assertEqual(strings.pick(64, [4, 3, 2, 7, 1, 5]), 4)                # tutte occupate: la piu' vecchia che la raggiunge
+        self.assertEqual(strings.fold(30), 42)
+        self.assertEqual(strings.fold(100), 88)
+
+    def test_same_note_and_seventh_note(self):
+        import strings
+        st = strings.Strings()
+        self.assertEqual(st.note_on(0, 64), (64, []))
+        self.assertEqual(st.note_on(0, 64), (64, [64]))             # stessa nota: ripizzica
+        st.note_off(0, 64)
+        self.assertEqual(st.note_on(0, 64), (64, []))
+        for n in (40, 45, 50, 55, 59):
+            self.assertEqual(st.note_on(0, n), (n, []))
+        # sei corde piene (La, Re, Sol, Si arrivano al 62): la settima nota ferma la piu' vecchia che la raggiunge
+        self.assertEqual(st.note_on(0, 62), (62, [45]))
+        st.clear(0)
+        self.assertEqual(st.note_on(0, 62), (62, []))
+
+    def test_below_low_e_plays_an_octave_up(self):
+        import strings
+        st = strings.Strings()
+        self.assertEqual(st.note_on(0, 38), (50, []))               # il Re sotto il Mi basso suona un'ottava sopra
+        self.assertEqual(st.note_off(0, 38), 50)                    # e il note-off chiude quella
+        self.assertEqual(st.note_off(0, 38), 38)
+
+    def test_router_octave_fold(self):
+        got = self._played(None, [38])
+        self.assertEqual(got, [('note_on', 50)])
+        part = _guitar_part(strum_v=0)
+        router, out = _router_for(part)
+        router.send_track(0, mido.Message('note_on', channel=0, note=38, velocity=90))
+        router.send_track(0, mido.Message('note_off', channel=0, note=38, velocity=0))
+        self.assertEqual([(m.type, m.note) for m in out.notes()], [('note_on', 50), ('note_off', 50)])
+        self.assertEqual(self._played(0, [38]), [('note_on', 38)])    # interruttore spento: la nota com'e'
+
+    def test_on_default_and_switch(self):
+        import strings
+        self.assertTrue(strings.on({}))
+        self.assertTrue(strings.on({strings.REAL_KEY: 127}))
+        self.assertFalse(strings.on({strings.REAL_KEY: 0}))
+
+    def _played(self, real, notes):
+        part = _guitar_part(strum_v=0)
+        if real is not None:
+            part['cc'][strings_key()] = real
+        router, out = _router_for(part)
+        for n in notes:
+            router.send_track(0, mido.Message('note_on', channel=0, note=n, velocity=90))
+        return [(m.type, m.note) for m in out.notes()]
+
+    def test_router_cuts_the_string(self):
+        # E4 (64) poi E3-fretted... le due note 64 e 64 sono la stessa corda: la seconda ferma la prima
+        got = self._played(None, [64, 64])
+        self.assertEqual(got, [('note_on', 64), ('note_off', 64), ('note_on', 64)])
+
+    def test_router_seventh_note_cuts_oldest(self):
+        got = self._played(None, [40, 45, 50, 55, 59, 64, 62])
+        self.assertEqual(got[-2:], [('note_off', 45), ('note_on', 62)])   # il La 45 e' la nota piu' vecchia fra le corde che arrivano al 62
+
+    def test_switch_off_plays_everything(self):
+        got = self._played(0, [40, 45, 50, 55, 59, 64, 62, 62])
+        self.assertTrue(all(t == 'note_on' for t, _n in got))
+        self.assertEqual(len(got), 8)
+
+    def test_not_for_other_instruments(self):
+        part = _guitar_part(strum_v=0, program=0)                  # pianoforte: niente corde
+        router, out = _router_for(part)
+        for n in (64, 64):
+            router.send_track(0, mido.Message('note_on', channel=0, note=n, velocity=90))
+        self.assertEqual([m.type for m in out.notes()], ['note_on', 'note_on'])
+
+    def test_cc88_never_reaches_fluidsynth(self):
+        router, out = _router_for(_guitar_part())
+        router.send_track(0, mido.Message('control_change', channel=0, control=88, value=0))
+        self.assertEqual(out.of_type('control_change'), [])
+
+
+def strings_key():
+    import strings
+    return strings.REAL_KEY
+
+
+def _router_for(part):
+    parts = midi_router.default_parts()
+    parts[0] = part
+    router, be = make_router(parts=parts, console=lambda cmd: True)
+    return router, be.outputs[FLUID_NAME]
+
+
+class ToneTest(unittest.TestCase):
+    def test_nrpn_values(self):
+        self.assertEqual(midi_router.tone_nrpn(64), [(99, 120), (98, 8), (38, 0), (6, 64)])      # 8192: nessuno spostamento
+        up = midi_router.tone_nrpn(127)
+        self.assertGreater((up[3][1] << 7) | up[2][1], 8192)
+        down = midi_router.tone_nrpn(0)
+        self.assertLess((down[3][1] << 7) | down[2][1], 8192)
+
+    def test_cc89_goes_as_nrpn(self):
+        router, out = _router_for(_guitar_part())
+        router.send_track(0, mido.Message('control_change', channel=0, control=89, value=127))
+        self.assertEqual([(m.control) for m in out.of_type('control_change')], [99, 98, 38, 6])
 
 
 class SustainTest(unittest.TestCase):
@@ -173,3 +329,64 @@ class SustainTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class RetiredControlsTest(unittest.TestCase):
+    def test_old_presets_and_scenes_still_load(self):
+        import guitar_params
+        import guitar_presets
+        import project_store
+        old = dict(guitar_params.CLASSICAL.defaults(), legato=127, harmonics=90)
+        del old['real']
+        e = guitar_presets.clean_user(guitar_params.CLASSICAL, {'id': 1, 'name': 'vecchio', 'values': old})
+        self.assertEqual(e['values'], guitar_params.CLASSICAL.defaults())
+        project_store.validate_guitar('cguitar', {'legato': 127, 'harmonics': 0, 'bright': 70})
+        self.assertEqual(guitar_params.CLASSICAL.normalize({'legato': 127, 'bright': 70})['bright'], 70)
+        self.assertNotIn('legato', guitar_params.CLASSICAL.normalize({'legato': 127}))
+
+
+class GuitarNotesEventTest(unittest.TestCase):
+    """Evento `guitar_notes` (dita sul manico del pannello Chitarra): note vere, quando partono davvero."""
+
+    def _router(self, part, t=0):
+        parts = midi_router.default_parts()
+        parts[t] = part
+        events = []
+        router, be = make_router(parts=parts, console=lambda cmd: True, emit=lambda e, p: events.append((e, p)))
+        return router, events
+
+    @staticmethod
+    def _notes(events):
+        return [n for e, p in events if e == 'guitar_notes' for n in p['notes']]
+
+    def test_strummed_chord_arrives_with_real_offsets(self):
+        router, events = self._router(_guitar_part(speed=40))   # ~50 ms fra le corde
+        for n in (64, 52, 59):
+            router.send_track(0, mido.Message('note_on', channel=0, note=n, velocity=100))
+        self.assertTrue(wait_until(lambda: len(self._notes(events)) == 3, timeout=2))
+        got = self._notes(events)
+        self.assertEqual([(t, n, v) for t, n, v, _ in got], [(0, 52, 100), (0, 59, 96), (0, 64, 92)])
+        self.assertTrue(all(isinstance(n[3], int) and n[3] >= 0 for n in got))
+
+    def test_note_off_and_folded_note(self):
+        router, events = self._router(_guitar_part(strum_v=0))
+        router.send_track(0, mido.Message('note_on', channel=0, note=30, velocity=90))   # sotto il Mi basso
+        router.send_track(0, mido.Message('note_off', channel=0, note=30, velocity=0))
+        self.assertTrue(wait_until(lambda: len(self._notes(events)) == 2, timeout=2))
+        self.assertEqual([(n[1], n[2]) for n in self._notes(events)], [(42, 90), (42, 0)])
+
+    def test_classical_part_reported(self):
+        p = midi_router.default_part(3)
+        p['destination'] = {'kind': 'external', 'device_alias': strum.CLASSICAL_ALIAS, 'channel': 0}
+        self.assertTrue(strum.is_any_guitar(p))
+        self.assertTrue(strum.is_any_guitar(_guitar_part()))
+        self.assertFalse(strum.is_any_guitar(midi_router.default_part(1)))
+
+    def test_other_sounds_silent_and_panic_clears(self):
+        p = _guitar_part()
+        p['sound']['program'] = 0
+        router, events = self._router(p)
+        router.send_track(0, mido.Message('note_on', channel=0, note=60, velocity=100))
+        router.panic()
+        self.assertTrue(wait_until(lambda: len(self._notes(events)) >= 1, timeout=2))
+        self.assertEqual(self._notes(events), [[-1, -1, 0, 0]])

@@ -48,10 +48,10 @@ SUPPORTED_PROJECT_VERSION = 1
 SCENE_FORMAT = 'matsynth.scene'
 PROJECT_FORMAT = 'matsynth.project'
 PROJECT_SUFFIX = '.matsynth.json'
-# 91 (reverb) e 93 (chorus): mandate per parte opzionali (stesso criterio di midi_router); 85 sustain, 86/87 strum:
+# 91 (reverb) e 93 (chorus): mandate per parte opzionali (stesso criterio di midi_router); 85 sustain, 86/87 strum, 88 corde reali, 89 tono:
 # comandi del router, anch'essi opzionali (midi_router.ROUTER_KEYS).
 REQUIRED_CC_KEYS = ('7', '10', '71', '72', '73', '74', '75')
-CC_KEYS = REQUIRED_CC_KEYS + ('91', '93', '85', '86', '87')
+CC_KEYS = REQUIRED_CC_KEYS + ('91', '93', '85', '86', '87', '88', '89')
 DEFAULT_CC = {'7': 100, '10': 64, '71': 64, '72': 64, '73': 64, '74': 64, '75': 64}
 ID_RE = re.compile(r'^[\w-]{1,64}$')            # Unicode \w (stem legacy con accenti)
 ALIAS_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
@@ -304,7 +304,7 @@ def validate_guitar(key, o, path=None):
     if not isinstance(o, dict) or not o:
         _fail(path, 'oggetto {comando: valore} atteso')
     for k, v in o.items():
-        if not params.valid(k, v):
+        if k not in guitar_params.RETIRED and not params.valid(k, v):    # legato/armonici: tolti, si ignorano
             _fail(_join(path, k), 'comando o valore non valido')
 
 

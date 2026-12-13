@@ -53,10 +53,11 @@ test('knobText: grandezze vere (durata del Mi basso come guitard.cpp)', () => {
     assert.equal(GT.knobText('decay', 0), '2,0 s');
     assert.equal(GT.knobText('decay', 127), '22,0 s');
     assert.equal(GT.knobText('strum_speed', 127), '4 ms');
-    assert.equal(GT.knobText('strum_speed', 0), '40 ms');
-    assert.equal(GT.knobText('legato', 0), 'Spento');
-    assert.equal(GT.knobText('legato', 2), 'Hammer-on');
-    assert.equal(GT.knobText('legato', 127), '300 ms');
+    assert.equal(GT.knobText('strum_speed', 0), '160 ms');
+    assert.equal(GT.knobText('strum_speed', 64), '25 ms');
+    assert.ok(GT.SWITCHES.real && GT.SWITCHES.vel_touch && !GT.SWITCHES.legato && !GT.SWITCHES.harmonics);
+    assert.ok(!GT.LAYOUT.some((g) => g[1].includes('legato') || g[1].includes('harmonics')));
+    assert.equal(GT.DEFAULTS.real, 127);
     assert.equal(GT.knobText('body', 127), '100%');
 });
 
@@ -101,9 +102,76 @@ test('strumOrder: corde in sequenza giu\' / su, una sola senza strum', () => {
     assert.deepEqual(GT.strumOrder('off', false, 8), [2]);
 });
 
-test('fretPos: 12° tasto al 92%, tasti sempre piu\' stretti', () => {
-    assert.equal(GT.fretPos(12), 92);
+test('fretPos: 19 tasti, il 19° al 97%, 12° a 3/4 circa, tasti sempre piu\' stretti', () => {
+    assert.equal(GT.fretPos(0), 0);
+    assert.equal(GT.fretPos(19), 97);
+    assert.ok(GT.fretPos(12) > 72 && GT.fretPos(12) < 74);
     const gaps = [];
-    for (let f = 1; f <= 12; f++) gaps.push(GT.fretPos(f) - GT.fretPos(f - 1));
+    for (let f = 1; f <= 19; f++) gaps.push(GT.fretPos(f) - GT.fretPos(f - 1));
     for (let i = 1; i < gaps.length; i++) assert.ok(gaps[i] < gaps[i - 1]);
+});
+
+test('fingerPos: a meta\' fra i tasti, corda a vuoto al capotasto, oltre il 19° verso il bordo', () => {
+    assert.equal(GT.fingerPos(0), 0.8);
+    assert.equal(GT.fingerPos(5), +((GT.fretPos(4) + GT.fretPos(5)) / 2).toFixed(2));
+    assert.ok(GT.fingerPos(20) > 97 && GT.fingerPos(24) <= 99.4 && GT.fingerPos(24) > GT.fingerPos(20));
+});
+
+test('Fingers: accordo di Do, corde e tasti come una chitarra vera', () => {
+    const f = new GT.Fingers();
+    // C3 E3 G3 C4 E4: la piu' acuta libera che la raggiunge
+    const got = [48, 52, 55, 60, 64].map((n) => f.on(n));
+    assert.deepEqual(got.map((r) => [r.string, r.fret]), [[1, 3], [2, 2], [3, 0], [4, 1], [5, 0]]);   // il Do aperto
+    assert.deepEqual(f.on(64), { string: got[4].string, fret: got[4].fret, note: 64 });   // stessa nota: stessa corda
+    assert.equal(f.off(52), got[1].string);
+    assert.equal(f.off(52), -1);
+    assert.deepEqual(f.on(30), { string: 0, fret: 2, note: 42 });   // sotto il Mi basso: un'ottava sopra
+    f.clear();
+    assert.ok(f.held.every((h) => h === null));
+});
+
+test('Fingers: stesse corde di strings.py (sequenze a caso, confronto col Python)', (t) => {
+    const cp = require('node:child_process');
+    let seed = 7;
+    const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+    const seq = [];
+    const held = [];
+    for (let i = 0; i < 400; i++) {
+        if (held.length && rnd() < 0.45) seq.push(['off', held.splice(Math.floor(rnd() * held.length), 1)[0]]);
+        else { const n = 40 + Math.floor(rnd() * 49); seq.push(['on', n]); if (!held.includes(n)) held.push(n); }   // il router manda gia' la nota piegata
+    }
+    const py = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(path.join(__dirname, '../../home/matteo/matsynth_web'))})
+import strings
+S = strings.Strings(); out = []
+for op, n in json.loads(sys.stdin.read()):
+    if op == 'on':
+        S.note_on(0, n)
+    else:
+        S.note_off(0, n)
+    out.append([e[1] if e else None for e in S._held.get(0, [None] * 6)])
+print(json.dumps(out))`;
+    let res;
+    try { res = cp.execFileSync('python3', ['-c', py], { input: JSON.stringify(seq) }); } catch (e) { t.skip('python3 non disponibile'); return; }
+    const want = JSON.parse(String(res));
+    const f = new GT.Fingers();
+    seq.forEach(([op, n], i) => {
+        if (op === 'on') f.on(n); else f.off(n);
+        assert.deepEqual(f.held.map((h) => (h ? h.note : null)), want[i], 'passo ' + i);
+    });
+});
+
+test('vibrazione: lenta ma piu\' svelta sulle acute, piu\' lunga sulle gravi e a vuoto, smorzata', () => {
+    assert.ok(GT.vibHz(40) >= 6 && GT.vibHz(88) <= 16 && GT.vibHz(64) > GT.vibHz(40));
+    assert.ok(GT.ringTau(0, 0) > GT.ringTau(5, 0));
+    assert.ok(GT.ringTau(2, 0) > GT.ringTau(2, 7));
+    assert.equal(GT.vibAmp(4, 8, 1, 0), 4);
+    assert.equal(GT.vibAmp(4, 8, 1, -0.1), 0);
+    assert.ok(Math.abs(GT.vibAmp(4, 8, 0.5, 2)) < 0.1);
+});
+
+test('strumDelays: giu\' dal Mi basso, su dal cantino, nell\'ordine delle note', () => {
+    assert.deepEqual(GT.strumDelays([5, 0, 3], false, 10), [20, 0, 10]);
+    assert.deepEqual(GT.strumDelays([5, 0, 3], true, 10), [0, 20, 10]);
 });

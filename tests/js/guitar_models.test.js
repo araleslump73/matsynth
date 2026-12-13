@@ -71,13 +71,14 @@ test('plan: Classica una traccia sola; lo strum passa a guitard', () => {
     assert.match(busy.error, /traccia 3/);
     const ok = GM.plan(pi(24, { cc: { 86: 112, 87: 30 } }), 'classical', { others: [] });
     assert.deepEqual(ok.patch.destination, { kind: 'external', device_alias: 'cguitar', channel: 0 });
-    assert.deepEqual(ok.strumToClassical, { strum: 112, speed: 30 });
+    assert.deepEqual(ok.strumToClassical, { strum: 112, speed: 30, real: 127 });
     assert.ok(GM.plan(pi(24), 'boh').error);
 });
 
 test('strumOf e memoryOf', () => {
-    assert.deepEqual(GM.strumOf(pi(24)), { strum: 0, speed: 50 });
-    assert.deepEqual(GM.strumOf(cl(0), { strum: 40, strum_speed: 90 }), { strum: 40, speed: 90 });
+    assert.deepEqual(GM.strumOf(pi(24)), { strum: 0, speed: 64, real: 127 });
+    assert.deepEqual(GM.strumOf(cl(0), { strum: 40, strum_speed: 90 }), { strum: 40, speed: 90, real: 127 });
+    assert.deepEqual(GM.strumOf(pi(24, { cc: { 88: 0 } })), { strum: 0, speed: 64, real: 0 });
     assert.deepEqual(GM.memoryOf(pi(26, { cc: { 7: 80, 74: 30, 91: 12 } })), { model: 'jazz', cc: { 74: 30, 91: 12 } });
     assert.deepEqual(GM.memoryOf(cl(0)), { model: 'classical', cc: {} });
     assert.equal(GM.memoryOf(pi(0)), null);

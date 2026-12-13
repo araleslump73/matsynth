@@ -60,6 +60,7 @@ import time
 import mido
 
 import drum_kits
+import strings
 import strum
 
 # ── Costanti di contratto (sez. 1.1, 3.1, 3.2, 3.4, 3.5, 10) ────────────
@@ -69,9 +70,11 @@ import strum
 REQUIRED_CC_KEYS = ('7', '10', '71', '72', '73', '74', '75')
 # Comandi del router (CC non definiti dal MIDI, facoltativi come 91/93), mai mandati cosi' a FluidSynth:
 # 85 sustain delle parti interne (NRPN di FluidSynth sul generatore 37 sustainVolEnv, sustain_nrpn),
-# 86/87 strum e sua velocita' per le chitarre del SoundFont (strum.py).
+# 86/87 strum e sua velocita' per le chitarre del SoundFont (strum.py), 88 corde reali (strings.py),
+# 89 tono delle chitarre del SoundFont (NRPN sul generatore 8 initialFilterFc, tone_nrpn).
 SUSTAIN_KEY = '85'
-ROUTER_KEYS = (SUSTAIN_KEY, strum.STRUM_KEY, strum.SPEED_KEY)
+TONE_KEY = '89'
+ROUTER_KEYS = (SUSTAIN_KEY, strum.STRUM_KEY, strum.SPEED_KEY, strings.REAL_KEY, TONE_KEY)
 ROUTER_CCS = frozenset(int(k) for k in ROUTER_KEYS)
 CC_KEYS = REQUIRED_CC_KEYS + ('91', '93') + ROUTER_KEYS
 DEFAULT_CC = {'7': 100, '10': 64, '71': 64, '72': 64, '73': 64, '74': 64, '75': 64}
@@ -88,6 +91,7 @@ BOOTSTRAP_KEYWORDS = ('FANTOM', 'SINCO', 'USB')   # usate SOLO dal bootstrap
 INTERNAL_CLIENT_PREFIX = 'FLUID Synth'
 POLL_INTERVAL_S = 2.0
 ACTIVITY_INTERVAL_S = 0.1                          # input_activity max 10 Hz
+NOTES_INTERVAL_S = 0.04                            # guitar_notes (dita sul manico) max 25 Hz
 
 # Click: destinazione logica interna fissa (sez. 3.5)
 CLICK_CHANNEL = 9
@@ -375,6 +379,18 @@ def sustain_nrpn(value):
     return [(99, 120), (98, 37), (38, data & 0x7F), (6, data >> 7)]   # LSB prima: FluidSynth lo legge al CC6
 
 
+def tone_nrpn(value):
+    """Tono di una parte interna (0..127, 64 = come il campione) -> [(CC, valore)]: NRPN di FluidSynth (CC99=120,
+    CC98=8) che sposta il generatore initialFilterFc (cent, +-3600: da cupo a squillante). Il Cutoff (CC74) resta il
+    controllo di FluidSynth sullo stesso filtro; il tono ha la sua escursione e non si perde cambiando preset."""
+    cents = int(round((value - 64) / 64.0 * 3600))
+    data = max(0, min(16383, 8192 + cents // 2))      # scala NRPN del generatore: 2 cent per passo
+    return [(99, 120), (98, 8), (38, data & 0x7F), (6, data >> 7)]
+
+
+NRPN_KEYS = {SUSTAIN_KEY: sustain_nrpn, TONE_KEY: tone_nrpn}
+
+
 def default_part(n):
     """Parte di default (sez. 3.2): input canale N -> FluidSynth canale N."""
     return {'part_id': n,
@@ -449,9 +465,10 @@ def reset_sound_controls(current, new, patch):
     changed = [k for k in SOUND_CC_KEYS if new['cc'].get(k) != DEFAULT_CC[k]]
     for k in SOUND_CC_KEYS:
         new['cc'][k] = DEFAULT_CC[k]
-    if new['cc'].get(SUSTAIN_KEY):          # il sustain e' del suono; lo strum resta (vale per tutte le chitarre)
-        new['cc'][SUSTAIN_KEY] = 0
-        changed.append(SUSTAIN_KEY)
+    for k, d in ((SUSTAIN_KEY, 0), (TONE_KEY, 64)):   # sustain e tono sono del suono; strum e corde reali restano (valgono per tutte le chitarre)
+        if new['cc'].get(k, d) != d:
+            new['cc'][k] = d
+            changed.append(k)
     return changed
 
 
@@ -667,8 +684,8 @@ def internal_console_commands(part, sf_id, include_sound=True, cc_keys=None, dru
     for k in (CC_KEYS if cc_keys is None else [k for k in CC_KEYS if k in cc_keys]):
         if k not in part['cc']:
             continue
-        if k == SUSTAIN_KEY:
-            cmds.extend(('cc' + k, f'cc {ch} {c} {v}') for c, v in sustain_nrpn(part['cc'][k]))
+        if k in NRPN_KEYS:
+            cmds.extend(('cc' + k, f'cc {ch} {c} {v}') for c, v in NRPN_KEYS[k](part['cc'][k]))
         elif k not in ROUTER_KEYS:      # strum: lo fa il router, FluidSynth non lo vede
             cmds.append(('cc' + k, f"cc {ch} {k} {part['cc'][k]}"))
     return cmds
@@ -860,6 +877,8 @@ class MidiRouter:
         self._recorder = None              # callable(parti, msg, t) della DAW
         self._live_gate = None             # udibilita' per parte (mute/solo DAW) applicata anche al monitor (D35)
         self._activity = bytearray(16)
+        self._gnotes = []                  # note delle chitarre per il manico: (parte, nota, velocity, istante)
+        self._gn_lock = threading.Lock()
         # Controlli girati sulla tastiera (CC del mixer/suono, Bank Select + Program Change delle parti
         # esterne): raccolti dal thread di rtmidi sotto un lock minimo, applicati alle parti a 10 Hz.
         self._in_lock = threading.Lock()
@@ -872,6 +891,7 @@ class MidiRouter:
         self._shared_cc = {}                # alias -> chiavi CC uniche per lo strumento (set_shared_cc)
         self._deferred = _Deferred()
         self._strum = strum.Strummer(time.monotonic)   # strum delle chitarre del SoundFont (strum.py)
+        self._strings = strings.Strings()              # corde reali delle chitarre del SoundFont (strings.py)
         self._poll_stop = threading.Event()
         self._poll_thread = None
         self._last_signature = None
@@ -1439,7 +1459,7 @@ class MidiRouter:
             self._schedule_out_failed(op, failed)
         return res is not False
 
-    def send_track(self, t, msg, mutable=False, gate=None, live=False, _raw=False):
+    def send_track(self, t, msg, mutable=False, gate=None, live=False, _raw=False, _cut=False):
         """Invia `msg` alla destinazione della parte `t`, rimappato sul suo canale.
 
         `mutable=True`: il messaggio e' usa-e-getta (playback) e il canale viene
@@ -1459,13 +1479,28 @@ class MidiRouter:
                     return self._routes[t][0]
             elif typ == 'control_change' and msg.control in ROUTER_CCS \
                     and self._parts[t]['destination']['kind'] == 'internal':
-                if msg.control != int(SUSTAIN_KEY):
+                nrpn = NRPN_KEYS.get(str(msg.control))
+                if nrpn is None:
                     return self._routes[t][0]
                 res = None
-                for c, v in sustain_nrpn(msg.value):
+                for c, v in nrpn(msg.value):
                     res = self.send_track(t, mido.Message('control_change', channel=msg.channel, control=c, value=v),
                                           mutable=True, gate=gate, live=live, _raw=True)
                 return res
+        if not _cut and (msg.type == 'note_on' or msg.type == 'note_off') and strum.is_guitar_part(self._parts[t]):
+            if msg.type == 'note_on' and msg.velocity:
+                if strings.on(self._parts[t]['cc']):
+                    sent, cut = self._strings.note_on(t, msg.note)     # corde reali: nota nell'estensione, corda presa libera
+                    for n in cut:
+                        self.send_track(t, mido.Message('note_off', channel=msg.channel, note=n, velocity=0),
+                                        mutable=True, gate=gate, live=live, _raw=True, _cut=True)
+                    if sent != msg.note:
+                        msg = msg.copy(note=sent)
+                        mutable = True
+            else:
+                sent = self._strings.note_off(t, msg.note)             # anche a interruttore spento: la nota piegata si chiude
+                if sent != msg.note:
+                    msg = msg.copy(note=sent)
         for _ in range(3):
             route = self._routes[t]
             op, ch = route
@@ -1495,22 +1530,62 @@ class MidiRouter:
                 return None
             if res is not False and msg.type == 'program_change' and self._parts[t]['destination']['kind'] == 'internal':
                 self._queue_internal_sound(t, route)
+            if res is not False and (msg.type == 'note_on' or msg.type == 'note_off') and self._emit_fn is not None \
+                    and strum.is_any_guitar(self._parts[t]):
+                self._guitar_note(t, msg.note, msg.velocity if msg.type == 'note_on' else 0)
             return op if res is not False else None
         return None
+
+    # ── dita sul manico (guitar_panel.js): note vere delle chitarre ──
+
+    def _guitar_note(self, t, note, vel):
+        """Una nota partita (o fermata) verso una chitarra: al pannello col manico, raccolte a 25 Hz.
+        `t` -1 e nota -1: tutte le corde ferme (stop, panic); nota -1: ferme quelle della parte `t`."""
+        if self._emit_fn is None:
+            return
+        with self._gn_lock:
+            if len(self._gnotes) < 256:            # nessuno legge? non cresce oltre
+                self._gnotes.append((t, note, vel, time.monotonic()))
+        self._deferred.call_later(NOTES_INTERVAL_S, self._flush_guitar, key='gnotes')
+
+    def _guitar_clear(self, tracks=None):
+        if tracks is None:
+            self._guitar_note(-1, -1, 0)
+        else:
+            for t in tracks:
+                if strum.is_any_guitar(self._parts[t]):
+                    self._guitar_note(t, -1, 0)
+
+    def _flush_guitar(self):
+        with self._gn_lock:
+            notes, self._gnotes = self._gnotes, []
+        if notes:
+            t0 = notes[0][3]
+            # [parte, nota, velocity (0 = ferma), ms dal primo]: il pannello le rimette in fila (lo strum resta visibile)
+            self._emit('guitar_notes', {'notes': [[t, n, v, int((at - t0) * 1000)] for t, n, v, at in notes]})
 
     # ── strum delle chitarre del SoundFont (strum.py) ──
 
     def _strum_note(self, t, msg, gate, live):
         """-> True se lo strum si tiene la nota (note-on raccolto, o note-off di una nota non ancora partita)."""
         if msg.type == 'note_on' and msg.velocity:
-            if self._strum.note_on(t, msg.note, msg.velocity, (gate, live)):
+            r = self._strum.note_on(t, msg.note, msg.velocity, (gate, live))
+            if r is True:
                 self._deferred.call_later(strum.WINDOW_MS / 1000.0, lambda: self._strum_collect(t))
+            elif r is not False:                   # ritardataria dell'accordo appena pennato
+                gen, delay, note, vel, ctx = r
+                fire = (lambda: self._strum_fire(t, note, vel, ctx, gen))
+                if delay <= 0:
+                    fire()
+                else:
+                    self._deferred.call_later(delay, fire)
             return True
         return self._strum.note_off(t, msg.note)
 
     def _strum_collect(self, t):
         cc = self._parts[t]['cc']
-        gen, events = self._strum.collect(t, strum.mode_of(cc.get(strum.STRUM_KEY)), cc.get(strum.SPEED_KEY, 64))
+        mode, speed = strum.mode_of(cc.get(strum.STRUM_KEY)), cc.get(strum.SPEED_KEY, 64)
+        gen, events = self._strum.collect(t, mode, speed)
         for delay, note, vel, ctx in events:
             fire = (lambda n=note, v=vel, c=ctx: self._strum_fire(t, n, v, c, gen))
             if delay <= 0:
@@ -1519,7 +1594,10 @@ class MidiRouter:
                 self._deferred.call_later(delay, fire)
 
     def _strum_fire(self, t, note, vel, ctx, gen):
-        ok, close = self._strum.fired(t, note, gen)
+        ok, close, wait = self._strum.fired(t, note, gen)
+        if wait > 0:                               # slittata da una ritardataria
+            self._deferred.call_later(wait, lambda: self._strum_fire(t, note, vel, ctx, gen))
+            return
         if not ok:
             return
         gate, live = ctx
@@ -1640,8 +1718,10 @@ class MidiRouter:
     def release_tracks(self, tracks):
         """Rilascia note/sustain del TRASPORTO sulle destinazioni (porta, canale)
         delle parti (stop, loop, mute). Le note live del monitor restano (M3)."""
+        self._guitar_clear(tracks)
         for t in tracks:
             self._strum.clear(t)                   # niente note dello strum ancora in coda
+            self._strings.clear(t)
         routes = self._routes                      # un'unica lettura atomica (L1)
         by_op = {}
         for t in tracks:
@@ -1654,8 +1734,10 @@ class MidiRouter:
     def release_live_tracks(self, tracks):
         """Rilascia le note/sustain del MONITOR LIVE delle parti (mute dal vivo, D35).
         Le note del trasporto restano: per quelle c'e' release_tracks."""
+        self._guitar_clear(tracks)
         for t in tracks:
             self._strum.clear(t)
+            self._strings.clear(t)
         routes = self._routes
         by_op = {}
         for t in tracks:
@@ -1672,6 +1754,8 @@ class MidiRouter:
         """Rilascio del trasporto su tutte le porte aperte, solo sui canali
         toccati da MatSynth (avvio/stop di Play e Record)."""
         self._strum.clear()
+        self._strings.clear()
+        self._guitar_clear()
         with self._cfg_lock:
             ops = list(self._outs.values())
         for op in ops:
@@ -1682,6 +1766,8 @@ class MidiRouter:
         note-off tracciati (trasporto e live), CC64=0, CC123, CC120. Ritorna
         l'esito per porta."""
         self._strum.clear()
+        self._strings.clear()
+        self._guitar_clear()
         with self._cfg_lock:
             ops = list(self._outs.values())
         report = []
@@ -1995,6 +2081,8 @@ class MidiRouter:
             self._rebuild_tables()
         if route_changed or old['sound'] != new['sound']:
             self._strum.clear(t)
+            self._strings.clear(t)
+            self._guitar_note(t, -1, 0)
         if route_changed and old_op is not None:
             # Destinazione cambiata: tutto (trasporto e live) sulla vecchia.
             # Solo input/monitor cambiati: solo le note live, il cui note-off
@@ -2083,11 +2171,11 @@ class MidiRouter:
             kind, ch = part['destination']['kind'], part['destination']['channel']
             alias = part['destination']['device_alias']
         if kind == 'internal':
-            if key in ROUTER_KEYS and key != SUSTAIN_KEY:
-                return 'sent'                   # strum: lo applica il router alle note
+            if key in ROUTER_KEYS and key not in NRPN_KEYS:
+                return 'sent'                   # strum, corde reali: li applica il router alle note
             if self._console is None:
                 return 'skipped'
-            cmds = [f'cc {ch} {c} {v}' for c, v in sustain_nrpn(value)] if key == SUSTAIN_KEY else [f'cc {ch} {cc} {value}']
+            cmds = [f'cc {ch} {c} {v}' for c, v in NRPN_KEYS[key](value)] if key in NRPN_KEYS else [f'cc {ch} {cc} {value}']
             return 'sent' if all(self._console(c) for c in cmds) else 'failed'
         if key in ROUTER_KEYS:
             return 'skipped'

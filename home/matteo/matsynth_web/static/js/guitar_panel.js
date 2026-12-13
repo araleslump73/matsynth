@@ -1,7 +1,8 @@
 /* MatSynth - guitar_panel.js
  * Pannello dello strumento Chitarra nella scheda Suono della parte (part_panel.js). Un solo pannello per tutti i
  * modelli (guitar_models.js):
- *  - in testa il manico con le sei corde, che vibrano quando la traccia suona (in sequenza se lo strum e' acceso);
+ *  - in testa il manico: le dita sulle corde e i tasti delle note che suonano davvero (evento `guitar_notes` del
+ *    router, stessa scelta di corda di guitard e strings.py) e il tratto di corda fra il dito e il ponte che vibra;
  *  - le schede dei Modelli: Classica (guitard, una traccia sola: spenta se e' in uso altrove) e le otto chitarre del
  *    SoundFont;
  *  - lo Strum (spento, giu', alternato, su) e la sua velocita', uguali per ogni modello: per la Classica vanno a
@@ -29,26 +30,27 @@
 
     var STRUM = ['strum', 'strum_speed'];               // in cima, per ogni modello
     // comandi della Classica fuori dallo strum, a gruppi (guitar_params.CLASSICAL)
-    var LAYOUT = [['tono', ['bright', 'pluck', 'body', 'decay']], ['tecnica', ['legato', 'bend_range', 'harmonics']],
-        ['mano', ['touch', 'flat', 'palm', 'noise']]];   // `flat` = il pulsante "Nessuno" del tocco, non un comando a se'
+    // `real` = corde reali (una nota per corda, come una chitarra vera); vale anche per le chitarre del SoundFont (CC88)
+    var LAYOUT = [['tono', ['bright', 'pluck', 'body', 'decay']], ['tecnica', ['real', 'bend_range']],
+        ['mano', ['touch', 'flat', 'vel_touch', 'palm', 'noise']]];   // `flat` = il pulsante "Nessuno" del tocco, non un comando a se'
     // valori iniziali = preset "Nylon" (guitar_params.py)
-    var DEFAULTS = { bright: 64, pluck: 64, body: 64, decay: 64, strum: 0, strum_speed: 50, legato: 0, noise: 40,
-        harmonics: 0, bend_range: 0, palm: 0, touch: 64, flat: 0 };
+    var DEFAULTS = { bright: 64, pluck: 64, body: 64, decay: 64, strum: 0, strum_speed: 64, real: 127, noise: 40,
+        bend_range: 0, palm: 0, touch: 64, flat: 0, vel_touch: 0 };
     // comandi a scatti: [id della scelta, valore mandato], stesse fasce di guitard.cpp (guitar_params.*_STEPS)
     var SEGMENTS = {
         strum: [['off', 0], ['down', 40], ['alternate', 80], ['up', 112]],
         touch: [['finger', 20], ['nail', 64], ['pick', 110]],
         bend_range: [['2', 0], ['5', 64], ['12', 110]]
     };
-    var SWITCHES = { harmonics: true };
+    var SWITCHES = { real: true, vel_touch: true };   // real = corde reali (da 64 acceso); vel_touch = tocco secondo la velocity (da 64 acceso)
     // manopole delle chitarre del SoundFont: CC della parte (midi_router.CC_KEYS)
     var SF_GROUPS = [
-        { id: 'filtro', title: 'guitar.g_filtro', ccs: [[74, 'guitar.k_cutoff'], [71, 'guitar.k_resonance']], color: '#ffb454' },
+        { id: 'filtro', title: 'guitar.g_filtro', ccs: [[74, 'guitar.k_tone'], [71, 'guitar.k_resonance']], color: '#ffb454' },
         { id: 'inviluppo', title: 'guitar.g_inviluppo', ccs: [[73, 'guitar.k_attack'], [75, 'guitar.k_decay'], [85, 'guitar.k_sustain'],
             [72, 'guitar.k_release']], color: '#5fd3a0' },
         { id: 'effetti', title: 'guitar.g_effetti', ccs: [[91, 'guitar.k_reverb'], [93, 'guitar.k_chorus']], color: '#7c9cff' }
     ];
-    var SF_DEF = { 71: 64, 72: 64, 73: 64, 74: 64, 75: 64, 85: 0, 91: 0, 93: 0 };
+    var SF_DEF = { 71: 64, 72: 64, 73: 64, 74: 64, 75: 64, 85: 0, 89: 64, 91: 0, 93: 0, 88: 127 };
 
     // Scelta attiva di un comando a scatti per il valore v (fasce di guitard.cpp e di strum.py).
     function segmentOf(name, v) {
@@ -62,18 +64,15 @@
     function touchChoice(values) { return (Number(values.flat) || 0) >= 64 ? 'none' : segmentOf('touch', values.touch); }
 
     function pct(v) { return Math.round(v * 100 / 127) + '%'; }
+    // Tempo fra una corda e l'altra dello strum (strum.spacing_ms, guitard.cpp): 127 -> 4 ms, 0 -> 160 ms, esponenziale.
+    function strumGapMs(v) { return 4 * Math.pow(40, 1 - (Number(v) || 0) / 127); }
     function secs(t) { return (t < 1 ? Math.round(t * 1000) + ' ms' : t.toFixed(1).replace('.', ',') + ' s'); }
 
     // Testo sotto la manopola della Classica: le grandezze vere dove guitard ne ha una.
     function knobText(name, v) {
         v = Number(v) || 0;
         if (name === 'decay') return secs(2 + 20 * Math.pow(v / 127, 1.3));                 // T60 del Mi basso
-        if (name === 'strum_speed') return Math.round(4 + 36 * (1 - v / 127)) + ' ms';     // tra una corda e l'altra
-        if (name === 'legato') {
-            if (v === 0) return tx('guitar.spento');
-            var ms = (v - 1) / 126 * 300;
-            return ms < 8 ? tx('guitar.hammer') : Math.round(ms) + ' ms';
-        }
+        if (name === 'strum_speed') return Math.round(strumGapMs(v)) + ' ms';              // tra una corda e l'altra
         return pct(v);
     }
     // Testo sotto le manopole del SoundFont: scarto dal suono del campione (64 = com'e'), sustain 0 = originale.
@@ -86,10 +85,10 @@
     }
 
     var PRESET_KEYS = { nylon: 'guitar.preset_nylon', dark: 'guitar.preset_dark', flamenco: 'guitar.preset_flamenco',
-        arpeggio: 'guitar.preset_arpeggio', harmonic: 'guitar.preset_harmonic', pick: 'guitar.preset_pick' };
+        arpeggio: 'guitar.preset_arpeggio', pick: 'guitar.preset_pick' };
     var CONTROL_KEYS = { bright: 'guitar.c_bright', pluck: 'guitar.c_pluck', body: 'guitar.c_body', decay: 'guitar.c_decay',
-        strum: 'guitar.c_strum', strum_speed: 'guitar.c_strum_speed', legato: 'guitar.c_legato', noise: 'guitar.c_noise',
-        harmonics: 'guitar.c_harmonics', bend_range: 'guitar.c_bend_range', palm: 'guitar.c_palm', touch: 'guitar.c_touch' };
+        strum: 'guitar.c_strum', strum_speed: 'guitar.c_strum_speed', real: 'guitar.c_real', noise: 'guitar.c_noise',
+        bend_range: 'guitar.c_bend_range', palm: 'guitar.c_palm', touch: 'guitar.c_touch', vel_touch: 'guitar.c_vel_touch' };
     var GROUP_KEYS = { tono: 'guitar.g_tono', tecnica: 'guitar.g_tecnica', mano: 'guitar.g_mano' };
     var CHOICE_KEYS = { off: 'guitar.s_off', down: 'guitar.s_down', alternate: 'guitar.s_alternate', up: 'guitar.s_up',
         finger: 'guitar.t_finger', nail: 'guitar.t_nail', pick: 'guitar.t_pick', none: 'guitar.t_none' };
@@ -122,8 +121,58 @@
         return up ? [5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5];
     }
 
-    // Posizione del tasto f sul manico disegnato, in % (0 = capotasto, 12° tasto al 92%).
-    function fretPos(f) { return +((1 - Math.pow(2, -f / 12)) / 0.5 * 92).toFixed(2); }
+    // Manico disegnato: 19 tasti come una classica vera, alla distanza vera (regola del 12° tasto), il 19° al 97%.
+    var FRETS_DRAWN = 19;
+    function fretPos(f) { return +((1 - Math.pow(2, -f / 12)) / (1 - Math.pow(2, -FRETS_DRAWN / 12)) * 97).toFixed(2); }
+    // Dove sta il dito per il tasto f: a meta' fra i due tasti; 0 = corda a vuoto (al capotasto); oltre il 19° (il
+    // cantino arriva al 24°) in fila verso il bordo.
+    function fingerPos(f) {
+        if (f <= 0) return 0.8;
+        if (f > FRETS_DRAWN) return +Math.min(99.4, 97 + (f - FRETS_DRAWN) * 0.5).toFixed(2);
+        return +((fretPos(f - 1) + fretPos(f)) / 2).toFixed(2);
+    }
+
+    // Corde e tasti delle note che suonano: le regole di strings.py e di pick() in guitard.cpp, cosi' le dita disegnate
+    // sono quelle che la chitarra usa davvero. 0 = Mi basso.
+    var OPEN = [40, 45, 50, 55, 59, 64], FRETS_ON = [19, 19, 19, 19, 19, 24];
+    var LOW = OPEN[0], HIGH = OPEN[5] + 24;
+    function fold(n) { while (n < LOW) n += 12; while (n > HIGH) n -= 12; return n; }
+    function Fingers() { this.held = [null, null, null, null, null, null]; this.age = 0; }
+    // -> {string, fret, note (piegata nell'estensione)}: la stessa nota ripizzica la sua corda, se no la piu' acuta
+    // libera che la raggiunge, se no la piu' vecchia (la nota che c'era e' fermata).
+    Fingers.prototype.on = function (note) {
+        var n = fold(note), h = this.held, s, best = -1;
+        for (s = 0; s < 6; s++) if (h[s] && h[s].note === n) { h[s].age = ++this.age; return { string: s, fret: n - OPEN[s], note: n }; }
+        for (s = 5; s >= 0; s--) {
+            if (n < OPEN[s] || n > OPEN[s] + FRETS_ON[s]) continue;
+            if (!h[s]) { best = s; break; }
+            if (best < 0 || h[s].age < h[best].age) best = s;
+        }
+        if (best < 0) return null;
+        h[best] = { note: n, age: ++this.age };
+        return { string: best, fret: n - OPEN[best], note: n };
+    };
+    // -> corda lasciata, o -1
+    Fingers.prototype.off = function (note) {
+        var n = fold(note);
+        for (var s = 0; s < 6; s++) if (this.held[s] && this.held[s].note === n) { this.held[s] = null; return s; }
+        return -1;
+    };
+    Fingers.prototype.clear = function () { this.held = [null, null, null, null, null, null]; };
+
+    // Vibrazione disegnata: la frequenza vera non si vedrebbe, quindi rallentata (corde gravi lente, acute veloci, 6-16 Hz);
+    // durata come in guitard: le gravi e le corde a vuoto suonano piu' a lungo, i tasti alti meno (secondi a 1/e).
+    function vibHz(note) { return +(6 + Math.max(0, Math.min(1, (fold(note) - LOW) / 48)) * 10).toFixed(2); }
+    function ringTau(string, fret) { return +((1.6 - string * 0.16) / (1 + 1.2 * Math.min(fret, 12) / 12)).toFixed(3); }
+    // Ampiezza (px) del ventre al tempo t (s) dal pizzico: smorzata, oscillante; `tau` piu' corto al rilascio.
+    function vibAmp(peak, hz, tau, t) { return t < 0 ? 0 : peak * Math.exp(-t / tau) * Math.cos(2 * Math.PI * hz * t); }
+
+    // Classica con lo strum: guitard sfalsa le note da se', al router arrivano insieme. Ritardi (ms) per le corde di un
+    // accordo nell'ordine in cui le prende la pennata (giu': dal Mi basso; su: dal cantino).
+    function strumDelays(strs, up, gapMs) {
+        var order = strs.slice().sort(function (a, b) { return up ? b - a : a - b; });
+        return strs.map(function (s) { return Math.round(order.indexOf(s) * gapMs); });
+    }
 
     /* ══════════════════ DOM ══════════════════ */
 
@@ -166,29 +215,40 @@
         box.setAttribute('data-model', model.id);
         host.appendChild(box);
 
-        /* ── manico: corde che vibrano, nome del modello ── */
+        /* ── manico: dita sulle note vere, corda che vibra fra il dito e il ponte, nome del modello ── */
         var hero = el('div', 'gt-hero');
         var neck = el('div', 'gt-neck');
         neck.setAttribute('aria-hidden', 'true');
-        for (var f = 1; f <= 12; f++) {          // tasti alla distanza vera (regola del 12° tasto), 12° al 92%
+        for (var f = 1; f <= FRETS_DRAWN; f++) {
             var fret = el('span', 'gt-fret');
             fret.style.left = fretPos(f) + '%';
             neck.appendChild(fret);
-            if ([3, 5, 7, 9, 12].indexOf(f) >= 0) {
+            if ([3, 5, 7, 9, 12, 15, 17, 19].indexOf(f) >= 0) {
                 var dot = el('span', 'gt-dot' + (f === 12 ? ' gt-dot2' : ''));
                 dot.style.left = ((fretPos(f - 1) + fretPos(f)) / 2) + '%';
                 neck.appendChild(dot);
             }
         }
-        var strings = [];
+        var vibs = [], dots = [];
         for (var s = 0; s < 6; s++) {          // 0 = Mi basso, in basso come guardando la chitarra suonata
             var st = el('span', 'gt-str' + (s < 3 ? ' gt-wound' : ''));
             st.style.setProperty('--i', 5 - s);
             st.style.setProperty('--w', (2.6 - s * 0.32).toFixed(2) + 'px');
             neck.appendChild(st);
-            strings.push(st);
+            // tratto che vibra: dal dito al ponte (a destra), un solo path per corda mosso da un rAF
+            var vw = el('span', 'gt-vib');
+            vw.style.setProperty('--i', 5 - s);
+            vw.style.setProperty('--w', (2.6 - s * 0.32).toFixed(2));
+            vw.innerHTML = '<svg viewBox="0 -10 1000 20" preserveAspectRatio="none"><path class="gt-vib-glow"/><path class="gt-vib-core"/></svg>';
+            neck.appendChild(vw);
+            var fd = el('span', 'gt-finger');
+            fd.style.setProperty('--i', 5 - s);
+            fd.style.setProperty('--w', (2.6 - s * 0.32).toFixed(2));
+            neck.appendChild(fd);
+            var ps = vw.querySelectorAll('path');
+            vibs.push({ el: vw, paths: [ps[0], ps[1]], x0: 0, t0: 0, rel: -1, peak: 0, hz: 8, tau: 1, run: false });
+            dots.push(fd);
         }
-        neck.appendChild(el('span', 'gt-glare'));
         hero.appendChild(neck);
         var plate = el('div', 'gt-plate');
         var pi = el('i', 'fas ' + model.icon + ' gt-plate-icon');
@@ -201,27 +261,105 @@
         hero.appendChild(plate);
         box.appendChild(hero);
 
-        var oneString = 0, alt = false, lastHit = 0;
-        function pluck() {
-            var mode = segmentOf('strum', values.strum);
-            var now = Date.now();
-            if (mode === 'alternate') { alt = now - lastHit > 1000 ? false : !alt; }
-            lastHit = now;
-            var order = strumOrder(mode, alt, oneString);
-            oneString = (oneString + 2) % 6;
-            var gap = mode === 'off' ? 0 : Math.round(4 + 36 * (1 - values.strum_speed / 127)) * 1.5;   // un po' piu' lento: si vede
-            order.forEach(function (i, k) {
-                var e = strings[i];
-                e.classList.remove('gt-pluck');
-                void e.offsetWidth;          // eslint-disable-line no-void
-                e.style.animationDelay = (k * gap) + 'ms';
-                e.classList.add('gt-pluck');
-            });
-            box.classList.remove('gt-hit');
-            void box.offsetWidth;            // eslint-disable-line no-void
-            box.classList.add('gt-hit');
+        var fingers = new Fingers(), alt = false, lastStrum = 0, raf = 0, timers = [];
+        var still = !!(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        var REL_TAU = 0.09;                    // il dito che lascia la corda la ferma in fretta
+        function later(ms, fn) {
+            var id = root.setTimeout(function () { timers.splice(timers.indexOf(id), 1); if (!dead) fn(); }, ms);
+            timers.push(id);
         }
-
+        function now() { return root.performance && root.performance.now ? root.performance.now() : Date.now(); }
+        function frame() {
+            raf = 0;
+            var t1 = now(), any = false;
+            vibs.forEach(function (v) {
+                if (!v.run) return;
+                var t = (t1 - v.t0) / 1000, env = v.peak * Math.exp(-t / v.tau);
+                if (v.rel >= 0) env *= Math.exp(-Math.max(0, t1 - v.rel) / 1000 / REL_TAU);
+                var a = still ? 0 : env * Math.cos(2 * Math.PI * v.hz * t);
+                var d = 'M' + v.x0 + ' 0Q' + ((v.x0 + 1000) / 2) + ' ' + (2 * a).toFixed(2) + ' 1000 0';
+                v.paths[0].setAttribute('d', d);
+                v.paths[1].setAttribute('d', d);
+                var lit = v.peak ? env / v.peak : 0;
+                if (v.rel >= 0 && lit < 0.04) { v.run = false; v.el.classList.remove('gt-on'); return; }
+                // tenuta: resta una scia tenue anche quando quasi non si muove piu'
+                v.el.style.opacity = (v.rel >= 0 ? lit : 0.3 + 0.7 * lit).toFixed(3);
+                if (lit < 0.02) { v.run = false; return; }
+                any = true;
+            });
+            if (any) raf = root.requestAnimationFrame(frame);
+        }
+        function kick() { if (!raf && root.requestAnimationFrame) raf = root.requestAnimationFrame(frame); }
+        function pluck(s, fretN, note, vel) {
+            var v = vibs[s];
+            v.x0 = Math.round(fingerPos(fretN) * 10);
+            v.t0 = now(); v.rel = -1; v.run = true;
+            v.peak = 1.2 + 3.8 * Math.max(1, vel) / 127;
+            v.hz = vibHz(note); v.tau = ringTau(s, fretN);
+            v.el.classList.add('gt-on');
+            var dt = dots[s];
+            dt.classList.remove('gt-press');
+            void dt.offsetWidth;               // eslint-disable-line no-void
+            dt.classList.add('gt-press');
+            kick();
+        }
+        function press(r) {                    // il dito si appoggia (subito, anche se la pennata lo pizzica dopo)
+            var dt = dots[r.string];
+            dt.style.left = fingerPos(r.fret) + '%';
+            dt.classList.toggle('gt-open', r.fret === 0);
+            dt.classList.add('gt-on');
+            hero.classList.add('gt-playing');
+        }
+        function lift(s) {
+            dots[s].classList.remove('gt-on', 'gt-press');
+            if (fingers.held.every(function (h) { return !h; })) hero.classList.remove('gt-playing');
+            var v = vibs[s];
+            if (v.el.classList.contains('gt-on') && v.rel < 0) { v.rel = now(); v.run = true; kick(); }
+        }
+        function clearAll() {
+            timers.splice(0).forEach(function (id) { root.clearTimeout(id); });
+            fingers.clear();
+            for (var i = 0; i < 6; i++) lift(i);
+        }
+        function strike(r, vel, delay) {      // pizzica la corda del dito `r` (dopo `delay` ms se e' ancora sua)
+            if (delay > 0) later(delay, function () { var h = fingers.held[r.string]; if (h && h.note === r.note) pluck(r.string, r.fret, r.note, vel); });
+            else pluck(r.string, r.fret, r.note, vel);
+        }
+        function noteOn(note, vel) { var r = fingers.on(note); if (r) { press(r); strike(r, vel, 0); } }
+        function noteOff(note) { var s = fingers.off(note); if (s >= 0) lift(s); }
+        // Un gruppo di note del router (gia' in ordine, `dt` ms dal primo). Classica con lo strum: le note arrivano
+        // insieme e guitard le sfalsa, quindi qui le dita si posano insieme e le corde si pizzicano in fila.
+        function apply(list) {
+            var mode = segmentOf('strum', values.strum), stagger = classical && mode !== 'off';
+            var i = 0;
+            while (i < list.length) {
+                var e = list[i];
+                if (stagger && e[1] >= 0 && e[2] > 0) {
+                    var group = [];
+                    while (i < list.length && list[i][1] >= 0 && list[i][2] > 0 && list[i][3] - e[3] <= 30) group.push(list[i++]);
+                    var strumNow = function (group) {
+                        var t = Date.now();
+                        if (mode === 'alternate') alt = t - lastStrum > 1000 ? false : !alt;
+                        lastStrum = t;
+                        var up = mode === 'up' || (mode === 'alternate' && alt);
+                        var rs = group.map(function (g) { var r = fingers.on(g[1]); if (r) press(r); return r; });
+                        var del = strumDelays(rs.map(function (r) { return r ? r.string : -1; }), up, strumGapMs(values.strum_speed));
+                        rs.forEach(function (r, k) { if (r) strike(r, group[k][2], del[k]); });
+                    };
+                    if (e[3] > 0) later(e[3], strumNow.bind(null, group)); else strumNow(group);
+                    continue;
+                }
+                (function (ev) {
+                    var run = function () {
+                        if (ev[1] < 0) clearAll();
+                        else if (ev[2] > 0) noteOn(ev[1], ev[2]);
+                        else noteOff(ev[1]);
+                    };
+                    if (ev[3] > 0) later(ev[3], run); else run();
+                })(e);
+                i++;
+            }
+        }
         /* ── modelli ── */
         var chipsRow = el('div', 'gt-models');
         chipsRow.setAttribute('role', 'group');
@@ -296,11 +434,22 @@
         });
         strumBar.appendChild(strumSeg);
         var speedKnob = opts.createKnob({ label: controlLabel('strum_speed'), ariaLabel: controlLabel('strum_speed'), min: 0, max: 127,
-            def: 50, size: 'lg', color: 'var(--gt-accent)', format: function (v) { return knobText('strum_speed', v); },
+            def: 64, size: 'lg', color: 'var(--gt-accent)', format: function (v) { return knobText('strum_speed', v); },
             onChange: function (v, final) { setStrum('strum_speed', v, !!final, true); },
             onDrag: function (on) { dragging.strum_speed = on; } });
         speedKnob.el.classList.add('gt-speed');
         strumBar.appendChild(speedKnob.el);
+        var realSw = null;                // SoundFont: le corde reali sono un comando della parte (CC88); la Classica ha il suo nel gruppo Tecnica
+        if (!classical) {
+            realSw = btn('gt-switch gt-real', controlLabel('real'));
+            realSw.title = tx('guitar.real_hint');
+            realSw.addEventListener('click', function () {
+                var v = realSw.getAttribute('aria-pressed') === 'true' ? 0 : 127;
+                realSw.setAttribute('aria-pressed', v >= 64 ? 'true' : 'false');
+                opts.sendCC(+gm.REAL_CC, v, true);
+            });
+            strumBar.appendChild(realSw);
+        }
         face.appendChild(strumBar);
 
         var coal = opts.createCoalescer(function (name, value) {
@@ -565,6 +714,7 @@
             var st = gm.strumOf(p);
             values.strum = st.strum;
             values.strum_speed = st.speed;
+            if (realSw) realSw.setAttribute('aria-pressed', st.real >= 64 ? 'true' : 'false');
             paintStrum();
         }
 
@@ -589,10 +739,11 @@
             api.request('GET', url).then(function (r) { if (r.ok && !dead) take(r.body); });
         }) : function () {};
         var unsubPresets = api.on && classical ? api.on(gm.CLASSICAL_ALIAS + '_presets', function (m) { if (!dead) take(m); }) : function () {};
-        // corde che vibrano: la parte di questo pannello sta suonando (max ~10 eventi al secondo dal router)
-        var unsubAct = api.on && Number.isInteger(opts.partId) ? api.on('input_activity', function (m) {
-            if (dead || !m || !Array.isArray(m.parts) || m.parts.indexOf(opts.partId) < 0) return;
-            pluck();
+        // dita e corde: le note vere della parte di questo pannello (router, max 25 Hz; -1 = tutte ferme)
+        var unsubAct = api.on && Number.isInteger(opts.partId) ? api.on('guitar_notes', function (m) {
+            if (dead || !m || !Array.isArray(m.notes)) return;
+            var mine = m.notes.filter(function (e) { return Array.isArray(e) && (e[0] === opts.partId || e[0] === -1); });
+            if (mine.length) apply(mine);
         }) : function () {};
         // Classica: valori e preset; per tutti: se guitard e' acceso (scheda Classica)
         api.request('GET', url).then(function (r) {
@@ -607,12 +758,16 @@
             destroy: function () {
                 if (palmHeld !== null) coal.push('palm', palmHeld, null, true);   // chiuso col dito ancora giu'
                 if (learn) learn.destroy();
-                dead = true; unsub(); unsubPresets(); unsubAct(); coal.flush(); box.remove();
+                dead = true; unsub(); unsubPresets(); unsubAct(); coal.flush();
+                timers.splice(0).forEach(function (id) { root.clearTimeout(id); });
+                if (raf && root.cancelAnimationFrame) root.cancelAnimationFrame(raf);
+                box.remove();
             }
         };
     }
 
     return { STRUM: STRUM, LAYOUT: LAYOUT, DEFAULTS: DEFAULTS, SEGMENTS: SEGMENTS, SWITCHES: SWITCHES, SF_GROUPS: SF_GROUPS,
-        segmentOf: segmentOf, touchChoice: touchChoice, knobText: knobText, sfKnobText: sfKnobText, presetLabel: presetLabel, modelChips: modelChips,
-        strumOrder: strumOrder, fretPos: fretPos, mountConsole: mountConsole };
+        segmentOf: segmentOf, touchChoice: touchChoice, knobText: knobText, strumGapMs: strumGapMs, sfKnobText: sfKnobText, presetLabel: presetLabel, modelChips: modelChips,
+        strumOrder: strumOrder, fretPos: fretPos, fingerPos: fingerPos, Fingers: Fingers, fold: fold, vibHz: vibHz, ringTau: ringTau,
+        vibAmp: vibAmp, strumDelays: strumDelays, mountConsole: mountConsole };
 });

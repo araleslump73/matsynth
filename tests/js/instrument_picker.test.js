@@ -132,7 +132,7 @@ test('apply guitar: Classica libera -> cguitar, e lo strum passa a guitard', asy
     assert.equal(ctx.calls[0].m, 'PATCH');
     assert.deepEqual(ctx.calls[0].body.destination, { kind: 'external', device_alias: 'cguitar', channel: 2 });
     assert.equal(ctx.calls[1].url, '/api/cguitar');
-    assert.deepEqual(ctx.calls[1].body, { changes: { strum: 0, strum_speed: 50 } });
+    assert.deepEqual(ctx.calls[1].body, { changes: { strum: 0, strum_speed: 64, real: 127 } });
     assert.equal(ctx.prefs.livePiSound[0].sound.name, 'E.Piano 1');   // il suono del Pi si ritrova
     assert.deepEqual(ctx.said, ['ok']);
 });

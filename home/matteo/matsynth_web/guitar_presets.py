@@ -11,6 +11,8 @@ import json
 import os
 import re
 
+import guitar_params
+
 FORMAT = 'matsynth-guitar-presets'
 MAX_USER = 50
 MAX_NAME = 32
@@ -24,6 +26,9 @@ def clean_user(params, entry):
     vals = entry.get('values')
     if not isinstance(name, str) or not name.strip() or not isinstance(vals, dict):
         return None
+    vals = {k: v for k, v in vals.items() if k not in guitar_params.RETIRED}
+    if 'real' not in vals and 'real' in params.CONTROLS:       # preset salvato prima delle corde reali: acceso
+        vals['real'] = params.CONTROLS['real'][1]
     if set(vals) != set(params.ORDER) or not all(params.valid(k, vals[k]) for k in vals):
         return None
     return {'id': entry['id'], 'name': name.strip()[:MAX_NAME], 'values': {k: vals[k] for k in params.ORDER}}

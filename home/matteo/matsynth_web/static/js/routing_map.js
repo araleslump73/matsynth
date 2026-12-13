@@ -488,9 +488,19 @@
         }
 
         /* ── Effetti e patchbay ── */
-        var TAB_KEY = 'matsynth.routing.tab', POS_KEY = 'matsynth.patchbay.pos';
-        var tab = 'patch', sel = null, armedPort = null, posSaved = {}, patchEls = null, inspSig = null, card = null;
-        try { tab = root.localStorage.getItem(TAB_KEY) === 'map' ? 'map' : 'patch'; posSaved = JSON.parse(root.localStorage.getItem(POS_KEY) || '{}') || {}; } catch (e) { /* storage bloccato */ }
+        var TAB_KEY = 'matsynth.routing.tab', POS_KEY = 'matsynth.patchbay.pos', ZOOM_KEY = 'matsynth.patchbay.zoom';
+        var ZMIN = 0.4, ZMAX = 2;
+        var tab = 'patch', sel = null, armedPort = null, posSaved = {}, patchEls = null, inspSig = null, card = null, zoom = 1;
+        // Vista della patchbay (scorrimento del grafo e del riquadro di dettaglio) tenuta fra un disegno e l'altro:
+        // scegliere un nodo o girare una manopola non sposta piu' quello che si sta guardando.
+        var view = null, revealSel = false;
+        try {
+            tab = root.localStorage.getItem(TAB_KEY) === 'map' ? 'map' : 'patch';
+            posSaved = JSON.parse(root.localStorage.getItem(POS_KEY) || '{}') || {};
+            zoom = clampZoom(+root.localStorage.getItem(ZOOM_KEY) || 1);
+        } catch (e) { /* storage bloccato */ }
+        function clampZoom(z) { return Math.min(ZMAX, Math.max(ZMIN, isFinite(z) && z > 0 ? z : 1)); }
+        function saveZoom() { try { root.localStorage.setItem(ZOOM_KEY, String(Math.round(zoom * 100) / 100)); } catch (e) { /* niente */ } }
         function savePos() { try { root.localStorage.setItem(POS_KEY, JSON.stringify(posSaved)); } catch (e) { /* resta per questa volta */ } }
         function fxList() { return data.fx && Array.isArray(data.fx.instances) ? data.fx.instances : []; }
         function fxInst(id) { return fxList().filter(function (i) { return i.id === id; })[0] || null; }
@@ -616,8 +626,10 @@
             if (sel && sel.kind === 'fx' && !fxInst(sel.id)) sel = null;
             if (sel && sel.kind === 'wire' && !model.wires.some(function (w) { return w.from === sel.from && w.to === sel.to; })) sel = null;
 
+            var work = h('div', { class: 'pb-work' + (sel ? ' has-sel' : '') });
+            var wrapEl = h('div', { class: 'pb-stagewrap' });
             var stage = h('div', { class: 'pb-stage' });
-            var svg = s('svg', { width: L.width, height: L.height, viewBox: '0 0 ' + L.width + ' ' + L.height, class: 'pb-svg', role: 'group', 'aria-label': tx('patch.aria') });
+            var svg = s('svg', { width: Math.round(L.width * zoom), height: Math.round(L.height * zoom), viewBox: '0 0 ' + L.width + ' ' + L.height, class: 'pb-svg', role: 'group', 'aria-label': tx('patch.aria') });
             var defs = s('defs');
             var pat = s('pattern', { id: 'pb-dots', width: 22, height: 22, patternUnits: 'userSpaceOnUse' });
             pat.appendChild(s('circle', { cx: 1.5, cy: 1.5, r: 1.2, class: 'pb-dot' }));
@@ -711,17 +723,114 @@
             drawWires();
 
             stage.appendChild(svg);
-            body.appendChild(stage);
-            patchEls = { svg: svg, stage: stage, byId: byId, model: model, L: L, drawWires: drawWires, tempG: tempG, portAt: portAt };
+            wrapEl.appendChild(stage);
+            wrapEl.appendChild(zoomBar());
+            var msg = note ? note : sel ? null : { text: tx(armedPort ? 'patch.tocca_ingresso' : 'patch.aiuto', { nome: armedPort ? nodeName(armedPort) : '' }), kind: 'hint' };
+            if (msg) wrapEl.appendChild(h('p', { class: 'pb-toast pb-note-' + msg.kind, role: msg.kind === 'error' ? 'alert' : 'status' }, msg.text));
+            work.appendChild(wrapEl);
+            var insp = inspector(model);
+            if (insp) {
+                if (!view || view.sel !== JSON.stringify(sel)) insp.classList.add('is-new');      // entra con un'animazione solo se la scelta e' nuova
+                work.appendChild(insp);
+            }
+            body.appendChild(work);
+            patchEls = { svg: svg, stage: stage, insp: insp, byId: byId, model: model, L: L, drawWires: drawWires, tempG: tempG, portAt: portAt };
             wire(stage, svg);
-            body.appendChild(inspector(model));
+            restoreView();
+        }
+
+        /* ── Zoom e vista ── */
+        function zoomLabel() { return Math.round(zoom * 100) + '%'; }
+        // Nuovo zoom tenendo fermo il punto (cx, cy) dello schermo, relativo allo stage (predefinito: il centro).
+        function setZoom(z, cx, cy) {
+            if (!patchEls) return;
+            z = clampZoom(z);
+            var st = patchEls.stage, L = patchEls.L;
+            if (cx === undefined) { cx = st.clientWidth / 2; cy = st.clientHeight / 2; }
+            var ux = (st.scrollLeft + cx) / zoom, uy = (st.scrollTop + cy) / zoom;
+            zoom = z;
+            patchEls.svg.setAttribute('width', Math.round(L.width * zoom));
+            patchEls.svg.setAttribute('height', Math.round(L.height * zoom));
+            st.scrollLeft = ux * zoom - cx;
+            st.scrollTop = uy * zoom - cy;
+            var lab = body.querySelector('.pb-zoom-v');
+            if (lab) lab.textContent = zoomLabel();
+            var bm = body.querySelector('[data-zoom="out"]'), bp = body.querySelector('[data-zoom="in"]');
+            if (bm) bm.disabled = zoom <= ZMIN + 1e-3;
+            if (bp) bp.disabled = zoom >= ZMAX - 1e-3;
+        }
+        function fitZoom() {
+            if (!patchEls) return;
+            var st = patchEls.stage, L = patchEls.L;
+            setZoom(Math.min((st.clientWidth - 8) / L.width, (st.clientHeight - 8) / L.height, 1.25));
+            st.scrollLeft = 0;
+            st.scrollTop = 0;
+            saveZoom();
+        }
+        function zoomBar() {
+            var bar = h('div', { class: 'pb-zoom', role: 'group', 'aria-label': tx('patch.zoom') });
+            [['out', 'fa-search-minus', tx('patch.zoom_meno')], ['v', '', tx('patch.zoom_100')], ['in', 'fa-search-plus', tx('patch.zoom_piu')], ['fit', 'fa-expand', tx('patch.zoom_adatta')]].forEach(function (d) {
+                var b = h('button', { type: 'button', class: d[0] === 'v' ? 'pb-zoom-v' : 'pb-zoom-b', 'data-zoom': d[0], title: d[2], 'aria-label': d[2] });
+                if (d[1]) b.appendChild(h('i', { class: 'fas ' + d[1], 'aria-hidden': 'true' }));
+                else b.textContent = zoomLabel();
+                if (d[0] === 'out' && zoom <= ZMIN + 1e-3) b.disabled = true;
+                if (d[0] === 'in' && zoom >= ZMAX - 1e-3) b.disabled = true;
+                b.addEventListener('click', function () {
+                    if (d[0] === 'fit') { fitZoom(); return; }
+                    setZoom(d[0] === 'v' ? 1 : d[0] === 'in' ? zoom * 1.25 : zoom / 1.25);
+                    saveZoom();
+                });
+                bar.appendChild(b);
+            });
+            return bar;
+        }
+        function keepView() {
+            if (!patchEls || !patchEls.stage.isConnected) return;
+            view = { l: patchEls.stage.scrollLeft, t: patchEls.stage.scrollTop, it: patchEls.insp ? patchEls.insp.scrollTop : 0, sel: JSON.stringify(sel) };
+        }
+        function restoreView() {
+            var st = patchEls.stage;
+            if (view) {
+                st.scrollLeft = view.l;
+                st.scrollTop = view.t;
+                if (patchEls.insp && view.sel === JSON.stringify(sel)) patchEls.insp.scrollTop = view.it;
+            }
+            view = null;
+            if (!revealSel) return;
+            revealSel = false;
+            // Il riquadro di dettaglio stringe lo stage: la vista resta dov'e', e si sposta solo se il nodo scelto e' finito
+            // tutto fuori (allora gli si mette davanti il minimo, con un margine).
+            var n = sel && sel.kind === 'fx' ? patchEls.byId['fx:' + sel.id] : null;
+            if (!n) return;
+            var x0 = n.x * zoom, x1 = (n.x + PB.W) * zoom, y0 = n.y * zoom, y1 = (n.y + n.h) * zoom, m = 24;
+            var l = st.scrollLeft, t = st.scrollTop, r = l + st.clientWidth, b = t + st.clientHeight;
+            if (x1 > l + m && x0 < r - m && y1 > t + m && y0 < b - m) return;
+            if (x0 >= r - m) st.scrollLeft = Math.min(x0 - m, x1 - st.clientWidth + m);
+            else if (x1 <= l + m) st.scrollLeft = x0 - m;
+            if (y0 >= b - m) st.scrollTop = Math.min(y0 - m, y1 - st.clientHeight + m);
+            else if (y1 <= t + m) st.scrollTop = y0 - m;
         }
 
         // Interazione: cavi trascinati da un'uscita a un ingresso (o tocca uscita, poi ingresso), nodi trascinati,
         // sfondo trascinato = scorrimento. Una sola gestione col puntatore: niente differenze fra mouse, penna e dito.
         function wire(stage, svg) {
-            var g = null;
-            function pt(e) { var r = svg.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+            var g = null, touches = {};
+            function pt(e) { var r = svg.getBoundingClientRect(); return { x: (e.clientX - r.left) / zoom, y: (e.clientY - r.top) / zoom }; }
+            function stageXY(x, y) { var r = stage.getBoundingClientRect(); return { x: x - r.left, y: y - r.top }; }
+            function pinchInfo() {
+                var ids = Object.keys(touches);
+                var a = touches[ids[0]], b = touches[ids[1]];
+                return { d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+            }
+            // Ctrl + rotella (o pinch del touchpad) = zoom attorno al puntatore; la rotella da sola scorre come sempre.
+            stage.addEventListener('wheel', function (e) {
+                if (!e.ctrlKey && !e.metaKey) return;
+                e.preventDefault();
+                var c = stageXY(e.clientX, e.clientY);
+                setZoom(zoom * Math.exp(-e.deltaY * 0.0025), c.x, c.y);
+                clearTimeout(stage._zt);
+                stage._zt = setTimeout(saveZoom, 300);
+            }, { passive: false });
             function portUnder(e) {
                 var el = doc.elementFromPoint(e.clientX, e.clientY);
                 var p = el && el.closest ? el.closest('[data-port]') : null;
@@ -734,6 +843,17 @@
             }
             svg.addEventListener('pointerdown', function (e) {
                 if (e.button !== undefined && e.button !== 0) return;
+                if (e.pointerType !== 'mouse') touches[e.pointerId] = { x: e.clientX, y: e.clientY };
+                try { svg.setPointerCapture(e.pointerId); } catch (err) { /* puntatore gia' andato */ }
+                e.preventDefault();
+                if (Object.keys(touches).length === 2) {          // secondo dito: zoom a due dita, il gesto in corso si annulla
+                    if (g && g.kind === 'cable') g.path.remove();
+                    if (g && g.kind === 'node' && g.moved) { g.n.x = g.ox; g.n.y = g.oy; g.el.removeAttribute('transform'); g.el.classList.remove('is-drag'); patchEls.drawWires(); }
+                    var pi = pinchInfo();
+                    g = { kind: 'pinch', d0: pi.d, z0: zoom };
+                    return;
+                }
+                if (Object.keys(touches).length > 2 || (g && g.kind === 'pinch')) return;
                 var t = e.target;
                 var port = t.closest ? t.closest('[data-port]') : null;
                 var nodeEl = t.closest ? t.closest('[data-node]') : null;
@@ -755,11 +875,16 @@
                 } else {
                     g = { kind: 'pan', sx: e.clientX, sy: e.clientY, l: stage.scrollLeft, t: stage.scrollTop, moved: false };
                 }
-                try { svg.setPointerCapture(e.pointerId); } catch (err) { /* puntatore gia' andato */ }
-                e.preventDefault();
             });
             svg.addEventListener('pointermove', function (e) {
+                if (touches[e.pointerId]) touches[e.pointerId] = { x: e.clientX, y: e.clientY };
                 if (!g) return;
+                if (g.kind === 'pinch') {
+                    if (Object.keys(touches).length < 2) return;
+                    var pi = pinchInfo(), c = stageXY(pi.x, pi.y);
+                    setZoom(g.z0 * pi.d / g.d0, c.x, c.y);
+                    return;
+                }
                 var p = pt(e);
                 if (g.kind === 'cable') {
                     if (Math.abs(p.x - g.start.x) + Math.abs(p.y - g.start.y) > 6) g.moved = true;
@@ -785,6 +910,11 @@
                 }
             });
             function end(e, cancel) {
+                delete touches[e.pointerId];
+                if (g && g.kind === 'pinch') {
+                    if (!Object.keys(touches).length) { g = null; saveZoom(); }
+                    return;
+                }
                 var cur = g;
                 g = null;
                 if (!cur) return;
@@ -810,6 +940,7 @@
                     }
                     if (armedPort) { armedPort = null; note = null; }
                     sel = cur.n.kind === 'fx' && !(sel && sel.kind === 'fx' && sel.id === cur.n.fxId) ? { kind: 'fx', id: cur.n.fxId } : null;
+                    revealSel = true;
                     draw(true);
                 } else if (cur.kind === 'wire') {
                     var w = patchEls.model.wires[cur.k];
@@ -830,15 +961,27 @@
                 if ((e.key === 'Enter' || e.key === ' ') && n) {
                     e.preventDefault();
                     var m = patchEls.byId[n.getAttribute('data-node')];
-                    if (m && m.kind === 'fx') { sel = { kind: 'fx', id: m.fxId }; draw(true); }
+                    if (m && m.kind === 'fx') { sel = { kind: 'fx', id: m.fxId }; revealSel = true; draw(true); }
                 }
             });
         }
 
         // Riquadro sotto il grafo: il cavo scelto (livello del send, Scollega) o l'effetto scelto (modo, manopole, Elimina).
         function inspector(model) {
-            var box = h('div', { class: 'pb-insp', 'aria-live': 'polite' });
-            if (note) box.appendChild(h('p', { class: 'pb-note pb-note-' + note.kind, role: note.kind === 'error' ? 'alert' : 'status' }, note.text));
+            if (!sel) {
+                if (card && card.destroy) card.destroy();
+                card = null;
+                inspSig = null;
+                return null;
+            }
+            var box = h('aside', { class: 'pb-insp', 'aria-live': 'polite' });
+            var close = h('button', { type: 'button', class: 'pb-insp-x', title: tx('patch.chiudi_dettaglio'), 'aria-label': tx('patch.chiudi_dettaglio') });
+            close.appendChild(h('i', { class: 'fas fa-times', 'aria-hidden': 'true' }));
+            close.addEventListener('click', function () { sel = null; note = null; draw(true); });
+            var top = h('div', { class: 'pb-insp-top' });
+            top.appendChild(h('span', { class: 'pb-insp-k' }, tx(sel.kind === 'wire' ? 'patch.cavo' : 'patch.effetto')));
+            top.appendChild(close);
+            box.appendChild(top);
             if (sel && sel.kind === 'wire') {
                 var w = model.wires.filter(function (x) { return x.from === sel.from && x.to === sel.to; })[0];
                 var row = h('div', { class: 'pb-insp-row' });
@@ -945,10 +1088,12 @@
         }
 
         function draw(force) {
+            panel.classList.toggle('is-patch', tab === 'patch');
             if (tab === 'patch') {
                 var psig = 'p|' + JSON.stringify([data.routes, data.fx, data.jack, data.sources, sel, armedPort, note, data.mug73On, data.organOn, data.epianoOn, data.solinaOn, data.dx7On, data.cguitarOn]);
                 if (!force && psig === lastSig) return;
                 lastSig = psig;
+                keepView();
                 body.textContent = '';
                 body.appendChild(header());
                 drawPatch();

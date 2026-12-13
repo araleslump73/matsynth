@@ -24,12 +24,16 @@
 // sustain, pitch bend, Program Change (preset). Controlli 0-127 (MatSynth concede alle parti CC7 e CC1, gli altri li
 // manda il pannello, vedi guitar_params.py):
 //   CC70 brillantezza, CC71 posizione del pizzico, CC72 cassa, CC73 durata, CC74 strum, CC75 velocita' strum,
-//   CC76 legato, CC77 rumori, CC78 armonici, CC79 escursione bend, CC81 palm mute, CC82 tocco, CC83 tocco "Nessuno"
+//   CC76 corde reali, CC77 rumori, CC79 escursione bend, CC81 palm mute, CC82 tocco, CC83 tocco "Nessuno"
 //   (da 64 in su suona la classica di prima, senza tocchi: guitard_flat_engine.h, stesso processo, cambio al volo)
 // A fasce: strum (0-31 spento, 32-63 giu', 64-95 alternato, 96-127 su), bend (0-42: 2, 43-85: 5, 86-127: 12 semitoni),
-// tocco (0-42 polpastrello, 43-85 unghia, 86-127 plettro), armonici (da 64 acceso).
-// Legato: 0 spento, poi tempo di glide 0..300 ms (sotto 8 ms = hammer-on/pull-off).
+// tocco (0-42 polpastrello, 43-85 unghia, 86-127 plettro).
+// Corde reali (CC76, interruttore, da 64 acceso, iniziale acceso): ogni nota va sulla sua corda e tasto (estensione
+// E2..E4+24, la stessa nota ripizzica la sua corda, una corda sola per nota). Spento, le sei voci suonano qualunque nota,
+// senza vincoli di corda e di tasto. Legato e armonici non ci sono piu' (gli armonici sono il modello "Armonici" del SoundFont).
+// Lo strum (CC74/75) lo fa la classe Classical, prima dei due motori: vale anche per il tocco "Nessuno".
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -55,23 +59,24 @@ constexpr int kTouches = 3;              // polpastrello, unghia, plettro
 
 // Comandi e preset: stesso ordine e stessi numeri di guitar_params.py (lo controlla tests/test_guitar_params.py).
 // GUITAR-CC-CLASSICAL
-constexpr int kCcClassical[] = {70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 81, 82, 83};
+constexpr int kCcClassical[] = {70, 71, 72, 73, 74, 75, 76, 77, 79, 81, 82, 83, 84};
 constexpr int kNumCc = sizeof kCcClassical / sizeof kCcClassical[0];
-// GUITAR-PRESETS-CLASSICAL (bright, pluck, body, decay, strum, strum_speed, legato, noise, harmonics, bend_range, palm,
-// touch, flat)
+// GUITAR-PRESETS-CLASSICAL (bright, pluck, body, decay, strum, strum_speed, real, noise, bend_range, palm,
+// touch, flat, vel_touch)
 constexpr uint8_t kPresetsClassical[][kNumCc] = {
-    {64, 64, 64, 64, 0, 50, 0, 40, 0, 0, 0, 64, 0},   // Nylon (unghia)
-    {35, 90, 90, 60, 0, 50, 0, 25, 0, 0, 0, 20, 0},   // Nylon scuro (polpastrello)
-    {100, 30, 60, 50, 80, 90, 0, 60, 0, 0, 0, 64, 0}, // Flamenco
-    {70, 70, 70, 85, 0, 50, 20, 30, 0, 0, 0, 64, 0},  // Arpeggio
-    {80, 64, 64, 90, 0, 50, 0, 20, 127, 0, 0, 64, 0}, // Armonici
-    {75, 40, 50, 64, 0, 60, 0, 40, 0, 0, 0, 110, 0},  // Plettro
+    {64, 64, 64, 64, 0, 64, 127, 40, 0, 0, 64, 0, 0},    // Nylon (unghia)
+    {35, 90, 90, 60, 0, 64, 127, 25, 0, 0, 20, 0, 0},    // Nylon scuro (polpastrello)
+    {100, 30, 60, 50, 80, 83, 127, 60, 0, 0, 64, 0, 0},  // Flamenco
+    {70, 70, 70, 85, 0, 64, 127, 30, 0, 0, 64, 0, 0},    // Arpeggio
+    {75, 40, 50, 64, 0, 67, 127, 40, 0, 0, 110, 0, 0},   // Plettro
 };
 constexpr int kNumPresets = sizeof kPresetsClassical / sizeof kPresetsClassical[0];
 // Strum: stesse regole del router per le chitarre del SoundFont (home/matteo/matsynth_web/strum.py; lo controlla
 // tests/test_strum.py). GUITAR-STRUM: finestra di raccolta (ms), spaziatura minima e massima (ms), calo di velocity per
-// nota, pausa (ms) dopo cui l'alternato riparte giu'.
-constexpr float kStrumWindowMs = 8, kStrumMinMs = 4, kStrumMaxMs = 40, kStrumVelDrop = .04f, kStrumResetMs = 1000;
+// nota, pausa (ms) dopo cui l'alternato riparte giu', ritardo (ms) dopo la chiusura entro cui una nota e' una
+// ritardataria dello stesso accordo. Spaziatura esponenziale: MIN * (MAX/MIN)^(1 - velocita'/127).
+constexpr float kStrumWindowMs = 30, kStrumMinMs = 4, kStrumMaxMs = 160, kStrumVelDrop = .04f, kStrumResetMs = 1000,
+                kStrumLateMs = 60;
 
 inline float clampf(float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); }
 
@@ -263,17 +268,11 @@ public:
 
     void noteOn(int note, int vel) {
         if (vel == 0) { noteOff(note); return; }
-        if (strumMode() != 0) {
-            if (!collecting_) { collecting_ = true; collectEnd_ = t_ + (uint64_t)(kStrumWindowMs * .001f * sr_); nPend_ = 0; }
-            if (nPend_ < kMaxQueue) { pend_[nPend_][0] = note; pend_[nPend_][1] = vel; pend_[nPend_][2] = 0; nPend_++; }
-            return;
-        }
         play(note, vel);
     }
+    void noteOnTouch(int note, int vel, int t) { touchOv_ = t; noteOn(note, vel); touchOv_ = -1; }   // tocco della sola nota
 
     void noteOff(int note) {
-        for (int i = 0; i < nPend_; i++) if (pend_[i][0] == note) pend_[i][2] = 1;          // finira' subito dopo
-        for (int i = 0; i < nQueue_; i++) if (queue_[i].note == note) queue_[i].off = true;
         for (auto &v : v_)
             if (v.active && v.gate && v.note == note) release(v);
     }
@@ -311,10 +310,9 @@ private:
         return x * (27.f + x * x) / (27.f + 9.f * x * x);
     }
     float p(int c) const { return val_[c] / 127.f; }
-    int strumMode() const { int v = val_[74]; return v < 32 ? 0 : v < 64 ? 1 : v < 96 ? 2 : 3; }   // spento/giu'/alt/su
     float bendRange() const { int v = val_[79]; return v < 43 ? 2.f : v < 86 ? 5.f : 12.f; }
-    bool harmonics() const { return val_[78] >= 64; }
-    int touch() const { int v = val_[82]; return v < 43 ? 0 : v < 86 ? 1 : 2; }
+    int touch() const { if (touchOv_ >= 0) return touchOv_; int v = val_[82]; return v < 43 ? 0 : v < 86 ? 1 : 2; }
+    int touchOv_ = -1;   // tocco di questa nota (tocco a velocity), -1 = quello del comando 82
     float palm() const { return std::max(p(81), liveMute_); }
     int fretsOn(int s) const { return s == kStrings - 1 ? 24 : 19; }   // la corda acuta arriva al 24°
     void markAll() { for (auto &v : v_) v.dirty = true; }
@@ -336,30 +334,30 @@ private:
         return best;
     }
 
+    // corda per la nota quando le corde non contano (CC76 spento): la prima voce libera, altrimenti la piu' vecchia
+    int pickAny() {
+        int best = -1;
+        for (int s = 0; s < kStrings; s++) {
+            Voice &v = v_[s];
+            if (!v.active) return s;
+            const bool on = v.gate || v.held;
+            if (best < 0 || (!on && (v_[best].gate || v_[best].held)) ||
+                (on == (v_[best].gate || v_[best].held) && v.age < v_[best].age)) best = s;
+        }
+        return best;
+    }
+
     void play(int note, int vel) {
-        // armonici: la corda suona un'ottava sotto, eccitata sul nodo (resta l'armonico 2)
-        // (sotto il Mi3 non c'e' una corda un'ottava sotto: nota normale, non l'armonico di un'ottava sopra)
-        bool harm = harmonics() && note - 12 >= kOpen[0];
-        int base = harm ? note - 12 : note;
+        const bool real = val_[76] >= 64;   // corde reali: ogni nota sulla sua corda e tasto
+        int base = note;
         while (base < kOpen[0]) base += 12;
         while (base > kOpen[kStrings - 1] + 24) base -= 12;
         // stessa nota gia' sotto le dita: ripizzica quella corda
         for (auto &v : v_)
-            if (v.active && v.note == note && (v.gate || v.held)) { pluck(v, note, base, harm ? 2 : 1, vel); return; }
-        // legato: una sola nota tenuta, entro un'ottava, raggiungibile sulla stessa corda
-        int leg = val_[76];
-        if (leg > 0 && !harm) {
-            Voice *held = nullptr; int count = 0;
-            for (auto &v : v_) if (v.active && v.gate) { held = &v; count++; }
-            if (count == 1 && held->k == 1 && std::abs(base - held->note) <= 12 &&
-                t_ - held->onTime > (uint64_t)(0.02f * sr_)) {
-                int s = (int)(held - v_);
-                if (base >= kOpen[s] && base <= kOpen[s] + fretsOn(s)) { legato(*held, note, base, vel, leg); return; }
-            }
-        }
-        int s = pick(base);
+            if (v.active && v.note == note && (v.gate || v.held)) { pluck(v, note, base, 1, vel); return; }
+        int s = real ? pick(base) : pickAny();
         if (s < 0) return;
-        pluck(v_[s], note, base, harm ? 2 : 1, vel);
+        pluck(v_[s], note, base, 1, vel);
     }
 
     void dip(Voice &v, int len, float depth) { v.rpLen = std::max(1, len); v.rpI = 0; v.rpDepth = depth; }
@@ -446,7 +444,7 @@ private:
         v.excEa = 1 - std::exp(-2 * kPi * std::min(fc, .45f * sr_) / sr_);
         v.excLen = std::max({bodyLen_, (int)v.pw + 1, (int)(6 * a.nMs * .001f * sr_)}) + v.excP + 32;
         const float fB = 440.f * std::exp2((base - 69) / 12.f);   // fondamentale con il dito sul tasto
-        v.excGain = (T.lvl[0] + T.lvl[1] * std::pow(F, T.lvl[2])) * (1 + .08f * rnd(seed_)) * (k == 2 ? kHarmGain : 1.f) *
+        v.excGain = (T.lvl[0] + T.lvl[1] * std::pow(F, T.lvl[2])) * (1 + .08f * rnd(seed_)) *
                     kTouchGain[t] * (t == 2 ? std::pow(fB / 165.f, -.35f) : 1.f) * (1.f + .5f * clampf(b - 1.f, 0.f, 1.f)) *
                     (t == 0 ? 1.f + .99f * clampf((fB - 500.f) / 250.f, 0.f, 1.f) : 1.f);   // il polpastrello sulle note acute
         v.excN = 0; v.excEl = v.excEl2 = 0;
@@ -455,27 +453,6 @@ private:
         if (t == 1) burst(v, nz, 1.2f, 900, 3200);
         else if (t == 2) burst(v, nz, 2.5f, 2000, 5000);
         else burst(v, nz, 1.f, 150, 900);
-    }
-
-    void legato(Voice &v, int note, int base, int vel, int leg) {
-        float ms = (leg - 1) / 126.f * 300.f;
-        const bool down = base < v.pitch;
-        v.note = note; v.pitchT = (float)base; v.age = ++clock_; v.onTime = t_;
-        if (ms < 8.f) {   // hammer-on / pull-off: salto immediato, il dito smorza appena e da' un piccolo colpo
-            v.pitch = (float)base; v.glideStep = 0; v.dirty = true; params(v);
-            for (Ring &r : v.r) { r.Pprev = r.P; r.moving = v.glc > 0; }
-            dip(v, (int)(.003f * sr_), down ? .25f : .35f);
-            const float vk = std::pow(vel / 127.f, 1.4f);
-            v.excP = 1; v.excCg = 0; v.excBody = 0; v.nzEnv = 0;
-            v.pw = std::max(1.5f, .9e-3f * sr_); v.pg = 1.f;
-            v.excLen = (int)v.pw + 33;
-            const float fc = down ? 2500.f : 1200.f;   // pull-off: la corda e' tirata dal dito, piu' brillante
-            v.excEa = 1 - std::exp(-2 * kPi * fc / sr_);
-            v.excGain = (down ? .3f : .2f) * (.5f + .5f * vk);
-            v.excN = 0; v.excEl = v.excEl2 = 0;
-        } else {          // slide: la corda scivola, la lettura lineare la tiene pulita
-            v.glideStep = (base - v.pitch) / std::max(1.f, ms * .001f * sr_ / kChunk);
-        }
     }
 
     void release(Voice &v) {
@@ -535,31 +512,6 @@ private:
 
     // comandi lenti, ogni kChunk campioni
     void control() {
-        // strum: chiuso il gruppo, le note partono ordinate e sfalsate
-        if (collecting_ && t_ >= collectEnd_) {
-            collecting_ = false;
-            int mode = strumMode(), cnt = nPend_;
-            for (int i = 1; i < cnt; i++)   // per altezza (insertion sort: al massimo 16)
-                for (int j = i; j > 0 && pend_[j][0] < pend_[j - 1][0]; j--) std::swap(pend_[j], pend_[j - 1]);
-            if (t_ - lastStrum_ > (uint64_t)(kStrumResetMs * .001f * sr_)) downNext_ = true;
-            bool down = mode == 1 ? true : mode == 3 ? false : downNext_;
-            downNext_ = !down; lastStrum_ = t_;
-            const float spacing = (kStrumMinMs + (kStrumMaxMs - kStrumMinMs) * (1 - p(75))) * .001f * sr_;
-            for (int i = 0; i < cnt && nQueue_ < kMaxQueue; i++) {
-                int *e = pend_[down ? i : cnt - 1 - i];
-                queue_[nQueue_++] = {e[0], std::max(1, (int)std::lround(e[1] * (1 - kStrumVelDrop * i))),
-                                     t_ + (uint64_t)(i * spacing), e[2] != 0};
-            }
-            nPend_ = 0;
-        }
-        for (int i = 0; i < nQueue_;) {
-            if (queue_[i].due <= t_) {
-                Ev e = queue_[i];
-                queue_[i] = queue_[--nQueue_];
-                play(e.note, e.vel);
-                if (e.off) for (auto &v : v_) if (v.active && v.gate && v.note == e.note) release(v);
-            } else i++;
-        }
         for (auto &v : v_) {
             if (!v.active) continue;
             if (v.glideStep != 0) {
@@ -692,8 +644,6 @@ private:
     }
 
     static constexpr float kTouchGain[kTouches] = {.71f, 1.f, 1.5f};   // stesso volume medio (guitar_test level)
-    static constexpr float kHarmGain = .91f;   // armonici: stesso volume medio delle note normali (guitar_test level)
-    struct Ev { int note, vel; uint64_t due; bool off; };
 
     float sr_ = 48000.f;
     Voice v_[kStrings];
@@ -706,11 +656,6 @@ private:
     float liveMute_ = 0, bend_ = 0;
     uint32_t clock_ = 0, seed_ = 12345u;
     uint64_t t_ = 0;
-    // strum
-    bool collecting_ = false, downNext_ = true;
-    uint64_t collectEnd_ = 0, lastStrum_ = 0;
-    int pend_[kMaxQueue][3] = {}, nPend_ = 0;
-    Ev queue_[kMaxQueue]; int nQueue_ = 0;
     // uscita
     float dcR_ = .997f, dcX_ = 0, dcY_ = 0;
     float bodyMix_ = 0, bodyNorm_ = 1;
@@ -719,7 +664,6 @@ private:
     void releaseHeld() { for (auto &v : v_) if (v.held) { v.held = false; v.dirty = true; } }
     void allOff() {
         for (auto &v : v_) { v.gate = false; v.held = false; v.dirty = true; }
-        nQueue_ = 0; nPend_ = 0; collecting_ = false;
     }
 };
 
@@ -747,42 +691,144 @@ namespace {
 // quello coi tocchi. Comandi, pedale, bend e note spente vanno a tutti e due (stato allineato, nessuna nota appesa);
 // le note nuove solo a quello scelto. Al cambio le note gia' partite finiscono nel loro motore: niente click, e il
 // secondo motore si calcola solo finche' ha corde attive.
+// Lo strum (CC74/75) e' qui, prima dei motori, con le regole di strum.py: le note che arrivano entro kStrumWindowMs
+// dalla prima sono un accordo; partono ordinate per altezza e sfalsate; una nota che arriva entro kStrumLateMs dalla
+// chiusura prende il suo posto nella pennata appena fatta (stessa direzione) invece di aprirne un'altra.
+// I motori ricevono sempre CC74 = 0 (il loro strum resta spento); CC76 (corde reali) solo al motore coi tocchi.
 class Classical {
 public:
-    void init(float sr) { tn_.init(sr); fl_.init(flat::kClassical, sr); flat_ = false; }
+    void init(float sr) {
+        sr_ = sr; tn_.init(sr); fl_.init(flat::kClassical, sr); flat_ = false;
+        t_ = 0; collecting_ = false; nPend_ = nQueue_ = nChord_ = 0; downNext_ = true; hasLast_ = false;
+        setProgram(0);
+    }
     void setProgram(int n) {
         if (n < 0 || n >= kNumPresets) return;   // la tabella di oggi per tutti e due (quella vecchia e' diversa)
         for (int i = 0; i < kNumCc; i++) cc(kCcClassical[i], kPresetsClassical[n][i]);
     }
     void cc(int c, int v) {
-        if (c == 83) { flat_ = (v & 0x7F) >= 64; return; }
+        v &= 0x7F;
+        if (c == 83) { flat_ = v >= 64; return; }
+        if (c == 84) { velTouch_ = v >= 64; return; }
+        if (c == 74) { strum_ = v; if (strumMode() == 0) flushStrum(); return; }
+        if (c == 75) { speed_ = v; return; }
+        if (c == 76) { tn_.cc(c, v); return; }   // la classica di prima non ha corde "libere"
+        if (c == 120 || c == 123) { nPend_ = nQueue_ = 0; collecting_ = false; }
         tn_.cc(c, v); fl_.cc(c, v);
     }
     void pitchBend(int v) { tn_.pitchBend(v); fl_.pitchBend(v); }
     void noteOn(int note, int vel) {
         if (vel == 0) { noteOff(note); return; }
-        if (flat_) fl_.noteOn(note, vel); else tn_.noteOn(note, vel);
+        if (strumMode() == 0) { start(note, vel); return; }
+        if (!collecting_ && hasLast_ && nChord_ > 0 && t_ - lastStrum_ <= ms(kStrumLateMs)) {   // ritardataria
+            int rank = 0;
+            for (int i = 0; i < nChord_; i++) rank += lastDown_ ? chord_[i] < note : chord_[i] > note;
+            if (nChord_ < kMaxQueue) chord_[nChord_++] = note;
+            const float gap = spacing(lastSpeed_);
+            uint64_t due = lastStrum_ + (uint64_t)(rank * gap);
+            if (due < t_) due = t_;
+            for (int i = 0; i < nQueue_; i++) if (queue_[i].due >= due) queue_[i].due += (uint64_t)gap;   // le seguenti slittano
+            enqueue(note, vel, rank, due, false);
+            return;
+        }
+        if (!collecting_) { collecting_ = true; collectEnd_ = t_ + ms(kStrumWindowMs); nPend_ = 0; }
+        if (nPend_ < kMaxQueue) { pend_[nPend_][0] = note; pend_[nPend_][1] = vel; pend_[nPend_][2] = 0; nPend_++; }
     }
-    void noteOff(int note) { tn_.noteOff(note); fl_.noteOff(note); }
+    void noteOff(int note) {
+        for (int i = 0; i < nPend_; i++) if (pend_[i][0] == note) pend_[i][2] = 1;          // finira' subito dopo
+        for (int i = 0; i < nQueue_; i++) if (queue_[i].note == note) queue_[i].off = true;
+        tn_.noteOff(note); fl_.noteOff(note);
+    }
     void render(float *l, float *r, int n) {
-        if (flat_) fl_.render(l, r, n); else tn_.render(l, r, n);
-        bool tail = flat_ ? tn_.activeVoices() > 0 : fl_.activeVoices() > 0;
-        if (!tail) return;
-        for (int i0 = 0; i0 < n; i0 += kTmp) {   // code del motore lasciato: si somma finche' suona
-            int m = std::min(kTmp, n - i0);
-            if (flat_) tn_.render(tl_, tr_, m); else fl_.render(tl_, tr_, m);
-            for (int i = 0; i < m; i++) { l[i0 + i] += tl_[i]; r[i0 + i] += tr_[i]; }
+        for (int i0 = 0; i0 < n; i0 += kChunk) {   // lo strum a passi di kChunk campioni, come i comandi lenti
+            const int m = std::min(kChunk, n - i0);
+            strumStep();
+            renderEngines(l + i0, r + i0, m);
+            t_ += m;
         }
     }
     int activeVoices() const { return tn_.activeVoices() + fl_.activeVoices(); }
     bool isFlat() const { return flat_; }
+#ifdef GUITAR_OFFLINE
+    void (*log)(int note, int vel, uint64_t t) = nullptr;   // guitar_test strum: note che partono davvero
+#endif
 
 private:
-    static constexpr int kTmp = 256;
+    struct Ev { int note, vel; uint64_t due; bool off; };
+    static constexpr int kTmp = kChunk;
     Guitar tn_;
     flat::Guitar fl_;
-    bool flat_ = false;
+    bool flat_ = false, velTouch_ = false;   // velTouch_: CC84, il tocco lo sceglie la velocity di ogni nota
     float tl_[kTmp], tr_[kTmp];
+    float sr_ = 48000;
+    uint64_t t_ = 0;
+    int strum_ = 0, speed_ = 64;
+    bool collecting_ = false, downNext_ = true, hasLast_ = false, lastDown_ = true;
+    uint64_t collectEnd_ = 0, lastStrum_ = 0;
+    int lastSpeed_ = 64;
+    int pend_[kMaxQueue][3] = {}, nPend_ = 0;
+    Ev queue_[kMaxQueue]; int nQueue_ = 0;
+    int chord_[kMaxQueue] = {}, nChord_ = 0;   // altezze dell'ultima pennata, per le ritardatarie
+
+    int strumMode() const { return strum_ < 32 ? 0 : strum_ < 64 ? 1 : strum_ < 96 ? 2 : 3; }   // spento/giu'/alt/su
+    uint64_t ms(float x) const { return (uint64_t)(x * .001f * sr_); }
+    float spacing(int speed) const {
+        return kStrumMinMs * std::pow(kStrumMaxMs / kStrumMinMs, 1.f - speed / 127.f) * .001f * sr_;
+    }
+    void start(int note, int vel) {
+#ifdef GUITAR_OFFLINE
+        if (log) log(note, vel, t_);
+#endif
+        if (velTouch_) {   // tocco secondo la velocity: polpastrello, unghia, plettro, nessuno (da piano a forte)
+            const int band = std::min(3, (vel - 1) >> 5);
+            if (band == 3) fl_.noteOn(note, vel); else tn_.noteOnTouch(note, vel, band);
+            return;
+        }
+        if (flat_) fl_.noteOn(note, vel); else tn_.noteOn(note, vel);
+    }
+    void enqueue(int note, int vel, int i, uint64_t due, bool off) {
+        if (nQueue_ >= kMaxQueue) return;
+        queue_[nQueue_++] = {note, std::max(1, (int)std::lround(vel * (1 - kStrumVelDrop * i))), due, off};
+    }
+    // strum spento a meta': quello che e' in raccolta o in coda parte subito
+    void flushStrum() {
+        for (int i = 0; i < nPend_; i++) enqueue(pend_[i][0], pend_[i][1], 0, t_, pend_[i][2] != 0);
+        nPend_ = 0; collecting_ = false;
+    }
+    void strumStep() {
+        if (collecting_ && t_ >= collectEnd_) {   // chiuso il gruppo: le note partono ordinate e sfalsate
+            collecting_ = false;
+            const int mode = strumMode(), cnt = nPend_;
+            for (int i = 1; i < cnt; i++)   // per altezza (insertion sort: al massimo 16)
+                for (int j = i; j > 0 && pend_[j][0] < pend_[j - 1][0]; j--) std::swap(pend_[j], pend_[j - 1]);
+            if (!hasLast_ || t_ - lastStrum_ > ms(kStrumResetMs)) downNext_ = true;
+            const bool down = mode == 1 ? true : mode == 3 ? false : downNext_;
+            downNext_ = !down; lastStrum_ = t_; hasLast_ = true; lastDown_ = down; lastSpeed_ = speed_;
+            const float gap = spacing(speed_);
+            nChord_ = 0;
+            for (int i = 0; i < cnt; i++) {
+                int *e = pend_[down ? i : cnt - 1 - i];
+                chord_[nChord_++] = e[0];
+                enqueue(e[0], e[1], i, t_ + (uint64_t)(i * gap), e[2] != 0);
+            }
+            nPend_ = 0;
+        }
+        for (int i = 0; i < nQueue_;) {
+            if (queue_[i].due <= t_) {
+                Ev e = queue_[i];
+                queue_[i] = queue_[--nQueue_];
+                start(e.note, e.vel);
+                if (e.off) { tn_.noteOff(e.note); fl_.noteOff(e.note); }
+            } else i++;
+        }
+    }
+    void renderEngines(float *l, float *r, int n) {
+        if (flat_) fl_.render(l, r, n); else tn_.render(l, r, n);
+        bool tail = flat_ ? tn_.activeVoices() > 0 : fl_.activeVoices() > 0;
+        if (!tail) return;
+        if (flat_) tn_.render(tl_, tr_, n); else fl_.render(tl_, tr_, n);   // code del motore lasciato
+        for (int i = 0; i < n; i++) { l[i] += tl_[i]; r[i] += tr_[i]; }
+    }
 };
 
 Classical g_synth;
@@ -794,11 +840,12 @@ bool parseModel(const std::string &s) { return s == "classical"; }
 #ifdef GUITAR_OFFLINE
 // Prova senza JACK.
 //   g++ -O2 -DGUITAR_OFFLINE guitard.cpp -o guitar_test
-//   ./guitar_test demo  classical out.wav [programma]       scala, strum, bend, palm, legato, armonici, tocchi, cassa...
+//   ./guitar_test demo  classical out.wav [programma]       scala, strum, bend, palm, tocchi, cassa...
 //   ./guitar_test tune  classical                           errore d'intonazione (cent) da E2 a E6
 //   ./guitar_test cpu   classical [programma [CC=valore...]]   6 corde tenute: % di un core
 //   ./guitar_test note  classical out.wav NOTA VEL SECONDI [CC=valore...]   una nota (tools/guitar_compare.py)
-//   ./guitar_test level classical                           armonici e tocchi: stesso volume delle note normali
+//   ./guitar_test level classical                           tocchi: stesso volume dell'unghia
+//   ./guitar_test strum classical                           accordi suonati a mano (note sparse): ordine e tempi
 //   ./guitar_test sweep classical CC                        CC a 0/64/127: T60, energia per banda, centroide
 //   GUITAR_TUNE="indice=valore,..." cambia i float della struct Tune senza ricompilare (tarature)
 #include <chrono>
@@ -931,9 +978,9 @@ int main(int argc, char **argv) {
         writeWav(argv[3], R.out, R.sr);
         return R.bad ? 1 : 0;
     }
-    if (mode == "level") {   // RMS dei primi 300 ms: armonici e tocchi contro la nota normale con l'unghia
-        auto measure = [&](int note, int harm, int tch) {
-            g_synth.setProgram(0); g_synth.cc(78, harm); g_synth.cc(82, tch);
+    if (mode == "level") {   // RMS dei primi 300 ms: tocchi contro la nota con l'unghia
+        auto measure = [&](int note, int tch) {
+            g_synth.setProgram(0); g_synth.cc(82, tch);
             g_synth.cc(123, 0); R.run(.5); R.out.clear();
             double sum = 0;   // media su piu' pizzicate: ognuna e' un po' diversa
             for (int rep = 0; rep < 4; rep++) {
@@ -944,19 +991,42 @@ int main(int argc, char **argv) {
             }
             return 10 * std::log10(sum / 4);
         };
-        // armonici: ogni nota entro 1.5 dB; tocchi: media entro 1.5 dB, ogni nota entro 4 (il tocco brillante si sente
-        // anche un po' piu' presente)
-        double worstH = 0, worstT = 0, sumF = 0, sumP = 0; int cnt = 0;
+        // tocchi: media entro 1.5 dB, ogni nota entro 4 (il tocco brillante si sente anche un po' piu' presente)
+        double worstT = 0, sumF = 0, sumP = 0; int cnt = 0;
         for (int n : {45, 52, 57, 62, 64, 69}) {
-            double ref = measure(n, 0, 64);
-            double h = measure(n, 127, 64) - ref, f = measure(n, 0, 20) - ref, pk = measure(n, 0, 110) - ref;
-            printf("nota %d: armonici %+.1f dB, polpastrello %+.1f dB, plettro %+.1f dB\n", n, h, f, pk);
-            worstH = std::max(worstH, std::fabs(h)); worstT = std::max({worstT, std::fabs(f), std::fabs(pk)});
+            double ref = measure(n, 64);
+            double f = measure(n, 20) - ref, pk = measure(n, 110) - ref;
+            printf("nota %d: polpastrello %+.1f dB, plettro %+.1f dB\n", n, f, pk);
+            worstT = std::max({worstT, std::fabs(f), std::fabs(pk)});
             sumF += f; sumP += pk; cnt++;
         }
-        printf("armonici: scarto massimo %.1f dB (tolleranza 1.5); tocchi: media polpastrello %+.1f, plettro %+.1f dB "
-               "(tolleranza 1.5), nota peggiore %.1f dB (tolleranza 4)\n", worstH, sumF / cnt, sumP / cnt, worstT);
-        return worstH <= 1.5 && std::fabs(sumF / cnt) <= 1.5 && std::fabs(sumP / cnt) <= 1.5 && worstT <= 4 ? 0 : 1;
+        printf("tocchi: media polpastrello %+.1f, plettro %+.1f dB (tolleranza 1.5), nota peggiore %.1f dB "
+               "(tolleranza 4)\n", sumF / cnt, sumP / cnt, worstT);
+        return std::fabs(sumF / cnt) <= 1.5 && std::fabs(sumP / cnt) <= 1.5 && worstT <= 4 ? 0 : 1;
+    }
+    if (mode == "strum") {   // accordo di Do (48 52 55 60 64) con le note sparse come le suona una mano
+        static std::vector<std::array<long, 3>> got;
+        g_synth.log = [](int n, int v, uint64_t t) { got.push_back({n, v, (long)t}); };
+        const int chord[] = {55, 48, 64, 52, 60};
+        const int spread[] = {0, 9, 17, 26, 34};   // ms: dentro la finestra le prime 4, l'ultima ritardataria
+        bool ok = true;
+        for (int mode : {40, 112, 80}) for (int speed : {127, 64, 0, 64}) {
+            g_synth.cc(74, mode); g_synth.cc(75, speed); R.run(.05); got.clear();
+            int ms = 0;
+            for (int i = 0; i < 5; i++) { R.run((spread[i] - ms) / 1000.0); ms = spread[i]; g_synth.noteOn(chord[i], 100); }
+            R.run(speed ? .4 : .8);
+            printf("strum %3d vel. %3d:", mode, speed);
+            for (auto &e : got) printf(" %ld@%.0fms", e[0], (e[2] - got[0][2]) * 1000.0 / R.sr);
+            printf("\n");
+            bool up = mode >= 96 || (mode >= 64 && got.size() > 1 && got[0][0] > got[1][0]);
+            if (got.size() != 5) ok = false;
+            // in ordine; col passo di 4 ms la ritardataria (34 ms) arriva quando la pennata e' gia' passata: parte subito
+            for (size_t i = 1; i < got.size(); i++)
+                if ((got[i][0] > got[i - 1][0]) == up && !(speed == 127 && got[i][0] == 60)) ok = false;
+            for (int n : chord) g_synth.noteOff(n);
+        }
+        printf("%s\n", ok ? "ok: 5 note, una pennata sola, in ordine" : "ERRORE");
+        return ok ? 0 : 1;
     }
     if (mode == "sweep") {   // stessa nota e stesso accordo con il comando a 0, 64, 127
         if (argc < 4) { fprintf(stderr, "uso: guitar_test sweep classical CC\n"); return 2; }
@@ -1021,21 +1091,10 @@ int main(int argc, char **argv) {
     g_synth.cc(1, 110);
     for (int i = 0; i < 8; i++) { g_synth.noteOn(40, 110); R.run(.15); g_synth.noteOff(40); }
     g_synth.cc(1, 0); R.run(.4);
-    // legato (hammer-on, pull-off e slide)
-    g_synth.cc(76, 2);
-    int lick[] = {57, 59, 60, 62, 64, 62, 60, 59, 57};
-    g_synth.noteOn(lick[0], 100); R.run(.25);
-    for (int i = 1; i < 9; i++) { g_synth.noteOn(lick[i], 100); g_synth.noteOff(lick[i - 1]); R.run(.25); }
-    g_synth.noteOff(57); R.run(.3);
-    g_synth.cc(76, 60);
-    g_synth.noteOn(60, 100); R.run(.4); g_synth.noteOn(67, 100); g_synth.noteOff(60); R.run(.8);
-    g_synth.noteOn(64, 100); g_synth.noteOff(67); R.run(.8); g_synth.noteOff(64);
-    g_synth.cc(76, 0); R.run(.4);
-    // armonici
-    g_synth.cc(78, 127);
-    int harm[] = {64, 69, 74, 76};
-    for (int n : harm) { g_synth.noteOn(n, 100); R.run(.5); g_synth.noteOff(n); }
-    g_synth.cc(78, 0); R.run(1.0);
+    // corde non reali: un accordo a sette note suona tutto
+    g_synth.cc(76, 0);
+    for (int n : {40, 47, 52, 55, 59, 64, 71}) g_synth.noteOn(n, 100);
+    R.run(1.0); g_synth.cc(123, 0); g_synth.cc(76, 127); R.run(.4);
     // tocchi: la stessa frase con polpastrello, unghia, plettro
     int phrase[] = {52, 55, 59, 64, 59, 55};
     for (int t : {20, 64, 110}) {

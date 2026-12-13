@@ -19,6 +19,10 @@ BEND_STEPS = {2: 0, 5: 64, 12: 110}
 SWITCH_ON = 127
 
 
+# Comandi tolti (guitard non li ha piu'): scene, brani e preset salvati prima li portano ancora, si ignorano.
+RETIRED = ('legato', 'harmonics')
+
+
 class ModelParams:
     def __init__(self, key, label, controls, presets):
         self.KEY = key
@@ -74,23 +78,23 @@ CLASSICAL = ModelParams('cguitar', 'Classica', {
     'body':        (72, 64),    # risonanza della cassa
     'decay':       (73, 64),    # durata delle note
     'strum':       (74, 0),     # strum da accordo: spento / giu' / alternato / su (STRUM_STEPS)
-    'strum_speed': (75, 50),    # velocita' della pennata
-    'legato':      (76, 0),     # 0 spento, poi glide 0..300 ms (sotto 8 ms: hammer-on/pull-off)
+    'strum_speed': (75, 64),    # velocita' della pennata (strum.spacing_ms: 127 -> 4 ms, 64 ~ 25 ms, 0 -> 160 ms)
+    'real':        (76, 127),   # corde reali: interruttore, da 64 acceso (il pannello manda 0/127); spento = senza vincoli di corda
     'noise':       (77, 40),    # rumori di unghia, plettro e dita
-    'harmonics':   (78, 0),     # armonici (da 64 accesi)
     'bend_range':  (79, 0),     # escursione del pitch bend: 2 / 5 / 12 semitoni (BEND_STEPS)
     'palm':        (81, 0),     # palm mute (si somma alla ruota di modulazione)
     'touch':       (82, 64),    # tocco: polpastrello / unghia / plettro (TOUCH_STEPS)
     'flat':        (83, 0),     # tocco "Nessuno": da 64 suona la classica di prima, senza tocchi (stesso guitard)
+    'vel_touch':   (84, 0),     # tocco a velocity: interruttore da 64; vel 1-32 polpastrello, 33-64 unghia, 65-96 plettro, 97-127 Nessuno
 }, (
-    # bright, pluck, body, decay, strum, strum_speed, legato, noise, harmonics, bend_range, palm, touch, flat
-    ('nylon',    'Nylon',       (64, 64, 64, 64, 0, 50, 0, 40, 0, 0, 0, 64, 0)),
-    ('dark',     'Nylon scuro', (35, 90, 90, 60, 0, 50, 0, 25, 0, 0, 0, 20, 0)),
-    ('flamenco', 'Flamenco',    (100, 30, 60, 50, 80, 90, 0, 60, 0, 0, 0, 64, 0)),
-    ('arpeggio', 'Arpeggio',    (70, 70, 70, 85, 0, 50, 20, 30, 0, 0, 0, 64, 0)),
-    ('harmonic', 'Armonici',    (80, 64, 64, 90, 0, 50, 0, 20, 127, 0, 0, 64, 0)),
-    ('pick',     'Plettro',     (75, 40, 50, 64, 0, 60, 0, 40, 0, 0, 0, 110, 0)),
+    # bright, pluck, body, decay, strum, strum_speed, real, noise, bend_range, palm, touch, flat, vel_touch
+    ('nylon',    'Nylon',       (64, 64, 64, 64, 0, 64, 127, 40, 0, 0, 64, 0, 0)),
+    ('dark',     'Nylon scuro', (35, 90, 90, 60, 0, 64, 127, 25, 0, 0, 20, 0, 0)),
+    ('flamenco', 'Flamenco',    (100, 30, 60, 50, 80, 83, 127, 60, 0, 0, 64, 0, 0)),
+    ('arpeggio', 'Arpeggio',    (70, 70, 70, 85, 0, 64, 127, 30, 0, 0, 64, 0, 0)),
+    ('pick',     'Plettro',     (75, 40, 50, 64, 0, 67, 127, 40, 0, 0, 110, 0, 0)),
 ))
 
 MODELS = {CLASSICAL.KEY: CLASSICAL}
+
 KEYS = tuple(MODELS)   # ('cguitar',): chiave in last_state.json, alias MIDI, sorgente JACK
