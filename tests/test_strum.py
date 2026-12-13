@@ -79,7 +79,7 @@ class PureTest(unittest.TestCase):
         self.assertFalse(s.note_on(0, 64, 90, 'ctx'))
         self.assertTrue(s.note_off(0, 64))            # non ancora partita: la chiude lo strum
         self.assertFalse(s.note_off(0, 70))
-        gen, ev = s.collect(0, 1, 127)
+        gen, ev, _damps = s.collect(0, 1, 127)
         self.assertEqual([(n, v) for _d, n, v, _c in ev], [(60, 90), (64, 86)])
         self.assertEqual(s.fired(0, 60, gen), (True, False, 0.0))
         now[0] = 0.004
@@ -87,7 +87,7 @@ class PureTest(unittest.TestCase):
         # clear: le note in coda non partono piu'
         s.clear(0)
         s.note_on(0, 60, 90, 'ctx')
-        gen, ev = s.collect(0, 1, 127)
+        gen, ev, _damps = s.collect(0, 1, 127)
         s.clear(0)
         self.assertEqual(s.fired(0, 60, gen), (False, False, 0.0))
 
@@ -96,7 +96,7 @@ class PureTest(unittest.TestCase):
         s = strum.Strummer(lambda: now[0])
         for n in (55, 48, 64):                        # accordo in raccolta
             s.note_on(0, n, 100, 'c')
-        gen, ev = s.collect(0, 1, 64)                 # giu': 48 55 64
+        gen, ev, _damps = s.collect(0, 1, 64)                 # giu': 48 55 64
         gap = strum.spacing_s(64)
         self.assertEqual([n for _d, n, _v, _c in ev], [48, 55, 64])
         now[0] += 0.004                               # 60 arriva 4 ms dopo: ritardataria, va fra 55 e 64
@@ -390,3 +390,256 @@ class GuitarNotesEventTest(unittest.TestCase):
         router.panic()
         self.assertTrue(wait_until(lambda: len(self._notes(events)) >= 1, timeout=2))
         self.assertEqual(self._notes(events), [[-1, -1, 0, 0]])
+
+
+def _prm(**cc):
+    """Params da nomi (sync=127...) invece che da chiavi CC."""
+    return strum.Params({strum.KEY_OF[k]: v for k, v in cc.items()})
+
+
+class ShapeTest(unittest.TestCase):
+    """Forma della pennata e modo "a tempo" (strum.plan, Params)."""
+    CHORD = [(64, 100, False), (52, 100, False), (59, 100, False), (55, 100, False)]
+
+    def test_defaults_are_the_old_strum(self):
+        a = strum.plan(self.CHORD, 1, 64, 10.0, None, True)
+        b = strum.plan(self.CHORD, 1, 64, 10.0, None, True, strum.Params({}))
+        self.assertEqual(a, b)
+        self.assertEqual([v for _d, _n, v, _o in a[0]], [100, 96, 92, 88])
+
+    def test_params_decode(self):
+        p = _prm(sync=127, swing=127, ring=127, profile=0, up_vel=0, up_n=0)
+        self.assertTrue(p.is_sync)
+        self.assertAlmostEqual(p.swing_frac, 0.75)
+        self.assertAlmostEqual(p.ring_s, 0.4)
+        self.assertAlmostEqual(p.drop, 0.08)
+        self.assertAlmostEqual(p.up_scale, 0.5)
+        self.assertEqual(p.n_up, 2)
+        self.assertAlmostEqual(strum.Params({}).ring_s, 0.15, delta=0.002)
+
+    def test_alternate_direction_comes_from_the_slot_when_synced(self):
+        import strum_clock
+        T = strum_clock.tempo_map_mod.TempoMap.constant(120)
+        M = strum_clock.meter_map_mod.MeterMap.constant(strum_clock.meter_mod.normalize(4, 4))
+        p = _prm(sync=127)
+        order = []
+        for beat in (0, 0.5, 1.0, 1.5):       # una pennata ogni croma: giu' su giu' su
+            slot = strum_clock.locate(beat, T, M)
+            ev, _ = strum.plan(self.CHORD, 2, 127, 10.0 + beat, 10.0 + beat - 0.5, True, p, slot)
+            order.append(ev[0][1] < ev[-1][1])
+        self.assertEqual(order, [True, False, True, False])
+        # senza il comando a tempo l'alternato resta quello di prima, anche con lo slot
+        ev, nxt = strum.plan(self.CHORD, 2, 127, 10.0, None, True, strum.Params({}), slot)
+        self.assertTrue(ev[0][1] < ev[-1][1])
+        self.assertFalse(nxt)
+
+    def test_the_hand_skips_a_beat_of_silence(self):
+        # giu' su (stesso accordo) con una croma saltata: la seconda pennata e' ancora una giu'
+        import strum_clock
+        T = strum_clock.tempo_map_mod.TempoMap.constant(120)
+        M = strum_clock.meter_map_mod.MeterMap.constant(strum_clock.meter_mod.normalize(4, 4))
+        p = _prm(sync=127)
+        ev, _ = strum.plan(self.CHORD, 2, 127, 11.0, 10.0, False, p, strum_clock.locate(1.0, T, M))
+        self.assertLess(ev[0][1], ev[-1][1])
+
+    def test_accents_follow_the_meter(self):
+        import strum_clock
+        T = strum_clock.tempo_map_mod.TempoMap.constant(120)
+        M = strum_clock.meter_map_mod.MeterMap.constant(strum_clock.meter_mod.normalize(3, 4))
+        p = _prm(sync=127, acc_bar=127, acc_pulse=127)
+        firsts = []
+        for beat in (0, 0.5, 1, 2):      # battere, levare, secondo tempo, terzo tempo
+            ev, _ = strum.plan([(60, 80, False)], 1, 64, 10.0, None, True, p, strum_clock.locate(beat, T, M))
+            firsts.append(ev[0][2])
+        self.assertEqual(firsts, [104, 80, 96, 96])
+
+    def test_accel_keeps_the_total_time_and_tightens_the_last_strings(self):
+        flat, _ = strum.plan(self.CHORD, 1, 64, 10.0, None, True)
+        acc, _ = strum.plan(self.CHORD, 1, 64, 10.0, None, True, _prm(accel=127))
+        gaps = [b[0] - a[0] for a, b in zip(acc, acc[1:])]
+        self.assertGreater(gaps[0], gaps[-1])
+        self.assertAlmostEqual(acc[-1][0], flat[-1][0], places=6)
+
+    def test_force_makes_a_hard_strum_faster(self):
+        soft, _ = strum.plan([(60, 30, False), (64, 30, False)], 1, 64, 10.0, None, True, _prm(force=127))
+        hard, _ = strum.plan([(60, 127, False), (64, 127, False)], 1, 64, 10.0, None, True, _prm(force=127))
+        self.assertLess(hard[1][0], soft[1][0])
+
+    def test_up_strum_is_lighter_and_keeps_only_the_top_strings(self):
+        ev, _ = strum.plan(self.CHORD, 3, 64, 10.0, None, True, _prm(up_vel=0, up_n=0))   # 2 corde, meta' forza
+        self.assertEqual([n for _d, n, _v, _o in ev][:2], [64, 59])
+        self.assertEqual(len(ev), 4)
+        # le basse che non entrano: se suonavano gia' restano li', le nuove partono piano in coda
+        ev, _ = strum.plan(self.CHORD, 3, 64, 10.0, None, True, _prm(up_vel=0, up_n=0), ringing={52, 55})
+        self.assertEqual([n for _d, n, _v, _o in ev], [64, 59])
+        ev, _ = strum.plan(self.CHORD, 3, 64, 10.0, None, True, _prm(up_n=0))
+        self.assertEqual([(n, v) for _d, n, v, _o in ev if n in (52, 55)], [(55, 46), (52, 44)])
+
+    def test_down_strum_keeps_the_lowest_strings(self):
+        ev, _ = strum.plan(self.CHORD, 1, 64, 10.0, None, True, _prm(down_n=0), ringing={64})
+        self.assertEqual([n for _d, n, _v, _o in ev], [52, 55, 59, ])
+
+    def test_profile_and_humanize_are_bounded_and_repeatable(self):
+        import random
+        crescendo, _ = strum.plan(self.CHORD, 1, 64, 10.0, None, True, _prm(profile=127))
+        vels = [v for _d, _n, v, _o in crescendo]
+        self.assertEqual(vels, sorted(vels))
+        p = _prm(h_time=127, h_vel=127)
+        a, _ = strum.plan(self.CHORD, 1, 64, 10.0, None, True, p, rng=random.Random(3))
+        b, _ = strum.plan(self.CHORD, 1, 64, 10.0, None, True, p, rng=random.Random(3))
+        self.assertEqual(a, b)
+        delays = [d for d, _n, _v, _o in a]
+        self.assertEqual(delays, sorted(delays))
+        self.assertTrue(all(70 <= v <= 120 for _d, _n, v, _o in a))
+
+    def test_soft_strum_below_the_threshold_is_a_chuck(self):
+        ev, _ = strum.plan([(60, 30, False), (64, 30, False)], 1, 64, 10.0, None, True, _prm(chuck=40))
+        self.assertTrue(all(o for _d, _n, _v, o in ev))
+        ev, _ = strum.plan([(60, 90, False), (64, 90, False)], 1, 64, 10.0, None, True, _prm(chuck=40))
+        self.assertFalse(any(o for _d, _n, _v, o in ev))
+
+
+class RingTest(unittest.TestCase):
+    """La corda suona fino alla pennata dopo (Strummer.defer_off / ring_end / collect)."""
+
+    def setUp(self):
+        self.now = [10.0]
+        self.s = strum.Strummer(lambda: self.now[0], seed=1)
+
+    def strum(self, notes, mode=1, **cc):
+        for n in notes:
+            self.s.note_on(0, n, 100, 'c')
+        t0 = self.now[0]
+        gen, ev, damps = self.s.collect(0, mode, 127, _prm(**cc))
+        for d, n, _v, _c in ev:
+            self.now[0] = t0 + d
+            self.assertEqual(self.s.fired(0, n, gen)[:2], (True, False))
+        return gen, ev, damps
+
+    def test_note_off_waits_and_the_timer_ends_it(self):
+        gen, _ev, _d = self.strum([52, 64])
+        gen2, token = self.s.defer_off(0, 52, 0.15)
+        self.assertEqual(gen2, gen)
+        self.assertTrue(self.s.ring_end(0, 52, gen, token))
+        self.assertFalse(self.s.ring_end(0, 52, gen, token))        # una volta sola
+
+    def test_zero_ring_or_unknown_note_goes_now(self):
+        self.strum([52])
+        self.assertIsNone(self.s.defer_off(0, 52, 0.0))
+        self.assertIsNone(self.s.defer_off(0, 70, 0.15))             # non e' partita dallo strum
+
+    def test_next_strum_repicks_the_common_notes_and_damps_the_others(self):
+        gen, _ev, _d = self.strum([52, 59, 64])
+        tokens = {n: self.s.defer_off(0, n, 0.4)[1] for n in (52, 59, 64)}
+        self.now[0] += 0.2
+        # accordo nuovo: 52 e 64 restano, la 59 non c'e' piu' e il plettro la smorza passandoci sopra
+        for n in (52, 64):
+            self.s.note_on(0, n, 100, 'c')
+        gen, ev, damps = self.s.collect(0, 1, 64, _prm())
+        self.assertEqual([(n) for _d, n, _t in damps], [59])
+        d, note, token = damps[0]
+        self.assertEqual(token, tokens[59])
+        self.assertAlmostEqual(d, ev[1][0])                          # quando il plettro arriva alla corda del 64
+        self.assertFalse(self.s.ring_end(0, 52, gen, tokens[52]))   # il suo note-off e' stato annullato
+        self.assertFalse(self.s.ring_end(0, 64, gen, tokens[64]))
+        self.assertTrue(self.s.ring_end(0, 59, gen, token))
+
+    def test_damp_can_be_switched_off(self):
+        gen, _ev, _d = self.strum([52, 59])
+        self.s.defer_off(0, 59, 0.4)
+        self.now[0] += 0.2
+        self.s.note_on(0, 52, 100, 'c')
+        _g, _ev, damps = self.s.collect(0, 1, 64, _prm(damp=0))
+        self.assertEqual(damps, [])
+
+    def test_clear_cancels_rings(self):
+        gen, _ev, _d = self.strum([52])
+        _g, token = self.s.defer_off(0, 52, 0.4)
+        self.s.clear(0)
+        self.assertFalse(self.s.ring_end(0, 52, gen, token))
+
+
+class RouterRingTest(unittest.TestCase):
+    def _router(self, part):
+        parts = midi_router.default_parts()
+        parts[0] = part
+        router, be = make_router(parts=parts, console=lambda cmd: True)
+        return router, be.outputs[FLUID_NAME]
+
+    def test_released_string_rings_until_the_ring_time(self):
+        p = _guitar_part(speed=127)
+        p['cc'][strum.KEY_OF['ring']] = 40                    # ~126 ms
+        router, out = self._router(p)
+        router.send_track(0, mido.Message('note_on', channel=0, note=52, velocity=100))
+        self.assertTrue(wait_until(lambda: len(out.notes()) == 1, timeout=2))
+        router.send_track(0, mido.Message('note_off', channel=0, note=52, velocity=0))
+        self.assertEqual(len(out.notes()), 1)                 # il note-off aspetta
+        self.assertTrue(wait_until(lambda: len(out.notes()) == 2, timeout=2))
+        self.assertEqual(out.notes()[1].type, 'note_off')
+
+    def test_zero_ring_closes_at_once(self):
+        p = _guitar_part(speed=127)
+        p['cc'][strum.KEY_OF['ring']] = 0
+        router, out = self._router(p)
+        router.send_track(0, mido.Message('note_on', channel=0, note=52, velocity=100))
+        self.assertTrue(wait_until(lambda: len(out.notes()) == 1, timeout=2))
+        router.send_track(0, mido.Message('note_off', channel=0, note=52, velocity=0))
+        self.assertEqual([m.type for m in out.notes()], ['note_on', 'note_off'])
+
+    def test_the_next_chord_keeps_the_common_string_ringing(self):
+        p = _guitar_part(speed=127)
+        p['cc'][strum.KEY_OF['ring']] = 127                   # 400 ms
+        router, out = self._router(p)
+        for n in (52, 59):
+            router.send_track(0, mido.Message('note_on', channel=0, note=n, velocity=100))
+        self.assertTrue(wait_until(lambda: len(out.notes()) == 2, timeout=2))
+        for n in (52, 59):
+            router.send_track(0, mido.Message('note_off', channel=0, note=n, velocity=0))
+        router.send_track(0, mido.Message('note_on', channel=0, note=52, velocity=100))   # 52 si ripete, 59 no
+        self.assertTrue(wait_until(lambda: any(m.type == 'note_off' and m.note == 59 for m in out.notes()), timeout=2))
+        # il 59 e' smorzato dal plettro, il 52 e' stato ripizzicato senza che nessuno lo spegnesse prima
+        self.assertEqual([(m.type, m.note) for m in out.notes() if m.note == 52], [('note_on', 52), ('note_off', 52), ('note_on', 52)])
+
+    def test_param_keys_are_valid_part_controls(self):
+        for k in strum.PARAM_KEYS:
+            self.assertIn(k, midi_router.CC_KEYS)
+            self.assertIn(k, project_store.CC_KEYS)
+            self.assertIn(int(k), midi_router.ROUTER_CCS)
+
+
+class ClassicalStrumTest(unittest.TestCase):
+    """La Classica (guitard, parte esterna `cguitar`) pennata dal router; guitard riceve il suo strum sempre spento."""
+
+    def _router(self, strum_v):
+        parts = midi_router.default_parts()
+        p = midi_router.default_part(0)
+        p['destination'] = {'kind': 'external', 'device_alias': strum.CLASSICAL_ALIAS, 'channel': 0}
+        p['sound'] = midi_router.default_external_sound()
+        p['cc'] = {}
+        parts[0] = p
+        router, be = make_router(parts=parts, console=lambda cmd: True)
+        router.set_classical_strum(lambda: {'strum': strum_v, 'strum_speed': 127})
+        return router, p
+
+    def test_cfg_of(self):
+        _router, p = self._router(80)
+        self.assertEqual(strum.cfg_of(p, {'strum': 80, 'strum_speed': 90}), (2, 90))
+        self.assertEqual(strum.cfg_of(p), (0, 64))                       # senza i comandi dello strumento: spento
+        self.assertEqual(strum.cfg_of(midi_router.default_part(1), {'strum': 80}), (0, 64))
+        self.assertEqual(strum.cfg_of(_guitar_part(strum_v=112, speed=10), {'strum': 0}), (3, 10))
+
+    def test_guitard_never_strums_by_itself(self):
+        import mido
+        self.assertEqual(strum.guitard_msg(mido.Message('control_change', control=74, value=80)).value, 0)
+        self.assertEqual(strum.guitard_msg(mido.Message('control_change', control=75, value=80)).value, 80)
+        self.assertEqual(strum.guitard_msg(mido.Message('note_on', note=60, velocity=80)).velocity, 80)
+        self.assertEqual(strum.guitard_msg(mido.Message('control_change', control=74, value=0)).value, 0)
+
+    def test_chord_is_held_and_staggered_by_the_router(self):
+        router, _p = self._router(40)
+        got = []
+        router._send_out = lambda op, msg: got.append(msg) or True       # noqa: SLF001 (solo per vedere cosa parte)
+        # la parte esterna senza porta aperta non manda niente: basta vedere che le note sono trattenute
+        for n in (64, 52, 59):
+            router.send_track(0, mido.Message('note_on', channel=0, note=n, velocity=100))
+        self.assertEqual(router._strum._pending.get(0) and len(router._strum._pending[0]), 3)    # noqa: SLF001

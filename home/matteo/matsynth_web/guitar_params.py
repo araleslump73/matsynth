@@ -86,13 +86,14 @@ CLASSICAL = ModelParams('cguitar', 'Classica', {
     'touch':       (82, 64),    # tocco: polpastrello / unghia / plettro (TOUCH_STEPS)
     'flat':        (83, 0),     # tocco "Nessuno": da 64 suona la classica di prima, senza tocchi (stesso guitard)
     'vel_touch':   (84, 0),     # tocco a velocity: interruttore da 64; vel 1-32 polpastrello, 33-64 unghia, 65-96 plettro, 97-127 Nessuno
+    'beat':        (85, 64),    # battimenti fra le due polarizzazioni della corda (chorus sui bassi): 0 nessuno, 64 normale, 127 il doppio
 }, (
-    # bright, pluck, body, decay, strum, strum_speed, real, noise, bend_range, palm, touch, flat, vel_touch
-    ('nylon',    'Nylon',       (64, 64, 64, 64, 0, 64, 127, 40, 0, 0, 64, 0, 0)),
-    ('dark',     'Nylon scuro', (35, 90, 90, 60, 0, 64, 127, 25, 0, 0, 20, 0, 0)),
-    ('flamenco', 'Flamenco',    (100, 30, 60, 50, 80, 83, 127, 60, 0, 0, 64, 0, 0)),
-    ('arpeggio', 'Arpeggio',    (70, 70, 70, 85, 0, 64, 127, 30, 0, 0, 64, 0, 0)),
-    ('pick',     'Plettro',     (75, 40, 50, 64, 0, 67, 127, 40, 0, 0, 110, 0, 0)),
+    # bright, pluck, body, decay, strum, strum_speed, real, noise, bend_range, palm, touch, flat, vel_touch, beat
+    ('nylon',    'Nylon',       (64, 64, 64, 64, 0, 64, 127, 40, 0, 0, 64, 0, 0, 64)),
+    ('dark',     'Nylon scuro', (35, 90, 90, 60, 0, 64, 127, 25, 0, 0, 20, 0, 0, 64)),
+    ('flamenco', 'Flamenco',    (100, 30, 60, 50, 80, 83, 127, 60, 0, 0, 64, 0, 0, 64)),
+    ('arpeggio', 'Arpeggio',    (70, 70, 70, 85, 0, 64, 127, 30, 0, 0, 64, 0, 0, 64)),
+    ('pick',     'Plettro',     (75, 40, 50, 64, 0, 67, 127, 40, 0, 0, 110, 0, 0, 64)),
 ))
 
 MODELS = {CLASSICAL.KEY: CLASSICAL}

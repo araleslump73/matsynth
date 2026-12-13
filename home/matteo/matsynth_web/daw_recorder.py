@@ -264,8 +264,25 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
         self.router.set_recorder(self._on_router_input)
         if hasattr(self.router, 'set_live_gate'):
             self.router.set_live_gate(self._live_audible)   # D35: mute/solo valgono anche per cio' che si suona dal vivo (vedi mute_live)
+        if hasattr(self.router, 'set_beat_clock'):
+            self.router.set_beat_clock(self._strum_beat_info)   # lo strum "a tempo" segue il brano (strum_clock.py)
         print(f"[DAW] MIDI input: {getattr(self.midi_input, 'name', None)}, "
               f"interno: {self.router.internal_status()}")
+
+    def _strum_beat_info(self, now):
+        """Dove siamo nel brano all'istante `now` (time.monotonic), per lo strum a tempo: (battito, tempo map, metro,
+        battito del cursore). Col trasporto fermo il battito e' None: si suona dal vivo, la mano si ancora da sola."""
+        tempo, meters = self.tempo, self.meter_map
+        ref = self._click_ref
+        if ref is not None and (self.is_playing or self.is_recording):
+            anchor, position = ref
+            sec = position + (now - anchor)
+            if self.is_playing and self._loop_active():
+                a, b = tempo.b2s(self.loop_start), tempo.b2s(self.loop_end)
+                if sec >= b:
+                    sec = a + (sec - a) % (b - a)
+            return tempo.s2b(sec), tempo, meters, None
+        return None, tempo, meters, tempo.s2b(self.timeline_position)
 
     @property
     def midi_input(self):

@@ -194,6 +194,34 @@
 @keyframes gt-arrow-u { 0%, 100% { transform: translateY(2px); } 50% { transform: translateY(-3px); } }
 .gt-sbtn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .gt[data-strum="off"] .gt-speed { opacity: 0.45; }
+.gt-sbtn[data-v="sync"] i { transition: transform 0.25s; }
+.gt-sbtn[data-v="sync"][aria-pressed="true"] i { animation: gt-beat 0.9s ease-in-out infinite; }
+@keyframes gt-beat { 0%, 100% { transform: scale(1); } 12% { transform: scale(1.28); } 40% { transform: scale(1); } }
+
+/* stili di strum e forma della pennata */
+.gt-styles { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.gt-styles > .gt-sec-title { margin-right: 4px; }
+.gt-style {
+    min-height: 44px; padding: 0 16px; border: 0; border-radius: 22px; font-size: 0.82rem; font-weight: 800; color: #e6dfcf;
+    background: #26242c; box-shadow: inset 0 0 0 1px rgba(var(--gt-rgb), 0.35); touch-action: manipulation;
+    transition: background 0.15s, box-shadow 0.15s, color 0.15s, transform 0.1s;
+}
+.gt-style:active { transform: translateY(1px); }
+.gt-style[aria-pressed="true"] { color: #17120a; background: var(--gt-accent); box-shadow: 0 0 16px rgba(var(--gt-rgb), 0.65); }
+.gt-style:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.gt-shape { border-radius: 12px; box-shadow: inset 0 0 0 1px rgba(var(--gt-rgb), 0.22); background: rgba(var(--gt-rgb), 0.04); }
+.gt-shape-sum {
+    cursor: pointer; list-style: none; padding: 12px 14px; min-height: 44px; display: flex; align-items: center; gap: 8px;
+    font-size: 0.7rem; font-weight: 800; letter-spacing: 0.16em; text-transform: uppercase; color: rgba(var(--gt-rgb), 0.95);
+    touch-action: manipulation;
+}
+.gt-shape-sum::-webkit-details-marker { display: none; }
+.gt-shape-sum::after { content: "▾"; margin-left: auto; transition: transform 0.2s; }
+.gt-shape[open] > .gt-shape-sum::after { transform: rotate(180deg); }
+.gt-shape-body { display: flex; flex-wrap: wrap; gap: 10px; padding: 0 12px 14px; }
+@media (prefers-reduced-motion: reduce) {
+    .gt-sbtn[data-v="sync"][aria-pressed="true"] i { animation: none; }
+}
 .gt-speed { transition: opacity 0.2s; }
 
 /* preset */

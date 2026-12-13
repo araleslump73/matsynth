@@ -422,6 +422,8 @@ if solina_enabled:
 guitar_enabled = {k: get_last_state().get(k) is True for k in guitar_params.KEYS}
 guitar_state = {k: guitar_link.GuitarState(k, get_last_state().get(k + '_settings')) for k in guitar_params.KEYS}
 
+# lo strum della Classica lo fa il router (strum.py, come per le chitarre del SoundFont): legge i comandi del pannello
+router.set_classical_strum(lambda: guitar_state['cguitar'].values())
 def _guitar_send_all(key):
     """Comandi di un guitard appena avviato (non conserva nulla)."""
     for cc, val in guitar_params.MODELS[key].all_messages(guitar_state[key].values()):

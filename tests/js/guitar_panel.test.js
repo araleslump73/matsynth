@@ -175,3 +175,57 @@ test('strumDelays: giu\' dal Mi basso, su dal cantino, nell\'ordine delle note',
     assert.deepEqual(GT.strumDelays([5, 0, 3], false, 10), [20, 0, 10]);
     assert.deepEqual(GT.strumDelays([5, 0, 3], true, 10), [0, 20, 10]);
 });
+
+// ── forma della pennata e strum "a tempo": stesse chiavi, valori iniziali e fasce di strum.py / strum_clock.py ──
+const STRUM_PY = fs.readFileSync(path.join(__dirname, '../../home/matteo/matsynth_web/strum.py'), 'utf8');
+function pyList(name) {
+    const m = STRUM_PY.match(new RegExp(name + " = \\(([^)]*)\\)", 's'));
+    return [...m[1].matchAll(/'(\w+)'/g)].map((x) => x[1]);
+}
+test('SHAPE: chiavi 102-118 e valori iniziali come strum.py (NAMES, DEFAULTS, KEY_OF)', () => {
+    const names = pyList('NAMES');
+    assert.deepEqual(Object.keys(GT.SHAPE), names);
+    const defs = STRUM_PY.match(/DEFAULTS = \{([^}]*)\}/s)[1];
+    names.forEach((n, i) => {
+        assert.equal(GT.SHAPE[n][0], 102 + i, n);
+        assert.equal(GT.SHAPE[n][1], +defs.match(new RegExp("'" + n + "': (\\d+)"))[1], n);
+    });
+});
+
+test('subdivOf e strumChoice: fasce e "A tempo" = alternato + CC102', () => {
+    assert.deepEqual([0, 40, 70, 120].map(GT.subdivOf), ['auto', 'eighth', 'sixteenth', 'triplet']);
+    assert.deepEqual(GT.SUBDIV.map((o) => GT.subdivOf(o[1])), ['auto', 'eighth', 'sixteenth', 'triplet']);
+    assert.equal(GT.strumChoice(80, 127), 'sync');
+    assert.equal(GT.strumChoice(80, 0), 'alternate');
+    assert.equal(GT.strumChoice(40, 127), 'down');
+    assert.equal(GT.strumChoice(0, 127), 'off');
+});
+
+test('shapeOf: CC della parte, altrimenti il valore iniziale', () => {
+    const sh = GT.shapeOf({ cc: { 102: 127, 116: 0, 111: 'x' } });
+    assert.equal(sh.sync, 127);
+    assert.equal(sh.ring, 0);
+    assert.equal(sh.profile, 48);
+    assert.equal(GT.shapeOf(null).ring, 48);
+});
+
+test('stili: ognuno si riconosce una volta applicato, e solo lui', () => {
+    GT.STYLES.forEach((st) => {
+        const sh = Object.assign(GT.shapeOf(null), st.shape);
+        assert.equal(GT.styleOf(st.strum, st.speed, sh), st.id, st.id);
+        sh.swing = (sh.swing + 20) % 128;
+        assert.equal(GT.styleOf(st.strum, st.speed, sh), null, st.id + ' modificato');
+    });
+    GT.STYLES.forEach((st) => assert.ok(Object.keys(st.shape).every((n) => n in GT.SHAPE), st.id));
+});
+
+test('shapeText: unita\' vere', () => {
+    assert.equal(GT.shapeText('swing', 0), '50%');
+    assert.equal(GT.shapeText('swing', 127), '75%');
+    assert.equal(GT.shapeText('up_n', 127), '6');
+    assert.equal(GT.shapeText('down_n', 0), '2');
+    assert.equal(GT.shapeText('ring', 127), '400 ms');
+    assert.equal(GT.shapeText('h_time', 127), '15 ms');
+    assert.equal(GT.shapeText('profile', 48), '−4%');
+    assert.equal(GT.shapeText('profile', 96), '0%');
+});

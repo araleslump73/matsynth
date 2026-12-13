@@ -24,7 +24,8 @@
 // sustain, pitch bend, Program Change (preset). Controlli 0-127 (MatSynth concede alle parti CC7 e CC1, gli altri li
 // manda il pannello, vedi guitar_params.py):
 //   CC70 brillantezza, CC71 posizione del pizzico, CC72 cassa, CC73 durata, CC74 strum, CC75 velocita' strum,
-//   CC76 corde reali, CC77 rumori, CC79 escursione bend, CC81 palm mute, CC82 tocco, CC83 tocco "Nessuno"
+//   CC76 corde reali, CC77 rumori, CC79 escursione bend, CC81 palm mute, CC82 tocco, CC83 tocco "Nessuno",
+//   CC85 battimenti (64 = normale, 0 nessuno)
 //   (da 64 in su suona la classica di prima, senza tocchi: guitard_flat_engine.h, stesso processo, cambio al volo)
 // A fasce: strum (0-31 spento, 32-63 giu', 64-95 alternato, 96-127 su), bend (0-42: 2, 43-85: 5, 86-127: 12 semitoni),
 // tocco (0-42 polpastrello, 43-85 unghia, 86-127 plettro).
@@ -32,6 +33,8 @@
 // E2..E4+24, la stessa nota ripizzica la sua corda, una corda sola per nota). Spento, le sei voci suonano qualunque nota,
 // senza vincoli di corda e di tasto. Legato e armonici non ci sono piu' (gli armonici sono il modello "Armonici" del SoundFont).
 // Lo strum (CC74/75) lo fa la classe Classical, prima dei due motori: vale anche per il tocco "Nessuno".
+// Dal 2026-12-13 lo strum della Classica lo fa il router (strum.py: a tempo col brano, forma della pennata) e a guitard
+// arriva sempre CC74 = 0 (strum.guitard_msg): questo codice resta per le prove offline (guitar_test strum), non suona piu' da solo.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -59,16 +62,16 @@ constexpr int kTouches = 3;              // polpastrello, unghia, plettro
 
 // Comandi e preset: stesso ordine e stessi numeri di guitar_params.py (lo controlla tests/test_guitar_params.py).
 // GUITAR-CC-CLASSICAL
-constexpr int kCcClassical[] = {70, 71, 72, 73, 74, 75, 76, 77, 79, 81, 82, 83, 84};
+constexpr int kCcClassical[] = {70, 71, 72, 73, 74, 75, 76, 77, 79, 81, 82, 83, 84, 85};
 constexpr int kNumCc = sizeof kCcClassical / sizeof kCcClassical[0];
 // GUITAR-PRESETS-CLASSICAL (bright, pluck, body, decay, strum, strum_speed, real, noise, bend_range, palm,
-// touch, flat, vel_touch)
+// touch, flat, vel_touch, beat)
 constexpr uint8_t kPresetsClassical[][kNumCc] = {
-    {64, 64, 64, 64, 0, 64, 127, 40, 0, 0, 64, 0, 0},    // Nylon (unghia)
-    {35, 90, 90, 60, 0, 64, 127, 25, 0, 0, 20, 0, 0},    // Nylon scuro (polpastrello)
-    {100, 30, 60, 50, 80, 83, 127, 60, 0, 0, 64, 0, 0},  // Flamenco
-    {70, 70, 70, 85, 0, 64, 127, 30, 0, 0, 64, 0, 0},    // Arpeggio
-    {75, 40, 50, 64, 0, 67, 127, 40, 0, 0, 110, 0, 0},   // Plettro
+    {64, 64, 64, 64, 0, 64, 127, 40, 0, 0, 64, 0, 0, 64},    // Nylon (unghia)
+    {35, 90, 90, 60, 0, 64, 127, 25, 0, 0, 20, 0, 0, 64},    // Nylon scuro (polpastrello)
+    {100, 30, 60, 50, 80, 83, 127, 60, 0, 0, 64, 0, 0, 64},  // Flamenco
+    {70, 70, 70, 85, 0, 64, 127, 30, 0, 0, 64, 0, 0, 64},    // Arpeggio
+    {75, 40, 50, 64, 0, 67, 127, 40, 0, 0, 110, 0, 0, 64},   // Plettro
 };
 constexpr int kNumPresets = sizeof kPresetsClassical / sizeof kPresetsClassical[0];
 // Strum: stesse regole del router per le chitarre del SoundFont (home/matteo/matsynth_web/strum.py; lo controlla
@@ -170,7 +173,7 @@ Tune T = {
      {0.21193f, 0.045977f, 5.707f, 2437.f, 11637.f, 0.024196f, 1.2928f, 0.0376f, 0.741f},
      {0.08432f, 0.043076f, 16.24f, 4015.8f, 8413.f, 0.064113f, 0.53675f, 0.02f, 2.008f}},
     {{-0.5f, 1.f}, {0.f, 1.f}, {0.12f, 1.8f}},
-    {0.5f, 0.2f},
+    {0.15f, 0.1f},
     {3.9f, 4.7f},
     {0.03f, 0.97f, 1.3f},
     {8.7156f, 11.f, 12.938f, 4.0327f, 4.0361f, 5.0435f},
@@ -252,7 +255,7 @@ public:
         case 64: pedal_ = v >= 64; if (!pedal_) releaseHeld(); return;
         case 120: case 123: allOff(); return;
         }
-        if (c < 70 || c > 82) return;
+        if (c < 70 || c > 85) return;
         val_[c] = (uint8_t)v;
         if (c == 72) {   // cassa sull'uscita
             const float b = p(72);
@@ -407,9 +410,10 @@ private:
         const int t = touch();
         float b = T.touchB[t][0] + T.touchB[t][1] * x + (br - .5f) * .8f + .1f * rnd(seed_);
         if (k == 2) b = std::min(b, 1.f);
-        const bool strong = uni(seed_) < (si <= 1 ? T.beat[0] : T.beat[1]);   // piu' battimenti sulle corde basse
-        const float rho = strong ? .6f + .35f * uni(seed_) : .05f + .25f * uni(seed_);   // orizzontale / verticale
-        v.det = std::exp2(T.detune * (strong ? 1.5f + 5.f * uni(seed_) : .3f + 1.7f * uni(seed_)) / 1200.f);
+        const float bm = 2.f * p(85);   // manopola Battimenti: 64 = taratura, 0 = nessuno, 127 = il doppio
+        const bool strong = uni(seed_) < bm * (si <= 1 ? T.beat[0] : T.beat[1]);   // piu' battimenti sulle corde basse
+        const float rho = strong ? .3f + .25f * uni(seed_) : .05f + .25f * uni(seed_);   // orizzontale / verticale
+        v.det = std::exp2(bm * T.detune * (strong ? 1.2f + 2.f * uni(seed_) : .3f + 1.7f * uni(seed_)) / 1200.f);
         v.t60B = .9f + .4f * uni(seed_);
         v.shareA = 1.f / std::sqrt(1.f + sq(rho / kOutB)); v.shareB = v.shareA * rho / kOutB;
         float g0 = T.glide[0] * (.6f + .4f * clampf(b, 0, 1)) + T.glide[1] * clampf(b - 1, 0, 1);   // cent all'attacco

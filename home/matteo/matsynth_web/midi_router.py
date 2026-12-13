@@ -74,7 +74,8 @@ REQUIRED_CC_KEYS = ('7', '10', '71', '72', '73', '74', '75')
 # 89 tono delle chitarre del SoundFont (NRPN sul generatore 8 initialFilterFc, tone_nrpn).
 SUSTAIN_KEY = '85'
 TONE_KEY = '89'
-ROUTER_KEYS = (SUSTAIN_KEY, strum.STRUM_KEY, strum.SPEED_KEY, strings.REAL_KEY, TONE_KEY)
+# 102-119 forma della pennata e strum "a tempo" (strum.PARAM_KEYS)
+ROUTER_KEYS = (SUSTAIN_KEY, strum.STRUM_KEY, strum.SPEED_KEY, strings.REAL_KEY, TONE_KEY) + strum.PARAM_KEYS
 ROUTER_CCS = frozenset(int(k) for k in ROUTER_KEYS)
 CC_KEYS = REQUIRED_CC_KEYS + ('91', '93') + ROUTER_KEYS
 DEFAULT_CC = {'7': 100, '10': 64, '71': 64, '72': 64, '73': 64, '74': 64, '75': 64}
@@ -890,7 +891,7 @@ class MidiRouter:
         self._xf = {}                       # alias -> (fn, per canale): set_input_transform
         self._shared_cc = {}                # alias -> chiavi CC uniche per lo strumento (set_shared_cc)
         self._deferred = _Deferred()
-        self._strum = strum.Strummer(time.monotonic)   # strum delle chitarre del SoundFont (strum.py)
+        self._strum = strum.Strummer(time.monotonic)   # strum delle chitarre (strum.py); set_beat_clock gli da' il brano
         self._strings = strings.Strings()              # corde reali delle chitarre del SoundFont (strings.py)
         self._poll_stop = threading.Event()
         self._poll_thread = None
@@ -1471,11 +1472,14 @@ class MidiRouter:
         Parti interne: lo strum delle chitarre del SoundFont trattiene e sfalsa le note, il sustain (CC85) diventa la
         NRPN di FluidSynth, i comandi dello strum (CC86/87) non arrivano a FluidSynth. `_raw`: invio gia' preparato.
         """
+        if msg.type == 'control_change' and msg.control == 74 and strum.is_classical_part(self._parts[t]):
+            msg = strum.guitard_msg(msg)                # guitard non pennata da se': lo strum e' del router
+            mutable = False
         if not _raw:
             typ = msg.type
             if typ == 'note_on' or typ == 'note_off':
                 part = self._parts[t]
-                if strum.active_for(part) and self._strum_note(t, msg, gate, live):
+                if strum.active_for(part, self._classical_strum()) and self._strum_note(t, msg, gate, live):
                     return self._routes[t][0]
             elif typ == 'control_change' and msg.control in ROUTER_CCS \
                     and self._parts[t]['destination']['kind'] == 'internal':
@@ -1566,6 +1570,20 @@ class MidiRouter:
 
     # ── strum delle chitarre del SoundFont (strum.py) ──
 
+    def set_classical_strum(self, fn):
+        """`fn() -> {'strum', 'strum_speed'}`: lo strum della Classica sta nei comandi dello strumento (pannello, preset,
+        MIDI learn), non nei CC della parte; lo legge il router a ogni nota."""
+        self._classical_fn = fn
+
+    def _classical_strum(self):
+        fn = getattr(self, '_classical_fn', None)
+        return fn() if fn is not None else None
+
+    def set_beat_clock(self, fn):
+        """`fn(istante monotonic) -> (battito | None, TempoMap, MeterMap, battito del cursore)`: dove siamo nel brano.
+        Lo strum "a tempo" ci mette le pennate sulla griglia del tempo e del metro (strum_clock.py)."""
+        self._strum.set_grid(fn)
+
     def _strum_note(self, t, msg, gate, live):
         """-> True se lo strum si tiene la nota (note-on raccolto, o note-off di una nota non ancora partita)."""
         if msg.type == 'note_on' and msg.velocity:
@@ -1580,18 +1598,39 @@ class MidiRouter:
                 else:
                     self._deferred.call_later(delay, fire)
             return True
-        return self._strum.note_off(t, msg.note)
+        if self._strum.note_off(t, msg.note):
+            return True
+        ring = strum.Params(self._parts[t]['cc']).ring_s
+        r = self._strum.defer_off(t, msg.note, ring)         # la corda suona ancora un po', o fino alla pennata dopo
+        if r is None:
+            return False
+        gen, token = r
+        self._deferred.call_later(ring, lambda: self._strum_ring_end(t, msg.note, gen, token, (gate, live)))
+        return True
+
+    def _strum_ring_end(self, t, note, gen, token, ctx):
+        if not self._strum.ring_end(t, note, gen, token):
+            return
+        gate, live = ctx
+        self.send_track(t, mido.Message('note_off', channel=self._routes[t][1], note=note, velocity=0), mutable=True,
+                        gate=gate, live=live, _raw=True)
 
     def _strum_collect(self, t):
         cc = self._parts[t]['cc']
-        mode, speed = strum.mode_of(cc.get(strum.STRUM_KEY)), cc.get(strum.SPEED_KEY, 64)
-        gen, events = self._strum.collect(t, mode, speed)
+        mode, speed = strum.cfg_of(self._parts[t], self._classical_strum())
+        gen, events, damps = self._strum.collect(t, mode, speed, strum.Params(cc))
         for delay, note, vel, ctx in events:
             fire = (lambda n=note, v=vel, c=ctx: self._strum_fire(t, n, v, c, gen))
             if delay <= 0:
                 fire()
             else:
                 self._deferred.call_later(delay, fire)
+        for delay, note, token in damps:               # il plettro smorza le corde che suonavano e non sono nell'accordo
+            end = (lambda n=note, k=token: self._strum_ring_end(t, n, gen, k, (None, False)))
+            if delay <= 0:
+                end()
+            else:
+                self._deferred.call_later(delay, end)
 
     def _strum_fire(self, t, note, vel, ctx, gen):
         ok, close, wait = self._strum.fired(t, note, gen)
@@ -1897,6 +1936,8 @@ class MidiRouter:
         """Messaggio allo strumento `alias`, anche se nessuna parte lo usa. False se la sua uscita non c'e'."""
         name = self._bound.get((alias, 'output'))
         op = self._outs.get(name) if name else None
+        if alias == strum.CLASSICAL_ALIAS:
+            msg = strum.guitard_msg(msg)
         return False if op is None else self._send_out(op, msg)
 
     def set_input_state_listener(self, fn):

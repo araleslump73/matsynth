@@ -32,10 +32,10 @@
     // comandi della Classica fuori dallo strum, a gruppi (guitar_params.CLASSICAL)
     // `real` = corde reali (una nota per corda, come una chitarra vera); vale anche per le chitarre del SoundFont (CC88)
     var LAYOUT = [['tono', ['bright', 'pluck', 'body', 'decay']], ['tecnica', ['real', 'bend_range']],
-        ['mano', ['touch', 'flat', 'vel_touch', 'palm', 'noise']]];   // `flat` = il pulsante "Nessuno" del tocco, non un comando a se'
+        ['mano', ['touch', 'flat', 'vel_touch', 'palm', 'noise', 'beat']]];   // `flat` = il pulsante "Nessuno" del tocco, non un comando a se'
     // valori iniziali = preset "Nylon" (guitar_params.py)
     var DEFAULTS = { bright: 64, pluck: 64, body: 64, decay: 64, strum: 0, strum_speed: 64, real: 127, noise: 40,
-        bend_range: 0, palm: 0, touch: 64, flat: 0, vel_touch: 0 };
+        bend_range: 0, palm: 0, touch: 64, flat: 0, vel_touch: 0, beat: 64 };
     // comandi a scatti: [id della scelta, valore mandato], stesse fasce di guitard.cpp (guitar_params.*_STEPS)
     var SEGMENTS = {
         strum: [['off', 0], ['down', 40], ['alternate', 80], ['up', 112]],
@@ -63,6 +63,74 @@
     // Scelta del tocco da mostrare: "Nessuno" (la classica di prima, CC83 `flat` da 64) prevale sulle tre fasce del CC82.
     function touchChoice(values) { return (Number(values.flat) || 0) >= 64 ? 'none' : segmentOf('touch', values.touch); }
 
+    /* Forma della pennata e strum "a tempo": comandi della parte (CC 102-118, strum.py: li esegue il router, per tutti i
+     * modelli, Classica compresa). nome -> [CC, iniziale]; chiave assente = il comportamento di prima. */
+    var SHAPE = { sync: [102, 0], subdiv: [103, 0], swing: [104, 0], three: [105, 0], accel: [106, 0], force: [107, 0],
+        up_n: [108, 127], down_n: [109, 127], up_vel: [110, 127], profile: [111, 48], acc_bar: [112, 0], acc_pulse: [113, 0],
+        h_time: [114, 0], h_vel: [115, 0], ring: [116, 48], damp: [117, 127], chuck: [118, 0] };
+    var SUBDIV = [['auto', 0], ['eighth', 48], ['sixteenth', 80], ['triplet', 112]];   // fasce di strum_clock.subdiv_of
+    var SHAPE_SWITCHES = { three: true, damp: true };
+    // gruppi della forma: [id, [comandi]] (`subdiv` e' a scelte, `three` e `damp` sono interruttori)
+    var SHAPE_GROUPS = [['hand', ['subdiv', 'swing', 'three']], ['strum', ['accel', 'force', 'up_n', 'down_n', 'up_vel', 'profile']],
+        ['accent', ['acc_bar', 'acc_pulse']], ['human', ['h_time', 'h_vel']], ['ring', ['ring', 'damp', 'chuck']]];
+    // stili: tutto quello che serve a un modo di pennare (modo, velocita', forma). `strum` 80 + sync = "a tempo".
+    var STYLES = [
+        { id: 'pop', strum: 80, speed: 72, shape: { sync: 127, subdiv: 48, swing: 0, three: 0, accel: 40, force: 40, up_n: 90, down_n: 127,
+            up_vel: 90, profile: 48, acc_bar: 90, acc_pulse: 60, h_time: 40, h_vel: 40, ring: 48, damp: 127, chuck: 0 } },
+        { id: 'folk', strum: 80, speed: 88, shape: { sync: 127, subdiv: 80, swing: 0, three: 0, accel: 50, force: 50, up_n: 70, down_n: 127,
+            up_vel: 70, profile: 48, acc_bar: 100, acc_pulse: 70, h_time: 50, h_vel: 50, ring: 60, damp: 127, chuck: 0 } },
+        { id: 'ballad', strum: 80, speed: 40, shape: { sync: 127, subdiv: 48, swing: 0, three: 0, accel: 20, force: 20, up_n: 60, down_n: 127,
+            up_vel: 60, profile: 40, acc_bar: 70, acc_pulse: 30, h_time: 30, h_vel: 30, ring: 90, damp: 127, chuck: 0 } },
+        { id: 'reggae', strum: 112, speed: 100, shape: { sync: 127, subdiv: 48, swing: 0, three: 0, accel: 0, force: 30, up_n: 40, down_n: 127,
+            up_vel: 127, profile: 60, acc_bar: 0, acc_pulse: 40, h_time: 20, h_vel: 20, ring: 0, damp: 127, chuck: 0 } },
+        { id: 'waltz', strum: 80, speed: 64, shape: { sync: 127, subdiv: 48, swing: 0, three: 0, accel: 30, force: 30, up_n: 80, down_n: 100,
+            up_vel: 70, profile: 48, acc_bar: 110, acc_pulse: 40, h_time: 30, h_vel: 30, ring: 60, damp: 127, chuck: 0 } },
+        { id: 'shuffle', strum: 80, speed: 80, shape: { sync: 127, subdiv: 48, swing: 85, three: 0, accel: 40, force: 40, up_n: 90, down_n: 127,
+            up_vel: 80, profile: 48, acc_bar: 90, acc_pulse: 50, h_time: 30, h_vel: 30, ring: 48, damp: 127, chuck: 0 } }
+    ];
+
+    function subdivOf(v) { v = Number(v) || 0; return v < 32 ? 'auto' : v < 64 ? 'eighth' : v < 96 ? 'sixteenth' : 'triplet'; }
+    // I comandi della forma di una parte (CC della parte, o l'iniziale).
+    function shapeOf(part) {
+        var cc = (part && part.cc) || {}, out = {};
+        Object.keys(SHAPE).forEach(function (n) { var v = cc[SHAPE[n][0]]; out[n] = Number.isInteger(v) ? v : SHAPE[n][1]; });
+        return out;
+    }
+    // Scelta del modo: "A tempo" = alternato con il comando a tempo acceso.
+    function strumChoice(strum, sync) {
+        var c = segmentOf('strum', strum);
+        return c === 'alternate' && (Number(sync) || 0) >= 64 ? 'sync' : c;
+    }
+    // Lo stile che coincide con i comandi attuali (modo, velocita' e forma), o null.
+    function styleOf(strum, speed, shape) {
+        for (var i = 0; i < STYLES.length; i++) {
+            var st = STYLES[i];
+            if (segmentOf('strum', strum) !== segmentOf('strum', st.strum)) continue;
+            if (Math.abs((Number(speed) || 0) - st.speed) > 2) continue;
+            if (((Number(shape.sync) || 0) >= 64) !== (st.shape.sync >= 64)) continue;
+            var same = true;
+            Object.keys(st.shape).forEach(function (n) { if (n !== 'sync' && st.shape[n] !== shape[n]) same = false; });
+            if (same) return st.id;
+        }
+        return null;
+    }
+    function shapeText(name, v) {
+        v = Number(v) || 0;
+        switch (name) {
+            case 'swing': return Math.round(50 + 25 * v / 127) + '%';
+            case 'up_n': case 'down_n': return String(2 + Math.round(v / 127 * 4));
+            case 'up_vel': return Math.round(50 + 50 * v / 127) + '%';
+            case 'profile': var d = (96 - v) / 96 * 8; return (d > 0.05 ? '−' : d < -0.05 ? '+' : '') + Math.abs(d).toFixed(0) + '%';
+            case 'acc_bar': return '+' + Math.round(30 * v / 127) + '%';
+            case 'acc_pulse': return '+' + Math.round(20 * v / 127) + '%';
+            case 'h_time': return Math.round(15 * v / 127) + ' ms';
+            case 'h_vel': return '±' + Math.round(20 * v / 127) + '%';
+            case 'ring': return Math.round(400 * v / 127) + ' ms';
+            case 'chuck': return v === 0 ? tx('guitar.mai') : '≤ ' + v;
+            default: return pct(v);
+        }
+    }
+
     function pct(v) { return Math.round(v * 100 / 127) + '%'; }
     // Tempo fra una corda e l'altra dello strum (strum.spacing_ms, guitard.cpp): 127 -> 4 ms, 0 -> 160 ms, esponenziale.
     function strumGapMs(v) { return 4 * Math.pow(40, 1 - (Number(v) || 0) / 127); }
@@ -88,11 +156,20 @@
         arpeggio: 'guitar.preset_arpeggio', pick: 'guitar.preset_pick' };
     var CONTROL_KEYS = { bright: 'guitar.c_bright', pluck: 'guitar.c_pluck', body: 'guitar.c_body', decay: 'guitar.c_decay',
         strum: 'guitar.c_strum', strum_speed: 'guitar.c_strum_speed', real: 'guitar.c_real', noise: 'guitar.c_noise',
-        bend_range: 'guitar.c_bend_range', palm: 'guitar.c_palm', touch: 'guitar.c_touch', vel_touch: 'guitar.c_vel_touch' };
+        bend_range: 'guitar.c_bend_range', palm: 'guitar.c_palm', touch: 'guitar.c_touch', vel_touch: 'guitar.c_vel_touch', beat: 'guitar.c_beat' };
     var GROUP_KEYS = { tono: 'guitar.g_tono', tecnica: 'guitar.g_tecnica', mano: 'guitar.g_mano' };
-    var CHOICE_KEYS = { off: 'guitar.s_off', down: 'guitar.s_down', alternate: 'guitar.s_alternate', up: 'guitar.s_up',
+    var SHAPE_KEYS = { subdiv: 'guitar.k_subdiv', swing: 'guitar.k_swing', three: 'guitar.k_three', accel: 'guitar.k_accel',
+        force: 'guitar.k_force', up_n: 'guitar.k_up_n', down_n: 'guitar.k_down_n', up_vel: 'guitar.k_up_vel', profile: 'guitar.k_profile',
+        acc_bar: 'guitar.k_acc_bar', acc_pulse: 'guitar.k_acc_pulse', h_time: 'guitar.k_h_time', h_vel: 'guitar.k_h_vel',
+        ring: 'guitar.k_ring', damp: 'guitar.k_damp', chuck: 'guitar.k_chuck' };
+    var SHAPE_GROUP_KEYS = { hand: 'guitar.sg_hand', strum: 'guitar.sg_strum', accent: 'guitar.sg_accent', human: 'guitar.sg_human',
+        ring: 'guitar.sg_ring' };
+    var STYLE_KEYS = { pop: 'guitar.st_pop', folk: 'guitar.st_folk', ballad: 'guitar.st_ballad', reggae: 'guitar.st_reggae',
+        waltz: 'guitar.st_waltz', shuffle: 'guitar.st_shuffle' };
+    var SUBDIV_KEYS = { auto: 'guitar.sd_auto', eighth: 'guitar.sd_eighth', sixteenth: 'guitar.sd_sixteenth', triplet: 'guitar.sd_triplet' };
+    var CHOICE_KEYS = { off: 'guitar.s_off', down: 'guitar.s_down', alternate: 'guitar.s_alternate', up: 'guitar.s_up', sync: 'guitar.s_sync',
         finger: 'guitar.t_finger', nail: 'guitar.t_nail', pick: 'guitar.t_pick', none: 'guitar.t_none' };
-    var STRUM_ICON = { off: 'fa-ban', down: 'fa-arrow-down', alternate: 'fa-exchange-alt', up: 'fa-arrow-up' };
+    var STRUM_ICON = { off: 'fa-ban', down: 'fa-arrow-down', alternate: 'fa-exchange-alt', up: 'fa-arrow-up', sync: 'fa-drum' };
 
     function presetLabel(p) { return !p.user && PRESET_KEYS[p.id] ? tx(PRESET_KEYS[p.id]) : String(p.name || p.id); }
     function controlLabel(name) { return tx(CONTROL_KEYS[name]); }
@@ -330,7 +407,7 @@
         // Un gruppo di note del router (gia' in ordine, `dt` ms dal primo). Classica con lo strum: le note arrivano
         // insieme e guitard le sfalsa, quindi qui le dita si posano insieme e le corde si pizzicano in fila.
         function apply(list) {
-            var mode = segmentOf('strum', values.strum), stagger = classical && mode !== 'off';
+            var mode = segmentOf('strum', values.strum), stagger = false;   // il router sfalsa le note, anche per la Classica
             var i = 0;
             while (i < list.length) {
                 var e = list[i];
@@ -421,14 +498,17 @@
         strumSeg.setAttribute('role', 'group');
         strumSeg.setAttribute('aria-label', controlLabel('strum'));
         segs.strum = {};
-        SEGMENTS.strum.forEach(function (o) {
+        var strumBtns = SEGMENTS.strum.slice();
+        strumBtns.splice(3, 0, ['sync', 80]);                  // Spento, Giu', Alternato, A tempo, Su
+        strumBtns.forEach(function (o) {
             var b = btn('gt-sbtn');
             b.setAttribute('data-v', o[0]);
             var ic = el('i', 'fas ' + STRUM_ICON[o[0]]);
             ic.setAttribute('aria-hidden', 'true');
             b.appendChild(ic);
             b.appendChild(el('span', '', tx(CHOICE_KEYS[o[0]])));
-            b.addEventListener('click', function () { setStrum('strum', o[1]); });
+            b.addEventListener('click', function () { chooseStrum(o[0], o[1]); });
+            if (o[0] === 'sync') b.title = tx('guitar.sync_hint');
             segs.strum[o[0]] = b;
             strumSeg.appendChild(b);
         });
@@ -452,6 +532,84 @@
         }
         face.appendChild(strumBar);
 
+        /* ── stili e forma della pennata (CC della parte 102-118, per ogni modello) ── */
+        var shape = {}, shapeKnobs = {}, shapeSegs = {}, shapeSw = {}, styleBtns = {};
+        Object.keys(SHAPE).forEach(function (n) { shape[n] = SHAPE[n][1]; });
+        function sendShape(name, v, final) {
+            shape[name] = v;
+            opts.sendCC(SHAPE[name][0], v, final !== false);
+            if (name === 'sync') paintStrum(); else paintShape();
+        }
+        var styleBar = el('div', 'gt-styles');
+        styleBar.setAttribute('role', 'group');
+        styleBar.setAttribute('aria-label', tx('guitar.stili'));
+        styleBar.appendChild(el('span', 'gt-sec-title', tx('guitar.stili')));
+        STYLES.forEach(function (st) {
+            var b = btn('gt-style', tx(STYLE_KEYS[st.id]));
+            b.addEventListener('click', function () {
+                setStrum('strum', st.strum);
+                setStrum('strum_speed', st.speed);
+                Object.keys(st.shape).forEach(function (n) { sendShape(n, st.shape[n]); });
+            });
+            styleBtns[st.id] = b;
+            styleBar.appendChild(b);
+        });
+        face.appendChild(styleBar);
+        var shapeBox = el('details', 'gt-shape');
+        shapeBox.appendChild(el('summary', 'gt-shape-sum', tx('guitar.g_shape')));
+        var shapeBody = el('div', 'gt-shape-body');
+        shapeBox.appendChild(shapeBody);
+        SHAPE_GROUPS.forEach(function (g) {
+            var gr = group(tx(SHAPE_GROUP_KEYS[g[0]]), 'gt-g-shape gt-g-' + g[0]);
+            g[1].forEach(function (name) {
+                var label = tx(SHAPE_KEYS[name]);
+                if (name === 'subdiv') {
+                    var seg = el('div', 'gt-seg');
+                    seg.setAttribute('role', 'group');
+                    seg.setAttribute('aria-label', label);
+                    seg.appendChild(el('span', 'gt-seg-lbl', label));
+                    var btns = el('div', 'gt-seg-btns');
+                    shapeSegs.subdiv = {};
+                    SUBDIV.forEach(function (o) {
+                        var b = btn('gt-seg-btn', tx(SUBDIV_KEYS[o[0]]));
+                        b.addEventListener('click', function () { sendShape('subdiv', o[1]); });
+                        shapeSegs.subdiv[o[0]] = b;
+                        btns.appendChild(b);
+                    });
+                    seg.appendChild(btns);
+                    gr.row.appendChild(seg);
+                    return;
+                }
+                if (SHAPE_SWITCHES[name]) {
+                    var sw = btn('gt-switch', label);
+                    sw.addEventListener('click', function () { sendShape(name, shape[name] >= 64 ? 0 : 127); });
+                    shapeSw[name] = sw;
+                    gr.row.appendChild(sw);
+                    return;
+                }
+                var k = opts.createKnob({ label: label, ariaLabel: label + ' (CC' + SHAPE[name][0] + ')', min: 0, max: 127, def: SHAPE[name][1],
+                    size: 'lg', color: 'var(--gt-accent)', format: function (v) { return shapeText(name, v); },
+                    onChange: function (v, final) { sendShape(name, v, !!final); },
+                    onDrag: function (on) { dragging['sh' + name] = on; } });
+                shapeKnobs[name] = k;
+                gr.row.appendChild(k.el);
+            });
+            shapeBody.appendChild(gr.el);
+        });
+        face.appendChild(shapeBox);
+        function paintShape() {
+            Object.keys(shapeKnobs).forEach(function (n) { if (!dragging['sh' + n]) shapeKnobs[n].set(shape[n]); });
+            Object.keys(shapeSw).forEach(function (n) { shapeSw[n].setAttribute('aria-pressed', shape[n] >= 64 ? 'true' : 'false'); });
+            Object.keys(shapeSegs.subdiv || {}).forEach(function (id) {
+                shapeSegs.subdiv[id].setAttribute('aria-pressed', id === subdivOf(shape.subdiv) ? 'true' : 'false');
+            });
+            paintStyles();
+        }
+        function paintStyles() {
+            var on = styleOf(values.strum, values.strum_speed, shape);
+            Object.keys(styleBtns).forEach(function (id) { styleBtns[id].setAttribute('aria-pressed', id === on ? 'true' : 'false'); });
+        }
+
         var coal = opts.createCoalescer(function (name, value) {
             var changes = {};
             changes[name] = value;
@@ -465,11 +623,18 @@
             if (classical) { current = null; coal.push(name, v, null, final !== false); paintPresets(); return; }
             opts.sendCC(name === 'strum' ? +gm.STRUM_CC : +gm.SPEED_CC, v, final !== false);
         }
+        // "A tempo" = alternato + comando a tempo (CC102); le altre scelte lo spengono
+        function chooseStrum(id, v) {
+            if (id === 'sync') { sendShape('sync', 127); setStrum('strum', 80); return; }
+            if (shape.sync >= 64) sendShape('sync', 0);
+            setStrum('strum', v);
+        }
         function paintStrum() {
-            var on = segmentOf('strum', values.strum);
+            var on = strumChoice(values.strum, shape.sync);
             Object.keys(segs.strum).forEach(function (id) { segs.strum[id].setAttribute('aria-pressed', id === on ? 'true' : 'false'); });
             box.setAttribute('data-strum', on);
             if (!dragging.strum_speed) speedKnob.set(values.strum_speed);
+            paintStyles();
         }
 
         function paintPresets() {
@@ -705,7 +870,11 @@
         function sync(p) {
             if (dead) return;
             drawChips();
-            if (classical || !p) return;
+            if (!p) return;
+            var sh = shapeOf(p);
+            Object.keys(sh).forEach(function (n) { if (!dragging['sh' + n]) shape[n] = sh[n]; });
+            paintShape();
+            if (classical) { paintStrum(); return; }      // lo strum della Classica e' del suo strumento (preset, learn)
             var cc = p.cc || {};
             Object.keys(sfKnobs).forEach(function (k) {
                 if (dragging['cc' + k]) return;
@@ -768,6 +937,7 @@
 
     return { STRUM: STRUM, LAYOUT: LAYOUT, DEFAULTS: DEFAULTS, SEGMENTS: SEGMENTS, SWITCHES: SWITCHES, SF_GROUPS: SF_GROUPS,
         segmentOf: segmentOf, touchChoice: touchChoice, knobText: knobText, strumGapMs: strumGapMs, sfKnobText: sfKnobText, presetLabel: presetLabel, modelChips: modelChips,
-        strumOrder: strumOrder, fretPos: fretPos, fingerPos: fingerPos, Fingers: Fingers, fold: fold, vibHz: vibHz, ringTau: ringTau,
+        SHAPE: SHAPE, SHAPE_GROUPS: SHAPE_GROUPS, STYLES: STYLES, SUBDIV: SUBDIV, subdivOf: subdivOf, shapeOf: shapeOf, strumChoice: strumChoice,
+        styleOf: styleOf, shapeText: shapeText, strumOrder: strumOrder, fretPos: fretPos, fingerPos: fingerPos, Fingers: Fingers, fold: fold, vibHz: vibHz, ringTau: ringTau,
         vibAmp: vibAmp, strumDelays: strumDelays, mountConsole: mountConsole };
 });
