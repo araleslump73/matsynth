@@ -164,15 +164,19 @@ def parse_done(output):
     return None
 
 
+# Motori che girano sul Pi e escono su JACK: FluidSynth (internal) piu' questi strumenti (alias = chiave sorgente).
+LOCAL_ALIASES = frozenset(k for k in jack_routes.SOURCES if k not in ('fluidsynth', 'matape'))
+
+
 def split_tracks(has_data, parts):
-    """Tracce con dati -> (registrabili: FluidSynth o Mug-73, esterne: il loro audio non passa dal Pi)."""
+    """Tracce con dati -> (registrabili: FluidSynth e strumenti sul Pi, esterne: il loro audio non passa dal Pi)."""
     inside, outside = [], []
     for ch in range(16):
         if not has_data.get(ch):
             continue
         dest = parts[ch]['destination']
         if dest['kind'] == 'internal' or (dest['kind'] == 'external'
-                                          and dest.get('device_alias') == mug73_link.MUG73_ALIAS):
+                                          and dest.get('device_alias') in LOCAL_ALIASES):
             inside.append(ch)
         elif dest['kind'] == 'external':
             outside.append(ch)
@@ -270,7 +274,7 @@ class AudioExporter:
         self._check_transport('Ferma Play/Record prima di esportare.')
         inside, outside = split_tracks(daw.has_data, daw.router.get_parts())
         if not inside and not daw.audio_active():
-            raise ExportError('NOTHING_TO_PLAY', 'Nessuna traccia con dati suona con FluidSynth o Mug-73.')
+            raise ExportError('NOTHING_TO_PLAY', 'Nessuna traccia con dati suona con FluidSynth o con uno strumento del Pi.')
         left, right, rate = self._capture()
 
         proc, part, position = None, None, daw.timeline_position

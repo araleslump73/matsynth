@@ -147,7 +147,7 @@ struct Anchor {
     float rp;       // durata della salita, in periodi della fondamentale
 };
 
-// Costanti tarate sui campioni veri (tools/guitar_compare.py e Meta Open Sound); tutte float, in fila: guitar_test le
+// Costanti tarate sui campioni veri (tools/guitar_compare.py, tools/guitar_meta_tune.py e Meta Open Sound); tutte float, in fila: guitar_test le
 // puo' cambiare per indice senza ricompilare (variabile GUITAR_TUNE).
 struct Tune {
     Anchor anch[4];            // b = -0.5 (molto scuro), 0 polpastrello, 1 plettro leggero, 2 plettro forte
@@ -161,18 +161,20 @@ struct Tune {
     float slope;               // dB/s per kHz di decadimento in piu' delle parziali alte
     float fm[2];               // frequenza (min, max) a cui il passa-basso dell'anello rispetta la pendenza
     float rampMs[2];           // durata (min, max) della salita dell'uscita, in ms
+    float tilt[2];             // il passa-basso dell'eccitazione e del rumore scalano con (fondamentale/330 Hz)^-tilt: note gravi piu' aperte
+    float slopeTilt;           // la perdita sulle alte frequenze scala con (fondamentale/330 Hz)^slopeTilt: acute piu' veloci, gravi piu' lente
 };
 Tune T = {
-    {{2.6f, .015f, 4.f, 1200.f, 700.f, 0.f, 3.4f, .2f, 1.f},
-     {1.987f, .0295f, 6.553f, 2520.f, 995.f, .01f, 3.17f, .184f, .857f},
-     {.28f, .0348f, 5.707f, 2710.f, 7427.f, .033f, 1.616f, .0376f, .741f},
-     {.1f, .0376f, 16.24f, 3894.f, 7982.f, .0446f, .584f, .02f, 2.008f}},
-    {{-.5f, 1.f}, {0.f, 1.f}, {.12f, 1.8f}},
-    {.5f, .2f},
+    {{2.6f, 0.015f, 4.f, 1200.f, 700.f, 0.f, 3.4f, 0.2f, 1.f},
+     {1.0145f, 0.053008f, 6.553f, 5202.2f, 1430.3f, 0.0069565f, 2.536f, 0.184f, 0.857f},
+     {0.21193f, 0.045977f, 5.707f, 2437.f, 11637.f, 0.024196f, 1.2928f, 0.0376f, 0.741f},
+     {0.08432f, 0.043076f, 16.24f, 4015.8f, 8413.f, 0.064113f, 0.53675f, 0.02f, 2.008f}},
+    {{-0.5f, 1.f}, {0.f, 1.f}, {0.12f, 1.8f}},
+    {0.5f, 0.2f},
     {3.9f, 4.7f},
-    {.03f, .97f, 1.3f},
-    {9.5f, 11.f, 9.f, 5.5f, 4.8f, 5.8f},
-    1.3f, 1.f, 9.f, {700.f, 2200.f}, {3.79f, 18.24f}};
+    {0.03f, 0.97f, 1.3f},
+    {8.7156f, 11.f, 12.938f, 4.0327f, 4.0361f, 5.0435f},
+    1.04f, 1.f, 9.486f, {804.2f, 1291.7f}, {3.79f, 18.24f}, {0.596f, 0.1324f}, 0.3324f};
 constexpr float kOutB = .8f;               // peso in uscita della polarizzazione orizzontale
 constexpr float kCentRatio = .0005776f;    // delta ritardo relativo per cent (ln 2 / 1200)
 constexpr float kGlEnd = .08f;             // sotto questi cent la tension modulation e' finita
@@ -302,7 +304,7 @@ public:
     int activeVoices() const { int c = 0; for (auto &v : v_) c += v.active; return c; }
 
 private:
-    static constexpr float kOutGain = 1.45f;   // +7 dB sul .65 di prima: stesso livello della classica di prima (unghia, vel 40-120)
+    static constexpr float kOutGain = 1.84f;   // +7 dB sul .65 di prima (stesso livello della classica di prima), +2,1 dB dopo la taratura sui campioni Meta (12-13)
     static inline float sq(float x) { return x * x; }
     static inline float rnd(uint32_t &s) { s ^= s << 13; s ^= s >> 17; s ^= s << 5; return (int32_t)s * (1.f / 2147483648.f); }
     static inline float soft(float x) {      // limitatore morbido, razionale
@@ -426,6 +428,10 @@ private:
         // eccitazione
         Anchor a = anchorAt(b);
         a.fc *= 1 - .65f * pm; a.nFc *= 1 - .65f * pm;
+        {   // brillantezza per registro (T.tilt): i campioni veri hanno le note gravi piu' aperte di quanto l'asse b dia da solo
+            const float reg = 440.f * std::exp2((base - 69) / 12.f) / 330.f;
+            a.fc *= std::pow(reg, -T.tilt[0]); a.nFc *= std::pow(reg, -T.tilt[1]);
+        }
         if (wasRinging) v.rampE = 0;
         else {
             const float ms = clampf(a.rp * 1000.f / (440.f * std::exp2((base - 69) / 12.f) * k), T.rampMs[0], T.rampMs[1]);
@@ -477,8 +483,9 @@ private:
                     (1.f + T.fret * fret / 12.f);
         // perdita in piu' alle alte frequenze: nei campioni veri il decadimento cresce di ~12 dB/s per kHz
         const float f0k = f0 * v.k;
-        const float fm = std::min(std::max(6 * f0k, T.fm[0]), T.fm[1]);
+        const float fm = std::max(std::min(std::max(6 * f0k, T.fm[0]), T.fm[1]), 1.25f * f0k);   // mai sotto la fondamentale: il filtro di perdita sbanderebbe l'intonazione
         float slope = T.slope * (.45f + 1.1f * (1 - p(70))) * (1.14f - .28f * dec);
+        slope *= std::pow(f0 / 330.f, T.slopeTilt);
         if (v.k == 2) { t60 *= 1.2f; slope *= .5f; }
         if (pm > 0) { t60 *= 1 - .95f * pm; slope *= 1 + 5 * pm; }
         t60 = std::max(t60, .03f);
@@ -643,7 +650,7 @@ private:
         r.wp = wp; r.apx = apx; r.apy = apy; r.lp = lp; pk = pkPeak;
     }
 
-    static constexpr float kTouchGain[kTouches] = {.71f, 1.f, 1.5f};   // stesso volume medio (guitar_test level)
+    static constexpr float kTouchGain[kTouches] = {.71f, 1.f, 1.35f};   // stesso volume medio (guitar_test level)
 
     float sr_ = 48000.f;
     Voice v_[kStrings];
@@ -844,6 +851,7 @@ bool parseModel(const std::string &s) { return s == "classical"; }
 //   ./guitar_test tune  classical                           errore d'intonazione (cent) da E2 a E6
 //   ./guitar_test cpu   classical [programma [CC=valore...]]   6 corde tenute: % di un core
 //   ./guitar_test note  classical out.wav NOTA VEL SECONDI [CC=valore...]   una nota (tools/guitar_compare.py)
+//   ./guitar_test dump  classical                           i float della struct Tune (indice valore)
 //   ./guitar_test level classical                           tocchi: stesso volume dell'unghia
 //   ./guitar_test strum classical                           accordi suonati a mano (note sparse): ordine e tempi
 //   ./guitar_test sweep classical CC                        CC a 0/64/127: T60, energia per banda, centroide
@@ -952,6 +960,11 @@ int main(int argc, char **argv) {
     Runner R;
     g_synth.init((float)R.sr);
 
+    if (mode == "dump") {   // i float della struct Tune in fila (tools/guitar_meta_tune.py)
+        const float *f = reinterpret_cast<const float *>(&T);
+        for (size_t i = 0; i < sizeof T / sizeof(float); i++) printf("%zu %.9g\n", i, f[i]);
+        return 0;
+    }
     if (mode == "tune") {
         T.detune = 0; T.glide[0] = T.glide[1] = 0;   // si misura l'intonazione dell'anello, non lo scarto voluto
         double worst = 0;
