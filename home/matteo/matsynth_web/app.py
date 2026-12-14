@@ -29,6 +29,7 @@ import drummer
 import eq_link
 import fx_link
 import rev_link
+import jack_proc
 import jack_routes
 import master_link
 import mug73_link
@@ -60,6 +61,9 @@ from api_common import ok, err, ack_ok, ack_err, from_router_error
 from daw_recorder import MultiTrackDAW, DawError
 import meter
 from tempo_map import TempoMap, TempoError
+
+# Nel processo web JACK si usa solo attraverso il processo di servizio: un libjack bloccato non ferma l'app.
+jack_routes.Jack = jack_proc.RemoteJack
 
 app = Flask(__name__)
 socketio = SocketIO(app, cors_allowed_origins="*", async_mode='threading')

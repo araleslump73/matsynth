@@ -28,6 +28,7 @@ Riga di comando (startfluid.sh, dopo l'avvio di FluidSynth e mug73d):
 import ctypes
 import json
 import re
+import signal
 import sys
 import threading
 import time
@@ -376,12 +377,12 @@ class Jack:
         return bool(ok)
 
 
-def status(jack_factory=Jack, fx=None, master=None):
+def status(jack_factory=None, fx=None, master=None):
     """Stato reale: {'running', 'rate', 'buffer', 'outputs', 'fx': {'present', 'master'}, 'live': {sorgente: {...}}}.
     `fx`: istanze degli effetti, per leggere come "su quella coppia" le sorgenti collegate a un insert (o al Master).
     `master` non serve qui: lo accetta per avere gli stessi argomenti di apply."""
     try:
-        with jack_factory() as j:
+        with (jack_factory or Jack)() as j:
             live = {}
             for k, (_, client) in SOURCES.items():
                 ports = j.source_ports(client)
@@ -399,16 +400,16 @@ def status(jack_factory=Jack, fx=None, master=None):
         return {'running': False, 'reason': str(e)}
 
 
-def fx_available(jack_factory=Jack):
+def fx_available(jack_factory=None):
     """matfx e' in esecuzione?"""
     try:
-        with jack_factory() as j:
+        with (jack_factory or Jack)() as j:
             return bool(getattr(j, 'fx_present', lambda: False)())
     except JackUnavailable:
         return False
 
 
-def apply(routes, jack_factory=Jack, fx=None, with_params=False, fx_wait=1.5, send=fx_link.send_graph, master=None):
+def apply(routes, jack_factory=None, fx=None, with_params=False, fx_wait=1.5, send=fx_link.send_graph, master=None):
     """Porta i collegamenti delle sorgenti presenti a quelli voluti (solo verso le uscite fisiche e matfx; altri
     collegamenti restano). `fx`: istanze degli effetti (None = senza effetti e senza toccare matfx, per esempio
     dopo un suo guasto): si manda il grafo a matfx (con i valori delle manopole se `with_params`), si aspetta le sue
@@ -418,7 +419,7 @@ def apply(routes, jack_factory=Jack, fx=None, with_params=False, fx_wait=1.5, se
     'master': bool (Master in uso)}."""
     res = {'running': False, 'applied': [], 'missing': [], 'errors': [], 'fx': False, 'master': False}
     try:
-        with jack_factory() as j:
+        with (jack_factory or Jack)() as j:
             res['running'] = True
             n_out = j.outputs()
             eff = []
@@ -507,6 +508,9 @@ def _main(argv):
         print('uso: jack_routes.py apply <last_state.json> [--wait secondi] [--no-fx]', file=sys.stderr)
         return 2
     wait = float(argv[argv.index('--wait') + 1]) if '--wait' in argv else 0.0
+    # libjack con la scheda sparita puo' bloccarsi per sempre (vedi jack_proc.py): chi ci ha lanciato (startfluid.sh,
+    # matfx_run.sh) aspetta, quindi oltre il tempo ragionevole il processo si chiude da solo.
+    signal.alarm(int(wait) + 40)
     try:
         with open(argv[2], encoding='utf-8') as f:
             state = json.load(f)

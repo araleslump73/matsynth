@@ -106,11 +106,11 @@ def tap_ports(jack, fx=None):
 SOURCE_KEYS_ALL = tuple(jack_routes.SOURCES)
 
 
-def jack_capture(jack_factory=jack_routes.Jack, fx=None):
+def jack_capture(jack_factory=None, fx=None):
     """-> (sinistra, destra, frequenza) dal grafo JACK in funzione. `fx`: istanze degli effetti (o una funzione che
     le restituisce)."""
     try:
-        with jack_factory() as j:
+        with (jack_factory or jack_routes.Jack)() as j:
             left, right = tap_ports(j, fx() if callable(fx) else fx)
             rate = j.rate()
     except jack_routes.JackUnavailable:
