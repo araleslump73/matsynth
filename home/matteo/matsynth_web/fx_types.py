@@ -1,0 +1,99 @@
+"""Tipi di effetto del rack matfx: nomi, parametri, limiti e costo (una tabella sola, letta da fx_link, fx_presets e
+dalla pagina). Aggiungere un tipo: header DSP in home/matteo/mateq, riga in FX_TYPES (fxgraph.h) e in FX_DSP
+(fxtypes.h), una voce qui, le stringhe in static/lang e la scheda in static/js/fx_card.js.
+
+Due tipi storici hanno parametri propri (eq: tre bande in dB, eq_link; rev: cinque manopole 0-1, rev_link). Tutti gli
+altri hanno solo manopole da 0 a 1 nell'ordine che matfx si aspetta (`P <id> v1 v2 ...`); l'unita' vera (dB, ms, Hz)
+la scelgono il DSP in C e la scheda in JavaScript con la stessa formula.
+Parte pura, provata in tests/test_fx_types.py.
+"""
+
+# Ordine = ordine di FX_TYPES in fxgraph.h. `params`: (chiave, predefinito). `send`: puo' essere un send (restituisce
+# solo il trattato). `max`: quante istanze al massimo. `cost`: peso sul budget, misurato come costo di CPU stereo rispetto
+# al riverbero (= 1) dal benchmark di mateq/fxnew_selftest.c (arrotondato per eccesso).
+FX_TYPES = {
+    'eq':     {'params': (), 'send': False, 'max': 8, 'cost': 0.4},
+    'rev':    {'params': (), 'send': True, 'max': 4, 'cost': 1.0},
+    'comp':   {'params': (('thresh', 0.5), ('ratio', 0.45), ('attack', 0.25), ('release', 0.45), ('makeup', 0.15)),
+               'send': False, 'max': 2, 'cost': 0.25},
+    'drive':  {'params': (('gain', 0.4), ('tone', 0.5), ('level', 0.5), ('type', 0.0)),
+               'send': False, 'max': 2, 'cost': 0.85},
+    'cab':    {'params': (('model', 0.0), ('low', 0.5), ('presence', 0.5), ('mix', 1.0)),
+               'send': False, 'max': 2, 'cost': 0.8},
+    'chorus': {'params': (('rate', 0.25), ('depth', 0.5), ('mix', 0.5), ('voices', 0.0)),
+               'send': True, 'max': 2, 'cost': 0.55},
+    'phaser': {'params': (('rate', 0.3), ('depth', 0.7), ('feedback', 0.4), ('stages', 0.0), ('mix', 0.8)),
+               'send': False, 'max': 2, 'cost': 0.65},
+    'trem':   {'params': (('rate', 0.4), ('depth', 0.6), ('shape', 0.0), ('stereo', 0.5)),
+               'send': False, 'max': 2, 'cost': 0.1},
+    'delay':  {'params': (('time', 0.3), ('feedback', 0.35), ('tone', 0.6), ('mix', 0.3), ('pingpong', 0.0)),
+               'send': True, 'max': 2, 'cost': 0.4},
+}
+ORDER = tuple(FX_TYPES)
+NEW_TYPES = tuple(t for t in ORDER if FX_TYPES[t]['params'])        # quelli con le sole manopole 0-1
+BUDGET = 6.0                                                          # somma dei costi: oltre, "rack pieno"
+
+
+def send_ok(type_):
+    return bool(FX_TYPES.get(type_, {}).get('send'))
+
+
+def max_of(type_):
+    return FX_TYPES[type_]['max']
+
+
+def cost(type_):
+    return FX_TYPES[type_]['cost']
+
+
+def load(instances):
+    """Carico del rack: somma dei costi delle istanze (accese o no: occupano memoria e un posto)."""
+    return round(sum(cost(i['type']) for i in instances), 3)
+
+
+def keys(type_):
+    return tuple(k for k, _ in FX_TYPES[type_]['params'])
+
+
+def defaults(type_):
+    return {k: d for k, d in FX_TYPES[type_]['params']}
+
+
+def _unit(v):
+    """Numero da 0 a 1 (3 decimali) o None; i booleani non sono numeri."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or not 0 <= v <= 1:
+        return None
+    return round(float(v), 3)
+
+
+def clean(type_, raw):
+    """Parametri validi del tipo (completi, coi predefiniti per quanto manca o non vale)."""
+    out = defaults(type_)
+    if isinstance(raw, dict):
+        for k in out:
+            v = _unit(raw.get(k))
+            if v is not None:
+                out[k] = v
+    return out
+
+
+def update(type_, data):
+    """Corpo `params` di POST /api/fx/<id> -> (valori da cambiare, None) oppure (None, messaggio)."""
+    if not isinstance(data, dict):
+        return None, 'params: atteso un oggetto'
+    keys_ = keys(type_)
+    out = {}
+    for k, v in data.items():
+        if k not in keys_:
+            return None, f'chiave sconosciuta: {k}'
+        n = _unit(v)
+        if n is None:
+            return None, f'{k}: numero da 0 a 1'
+        out[k] = n
+    return (out, None) if out else (None, 'niente da cambiare')
+
+
+def schema():
+    """Per la pagina: {tipo: {params: [{key, def}], send, max, cost}} (eq e rev hanno params vuoti: li conosce la scheda)."""
+    return {t: {'params': [{'key': k, 'def': d} for k, d in v['params']], 'send': v['send'], 'max': v['max'],
+                'cost': v['cost']} for t, v in FX_TYPES.items()}

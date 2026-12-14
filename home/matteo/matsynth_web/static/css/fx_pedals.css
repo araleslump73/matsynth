@@ -1,0 +1,161 @@
+/* MatSynth - fx_pedals.css
+ * Pedali da chitarra di matfx (compressore, drive, cassa, chorus, phaser, tremolo, delay): custodia metallica con il
+ * colore del tipo (--pc), LED, visualizzazione viva (SVG di fx_pedals.js), scelte a bottoni e pedale a pestone.
+ * Le animazioni sono solo transform/opacity e partono solo a pedale acceso; ferme con prefers-reduced-motion. */
+
+.fx-pedal {
+    --pc: #8892a6;
+    position: relative;
+    display: flex; flex-direction: column; gap: 10px;
+    padding: 12px 12px 14px;
+    border-radius: 16px;
+    border: 1px solid color-mix(in srgb, var(--pc) 28%, #2a2a3c);
+    background:
+        radial-gradient(120% 70% at 50% -10%, color-mix(in srgb, var(--pc) 16%, transparent), transparent 60%),
+        linear-gradient(165deg, #20202e 0%, #15151f 55%, #11111a 100%);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    overflow: clip; min-height: min-content;
+    transition: border-color 0.25s ease, box-shadow 0.25s ease;
+}
+.fx-pedal::before {                              /* strisciata di colore in alto, si accende col pedale */
+    content: ''; position: absolute; left: 0; right: 0; top: 0; height: 3px;
+    background: linear-gradient(90deg, transparent, var(--pc), transparent);
+    opacity: 0.25; transition: opacity 0.25s ease, box-shadow 0.25s ease;
+}
+.fx-pedal > * { flex: none; }                      /* nessun elemento si schiaccia se la scheda ha un'altezza limitata */
+.fx-pedal.is-on { border-color: color-mix(in srgb, var(--pc) 60%, #2a2a3c); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), 0 0 26px color-mix(in srgb, var(--pc) 22%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.08); }
+.fx-pedal.is-on::before { opacity: 1; box-shadow: 0 0 14px var(--pc); }
+.fx-pedal.is-disabled { opacity: 0.6; }
+.fx-pedal .au-eq-head { align-items: center; gap: 8px; }
+.fx-pedal .fx-pedal-ico { color: var(--pc); }
+.fx-pedal .au-eq-title { letter-spacing: 0.02em; }
+.fx-pedal .fx-power { display: none; }
+.fx-pedal .fx-foot .fx-power { display: inline-flex; }
+
+.fx-led {                                         /* LED rosso spento, si accende nel colore del pedale */
+    margin-left: auto; flex: none; width: 10px; height: 10px; border-radius: 50%;
+    background: #2b1c1f; border: 1px solid #3a2a2e; box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.6);
+    transition: background 0.2s ease, box-shadow 0.2s ease;
+}
+.fx-pedal.is-on .fx-led { background: var(--pc); border-color: transparent; box-shadow: 0 0 8px var(--pc), 0 0 18px color-mix(in srgb, var(--pc) 55%, transparent); }
+
+/* Visualizzazione */
+.fxv-box {
+    position: relative; border-radius: 10px; overflow: hidden;
+    background: linear-gradient(180deg, #0b0b12, #101019);
+    border: 1px solid #23232f; box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.6);
+}
+.fxv-box::after {                                 /* riflesso del vetro */
+    content: ''; position: absolute; inset: 0 0 55% 0; pointer-events: none;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.05), transparent);
+}
+.fxv { display: block; width: 100%; height: 64px; }
+.fxv-line { fill: none; stroke: var(--pc); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.fxv-line2 { stroke: color-mix(in srgb, var(--pc) 55%, #fff); stroke-width: 1.4; }
+.fxv-glow { fill: none; stroke: var(--pc); stroke-width: 5; opacity: 0.22; filter: blur(2px); stroke-linecap: round; stroke-linejoin: round; }
+.fxv-axis { stroke: #2d2d3d; stroke-width: 1; fill: none; stroke-dasharray: 2 3; }
+.fxv-thr { stroke: color-mix(in srgb, var(--pc) 60%, transparent); stroke-width: 1; stroke-dasharray: 3 3; }
+.fxv-fill { fill: color-mix(in srgb, var(--pc) 30%, transparent); }
+.fxv-env { stroke: none; fill: none; }
+.fxv-dense { stroke-width: 1.2; }
+.fxv-grbar { fill: #1a1a24; stroke: #2a2a3a; }
+.fxv-gr { fill: #ff6b6b; filter: drop-shadow(0 0 4px rgba(255, 107, 107, 0.7)); transition: height 0.1s linear; }
+.fxv-grtxt { position: absolute; right: 36px; bottom: 4px; font: 600 0.62rem/1 ui-monospace, monospace; color: #ff8d8d; text-shadow: 0 0 6px rgba(255, 107, 107, 0.6); }
+.fxv-echo { fill: var(--pc); opacity: 0.85; }
+.fxv-echo.is-dry { fill: #d8dbe8; }
+
+/* Animazioni: solo a pedale acceso */
+.fxv-slide, .fxv-sweep, .fxv-trem, .fxv-echo { transform-box: fill-box; }
+.fx-pedal.is-on .fxv-slide { animation: fxv-slide var(--dur, 2s) linear infinite; }
+.fx-pedal.is-on .fxv-b { animation-direction: reverse; }
+.fx-pedal.is-on .fxv-sweep { animation: fxv-sweep var(--dur, 1s) ease-in-out infinite alternate; }
+.fx-pedal.is-on .fxv-trem { transform-origin: center; animation: fxv-trem var(--dur, 0.3s) ease-in-out infinite alternate; }
+.fx-pedal.is-on .fxv-trem.is-hard { animation-timing-function: steps(1, end); }
+.fx-pedal.is-on .fxv-echo:not(.is-dry) { transform-origin: center; animation: fxv-echo var(--cyc, 2.4s) ease-out infinite; }
+@keyframes fxv-slide { to { transform: translateX(var(--dx, -50px)); } }
+@keyframes fxv-sweep { from { transform: translateX(calc(var(--dx, 40px) * -0.5)); } to { transform: translateX(calc(var(--dx, 40px) * 0.5)); } }
+@keyframes fxv-trem { from { transform: scaleY(var(--lo, 0.3)); } to { transform: scaleY(1); } }
+@keyframes fxv-echo { 0%, 8% { opacity: 0.15; transform: scaleY(0.5); } 14% { opacity: 1; transform: scaleY(1.12); } 40%, 100% { opacity: 0.85; transform: scaleY(1); } }
+
+/* Scelte a bottoni (tipo di drive, modello di cassa, voci, stadi, ping-pong) */
+.fx-opts { display: flex; flex-wrap: wrap; gap: 8px; }
+.fx-seg { display: inline-flex; padding: 3px; border-radius: 12px; background: #0e0e16; border: 1px solid #23232f; box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.5); }
+.fx-seg-b {
+    min-height: 34px; padding: 0 12px; border: 0; border-radius: 9px; background: transparent;
+    color: #9aa0b5; font: 600 0.74rem/1 inherit; cursor: pointer; touch-action: manipulation;
+    transition: background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+.fx-seg-b:hover:not(:disabled) { color: #e8eaf4; }
+.fx-seg-b[aria-pressed="true"] {
+    color: #0b0b12; background: linear-gradient(160deg, color-mix(in srgb, var(--pc) 55%, #fff), var(--pc));
+    box-shadow: 0 0 12px color-mix(in srgb, var(--pc) 55%, transparent);
+}
+.fx-seg-b:disabled { opacity: 0.5; cursor: default; }
+.fx-seg-b:focus-visible { outline: none; box-shadow: var(--ms-focus); }
+
+.fx-pedal-knobs { flex-wrap: wrap; justify-content: center; }
+
+/* Pedale a pestone: tasto grande metallico (44 px) per accendere */
+.fx-foot { display: flex; justify-content: center; padding-top: 4px; }
+.fx-foot .fx-power {
+    width: 58px; height: 58px; border-radius: 50%; font-size: 1.05rem; color: #7d8398;
+    background: radial-gradient(circle at 35% 28%, #5a5f73, #2a2d3b 55%, #1b1d28 100%);
+    border: 2px solid #11121a;
+    box-shadow: 0 4px 0 #0c0d14, 0 8px 14px rgba(0, 0, 0, 0.55), inset 0 2px 3px rgba(255, 255, 255, 0.22);
+    transition: transform 0.08s ease, box-shadow 0.08s ease, color 0.2s ease;
+    touch-action: manipulation;
+}
+.fx-foot .fx-power:active { transform: translateY(3px); box-shadow: 0 1px 0 #0c0d14, 0 3px 8px rgba(0, 0, 0, 0.5), inset 0 2px 3px rgba(255, 255, 255, 0.18); }
+.fx-foot .fx-power[aria-pressed="true"] {
+    color: var(--pc); border-color: color-mix(in srgb, var(--pc) 45%, #11121a);
+    box-shadow: 0 4px 0 #0c0d14, 0 8px 14px rgba(0, 0, 0, 0.55), 0 0 22px color-mix(in srgb, var(--pc) 40%, transparent), inset 0 2px 3px rgba(255, 255, 255, 0.22);
+}
+.fx-pedal.is-bypassed .fxv-box { opacity: 0.55; filter: saturate(0.4); }
+/* Stretta (strip di Suona, ~156-190 px): manopole piu' piccole in una griglia che va a capo, valori che non si spezzano */
+.fx-pedal-compact { padding: 9px 8px 11px; gap: 8px; border-radius: 14px; }
+.fx-pedal-compact .fxv { height: 50px; }
+.fx-pedal-compact .au-eq-title { font-size: 0.74rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fx-pedal-compact .au-eq-icon { width: 24px; height: 24px; border-radius: 7px; font-size: 0.7rem; }
+.fx-pedal-compact .au-eq-badge { display: none; }
+.fx-pedal-compact .fx-pedal-knobs { display: grid; grid-template-columns: repeat(auto-fit, minmax(50px, 1fr)); gap: 4px 2px; }
+.fx-pedal-compact .au-eq-band { padding: 2px 0; background: transparent; }
+.fx-pedal-compact .au-eq-band .kb-dial { --ksize: 44px; }
+.fx-pedal-compact .au-eq-band .kb-val { font-size: 0.6rem; white-space: nowrap; letter-spacing: -0.2px; }
+.fx-pedal-compact .au-eq-band .kb-lbl { margin-top: 2px; font-size: 0.56rem; letter-spacing: 0.2px; white-space: nowrap; }
+.fx-pedal-compact .fx-seg { width: 100%; }
+.fx-pedal-compact .fx-seg-b { flex: 1 1 0; min-width: 0; padding: 0 4px; font-size: 0.68rem; }
+.fx-pedal-compact .fx-foot .fx-power { width: 50px; height: 50px; }
+
+/* In Suona la scheda aperta ha il suo stile colorato (live.css): il pedale tiene il suo */
+.lv-fx-card > .fx-pedal {
+    border-color: color-mix(in srgb, var(--pc) 28%, #2a2a3c);
+    background: radial-gradient(120% 70% at 50% -10%, color-mix(in srgb, var(--pc) 16%, transparent), transparent 60%), linear-gradient(165deg, #20202e 0%, #15151f 55%, #11111a 100%);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.lv-fx-card > .fx-pedal.is-on { border-color: color-mix(in srgb, var(--pc) 60%, #2a2a3c); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), 0 0 26px color-mix(in srgb, var(--pc) 22%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.08); }
+.lv-fx-card .fx-pedal .au-eq-title { color: color-mix(in srgb, var(--pc) 55%, #fff); }
+
+/* Patchbay: pulsanti di aggiunta, carico del rack, menu "Catena chitarra" */
+.pb-btn[class*="pb-btn-"] i { color: var(--pc, inherit); }
+.pb-load { display: inline-flex; align-items: center; width: 74px; height: 8px; margin: 0 4px; border-radius: 99px; background: #1a1a26; border: 1px solid #2a2a3a; overflow: hidden; align-self: center; }
+.pb-load-bar { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #46e0a8, #ffd24a); transition: width 0.25s ease; }
+.pb-load.is-high .pb-load-bar { background: linear-gradient(90deg, #ffb347, #ff6b6b); }
+.pb-chain { position: relative; display: inline-block; }
+.pb-btn-chain i { color: #e0a95a; }
+.pb-chain-menu {
+    position: absolute; z-index: 20; left: 0; top: calc(100% + 6px); min-width: 190px; padding: 6px; border-radius: 12px;
+    background: linear-gradient(180deg, #1f1f2d, #171722); border: 1px solid #34344a; box-shadow: 0 14px 30px rgba(0, 0, 0, 0.55);
+    display: flex; flex-direction: column; gap: 2px; animation: pb-chain-in 0.14s ease-out;
+}
+.pb-chain-menu[hidden] { display: none; }
+.pb-chain-it { min-height: 44px; padding: 0 14px; border: 0; border-radius: 9px; background: transparent; color: #dfe2ef; text-align: left; font: 600 0.84rem/1 inherit; cursor: pointer; }
+.pb-chain-it:hover, .pb-chain-it:focus-visible { background: #2a2a3d; outline: none; }
+@keyframes pb-chain-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.pb-viz-pedal { overflow: hidden; pointer-events: none; }
+.pb-viz-pedal .fxv-line { stroke: var(--nc, #8892a6); }
+.pb-viz-pedal .fxv-glow { stroke: var(--nc, #8892a6); }
+.pb-viz-pedal .fxv-echo, .pb-viz-pedal .fxv-fill { fill: var(--nc, #8892a6); }
+
+@media (prefers-reduced-motion: reduce) {
+    .fx-pedal *, .fx-pedal::before, .pb-chain-menu { animation: none !important; transition: none !important; }
+}
