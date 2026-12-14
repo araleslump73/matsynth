@@ -1,0 +1,42 @@
+/* Motore in caricamento (engine_status.js): pastiglie in basso, sopra il toast. Si animano solo transform e opacity. */
+.eng-box {
+    position: fixed; left: 50%; bottom: calc(76px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+    z-index: 6001; display: flex; flex-direction: column; align-items: center; gap: 8px;
+    pointer-events: none;                 /* solo un segnale: non copre i comandi */
+}
+.eng-chip {
+    --eng: var(--ms-accent);
+    position: relative; overflow: hidden; display: flex; align-items: center; gap: 12px;
+    min-width: 260px; max-width: calc(100vw - 32px); padding: 8px 18px 8px 8px; border-radius: 999px;
+    background: #14141f; border: 1px solid var(--eng); color: #fff; font-size: 0.92rem; font-weight: 600;
+    box-shadow: 0 0 22px -4px var(--eng), 0 8px 24px rgba(0, 0, 0, 0.55);
+    animation: eng-in 0.28s cubic-bezier(0.2, 1.4, 0.4, 1);
+}
+.eng-badge {
+    display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 50%;
+    background: var(--eng); color: #0d0d14;
+}
+.eng-text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.eng-bars { display: flex; align-items: center; gap: 3px; height: 18px; }
+.eng-bars i { width: 3px; height: 100%; border-radius: 2px; background: var(--eng); transform: scaleY(0.25); }
+.eng-chip[data-phase="loading"] .eng-bars i { animation: eng-bar 0.8s ease-in-out infinite; }
+.eng-chip[data-phase="loading"] .eng-bars i:nth-child(2) { animation-delay: 0.1s; }
+.eng-chip[data-phase="loading"] .eng-bars i:nth-child(3) { animation-delay: 0.2s; }
+.eng-chip[data-phase="loading"] .eng-bars i:nth-child(4) { animation-delay: 0.3s; }
+.eng-chip[data-phase="loading"] .eng-bars i:nth-child(5) { animation-delay: 0.4s; }
+/* riflesso che attraversa la pastiglia mentre carica */
+.eng-chip[data-phase="loading"]::after {
+    content: ''; position: absolute; inset: 0; transform: translateX(-100%);
+    background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, 0.14) 50%, transparent 70%);
+    animation: eng-sweep 1.4s linear infinite;
+}
+.eng-chip[data-phase="ready"] .eng-badge { animation: eng-pop 0.45s ease-out; }
+.eng-chip[data-phase="ready"] .eng-bars i { transform: scaleY(1); transition: transform 0.3s; }
+.eng-chip[data-phase="failed"] { --eng: var(--ms-danger) !important; background: #3a1417; }
+.eng-chip[data-phase="failed"] .eng-bars { display: none; }
+.eng-chip[data-phase="failed"] .eng-text { white-space: normal; }
+@keyframes eng-in { from { opacity: 0; transform: translateY(16px) scale(0.92); } }
+@keyframes eng-bar { 0%, 100% { transform: scaleY(0.25); } 50% { transform: scaleY(1); } }
+@keyframes eng-sweep { to { transform: translateX(100%); } }
+@keyframes eng-pop { 40% { transform: scale(1.25); } }
+@media (prefers-reduced-motion: reduce) { .eng-chip, .eng-chip * , .eng-chip::after { animation: none !important; } }

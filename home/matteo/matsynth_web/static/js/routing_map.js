@@ -115,7 +115,7 @@
         }
         function devLabel(alias) { return devices && devices[alias] && devices[alias].label ? devices[alias].label : alias; }
         // Con l'elenco dei dispositivi letto: lo strumento e' "spento" se la sua porta non e' disponibile.
-        function devOff(alias, dir) { return !!(devices && devices[alias] && devices[alias][dir] !== 'available'); }
+        function devOff(alias, dir) { return !!(devices && devices[alias] && devices[alias][dir] !== 'available' && devices[alias][dir] !== 'loading'); }
 
         parts.forEach(function (p) {
             if (!p || !p.input || !p.destination || !trackActive(inp.daw, p.part_id)) return;

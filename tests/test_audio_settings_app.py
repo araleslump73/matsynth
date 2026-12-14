@@ -64,7 +64,8 @@ class AudioSettingsApiTest(unittest.TestCase):
         self.assertEqual(body['devices'][0]['id'], 'plughw:CARD=F08')
         self.assertIn('channels', body['devices'][0])
         e = body['engine']
-        self.assertTrue(e['mug73'])
+        self.assertNotIn('mug73', e)                  # niente interruttori: i motori partono a richiesta
+        self.assertFalse(e['mug73_available'])        # qui non c'e' mug73d
         self.assertEqual(e['mug73_outputs'], '3,4')
         self.assertEqual(e['jack_period'], 128)
         self.assertFalse(e['fallback'])
@@ -83,12 +84,12 @@ class AudioSettingsApiTest(unittest.TestCase):
 
     def test_engine_values_are_saved_and_the_service_restarts(self):
         self._write_state({})
-        r = self.client.post('/api/save_hardware', json={'mug73': True, 'audio_rate': 44100, 'mug73_outputs': '3,4',
+        r = self.client.post('/api/save_hardware', json={'audio_rate': 44100, 'mug73_outputs': '3,4',
                                                           'audio': 'hw:0'})
         self.assertEqual(r.status_code, 200)
         s = self._state()
-        self.assertEqual((s['mug73'], s['audio_rate'], s['mug73_outputs'], s['audio_device']),
-                         (True, 44100, '3,4', 'plughw:CARD=F08'))
+        self.assertEqual((s['audio_rate'], s['mug73_outputs'], s['audio_device']),
+                         (44100, '3,4', 'plughw:CARD=F08'))
         deadline = time.time() + 3
         while not self.run.called and time.time() < deadline:
             time.sleep(0.05)
@@ -112,17 +113,16 @@ class AudioSettingsApiTest(unittest.TestCase):
         s = self._state()
         self.assertEqual(s['audio_routes'], {'fluidsynth': ['1,2'], 'mug73': ['3,4', '5,6'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'dx7': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']})
         self.assertEqual(s['mug73_outputs'], '3,4')
-        self.assertEqual(calls, [{'fluidsynth': ['1,2'], 'mug73': ['3,4', '5,6'], 'matape': ['1,2']}])
-        self.assertEqual(r.get_json()['applied']['applied'], ['fluidsynth', 'mug73', 'matape'])
+        self.assertEqual(calls, [s['audio_routes']])       # anche i motori spenti: apply salta chi non c'e'
         time.sleep(1.3)
         self.run.assert_not_called()
 
-    def test_routes_post_mug73_off_is_saved_not_applied(self):
+    def test_routes_post_is_saved_with_jack_down(self):
         self._write_state({'mug73': False})
         calls = []
         with mock.patch.object(self.app.jack_routes, 'apply', lambda r, **kw: calls.append(r) or {'running': False}):
             self.client.post('/api/audio_routes', json={'routes': {'mug73': ['3,4']}})
-        self.assertEqual(calls, [{'fluidsynth': ['1,2'], 'matape': ['1,2']}])
+        self.assertEqual(len(calls), 1)
         self.assertEqual(self._state()['audio_routes']['mug73'], ['3,4'])
 
     def test_routes_post_bad_value_saves_nothing(self):

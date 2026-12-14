@@ -307,6 +307,7 @@
         api.on('soundfont_status', function (p) { state.set('soundfont', p); });
         api.on('drum_kit', function (p) { state.set('drumkit', p); });
         api.on('ports_status', function (p) { state.set('ports', p); });
+        api.on('engine_status', function (p) { if (MS.engineStatus) MS.engineStatus.show(p); });
         api.on('audio_card_added', function (p) {
             toast(tx(p.selected ? 'shell.scheda_audio_ricollegata' : 'shell.scheda_audio_rilevata', { name: p.name }), 'ok', 10000);
         });

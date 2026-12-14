@@ -193,9 +193,9 @@
         return msg;
     }
 
-    // Synth Mug-73 e JACK (campo `engine` di /api/audio_devices; letti da startfluid.sh, sez. 8).
+    // JACK e livello di Mug-73 (campo `engine` di /api/audio_devices). I motori partono da soli (engines.py).
     var ENGINE_RATES = [44100, 48000], ENGINE_PERIODS = [64, 128, 256, 512, 1024], ENGINE_NPERIODS = [2, 3, 4];
-    var ENGINE_DEFAULTS = { available: false, mug73_available: false, organ_available: false, epiano_available: false, solina_available: false, dx7_available: false, cguitar_available: false, fallback: false, mug73: false, organ: false, epiano: false, solina: false, dx7: false, cguitar: false, audio_rate: 48000, jack_period: 128, jack_periods: 3, mug73_outputs: '1,2', mug73_level_db: 0 };
+    var ENGINE_DEFAULTS = { available: false, mug73_available: false, fallback: false, audio_rate: 48000, jack_period: 128, jack_periods: 3, mug73_outputs: '1,2', mug73_level_db: 0 };
 
     function engineView(body) {
         var e = isObj(body) && isObj(body.engine) ? body.engine : {};
@@ -203,19 +203,6 @@
         Object.keys(ENGINE_DEFAULTS).forEach(function (k) { v[k] = ENGINE_DEFAULTS[k]; });
         v.available = e.available === true;
         v.mug73_available = v.available && e.mug73_available === true;
-        v.mug73 = e.mug73 === true;
-        v.organ_available = v.available && e.organ_available === true;
-        v.organ = e.organ === true;
-        v.epiano_available = v.available && e.epiano_available === true;
-        v.epiano = e.epiano === true;
-        v.solina_available = v.available && e.solina_available === true;
-        v.solina = e.solina === true;
-        v.dx7_available = v.available && e.dx7_available === true;
-        v.dx7 = e.dx7 === true;
-        ['cguitar'].forEach(function (k) {
-            v[k + '_available'] = v.available && e[k + '_available'] === true;
-            v[k] = e[k] === true;
-        });
         v.fallback = e.fallback === true;
         if (ENGINE_RATES.indexOf(e.audio_rate) >= 0) v.audio_rate = e.audio_rate;
         if (ENGINE_PERIODS.indexOf(e.jack_period) >= 0) v.jack_period = e.jack_period;
@@ -245,7 +232,7 @@
     function engineChanges(view, form) {
         var body = {};
         if (!view || !form) return body;
-        ['mug73', 'organ', 'epiano', 'solina', 'dx7', 'cguitar', 'audio_rate', 'jack_period', 'jack_periods', 'mug73_outputs'].forEach(function (k) {
+        ['audio_rate', 'jack_period', 'jack_periods', 'mug73_outputs'].forEach(function (k) {
             if (form[k] !== undefined && form[k] !== view[k]) body[k] = form[k];
         });
         return body;
@@ -755,10 +742,10 @@
                 var table = h('table', { class: 'st-matrix' });
                 var hr = h('tr', null, [h('th', { scope: 'col', class: 'st-mx-corner', text: tx('settings.uscite') })]);
                 view.sources.forEach(function (s) {
-                    var off = (s.id === 'mug73' && !view.mug73) || (s.id === 'organ' && !view.organ) || (s.id === 'epiano' && !view.epiano) || (s.id === 'solina' && !view.solina) || (s.id === 'dx7' && !view.dx7)
-                        || (s.id === 'cguitar' && !view.cguitar);
-                    var idle = s.id === 'matape' && !s.present;       // gira solo con le tracce audio: assente e' normale
-                    var sub = !j.running || idle ? '' : off ? tx('settings.spento') : !s.present ? tx('settings.non_avviato') : mism.indexOf(s.id) >= 0
+                    var engine = s.id !== 'fluidsynth' && s.id !== 'matape';
+                    var off = engine && !view[s.id];                         // non installato
+                    var idle = (s.id === 'matape' || engine) && !s.present;  // parte quando serve: assente e' normale
+                    var sub = !j.running ? '' : off ? tx('settings.non_installato') : idle ? (engine ? tx('settings.a_richiesta') : '') : !s.present ? tx('settings.non_avviato') : mism.indexOf(s.id) >= 0
                         ? tx('settings.in_uso_3') + (s.live.map(pairLabel).join(', ') || tx('settings.nessuna')) + (s.irregular ? tx('settings.altri') : '') : '';
                     hr.appendChild(h('th', { scope: 'col', 'data-off': off || (j.running && !s.present && !idle) ? 'true' : null }, [
                         h('span', { text: s.label }), sub ? h('small', { text: sub }) : null]));
@@ -899,12 +886,6 @@
 
             // JACK (FluidSynth instradabile sulle uscite della scheda) e, sopra JACK, il synth Mug-73.
             var engState = null, channelsOf = {};
-            var engOn = h('input', { type: 'checkbox', id: 'st-mug73', disabled: true });
-            var organOn = h('input', { type: 'checkbox', id: 'st-organ', disabled: true });
-            var epianoOn = h('input', { type: 'checkbox', id: 'st-epiano', disabled: true });
-            var solinaOn = h('input', { type: 'checkbox', id: 'st-solina', disabled: true });
-            var dx7On = h('input', { type: 'checkbox', id: 'st-dx7', disabled: true });
-            var cguitarOn = h('input', { type: 'checkbox', id: 'st-cguitar', disabled: true });
             function numSelect(id, values, fmt) {
                 return h('select', { id: id, class: 'ms-select', disabled: true },
                     values.map(function (v) { return h('option', { value: String(v), text: fmt(v) }); }));
@@ -922,12 +903,6 @@
             }
             function drawSwitches() {
                 if (!engState) return;
-                organOn.disabled = !engState.organ_available;
-                epianoOn.disabled = !engState.epiano_available;
-                solinaOn.disabled = !engState.solina_available;
-                dx7On.disabled = !engState.dx7_available;
-                cguitarOn.disabled = !engState.cguitar_available;
-                engOn.disabled = !engState.mug73_available;
                 [rateSel, periodSel, nperSel].forEach(function (c) { c.disabled = !engState.available; });
             }
             [rateSel, periodSel, nperSel].forEach(function (s) { s.addEventListener('change', drawLatency); });
@@ -960,25 +935,10 @@
             });
             host.appendChild(card(tx('settings.synth_mug_73'), [
                 engNote,
-                h('label', { class: 'st-check', for: 'st-mug73' }, [engOn, h('span', { text: tx('settings.attiva_mug_73_accende_anche') })]),
                 field(tx('settings.volume_rispetto_a_fluidsynth'), lvSel, 'st-mug73-level'),
                 note(tx('settings.a_0_db_mug_73')),
                 lvOut]));
-            host.appendChild(card(tx('live.organo'), [
-                note(tx('settings.organo_nota')),
-                h('label', { class: 'st-check', for: 'st-organ' }, [organOn, h('span', { text: tx('settings.attiva_organo') })])]));
-            host.appendChild(card(tx('live.piano_elettrico'), [
-                note(tx('settings.piano_elettrico_nota')),
-                h('label', { class: 'st-check', for: 'st-epiano' }, [epianoOn, h('span', { text: tx('settings.attiva_piano_elettrico') })])]));
-            host.appendChild(card('Solina', [
-                note(tx('settings.solina_nota')),
-                h('label', { class: 'st-check', for: 'st-solina' }, [solinaOn, h('span', { text: tx('settings.attiva_solina') })])]));
-            host.appendChild(card('DX7', [
-                note(tx('settings.dx7_nota')),
-                h('label', { class: 'st-check', for: 'st-dx7' }, [dx7On, h('span', { text: tx('settings.attiva_dx7') })])]));
-            host.appendChild(card(tx('settings.chitarre'), [
-                note(tx('settings.chitarre_nota')),
-                h('label', { class: 'st-check', for: 'st-cguitar' }, [cguitarOn, h('span', { text: tx('settings.attiva_cguitar') })])]));
+            host.appendChild(card(tx('settings.strumenti_a_richiesta'), [note(tx('settings.strumenti_a_richiesta_nota'))]));
             var matrix = routesCard(host, gen);
             host.appendChild(card(tx('settings.riavvio'), [
                 note(tx('settings.salvare_riavvia_il_servizio_matsyn')),
@@ -1007,12 +967,6 @@
                     (r0.body.devices || []).forEach(function (d) { if (isObj(d)) channelsOf[String(d.id)] = +d.channels || 0; });
                     engState = engineView(r0.body);
                     jackWarn.hidden = !engState.fallback;
-                    engOn.checked = engState.mug73;
-                    organOn.checked = engState.organ;
-                    epianoOn.checked = engState.epiano;
-                    solinaOn.checked = engState.solina;
-                    dx7On.checked = engState.dx7;
-                    cguitarOn.checked = engState.cguitar;
                     lvSel.value = String(Math.round(engState.mug73_level_db / 2) * 2);
                     lvSel.disabled = !engState.mug73_available;
                     rateSel.value = String(engState.audio_rate);
@@ -1037,8 +991,7 @@
                 var body = {};
                 if (audioState && audioSel.value && audioSel.value !== audioState.current) body.audio = audioSel.value;
                 if (engState && engState.available) {
-                    var eb = engineChanges(engState, { mug73: engOn.checked, organ: organOn.checked, epiano: epianoOn.checked, solina: solinaOn.checked, dx7: dx7On.checked,
-                                                      cguitar: cguitarOn.checked, audio_rate: +rateSel.value, jack_period: +periodSel.value,
+                    var eb = engineChanges(engState, { audio_rate: +rateSel.value, jack_period: +periodSel.value,
                                                       jack_periods: +nperSel.value });
                     Object.keys(eb).forEach(function (k) { body[k] = eb[k]; });
                 }

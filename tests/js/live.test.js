@@ -821,6 +821,7 @@ test('nextSource: Pi -> Tastiera -> Mug-73 -> Pi, saltando quelle non pronte', (
 test('deviceReady: uscita registrata e presente', () => {
     assert.equal(live.deviceReady({ output: { client: 'Mug-73', port: 'Mug-73' }, status: { output: 'available' } }), true);
     assert.equal(live.deviceReady({ output: { client: 'Mug-73', port: 'Mug-73' }, status: { output: 'missing' } }), false);
+    assert.equal(live.deviceReady({ output: { client: 'DX7', port: 'DX7' }, status: { output: 'loading' } }), true);
     assert.equal(live.deviceReady({ output: null }), false);
     assert.equal(live.deviceReady(null), false);
 });

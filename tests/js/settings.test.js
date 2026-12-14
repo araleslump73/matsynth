@@ -167,10 +167,10 @@ test('settings.js: ogni richiesta passa da MatSynth.api e nessun riavvio parte d
 });
 
 test('engineView: predefiniti per campi assenti o non validi', () => {
-    assert.deepEqual(S.engineView({}), { available: false, mug73_available: false, organ_available: false, epiano_available: false, solina_available: false, dx7_available: false, cguitar_available: false, fallback: false, mug73: false, organ: false, epiano: false, solina: false, dx7: false, cguitar: false, audio_rate: 48000, jack_period: 128, jack_periods: 3, mug73_outputs: '1,2', mug73_level_db: 0 });
+    assert.deepEqual(S.engineView({}), { available: false, mug73_available: false, fallback: false, audio_rate: 48000, jack_period: 128, jack_periods: 3, mug73_outputs: '1,2', mug73_level_db: 0 });
     const v = S.engineView({ engine: { available: true, mug73: true, audio_rate: 44100, jack_period: 100, jack_periods: 2, mug73_outputs: '3,4' } });
-    assert.deepEqual(v, { available: true, mug73_available: false, organ_available: false, epiano_available: false, solina_available: false, dx7_available: false, cguitar_available: false, fallback: false, mug73: true, organ: false, epiano: false, solina: false, dx7: false, cguitar: false, audio_rate: 44100, jack_period: 128, jack_periods: 2, mug73_outputs: '3,4', mug73_level_db: 0 });
-    assert.equal(S.engineView({ engine: { mug73: 'true' } }).mug73, false);
+    assert.deepEqual(v, { available: true, mug73_available: false, fallback: false, audio_rate: 44100, jack_period: 128, jack_periods: 2, mug73_outputs: '3,4', mug73_level_db: 0 });
+    assert.equal(S.engineView({ engine: { mug73_available: true } }).mug73_available, false);     // senza JACK
 });
 
 test('latencyMs: periodo x periodi / frequenza', () => {
@@ -189,10 +189,10 @@ test('outputPairs: coppie consecutive, valore salvato sempre presente', () => {
 
 test('engineChanges: solo i campi cambiati', () => {
     const view = S.engineView({ engine: { available: true, mug73: true } });
-    assert.deepEqual(S.engineChanges(view, { mug73: true, audio_rate: 48000, jack_period: 256, jack_periods: 3, mug73_outputs: '3,4' }),
+    assert.deepEqual(S.engineChanges(view, { audio_rate: 48000, jack_period: 256, jack_periods: 3, mug73_outputs: '3,4' }),
         { jack_period: 256, mug73_outputs: '3,4' });
     assert.deepEqual(S.engineChanges(view, {}), {});
-    assert.deepEqual(S.engineChanges(null, { mug73: false }), {});
+    assert.deepEqual(S.engineChanges(null, { jack_period: 64 }), {});
 });
 
 const ROUTES_BODY = {

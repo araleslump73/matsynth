@@ -273,7 +273,7 @@
 
     // Lo strumento c'e' e la sua uscita MIDI e' presente adesso? (voce di /api/midi/devices)
     function deviceReady(dev) {
-        return !!(dev && dev.output && (!dev.status || dev.status.output === 'available'));
+        return !!(dev && dev.output && (!dev.status || dev.status.output === 'available' || dev.status.output === 'loading'));     // loading: parte quando lo si sceglie
     }
 
     // Frazione 0-1 di un fader verticale da una posizione: in alto = 1. `rect` = {top, height}.

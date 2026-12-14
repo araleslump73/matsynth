@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'home', 'matteo
 
 import jack_routes
 import midi_router
+import engines
 import organ_link
 import organ_params as op
 import project_store as ps
@@ -387,10 +388,8 @@ class OrganProcessTest(unittest.TestCase):
         self.assertEqual(self.killed, [(42, organ_link.signal.SIGTERM)])
         self.assertEqual(self.started, [organ_link.DEFAULT_ARGV])
         self.assertIn('midi.port=a2j:Midi Through.*capture.*', organ_link.DEFAULT_ARGV)
-        startup = open(os.path.join(os.path.dirname(__file__), '..', 'home', 'matteo', 'startfluid.sh')).read()
-        self.assertIn('"$SETBFREE_BIN" "midi.port=a2j:Midi Through.*capture.*" jack.out.left=system:playback_1 '
-                      'jack.out.right=system:playback_2', startup)
-        self.assertIn('SETBFREE_BIN=' + organ_link.OWN_BINARY, startup)      # stesso setBfree di MatSynth
+        # la prima accensione (engines.py) usa la stessa riga e lo stesso setBfree
+        self.assertEqual(engines.commands('organ', {})[-1][0], [organ_link.binary()] + organ_link.DEFAULT_ARGV[1:])
         self.assertEqual([ph for ph, _i in self.phases], ['stopping', 'starting', 'connecting', 'done'])
         self.assertEqual(self.after, [True])
         self.assertFalse(p.busy())

@@ -315,7 +315,7 @@
         return { name: name, detail: 'Bank ' + s.bank + tx('part_panel.programma_2') + s.program };
     }
 
-    var STATUS_TEXT = { available: tx('part_panel.disponibile'), missing: tx('part_panel.assente'), ambiguous: tx('part_panel.ambigua'), unbound: tx('part_panel.non_associato'), offline: tx('part_panel.errore') };
+    var STATUS_TEXT = { available: tx('part_panel.disponibile'), missing: tx('part_panel.assente'), ambiguous: tx('part_panel.ambigua'), unbound: tx('part_panel.non_associato'), offline: tx('part_panel.errore'), loading: tx('part_panel.in_caricamento') };
     function statusText(st) { return STATUS_TEXT[st] || (st ? String(st) : tx('part_panel.sconosciuto')); }
 
     function partNames(ids, except) {
@@ -333,7 +333,7 @@
             else if (c.type === 'double_monitor') notes.push({ level: 'warn', code: 'double_monitor', text: tx('part_panel.monitor_doppio_con') + others + tx('part_panel.ogni_nota_suona_due_volte') });
         });
         if (runtime) {
-            if (runtime.destination_status && runtime.destination_status !== 'available') {
+            if (runtime.destination_status && runtime.destination_status !== 'available' && runtime.destination_status !== 'loading') {
                 notes.push({ level: 'warn', code: 'destination_status', text: tx('part_panel.destinazione') + statusText(runtime.destination_status) + tx('part_panel.le_modifiche_vengono_salvate_ma') });
             }
             if (part && part.input && part.input.device_alias && runtime.input_status && runtime.input_status !== 'available') {
@@ -1327,7 +1327,7 @@
                 var delivery = applied ? applied.delivery : null;
                 if (pid === partId) {
                     if (delivery === 'failed') say(tx('part_panel.configurazione_salvata_ma_invio_no'), 'warn');
-                    else if (delivery === 'skipped') say(tx('part_panel.destinazione_non_disponibile_confi'), 'warn');
+                    else if (delivery === 'skipped' && applied.destination_status !== 'loading') say(tx('part_panel.destinazione_non_disponibile_confi'), 'warn');
                     else if (applied && applied.warnings && applied.warnings.length) say(applied.warnings[0].message, 'warn');
                     else say(okText + tx('part_panel.inviato_non_verificato_sullo_strum'), 'ok');
                 }

@@ -152,7 +152,8 @@ class JackTest(unittest.TestCase):
     def test_apply_reports_missing_client_and_too_few_outputs(self):
         j = FakeJack(outputs=2, clients={'fluidsynth': ['fluidsynth:left', 'fluidsynth:right']})
         res = jr.apply({'fluidsynth': ['1,2', '3,4'], 'mug73': ['1,2']}, jack_factory=j)
-        self.assertEqual(res['missing'], ['mug73'])
+        self.assertEqual(res['missing'], [])                  # motore spento: e' normale
+        self.assertEqual(jr.apply({'fluidsynth': ['1,2']}, jack_factory=FakeJack(clients={}))['missing'], ['fluidsynth'])
         self.assertEqual(j.conn['fluidsynth:left'], {P(1)})
         self.assertTrue(any('2 uscite' in e for e in res['errors']))
 
@@ -213,13 +214,13 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self._run({'mug73': True, 'fx': {'v': 2, 'instances': []}}, j), 0)
         self.assertEqual(j.conn['fluidsynth:left'], {P(1)})
 
-    def test_saved_routes_applied_and_mug73_skipped_when_off(self):
+    def test_saved_routes_applied_to_every_engine_that_is_running(self):
         j = FakeJack()
         j.conn['Mug-73:out_l'] = {P(1)}
         rc = self._run({'mug73': False, 'audio_routes': {'fluidsynth': ['3,4'], 'mug73': ['5,6']}}, j)
         self.assertEqual(rc, 0)
         self.assertEqual(j.conn['fluidsynth:left'], {P(3)})
-        self.assertEqual(j.conn['Mug-73:out_l'], {P(1)})
+        self.assertEqual(j.conn['Mug-73:out_l'], {P(5)})
 
     def test_default_fx_is_the_old_eq_on_every_source_and_is_applied_with_nothing_saved(self):
         j = FakeJack(matfx=True)

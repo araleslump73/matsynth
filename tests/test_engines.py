@@ -6,9 +6,10 @@ import tempfile
 import unittest
 from unittest import mock
 
-from helpers import make_router      # noqa: F401  (mette matsynth_web in sys.path)
+from helpers import import_app, redirect_app_paths     # mette matsynth_web in sys.path
 
 import engines
+import midi_router
 
 
 class _Child:
@@ -159,7 +160,6 @@ class SetupTest(unittest.TestCase):
 
 class RouterStatusTest(unittest.TestCase):
     def test_engine_status_hides_the_port(self):
-        import midi_router
         router = midi_router.MidiRouter.__new__(midi_router.MidiRouter)
         router._cfg_lock = mock.MagicMock()
         router._devices = {'organ': {'input': None, 'output': {}}}
@@ -168,6 +168,58 @@ class RouterStatusTest(unittest.TestCase):
         self.assertEqual(router.port_status('organ', 'output'), 'available')
         router._engine_status = {'organ': 'loading'}.get
         self.assertEqual(router.port_status('organ', 'output'), 'loading')
+
+
+class AppGlueTest(unittest.TestCase):
+    """Cosa fa app.py attorno a un motore: quali vuole, cosa gli manda quando parte, cosa salva quando si ferma."""
+
+    def setUp(self):
+        self.a = import_app()
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        redirect_app_paths(self.a, tmp)
+        self.sent, self.cc = [], []
+        for target, name, fn in ((self.a.router, 'apply_part', self._record_part),
+                                 (self.a.router, 'send_device', lambda alias, msg: self.cc.append(alias) or True),
+                                 (self.a.jack_routes, 'apply', lambda routes, **kw: self.sent.append('routes')),
+                                 (self.a.router, 'get_parts', self._parts)):
+            p = mock.patch.object(target, name, fn)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _record_part(self, part, send='diff', **kw):
+        self.sent.append(('part', part['part_id'], send))
+
+    def _parts(self):
+        parts = [midi_router.default_part(t) for t in range(16)]
+        for t, alias in ((2, 'dx7'), (5, 'cguitar')):
+            parts[t]['destination'] = {'kind': 'external', 'device_alias': alias, 'channel': 0}
+        return parts
+
+    def test_wanted_follows_the_active_tracks(self):
+        with mock.patch.object(self.a.daw, 'active_tracks', lambda: [0, 2]):
+            self.assertEqual(self.a._engines_wanted(), {'dx7'})
+
+    def test_ready_connects_then_sends_parts_and_controls(self):
+        for key in ('epiano', 'solina', 'dx7', 'cguitar'):
+            self.sent.clear()
+            self.cc.clear()
+            self.a._engine_ready(key)
+            self.assertEqual(self.sent[0], 'routes', key)
+            self.assertIn(key, self.cc)
+        self.assertEqual(self.sent[1:], [('part', 5, 'all')])
+        self.a._engine_changed('dx7', 'ready')
+        self.a._engine_before_stop('dx7')
+
+    def test_mug73_knobs_survive_a_stop(self):
+        block = {'values': {'vol': 0.5}, 'name': 'x', 'level_db': 0}
+        hub = engines.EngineHub(('mug73',), lambda: (), None, None, None)
+        sent = []
+        with mock.patch.object(self.a, 'engine_hub', hub), mock.patch.object(self.a, 'mug73', object()), \
+                mock.patch.object(self.a.mug73_panel, 'request', lambda msgs: sent.append(msgs) or [{'ok': True}]):
+            self.assertIsNone(self.a._apply_mug73(block, []))             # spento: messo da parte, nessun avviso
+            self.assertEqual(sent, [])
+            self.assertEqual(self.a._mug73_capture()[0], block)           # e un salvataggio non lo perde
 
 
 if __name__ == '__main__':
