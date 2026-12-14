@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -102,6 +103,25 @@ class FxApiTest(unittest.TestCase):
             self.assertEqual(self.client.get('/api/fx/comp1/meter').get_json()['gr'], -4.5)
         self.assertEqual(self.client.get('/api/fx/eq1/meter').status_code, 400)
         self.assertEqual(self.client.get('/api/fx/zz9/meter').status_code, 404)
+
+    def test_meters_are_pushed_to_subscribers_until_they_expire(self):
+        self.client.post('/api/fx', json={'type': 'comp'})
+        sio = self.app.socketio.test_client(self.app.app)
+        with mock.patch.object(self.app.fx_link, 'query_gr', lambda i, **k: -4.5), \
+                mock.patch.object(self.app.master_link, 'query', lambda **k: {'on': True}), \
+                mock.patch.object(self.app, 'METER_S', 0.02), mock.patch.object(self.app, 'METER_TTL', 0.3):
+            self.client.post('/api/fx/comp1', json={'on': True})
+            sio.get_received()
+            sio.emit('meters_sub', {'ids': ['master', 'comp1', 'zz9', 7]})
+            time.sleep(0.15)
+            got = [m['args'][0] for m in sio.get_received() if m['name'] == 'meters']
+            self.assertEqual(got[0], {'master': {'on': True}, 'comp1': -4.5, 'zz9': None})
+            time.sleep(0.5)                                             # scaduta: il thread si ferma
+            self.assertEqual((self.app._meter_subs, self.app._meter_task), ({}, None))
+            sio.get_received()
+            sio.emit('meters_sub', None)
+            time.sleep(0.1)
+            self.assertEqual(sio.get_received(), [])
 
     def test_drag_sends_but_does_not_write_then_final_saves(self):
         self._write({'mug73': False})

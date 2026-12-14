@@ -1,6 +1,7 @@
 /* matfx_selftest.c - matfx.c intero contro un JACK finto con poche porte: un grafo che non ci sta deve essere
  * rifiutato (mai un crash, mai porte NULL nel ciclo audio) e quello di prima deve restare. I messaggi di matfx vanno
  * su stderr, l'esito su stdout. */
+#include <math.h>
 #define main matfx_main
 #include "matfx.c"
 #undef main
@@ -51,6 +52,49 @@ static int has_port(const char *name) { for (int i = 0; i < NPORTS; i++) if (P[i
               "S cab1 cab insert 1 delay1\nS delay1 delay insert 1 -\n"              /* 24 porte */
 #define OTHER "G\nS comp1 comp insert 1 -\nS drive1 drive insert 1 -\n"              /* 8 porte, tutte diverse da EQ2 */
 
+static float *buf_of(const char *name) {
+    for (int i = 0; i < NPORTS; i++) if (P[i].live && !strcmp(P[i].name, name)) return P[i].buf;
+    printf("FALLITO: manca la porta %s\n", name); exit(1);
+}
+
+/* Silenzio saltato: l'uscita deve essere quella di un DSP che gira sempre (errore < -100 dB), l'istanza deve addormentarsi
+ * e risvegliarsi al primo campione. `lfo` = effetti con modulazione: dopo il sonno la fase non si confronta. */
+static void gate_test(const char *type, const double *p, int np, const char *params, int lfo) {
+    char g[512];
+    snprintf(g, sizeof g, "G\nS g1 %s insert 1 -\nP g1 %s\n", type, params);
+    send_graph("G\n");
+    send_graph(g);
+    int t = g_live->s[0].d->type;
+    void *ref = calloc(1, FX_DSP[t].size);
+    FX_DSP[t].init(ref, g_fs);
+    FX_DSP[t].set(ref, g_fs, p, np);
+    float *in[2] = { buf_of("g1_in_L"), buf_of("g1_in_R") }, *out[2] = { buf_of("g1_out_L"), buf_of("g1_out_R") };
+    float rl[256], rr[256], il[256], err = 0, woke = 0;
+    int slept = 0;
+    static const float zero[256];
+    FX_DSP[t].proc(ref, zero, zero, rl, rr, 256);        /* send_graph ha gia' fatto girare un periodo */
+    const int blocks = 48000 * 16 / 256, second = 48000 * 14 / 256;
+    for (int b = 0; b < blocks; b++) {
+        for (int k = 0; k < 256; k++)
+            il[k] = (b < 40 || (b >= second && b < second + 40)) ? 0.5f * sinf((float)(b * 256 + k) * 0.03f) : 0.0f;
+        memcpy(in[0], il, sizeof il); memcpy(in[1], il, sizeof il);
+        process(256, NULL);
+        FX_DSP[t].proc(ref, il, il, rl, rr, 256);
+        int asleep = g_live->s[0].d->quiet >= (int32_t)(FX_HOLD_S * g_fs);
+        slept |= asleep;
+        for (int k = 0; k < 256; k++) {
+            float e = fmaxf(fabsf(out[0][k] - rl[k]), fabsf(out[1][k] - rr[k]));
+            if (!lfo || b < second) err = fmaxf(err, e);
+            if (b >= second) woke = fmaxf(woke, fabsf(out[0][k]));
+        }
+    }
+    CHECK(err < 1e-5f, "silenzio %s: errore %g", type, err);
+    CHECK(slept, "silenzio %s: non si e' mai fermato", type);
+    CHECK(woke > 0.05f, "silenzio %s: non si risveglia (%g)", type, woke);
+    if (FX_DSP[t].done) FX_DSP[t].done(ref);
+    free(ref);
+}
+
 int main(void) {
     g_fs = 48000;
     master_init(&g_master, g_fs);
@@ -87,6 +131,11 @@ int main(void) {
     strcat(g, "M 1 0 1\n");
     send_graph(g);
     CHECK(g_live && g_live->n == 8 && g_live->master && ports() == 1 + 8 * 18 + 4, "caso peggiore: porte %d", ports());
+
+    static const double DLY[] = { 1.0, 0.02, 0.6, 0.8, 0.0 }, REV[] = { 0.5, 0.7, 0.5 }, CHO[] = { 0.3, 0.5, 0.5, 0.0 };
+    gate_test("delay", DLY, 5, "1 0.02 0.6 0.8 0", 0);             /* ripetizioni a 1,5 s: non vanno tagliate */
+    gate_test("rev", REV, 3, "0.5 0.7 0.5", 0);
+    gate_test("chorus", CHO, 4, "0.3 0.5 0.5 0", 1);
 
     printf(fails ? "matfx_selftest: %d prove fallite\n" : "matfx_selftest: tutto ok\n", fails);
     return fails != 0;

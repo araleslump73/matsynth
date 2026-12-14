@@ -1,7 +1,26 @@
+import os
+import sys
+
+if os.environ.get('MATSYNTH_TRACEMALLOC'):       # prima di ogni altro import: conta anche quelli
+    import tracemalloc
+    import signal
+    tracemalloc.start()
+
+    def _dump_memory(*_):                         # kill -USR1 <pid>: le righe che occupano piu' RAM
+        stats = tracemalloc.take_snapshot().statistics('lineno')
+        print(f'[Memoria] totale {sum(s.size for s in stats) / 1e6:.1f} MB')
+        for stat in stats[:30]:
+            print(f'[Memoria] {stat}', flush=True)
+
+    signal.signal(signal.SIGUSR1, _dump_memory)
+
+# Socket.IO carica requests (con chardet, urllib3, idna) solo per il suo lato CLIENT, che qui non c'e': vietarlo
+# prima dell'import risparmia ~7,5 MB di RAM sul Pi Zero 2 W.
+sys.modules['requests'] = None
+
 from flask import Flask, render_template, request, jsonify, send_file, Response
 from flask_socketio import SocketIO, emit
 import socket
-import os
 import errno
 import shlex
 import io
@@ -11,6 +30,8 @@ import subprocess
 import threading
 import copy
 import functools
+import gc
+import re
 import shutil
 import mido
 import audio_cards
@@ -770,9 +791,39 @@ def _inject_lang():
     return {'lang': lang, 'lang_version': ui_lang.version(),
             't': lambda key, **params: ui_lang.translate(lang, key, **params)}
 
+STATIC_CACHE = 'public, max-age=31536000, immutable'
+
+
+def asset(name):
+    """Indirizzo di un file statico con la versione (data di modifica): il browser lo tiene in cache senza
+    richiederlo a ogni caricamento, e un file aggiornato (anche con deploy senza riavvio) cambia indirizzo."""
+    try:
+        stamp = os.stat(os.path.join(app.static_folder, name)).st_mtime_ns // 1_000_000
+    except OSError:
+        return f'/static/{name}'
+    return f'/static/{name}?v={stamp}'
+
+
+_STATIC_REF = re.compile(r'\b(src|href)="/static/([^"?]+\.(?:js|css))"')
+
+
+def versioned_page(template, **context):
+    """render_template con `?v=` su tutti i .js e .css di /static (i template restano con l'indirizzo semplice)."""
+    return _STATIC_REF.sub(lambda m: f'{m[1]}="{asset(m[2])}"', render_template(template, **context))
+
+
+@app.after_request
+def _cache_versioned_static(resp):
+    version = request.args.get('v')
+    if version and resp.status_code in (200, 304) and request.path.startswith('/static/') \
+            and asset(request.path[len('/static/'):]) == f'{request.path}?v={version}':
+        resp.headers['Cache-Control'] = STATIC_CACHE
+    return resp
+
+
 @app.route('/')
 def index():
-    return render_template('index.html', files=_sf_files())
+    return versioned_page('index.html', files=_sf_files())
 
 # Lingua dell'interfaccia: una per tutto il dispositivo (vale anche per il pannello di Mug-73). Il cambio
 # ricarica la pagina nel browser: i testi si leggono una sola volta, all'avvio, da /lang.js.
@@ -807,7 +858,7 @@ def lang_js():
 
 @app.route('/settings')
 def settings():
-    return render_template('settings.html')
+    return versioned_page('settings.html')
 
 @app.route('/list_sf2')
 def list_sf2():
@@ -976,7 +1027,7 @@ def api_capture_current_config():
 @app.route('/presets')
 def presets_page():
     """Pagina per la gestione dei preset"""
-    return render_template('presets.html')
+    return versioned_page('presets.html')
 
 @app.route('/api/presets/list')
 def api_presets_list():
@@ -1698,6 +1749,62 @@ def api_fx_meter(fx_id):
     if inst['type'] != 'comp':
         return _respond(err('BAD_REQUEST', 'solo il compressore ha un meter', {'field': 'fx'}, http=400))
     return jsonify(ok(gr=fx_link.query_gr(fx_id) if inst['on'] else None))
+
+# Misuratori: un solo thread li legge da matfx e li spinge alle pagine iscritte (api.meter), solo finche' ce ne sono.
+METER_S = 0.2
+METER_TTL = 3.0                               # la pagina rinnova ogni 2 s
+_meter_subs = {}                              # sid -> (ids, scadenza)
+_meter_lock = threading.Lock()
+_meter_task = None
+
+def _meter_values(ids):
+    comps = {i['id']: i for i in _fx_current_list() if i['type'] == 'comp' and i['on']}
+    out = dict.fromkeys(ids)
+    for i in ids:
+        if i == 'master':
+            out[i] = master_link.query()
+        elif i in comps:
+            out[i] = fx_link.query_gr(i)
+    return out
+
+def _meter_push():
+    """Un giro: toglie le iscrizioni scadute e spedisce i valori. -> False se non c'e' piu' nessuno."""
+    global _meter_task
+    with _meter_lock:
+        now = time.monotonic()
+        for sid, (_, until) in list(_meter_subs.items()):
+            if until < now:
+                del _meter_subs[sid]
+        if not _meter_subs:
+            _meter_task = None
+            return False
+        subs = [(sid, ids) for sid, (ids, _) in _meter_subs.items()]
+    values = _meter_values({i for _, ids in subs for i in ids})
+    for sid, ids in subs:
+        socketio.emit('meters', {i: values[i] for i in ids}, to=sid)
+    return True
+
+def _meter_loop():
+    alive = True
+    while alive:
+        socketio.sleep(METER_S)
+        try:
+            alive = _meter_push()
+        except Exception as e:                # un giro andato male non ferma i misuratori
+            print(f"[meters] {e}")
+
+@socketio.on('meters_sub')
+def on_meters_sub(data=None):
+    global _meter_task
+    ids = data.get('ids') if isinstance(data, dict) else None
+    ids = [i for i in ids[:16] if isinstance(i, str)] if isinstance(ids, list) else []
+    with _meter_lock:
+        if not ids:
+            _meter_subs.pop(request.sid, None)
+            return
+        _meter_subs[request.sid] = (ids, time.monotonic() + METER_TTL)
+        if _meter_task is None:
+            _meter_task = socketio.start_background_task(_meter_loop)
 
 @app.route('/api/fx/<fx_id>', methods=['DELETE'])
 def api_fx_delete(fx_id):
@@ -7223,5 +7330,7 @@ engine_hub.start_thread()
 if __name__ == '__main__':
     audio_import.remove_leftovers(AUDIO_TRACKS_DIR)
     _audio_cleanup()
+    gc.collect()
+    gc.freeze()                       # moduli e tabelle fuori dalle raccolte: pause del GC piu' corte durante il Play
     print("Starting server with WebSocket support...")
     socketio.run(app, host='0.0.0.0', port=5000, debug=False, allow_unsafe_werkzeug=True)

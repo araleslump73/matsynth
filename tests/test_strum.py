@@ -2,6 +2,7 @@
 import os
 import re
 import sys
+import time
 import unittest
 
 import mido
@@ -600,6 +601,22 @@ class RouterRingTest(unittest.TestCase):
         # il 59 e' smorzato dal plettro, il 52 e' stato ripizzicato senza che nessuno lo spegnesse prima
         self.assertEqual([(m.type, m.note) for m in out.notes() if m.note == 52], [('note_on', 52), ('note_off', 52), ('note_on', 52)])
 
+    def test_a_damped_string_played_live_is_really_closed(self):
+        p = _guitar_part(speed=127)
+        p['cc'][strum.KEY_OF['ring']] = 127                   # 400 ms: il cambio d'accordo trova il 59 che suona
+        router, out = self._router(p)
+
+        def play(typ, note, vel):                             # come i tasti suonati dal vivo
+            router.send_track(0, mido.Message(typ, channel=0, note=note, velocity=vel), live=True)
+        for n in (52, 59):
+            play('note_on', n, 100)
+        self.assertTrue(wait_until(lambda: len(out.notes()) == 2, timeout=2))
+        time.sleep(0.2)                                       # oltre LATE_MS: il prossimo e' un accordo nuovo
+        for n in (52, 59):
+            play('note_off', n, 0)
+        play('note_on', 52, 100)
+        self.assertTrue(wait_until(lambda: any(m.type == 'note_off' and m.note == 59 for m in out.notes()), timeout=2))
+
     def test_param_keys_are_valid_part_controls(self):
         for k in strum.PARAM_KEYS:
             self.assertIn(k, midi_router.CC_KEYS)
@@ -953,6 +970,19 @@ class RouterRhythmTest(unittest.TestCase):
             elif m.type in ('note_off', 'note_on'):
                 sounding.discard(m.note)
         self.assertEqual(sounding, set())                               # e nessuna nota resta appesa
+
+    def test_a_string_of_an_overtaken_stroke_does_not_stay_on(self):
+        import time
+        parts = midi_router.default_parts()
+        parts[0] = _guitar_part(strum_v=80)
+        router, be = make_router(parts=parts, console=lambda cmd: True)
+        ctx = (None, True)
+        # una pennata lenta; prima che arrivi alla corda 55 la mano ne da' un'altra che la smorza
+        router._rhythm_go(0, 0, [(0.0, 48, 100, ctx), (0.08, 55, 100, ctx)], None, None)      # noqa: SLF001
+        router._rhythm_go(0, 0, [(0.0, 48, 0, ctx), (0.0, 55, 0, ctx), (0.0, 50, 100, ctx)], None, None)    # noqa: SLF001
+        time.sleep(0.2)
+        on = [m.note for m in be.outputs[FLUID_NAME].notes() if m.type == 'note_on' and m.velocity]
+        self.assertEqual(on, [48, 50])
 
     def test_follow_the_drums(self):
         p = _guitar_part(strum_v=80)

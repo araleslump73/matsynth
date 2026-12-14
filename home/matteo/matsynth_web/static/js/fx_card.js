@@ -205,7 +205,7 @@
                 }
                 if (grText) grText.textContent = db < -0.4 ? Math.round(db * 10) / 10 + ' dB' : '';
             }
-            // Meter del compressore: una richiesta ogni 160 ms solo mentre la scheda e' in pagina, accesa e visibile.
+            // Meter del compressore (api.meter, spinto ogni 200 ms) solo mentre la scheda e' in pagina, accesa e visibile.
             // Come il Master di Live: la richiesta successiva parte solo a risposta arrivata (mai due insieme).
             var meterTimer = null, meterOn = false;
             function meterWanted() { return type === 'comp' && card.on && card.enabled && card.el.isConnected && !doc.hidden; }
@@ -213,10 +213,10 @@
                 meterTimer = null;
                 if (!meterOn) return;
                 if (!meterWanted()) { meterTimer = root.setTimeout(meterTick, 400); return; }     // in pausa: ricontrolla piano
-                opts.api.request('GET', '/api/fx/' + card.id + '/meter').then(function (r) {
+                opts.api.meter(card.id).then(function (gr) {
                     if (!meterOn) return;
-                    paintGr(r.ok && r.body && typeof r.body.gr === 'number' ? r.body.gr : 0);
-                    meterTimer = root.setTimeout(meterTick, 160);
+                    paintGr(typeof gr === 'number' ? gr : 0);
+                    meterTimer = root.setTimeout(meterTick, 100);
                 });
             }
             function meterSync() {

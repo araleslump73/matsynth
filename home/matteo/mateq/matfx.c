@@ -29,6 +29,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <jack/jack.h>
+#include <math.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -42,6 +43,11 @@
 
 #define FX_T_COMP 2
 #define FX_MAXN 8192                     /* periodo massimo gestito (campioni) */
+#define FX_QUIET 1e-6f                   /* -120 dBFS: sotto e' silenzio */
+#define FX_HOLD_S 2.0                    /* silenzio in ingresso E in uscita prima di saltare il DSP: piu' del delay
+                                            piu' lungo (1,5 s), o si perderebbero le ripetizioni */
+#define FX_SETTLE_S 8.0                  /* in piu' dopo un cambio di parametri: il tempo del delay scivola fino a 7,5 s
+                                            e non deve restare a meta' strada */
 
 typedef struct {                         /* stato del DSP di un'istanza: sopravvive ai cambi di grafo */
     char id[FX_IDLEN];
@@ -50,6 +56,7 @@ typedef struct {                         /* stato del DSP di un'istanza: sopravv
     char sname[FX_MAXSRC][FX_IDLEN];     /* livelli di send per nome di sorgente (solo thread di controllo li crea) */
     _Atomic float slvl[FX_MAXSRC];
     int nsname;
+    _Atomic int32_t quiet;               /* campioni di silenzio di fila; negativo dopo un cambio di parametri */
 } dsp_t;
 
 typedef struct {
@@ -86,6 +93,16 @@ static int g_nports;
 
 /* ═══════════ thread audio ═══════════ */
 
+static int fx_silent(const float *a, const float *b, uint32_t n) {
+    float m = 0.0f;                                  /* senza uscite anticipate: cosi' il compilatore vettorizza */
+    for (uint32_t k = 0; k < n; k++) {
+        float x = fabsf(a[k]), y = fabsf(b[k]);
+        m = x > m ? x : m;
+        m = y > m ? y : m;
+    }
+    return m <= FX_QUIET;
+}
+
 static int process(jack_nframes_t n, void *arg) {
     (void)arg;
     if (!g_ftz_done) { rev_set_ftz(); g_ftz_done = 1; }       /* il registro FPCR e' del thread audio di JACK */
@@ -115,8 +132,18 @@ static int process(jack_nframes_t n, void *arg) {
         float *o0 = p0, *o1 = p1;
         int inner = s->next >= 0 || s->tomaster;
         if (inner) { o0 = g_tmp[0]; o1 = g_tmp[1]; memset(p0, 0, n * sizeof(float)); memset(p1, 0, n * sizeof(float)); }
-        if (!s->on) { memset(o0, 0, n * sizeof(float)); memset(o1, 0, n * sizeof(float)); }
-        else FX_DSP[s->d->type].proc(s->d->st, in0, in1, o0, o1, n);
+        dsp_t *d = s->d;
+        int quiet_in = s->on && fx_silent(in0, in1, n);
+        int32_t hold = (int32_t)(FX_HOLD_S * g_fs), quiet = atomic_load_explicit(&d->quiet, memory_order_relaxed);
+        if (!s->on || (quiet_in && quiet >= hold)) {         /* spento, o fermo da un pezzo: la coda e' finita */
+            memset(o0, 0, n * sizeof(float)); memset(o1, 0, n * sizeof(float));
+        } else {
+            FX_DSP[d->type].proc(d->st, in0, in1, o0, o1, n);
+            if (quiet < 0) quiet += (int32_t)n;                        /* assestamento: passa col tempo */
+            else if (!(quiet_in && fx_silent(o0, o1, n))) quiet = 0;
+            else if (quiet < hold) quiet += (int32_t)n;
+            atomic_store_explicit(&d->quiet, quiet, memory_order_relaxed);
+        }
         if (inner) {
             float *t0 = s->next >= 0 ? g_acc[s->next][0] : g_macc[0], *t1 = s->next >= 0 ? g_acc[s->next][1] : g_macc[1];
             for (uint32_t k = 0; k < n; k++) { t0[k] += o0[k]; t1[k] += o1[k]; }
@@ -190,6 +217,7 @@ static int sname_index(dsp_t *d, const char *src) {
 static void set_params(dsp_t *d, const double *p, int np) {
     if (np < FX_TYPES[d->type].np_min) return;
     FX_DSP[d->type].set(d->st, g_fs, p, np > FX_MAXP ? FX_MAXP : np);
+    atomic_store_explicit(&d->quiet, -(int32_t)(FX_SETTLE_S * g_fs), memory_order_relaxed);
 }
 
 static cfg_t *g_live;                                   /* grafo in uso (solo thread di controllo) */

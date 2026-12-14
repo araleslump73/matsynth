@@ -304,3 +304,22 @@ test('command: socket connesso -> solo ack, mai HTTP; disconnesso -> solo HTTP; 
     assert.equal(r.unknown_outcome, true);
     assert.equal(calls.length, 1, 'timeout d\'ack: nessun fallback automatico');
 });
+
+test('meter: una sola iscrizione per tutti, ogni valore spinto risolve chi lo aspetta', async () => {
+    const io = fakeIo();
+    const api = createApi({ io });
+    const sock = api.socket();
+    sock.connected = true;
+    sock.emit = (ev, payload) => { sock.emitted.push({ ev, payload }); };
+    const master = api.meter('master'), a = api.meter('comp1'), b = api.meter('comp1');
+    assert.equal(sock.count('meters'), 1);
+    assert.deepEqual(sock.emitted.at(-1), { ev: 'meters_sub', payload: { ids: ['comp1', 'master'] } });
+    sock.fire('meters', { master: { on: true }, comp1: -4.5 });
+    assert.deepEqual(await Promise.all([master, a, b]), [{ on: true }, -4.5, -4.5]);
+    const sent = sock.emitted.length;
+    const again = api.meter('comp1');                        // stessa iscrizione ancora valida: niente di nuovo
+    assert.equal(sock.emitted.length, sent);
+    sock.fire('meters', { comp1: -1 });
+    assert.equal(await again, -1);
+    assert.equal(await api.meter('master'), null);           // nessun valore: dopo 1 s il ciclo va avanti
+});

@@ -505,6 +505,8 @@ class Strummer:
         self._rghost = {}      # t -> (id, note accese, note spente): passata a vuoto in attesa (annullata dall'accordo)
         self._ghost_id = 0
         self._gfired = []      # id delle ultime passate partite (i loro eventi dopo il primo passano sempre)
+        self._stroke = 0       # numero dell'ultimo colpo dato (new_stroke)
+        self._owner = {}       # t -> {nota: colpo che l'ha toccata per ultimo}
 
     def set_grid(self, grid):
         self._grid = grid
@@ -752,6 +754,22 @@ class Strummer:
             snd |= g[1]
             snd -= g[2]
             self._gfired = self._gfired[-15:] + [gid]
+            return True
+
+    def new_stroke(self):
+        with self._lock:
+            self._stroke += 1
+            return self._stroke
+
+    def stroke_owns(self, t, note, stroke):
+        """Un evento del colpo `stroke` sulla nota sta per partire. -> False se un colpo piu' nuovo l'ha gia' toccata: le
+        sue corde non ancora partite non suonano piu' (partendo dopo il suo note-off resterebbero accese sotto), e i suoi
+        note-off in ritardo non troncano la nota nuova."""
+        with self._lock:
+            owner = self._owner.setdefault(t, {})
+            if owner.get(note, 0) > stroke:
+                return False
+            owner[note] = stroke
             return True
 
     def _bar_tokens(self, t, rh, info, slot):

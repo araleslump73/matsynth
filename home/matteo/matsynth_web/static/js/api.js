@@ -217,6 +217,49 @@
         });
     }
 
+    /* Misuratori (Master, compressori): li spinge il server ('meters', ogni 200 ms) finche' la pagina rinnova
+     * l'iscrizione ('meters_sub'): costa al Pi un terzo di una richiesta per valore. `id` = 'master' o l'id di un
+     * compressore -> promise col prossimo valore, null se non arriva. Chi smette di chiedere smette di riceverli. */
+    var METER_KEEP_MS = 2000;        // l'iscrizione si rinnova ogni tanto (sul server scade dopo 3 s)
+    var METER_WAIT_MS = 1000;
+    var meterWait = {};              // id -> resolve in attesa
+    var meterSeen = {};              // id -> ultima richiesta
+    var meterSent = '', meterSentAt = 0, meterSocket = null;
+
+    function meterData(data) {
+        if (!isObject(data)) return;
+        Object.keys(data).forEach(function (id) {
+            (meterWait[id] || []).splice(0).forEach(function (done) { done(data[id]); });
+        });
+    }
+
+    function meterSubscribe(s) {
+        var now = Date.now();
+        var ids = Object.keys(meterSeen).filter(function (k) { return now - meterSeen[k] < METER_WAIT_MS; }).sort();
+        var key = ids.join(',');
+        if (key === meterSent && now - meterSentAt < METER_KEEP_MS) return;
+        meterSent = key;
+        meterSentAt = now;
+        s.emit('meters_sub', { ids: ids });
+    }
+
+    function meter(id) {
+        return new Promise(function (resolve) {
+            var s = getSocket();
+            if (s && s !== meterSocket) { meterSocket = s; s.on('meters', meterData); }
+            var list = meterWait[id] || (meterWait[id] = []);
+            var timer = setTimeout(function () {
+                list.splice(list.indexOf(done), 1);
+                meterSent = '';                      // forse riconnesso: la prossima richiesta si iscrive di nuovo
+                resolve(null);
+            }, METER_WAIT_MS);
+            function done(v) { clearTimeout(timer); resolve(v); }
+            list.push(done);
+            meterSeen[id] = Date.now();
+            if (s && s.connected) meterSubscribe(s);
+        });
+    }
+
     /* Invio di un file grande, cosi' com'e', con avanzamento (fetch non lo da'). Nessun timeout: la durata
      * dipende da file e rete. `method`: POST se assente. -> {promise, abort()}; la promise non rigetta mai, come request(). */
     function upload(url, file, onProgress, method) {
@@ -268,6 +311,7 @@
         request: request,
         upload: upload,
         emit: emit,
+        meter: meter,
         command: command,
         on: on,
         socket: getSocket,

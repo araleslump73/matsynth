@@ -1343,7 +1343,7 @@
             outLim.classList.toggle('is-working', !!g);
             outLim.style.setProperty('--gr', Math.max(0, Math.min(1, -(Number(gr) || 0) / 12)).toFixed(3));
         }
-        // Una richiesta alla volta, la prossima 250 ms dopo la risposta: il Pi lento non accumula richieste.
+        // Una richiesta alla volta (api.meter, insieme ai compressori): il Pi lento non ne accumula.
         function outWanted() { return !!(outEl && out.m.on && out.available && visible() && !doc.hidden); }
         function outPoll() {
             if (outWanted()) { if (!out.poll && !out.asking) out.poll = root.setTimeout(askMeter, 0); }
@@ -1353,9 +1353,8 @@
             out.poll = null;
             if (!outWanted()) return;
             out.asking = true;
-            var next = function () { out.asking = false; if (outWanted() && !out.poll) out.poll = root.setTimeout(askMeter, 250); };
-            api.request('GET', '/api/master/meter').then(function (r) {
-                var mt = r.ok && r.body ? r.body.meter : null;
+            var next = function () { out.asking = false; if (outWanted() && !out.poll) out.poll = root.setTimeout(askMeter, 100); };
+            api.meter('master').then(function (mt) {
                 if (mt && mt.on && Array.isArray(mt.peak)) showMeter(mt.peak, mt.gr);
                 else showMeter([METER_FLOOR, METER_FLOOR], 0);
                 next();

@@ -33,6 +33,10 @@ from meter_map import MeterMap, MeterError
 import tempo_map
 from tempo_map import TempoMap, TempoError
 
+PLAY_NAP_S = 0.02       # Play: attesa massima senza eventi vicini (Stop sveglia subito)
+PLAY_NAP_REC_S = 0.005  # idem in Record: la posizione che legge lo Stop resta fresca
+PLAY_FINE_S = 0.002     # sotto questa distanza dal prossimo evento si attende a passi di 1 ms
+MSG_MEMO_MAX = 4096     # messaggi MIDI diversi tenuti pronti durante un Play
 TICK_S = 0.25           # daw_tick in Play/Rec: correzione dell'orologio dei client (state.js)
 REC_VIEW_MAX = 256      # note registrate mostrate per tick (vista in Studio durante il Record)
 RECORD_GRACE_S = 0.01   # ignora i primi 10 ms di Record (eventi residui)
@@ -4447,6 +4451,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
         # Record in loop: si gira sui punti fissati alla partenza del take, anche senza altre tracce, e
         # ogni giro riparte all'istante calcolato (lo stesso di _rec_place): note e posizione non scivolano.
         cycle = self._rec_cycle if self.is_recording else None
+        memo = {}                                # byte -> mido.Message gia' decodificato (si invia sempre una copia)
 
         def load():
             events, key = self._playback_events()
@@ -4488,6 +4493,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
                 print(f"[DAW] Riproduzione di {len(all_events) - event_index} eventi da {initial_position:.1f}s")
                 
                 current_time = initial_position
+                done_until = None                       # fin qui gli eventi sono gia' partiti
                 while not self.stop_event.is_set():
                     current_time = initial_position + (time.monotonic() - start_time)
                     if self._drum_live_gen != drum_gen:
@@ -4496,7 +4502,9 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
                         # ne' saltare eventi.
                         gen = self._drum_live_gen
                         all_events, ekey = load()
-                        event_index = bisect.bisect_right(all_events, current_time, key=lambda x: x[0])
+                        event_index = (bisect.bisect_left(all_events, initial_position, key=lambda x: x[0])
+                                       if done_until is None else
+                                       bisect.bisect_right(all_events, done_until, key=lambda x: x[0]))
                         drum_gen = gen
                     if event_index >= len(all_events):
                         # finite le note: senza audio si chiude il giro; con l'audio si aspetta la sua fine
@@ -4527,7 +4535,13 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
                                         event_index += 1
                                         continue
                                     self._played_cc.add((channel, cc))
-                                msg = mido.Message.from_bytes(msg_bytes)
+                                raw = bytes(msg_bytes)
+                                proto = memo.get(raw)
+                                if proto is None:
+                                    proto = mido.Message.from_bytes(raw)
+                                    if len(memo) < MSG_MEMO_MAX:
+                                        memo[raw] = proto
+                                msg = proto.copy()      # send_track cambia il canale e lo strum la trattiene
                                 # Il router rimappa sul canale della destinazione della parte
                                 if hasattr(msg, 'channel'):
                                     send_track(channel, msg, mutable=True, gate=gate)
@@ -4540,14 +4554,25 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
                         else:
                             break
                     
+                    done_until = current_time
+                    # Si dorme fino al prossimo evento (o alla fine del giro / dell'audio), mai oltre il passo
+                    # massimo: lo Stop sveglia subito.
+                    nap = PLAY_NAP_REC_S if self.is_recording else PLAY_NAP_S
+                    due = loop_end_sec
                     if event_index < len(all_events):
-                        next_timestamp = all_events[event_index][0]
-                        sleep_time = min(0.001, max(0, next_timestamp - current_time))
-                        time.sleep(sleep_time)
+                        due = min(due, all_events[event_index][0])
+                    elif audio and not loop_on and audio_end > current_time:
+                        due = min(due, audio_end)
+                    ahead = due - current_time
+                    if ahead < PLAY_FINE_S:
+                        time.sleep(min(0.001, max(0.0, ahead)))
                     else:
-                        # solo audio fino alla fine: non serve svegliarsi mille volte al secondo
-                        time.sleep(0.005 if audio and not loop_on else 0.001)
-                
+                        self.stop_event.wait(min(nap, ahead - 0.001))
+
+                if self.stop_event.is_set() and not self.is_recording:
+                    # posizione esatta dello Stop, non quella dell'ultimo risveglio
+                    self.timeline_position = max(initial_position, initial_position + time.monotonic() - start_time)
+
                 if self.stop_event.is_set():
                     break
                 if not cycle and not self._loop_active():

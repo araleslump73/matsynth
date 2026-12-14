@@ -894,6 +894,7 @@ class MidiRouter:
         self._shared_cc = {}                # alias -> chiavi CC uniche per lo strumento (set_shared_cc)
         self._deferred = _Deferred()
         self._strum = strum.Strummer(time.monotonic)   # strum delle chitarre (strum.py); set_beat_clock gli da' il brano
+        self._ring_ctx = {}          # (t, nota) -> (gate, live) delle corde che risuonano (per lo smorzamento)
         self._audition = {}          # t -> (valore dello stile, note) dell'anteprima dell'editor degli strumming
         self._strings = strings.Strings()              # corde reali delle chitarre del SoundFont (strings.py)
         self._poll_stop = threading.Event()
@@ -1621,6 +1622,7 @@ class MidiRouter:
         if r is None:
             return False
         gen, token = r
+        self._ring_ctx[(t, msg.note)] = (gate, live)         # anche lo smorzamento del plettro deve chiuderla cosi'
         self._deferred.call_later(ring, lambda: self._strum_ring_end(t, msg.note, gen, token, (gate, live)))
         return True
 
@@ -1674,11 +1676,12 @@ class MidiRouter:
                                       'pulses': 0})
 
     def _rhythm_go(self, t, gen, events, step, rh):
+        stroke = self._strum.new_stroke()             # gli eventi di un passo (o dello stop) sono un colpo solo
         for e in events:
             delay, note, vel, ctx = e[:4]
             gid = e[4] if len(e) > 4 else None        # passata a vuoto: parte solo se nessun accordo l'ha annullata
             fire = (lambda n=note, v=vel, c=ctx, g=gid: (g is None or self._strum.ghost_fire(t, g))
-                    and self._rhythm_send(t, n, v, c, gen))
+                    and self._strum.stroke_owns(t, n, stroke) and self._rhythm_send(t, n, v, c, gen))
             if delay <= 0:
                 fire()
             else:
@@ -1735,7 +1738,8 @@ class MidiRouter:
             else:
                 self._deferred.call_later(delay, fire)
         for delay, note, token in damps:               # il plettro smorza le corde che suonavano e non sono nell'accordo
-            end = (lambda n=note, k=token: self._strum_ring_end(t, n, gen, k, (None, False)))
+            ctx = self._ring_ctx.get((t, note), (None, False))     # dal vivo e trasporto hanno contatori separati (M3)
+            end = (lambda n=note, k=token, c=ctx: self._strum_ring_end(t, n, gen, k, c))
             if delay <= 0:
                 end()
             else:

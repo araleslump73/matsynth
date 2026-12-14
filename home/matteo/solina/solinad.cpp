@@ -122,6 +122,15 @@ public:
 
     // mono -> due canali
     void render(float *l, float *r, int n) {
+        // Senza voci filtri ed ensemble si svuotano in pochi ms: dopo un attimo di silenzio non si calcola piu' nulla.
+        bool playing = false;
+        for (const auto &v : voices_) if (v.active) { playing = true; break; }
+        if (playing) quiet_ = 0;
+        else if (quiet_ >= int(kHold * sr_)) {
+            memset(l, 0, n * sizeof(float));
+            memset(r, 0, n * sizeof(float));
+            return;
+        }
         const float master = std::pow(volume_ / 127.f, 1.5f) * 0.5f;
         for (int i = 0; i < n; i++) {
             float b16 = 0.f, b8 = 0.f, b4 = 0.f;
@@ -177,11 +186,18 @@ public:
             l[i] = soft(oL * master);
             r[i] = soft(oR * master);
         }
+        if (!playing) {
+            float peak = 0.f;
+            for (int i = 0; i < n; i++) peak = std::fmax(peak, std::fmax(std::fabs(l[i]), std::fabs(r[i])));
+            quiet_ = peak <= 1e-6f ? quiet_ + n : 0;                    // -120 dBFS
+        }
     }
 
 private:
     static constexpr float kBase = .0065f;   // ritardo medio dell'ensemble (s)
     static constexpr float kSwing = .0030f;  // escursione massima (s)
+    static constexpr float kHold = .1f;      // silenzio prima di fermarsi (s): molto piu' del ritardo dell'ensemble
+    int quiet_ = 0;                          // campioni muti di fila senza voci
 
     static inline float soft(float x) {      // limitatore morbido, razionale (niente tanh)
         if (x > 3.f) x = 3.f; else if (x < -3.f) x = -3.f;
