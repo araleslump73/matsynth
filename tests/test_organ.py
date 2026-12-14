@@ -9,7 +9,6 @@ import mido
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'home', 'matteo', 'matsynth_web'))
 
-import audio_cards
 import jack_routes
 import midi_router
 import organ_link
@@ -40,14 +39,8 @@ class OrganTest(unittest.TestCase):
         self.assertEqual(midi_router.normalize_port_name('Midi Through:Midi Through Port-0 14:0'),
                          d['output']['descriptor'])
 
-    def test_organ_is_saved(self):
-        self.assertEqual(audio_cards.engine_update({'organ': True}), ({'organ': True}, None))
-        self.assertEqual(audio_cards.engine_update({'organ': 1})[1][0], 'organ')
-
-    def test_disabled_engines_are_not_routed(self):
-        routes = jack_routes.routes_view({})
-        self.assertNotIn('organ', jack_routes.enabled_routes(routes, {}))
-        self.assertIn('organ', jack_routes.enabled_routes(routes, {'organ': True}))
+    def test_absent_engines_are_not_reported_missing(self):
+        self.assertIn('organ', jack_routes.ON_DEMAND)     # spento finche' nessuna traccia lo usa
 
 
 class ParamsTest(unittest.TestCase):

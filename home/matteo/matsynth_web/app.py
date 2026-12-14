@@ -14,6 +14,7 @@ import functools
 import shutil
 import mido
 import audio_cards
+import engines
 import audio_export
 import beat_click
 import audio_fx
@@ -36,6 +37,7 @@ import epiano_link
 import epiano_params
 import epiano_presets
 import fx_presets
+import fx_types
 import solina_link
 import solina_params
 import solina_presets
@@ -71,10 +73,6 @@ FLUID_HOST = "127.0.0.1"
 FLUID_PORT = 9800
 STATE_FILE = '/home/matteo/matsynth_web/last_state.json'
 NO_JACK_FLAG = '/tmp/matsynth_no_jack'     # creato da startfluid.sh quando JACK non parte
-EPIANO_BIN = '/home/matteo/epiano/epianod'   # piano elettrico (mda ePiano), avviato da startfluid.sh
-SOLINA_BIN = '/home/matteo/solina/solinad'   # Solina (string machine), avviato da startfluid.sh
-DX7_BIN = '/home/matteo/dx7/dx7d'   # DX7 (motore FM di Dexed), avviato da startfluid.sh
-MUG73_BIN = '/home/matteo/mug73/mug73d'   # synth Mug-73, avviato da startfluid.sh insieme a JACK
 PRESETS_DIR = '/home/matteo/matsynth_web/presets/'  # Directory per i preset salvati
 MIDI_DIR = '/home/matteo/matsynth_web/midi/'  # Directory per i file MIDI salvati
 AUDIO_DIR = '/home/matteo/matsynth_web/audio/'  # WAV esportati (audio_export.py)
@@ -350,18 +348,32 @@ def _mug73_out():
         _mix_cache['out'] = mug73_link.out_gain(st.get('gain', 1.0), st.get('mug73_level_db', 0))
     return _mix_cache['out']
 
+# Motori a richiesta (engines.py): si registrano tutti quelli installati; li accende `engine_hub` quando una traccia li usa.
+ENGINES = engines.installed(jack_ok=not os.path.exists(NO_JACK_FLAG))
+engine_hub = engines.EngineHub((), lambda: (), None, None, None)     # quello vero si crea in fondo, al via
+
 mug73 = None
-if get_last_state().get('mug73') is True:
+if 'mug73' in ENGINES:
     try:
         if mug73_link.ensure_device(router):
             print("[Mug-73] Strumento 'mug73' aggiunto ai dispositivi MIDI")
     except Exception as e:
         print(f"[Mug-73] Registrazione dello strumento non riuscita: {e}")
     def _mug73_resend():
-        # mug73d appena (ri)partito non sa che suono suonare: il router rimanda suono e CC delle sue parti
-        for p in router.get_parts():
-            if p['destination']['kind'] == 'external' and p['destination']['device_alias'] == mug73_link.MUG73_ALIAS:
-                router.apply_part(p, send='all')
+        # mug73d appena (ri)partito non sa che suono suonare: il router rimanda suono e CC delle sue parti, poi le
+        # manopole messe da parte quando e' stato fermato (dopo: il Program Change ricarica il preset di libreria)
+        if not engine_hub.is_ready(mug73_link.MUG73_ALIAS):
+            return                                  # ci pensa _engine_ready
+        _engine_parts(mug73_link.MUG73_ALIAS)
+        stash = get_last_state().get('mug73_stash')
+        if stash:
+            time.sleep(MUG73_PRESET_DELAY_S)
+            try:
+                mug73_panel.request(mug73_link.restore_messages(stash))
+            except OSError as e:
+                print(f"[Mug-73] Manopole non ripristinate: {e}")
+                return
+            save_state('mug73_stash', None)
     # ogni 0,3 s: il fader Master trascinato muove anche Mug-73 senza ritardo percepibile (costo: una stat)
     def _mug73_beat():
         # posizione del trasporto in battiti (anche nel preconteggio): arpeggiatore e sequencer di Mug-73
@@ -375,7 +387,7 @@ if get_last_state().get('mug73') is True:
                                  get_beat=_mug73_beat)
     mug73.start()
 
-epiano_enabled = get_last_state().get('epiano') is True
+epiano_enabled = 'epiano' in ENGINES
 epiano_state = epiano_link.EpianoState(get_last_state().get('epiano_settings'))
 
 def _epiano_send_all():
@@ -396,7 +408,7 @@ if epiano_enabled:
     except Exception as e:
         print(f"[EPiano] Registrazione dello strumento non riuscita: {e}")
 
-solina_enabled = get_last_state().get('solina') is True
+solina_enabled = 'solina' in ENGINES
 solina_state = solina_link.SolinaState(get_last_state().get('solina_settings'))
 
 def _solina_send_all():
@@ -419,11 +431,11 @@ if solina_enabled:
 
 # ── Chitarra classica (guitard, guitar_link.py): `cguitar`, il modello Classica dello strumento Chitarra ──
 # Chiave = alias MIDI = sorgente JACK = blocco di scene e brani. Comandi tenuti da MatSynth in `<chiave>_settings`.
-guitar_enabled = {k: get_last_state().get(k) is True for k in guitar_params.KEYS}
+guitar_enabled = {k: k in ENGINES for k in guitar_params.KEYS}
 guitar_state = {k: guitar_link.GuitarState(k, get_last_state().get(k + '_settings')) for k in guitar_params.KEYS}
-
 # lo strum della Classica lo fa il router (strum.py, come per le chitarre del SoundFont): legge i comandi del pannello
 router.set_classical_strum(lambda: guitar_state['cguitar'].values())
+
 def _guitar_send_all(key):
     """Comandi di un guitard appena avviato (non conserva nulla)."""
     for cc, val in guitar_params.MODELS[key].all_messages(guitar_state[key].values()):
@@ -444,7 +456,7 @@ for _k in guitar_params.KEYS:
             print(f"[Chitarra] Registrazione di '{_k}' non riuscita: {e}")
 
 # DX7 (startfluid.sh): voce scelta e manopole li tiene MatSynth (`dx7_settings`); la voce va a dx7d come SysEx
-dx7_enabled = get_last_state().get('dx7') is True
+dx7_enabled = 'dx7' in ENGINES
 dx7_state = dx7_link.DX7State(get_last_state().get('dx7_settings'))
 dx7_banks_store = dx7_banks.Banks()
 
@@ -476,7 +488,7 @@ if dx7_enabled:
 
 # Organo (startfluid.sh): strumento "organ" nel registro, destinazione delle parti. setBfree non conserva i
 # comandi: li tiene MatSynth (`organ_settings` in last_state.json) e glieli rimanda all'avvio.
-organ_enabled = get_last_state().get('organ') is True
+organ_enabled = 'organ' in ENGINES
 organ_state = organ_link.OrganState(get_last_state().get('organ_settings'))
 
 def _organ_send_all():
@@ -1342,13 +1354,7 @@ def api_audio():
     # synth Mug-73 e JACK (startfluid.sh, sez. 8): disponibili solo se installati sul dispositivo
     engine = audio_cards.engine_view(state)
     engine['available'] = shutil.which('jackd') is not None           # JACK installato
-    engine['mug73_available'] = engine['available'] and os.access(MUG73_BIN, os.X_OK)
-    engine['epiano_available'] = engine['available'] and os.access(EPIANO_BIN, os.X_OK)
-    engine['solina_available'] = engine['available'] and os.access(SOLINA_BIN, os.X_OK)
-    engine['dx7_available'] = engine['available'] and os.access(DX7_BIN, os.X_OK)
-    for _k in guitar_params.KEYS:
-        engine[_k + '_available'] = engine['available'] and os.access(guitar_link.GUITAR_BIN, os.X_OK)
-    engine['organ_available'] = engine['available'] and bool(shutil.which('setBfree') and shutil.which('a2jmidid'))
+    engine['mug73_available'] = 'mug73' in ENGINES
     engine['fallback'] = os.path.exists(NO_JACK_FLAG)                 # ripiego: solo FluidSynth su ALSA
     return jsonify({"devices": devices, "current": current, "engine": engine})
 
@@ -1420,10 +1426,9 @@ def _fx_kwargs(state):
 def _routes_body(state, jack):
     return {"routes": jack_routes.routes_view(state), "saved": isinstance(state.get('audio_routes'), dict),
             "sources": [{"id": k, "label": v[0]} for k, v in jack_routes.SOURCES.items()],
-            "mug73": state.get('mug73') is True, "organ": state.get('organ') is True,
-            "epiano": state.get('epiano') is True, "solina": state.get('solina') is True,
-            "dx7": state.get('dx7') is True, "cguitar": state.get('cguitar') is True, "jack": jack,
+            **{k: k in ENGINES for k in engines.KEYS}, "jack": jack,
             "fx": {"instances": jack_routes.fx_of(state), "max": fx_link.MAX_INSTANCES, "max_rev": fx_link.MAX_REV,
+                   "types": fx_types.schema(), "budget": fx_types.BUDGET, "load": fx_types.load(jack_routes.fx_of(state)),
                    "present": bool(isinstance(jack, dict) and (jack.get('fx') or {}).get('present'))}}
 
 @app.route('/api/audio_routes', methods=['GET'])
@@ -1449,7 +1454,7 @@ def api_audio_routes_save():
         if merged['mug73'] and jack_routes.valid_pair(merged['mug73'][0]):
             state['mug73_outputs'] = merged['mug73'][0]
         _write_state_atomic(state)
-    live = jack_routes.enabled_routes(merged, state)
+    live = merged
     pairs = _fx_kwargs(state)
     with JACK_LOCK:
         applied = jack_routes.apply(live, **pairs)
@@ -1457,7 +1462,7 @@ def api_audio_routes_save():
     return jsonify(ok(applied=applied, **_routes_body(state, jack)))
 
 
-# Effetti dell'uscita (EQ e riverbero), istanze libere (fx_link.py, jack_routes.py, matfx): ognuna e' un insert (le
+# Effetti dell'uscita (EQ, riverbero e pedali da chitarra), istanze libere (fx_link.py, jack_routes.py, matfx): ognuna e' un insert (le
 # sorgenti elencate entrano nell'effetto) o, per il riverbero, un send (livello per sorgente). I valori delle manopole
 # viaggiano a matfx con un datagramma UDP; a ogni trascinamento non si scrive su disco (`save: false`), solo al valore
 # finale. Gli effetti fanno parte dell'impianto: stanno in last_state.json (`fx`), nel progetto (`sound.fx`), non nelle
@@ -1472,10 +1477,11 @@ def _fx_current_list():
 
 def _fx_body(instances, with_jack=True):
     body = {"instances": instances, "max": fx_link.MAX_INSTANCES, "max_rev": fx_link.MAX_REV,
+            "types": fx_types.schema(), "budget": fx_types.BUDGET, "load": fx_types.load(instances),
             "sources": [{"id": k, "label": v[0]} for k, v in jack_routes.SOURCES.items()],
             "bands": list(eq_link.BANDS), "max_db": eq_link.MAX_DB, "params": list(rev_link.PARAMS)}
-    st = get_last_state()             # sorgenti accese (strumenti on): quelle che una scheda in send puo' mandare
-    body["active"] = [k for k in jack_routes.enabled_routes(jack_routes.routes_view(st), st)]
+    st = get_last_state()             # sorgenti che ci sono (motori installati): quelle che una scheda in send puo' mandare
+    body["active"] = [k for k in jack_routes.routes_view(st) if k not in engines.KEYS or k in ENGINES]
     if with_jack:                     # apre un client JACK: non a ogni passo di una manopola trascinata
         with JACK_LOCK:
             body["available"] = jack_routes.fx_available()
@@ -1488,7 +1494,7 @@ def _fx_save_and_route(instances, with_params=True):
         state['fx'] = fx_link.block(instances)
         _write_state_atomic(state)
     _fx_live['list'] = instances
-    live = jack_routes.enabled_routes(jack_routes.routes_view(state), state)
+    live = jack_routes.routes_view(state)
     with JACK_LOCK:
         jack_routes.apply(live, fx=instances, with_params=with_params, master=master_link.view(state))
     socketio.emit('fx_changed', {})
@@ -1524,7 +1530,7 @@ def api_master_set():
             state['master'] = new
             _write_state_atomic(state)
     if new['on'] != cur['on']:
-        live = jack_routes.enabled_routes(jack_routes.routes_view(state), state)
+        live = jack_routes.routes_view(state)
         with JACK_LOCK:
             res = jack_routes.apply(live, fx=_fx_current_list(), with_params=True, master=new)
         _link_click()                         # il click su 1-2 entra (o esce) dal Master come il resto
@@ -1559,6 +1565,41 @@ def api_fx_add():
     _fx_save_and_route(new)
     return jsonify(ok(added=inst['id'], **_fx_body(new)))
 
+@app.route('/api/fx/chain', methods=['POST'])
+def api_fx_chain():
+    """Catena chitarra pronta (fx_presets.CHAINS): crea i pedali e collega la Classica. Corpo: {chain: 'clean'|...}."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _respond(err('BAD_REQUEST', 'atteso un oggetto {chain}', {'field': 'chain'}, http=400))
+    base = _fx_current_list()                  # prima del lock: lo prende anche lui (non rientrante)
+    with STATE_LOCK:
+        state = get_last_state()
+        new, routes, ids, bad = fx_link.add_chain(base, jack_routes.routes_view(state), data.get('chain'))
+        if not bad:
+            routes, bad = jack_routes.routes_update(routes)
+        if bad:
+            return _respond(err('BAD_REQUEST', bad, {'field': 'chain'}, http=400))
+        state['audio_routes'] = routes
+        state['fx'] = fx_link.block(new)
+        _write_state_atomic(state)
+    _fx_live['list'] = new
+    pairs = _fx_kwargs(state)
+    with JACK_LOCK:
+        jack_routes.apply(routes, with_params=True, **pairs)
+        jack = jack_routes.status(**pairs)
+    socketio.emit('fx_changed', {})
+    return jsonify(ok(added=ids, **_routes_body(state, jack)))
+
+@app.route('/api/fx/<fx_id>/meter', methods=['GET'])
+def api_fx_meter(fx_id):
+    """Riduzione di guadagno di un compressore (dB, <= 0); la pagina lo chiede solo mentre la scheda e' aperta."""
+    inst = next((i for i in _fx_current_list() if i['id'] == fx_id), None)
+    if inst is None:
+        return _respond(err('NOT_FOUND', f'effetto sconosciuto: {fx_id}', {'field': 'fx'}, http=404))
+    if inst['type'] != 'comp':
+        return _respond(err('BAD_REQUEST', 'solo il compressore ha un meter', {'field': 'fx'}, http=400))
+    return jsonify(ok(gr=fx_link.query_gr(fx_id) if inst['on'] else None))
+
 @app.route('/api/fx/<fx_id>', methods=['DELETE'])
 def api_fx_delete(fx_id):
     new, bad = fx_link.remove(_fx_current_list(), fx_id)
@@ -1591,7 +1632,7 @@ def api_audio_graph():
     _fx_live['list'] = insts
     pairs = _fx_kwargs(state)
     with JACK_LOCK:
-        jack_routes.apply(jack_routes.enabled_routes(routes, state), with_params=True, **pairs)
+        jack_routes.apply(routes, with_params=True, **pairs)
         jack = jack_routes.status(**pairs)
     body = _routes_body(state, jack)
     if note:
@@ -3578,10 +3619,6 @@ def _on_input_state(changed, sound):
 
 router.set_input_state_listener(_on_input_state)
 
-if organ_enabled:
-    router.call_later(2.0, _organ_send_all, key='organ_boot')
-
-
 EPIANO_PRESETS_FILE = '/home/matteo/matsynth_web/epiano_presets.json'   # i tuoi preset del piano elettrico
 _epiano_presets_lock = threading.Lock()
 
@@ -3665,10 +3702,6 @@ def api_epiano_preset_delete(pid):
     return jsonify(ok(**body))
 
 
-if epiano_enabled:
-    router.call_later(2.0, _epiano_send_all, key='epiano_boot')
-
-
 SOLINA_PRESETS_FILE = '/home/matteo/matsynth_web/solina_presets.json'   # i tuoi preset della Solina
 _solina_presets_lock = threading.Lock()
 
@@ -3750,10 +3783,6 @@ def api_solina_preset_delete(pid):
     body = _solina_presets_body(keep)
     socketio.emit('solina_presets', body)
     return jsonify(ok(**body))
-
-
-if solina_enabled:
-    router.call_later(2.0, _solina_send_all, key='solina_boot')
 
 
 # ── Chitarra classica: comandi e preset (come la Solina: /api/cguitar) ──
@@ -3845,11 +3874,6 @@ def api_guitar_preset_delete(key, pid):
     return jsonify(ok(**body))
 
 
-for _k in guitar_params.KEYS:
-    if guitar_enabled[_k]:
-        router.call_later(2.0, functools.partial(_guitar_send_all, _k), key=_k + '_boot')
-
-
 def _dx7_body():
     values = dx7_state.values()
     return dict(values=values, name=dx7_banks_store.voice_name(values['bank'], values['voice']))
@@ -3890,10 +3914,6 @@ def api_dx7_set():
         origin = data.get('origin')
         _dx7_changed(changed, origin[:40] if isinstance(origin, str) else '')
     return jsonify(ok(**_dx7_body()))
-
-
-if dx7_enabled:
-    router.call_later(2.5, _dx7_send_all, key='dx7_boot')
 
 
 @app.route('/api/organ')
@@ -3980,7 +4000,9 @@ def api_organ_set():
 
 def _organ_setup_status():
     st = organ_setup_state.status()
-    return {'enabled': organ_enabled, 'pending': st['pending'], 'map_ready': st['map_ready'],
+    # organo spento: parte gia' con le regolazioni salvate, non c'e' nulla da riavviare
+    pending = st['pending'] if engine_hub.is_ready('organ') else []
+    return {'enabled': organ_enabled, 'pending': pending, 'map_ready': st['map_ready'],
             'restarting': organ_process.busy(), 'last_restart_s': organ_process.last_seconds}
 
 
@@ -3996,7 +4018,7 @@ def _organ_after_restart():
     """setBfree e' ripartito: collegamenti audio della matrice, comandi e regolazioni dal vivo."""
     with STATE_LOCK:
         state = get_last_state()
-    live = jack_routes.enabled_routes(jack_routes.routes_view(state), state)
+    live = jack_routes.routes_view(state)
     with JACK_LOCK:
         jack_routes.apply(live, **_fx_kwargs(state))
         # di solito il MIDI lo collega setBfree (midi.port); se non l'ha fatto lo si collega qui, e senza si avvisa
@@ -4071,11 +4093,13 @@ def api_organ_restart():
     """Riavvia solo setBfree con le regolazioni salvate (qualche secondo di silenzio dell'organo). Risposta subito,
     avanzamento con l'evento `organ_restart` {phase: stopping|starting|connecting|done|failed, seconds?, message?}."""
     if not organ_enabled:
-        return _respond(err('SYNTH_UNAVAILABLE', "l'organo e' spento: si accende in Impostazioni"))
+        return _respond(err('SYNTH_UNAVAILABLE', "l'organo non e' installato"))
     if daw.is_recording:
         return _respond(err('RECORDING_ACTIVE', "Non si riavvia l'organo durante la registrazione"))
     if not _organ_write_cfg():
         return _respond(err('DISK_ERROR', 'configurazione dell\'organo non scritta'))
+    if not engine_hub.is_ready('organ'):
+        return _respond(err('SYNTH_UNAVAILABLE', "l'organo non e' acceso: parte quando una traccia lo usa"))
     if not organ_process.start():
         return _respond(err('OPERATION_IN_PROGRESS', "riavvio dell'organo gia' in corso"))
     return jsonify(ok(**_organ_setup_status()))
@@ -4105,7 +4129,7 @@ def api_organ_preset_apply():
     if d['kind'] != 'external' or d['device_alias'] != organ_link.ORGAN_ALIAS:
         return _respond(err('BAD_REQUEST', 'la parte non suona con l\'organo', {'field': 'part'}))
     if not organ_enabled:
-        return _respond(err('SYNTH_UNAVAILABLE', "l'organo e' spento: si accende in Impostazioni"))
+        return _respond(err('SYNTH_UNAVAILABLE', "l'organo non e' installato"))
     user, _n = organ_presets.read_user(ORGAN_PRESETS_FILE)
     pr = organ_presets.resolve(data.get('id'), user, d['channel'])
     if pr is None:
@@ -4185,6 +4209,7 @@ def notify_parts_changed(part_ids, sound_change=True):
     with _parts_update_lock:
         _parts_update_pending.update(part_ids)
     router.call_later(0.1, _flush_parts_update, key='parts_update')
+    engine_hub.poke()                  # una traccia puo' aver cambiato strumento
 
 
 @app.route('/api/parts')
@@ -4867,6 +4892,8 @@ def _mug73_capture(previous=None):
     salvato nel file: un salvataggio a synth spento non cancella il suono."""
     if mug73 is None:
         return previous, None
+    if not engine_hub.is_ready('mug73'):
+        return get_last_state().get('mug73_stash') or previous, None
     try:
         reply = mug73_panel.request([{'t': 'get'}])[0]
     except OSError:
@@ -4887,6 +4914,9 @@ def _apply_mug73(block, parts):
         return _mug73_warning('MUG73_NOT_APPLIED', 'Mug-73 non e\' attivo: le sue manopole salvate non sono applicate.')
     if 'level_db' in block:
         save_state('mug73_level_db', block['level_db'])
+    if not engine_hub.is_ready('mug73'):
+        save_state('mug73_stash', block)             # le prende quando parte (_mug73_resend)
+        return None
     if any(p['destination']['device_alias'] == mug73_link.MUG73_ALIAS for p in parts):
         time.sleep(MUG73_PRESET_DELAY_S)         # il Program Change delle parti arriva via MIDI: prima lui
     try:
@@ -4907,42 +4937,42 @@ def _apply_organ(block):
     changes = organ_state.update(organ_params.normalize(block))
     if changes:
         _organ_changed(changes)
-    if organ_enabled and _organ_send_all():
-        return None
+    if organ_enabled and (not engine_hub.is_ready('organ') or _organ_send_all()):
+        return None      # spento: li riceve quando parte
     return {'code': 'ORGAN_NOT_APPLIED', 'message': 'Organo non attivo: i suoi comandi salvati non sono applicati.',
             'details': {}}
 
 
-def _apply_instrument_block(block, enabled, state, params, changed_fn, send_all, code, label):
+def _apply_instrument_block(key, block, enabled, state, params, changed_fn, send_all, code, label):
     """Manopole di epiano/Solina (e voce del DX7) salvate in una scena o in un brano. Ritorna un warning o None."""
     if not block:
         return None
     changes = state.update(params.normalize(block))
     if changes:
         changed_fn(changes)
-    if enabled and send_all():
-        return None
+    if enabled and (not engine_hub.is_ready(key) or send_all()):
+        return None                              # spento: le riceve quando parte
     return {'code': code, 'message': f'{label} non attivo: le sue manopole salvate non sono applicate.', 'details': {}}
 
 
 def _apply_epiano(block):
-    return _apply_instrument_block(block, epiano_enabled, epiano_state, epiano_params, _epiano_changed,
+    return _apply_instrument_block('epiano', block, epiano_enabled, epiano_state, epiano_params, _epiano_changed,
                                    _epiano_send_all, 'EPIANO_NOT_APPLIED', 'Piano elettrico')
 
 
 def _apply_solina(block):
-    return _apply_instrument_block(block, solina_enabled, solina_state, solina_params, _solina_changed,
+    return _apply_instrument_block('solina', block, solina_enabled, solina_state, solina_params, _solina_changed,
                                    _solina_send_all, 'SOLINA_NOT_APPLIED', 'Solina')
 
 
 def _apply_guitar(key, block):
-    return _apply_instrument_block(block, guitar_enabled[key], guitar_state[key], guitar_params.MODELS[key],
+    return _apply_instrument_block(key, block, guitar_enabled[key], guitar_state[key], guitar_params.MODELS[key],
                                    functools.partial(_guitar_changed, key), functools.partial(_guitar_send_all, key),
                                    key.upper() + '_NOT_APPLIED', guitar_params.MODELS[key].LABEL)
 
 
 def _apply_dx7(block):
-    return _apply_instrument_block(block, dx7_enabled, dx7_state, dx7_params, _dx7_changed,
+    return _apply_instrument_block('dx7', block, dx7_enabled, dx7_state, dx7_params, _dx7_changed,
                                    _dx7_send_all, 'DX7_NOT_APPLIED', 'DX7')
 
 
@@ -5442,7 +5472,7 @@ def _sound_preflight(sound, allow_partial, sf_mode='require_match'):
     parts, missing = [], []
     for p in sound['parts']:
         st = router.destination_status(p)
-        if st == 'available':
+        if st in ('available', 'loading'):      # loading: il motore parte quando la parte lo usa
             parts.append({'part_id': p['part_id'], 'action': 'apply', 'destination_status': st})
         else:
             parts.append({'part_id': p['part_id'], 'action': 'skip_unavailable', 'destination_status': st})
@@ -6937,6 +6967,93 @@ def audio_file_delete(filename):
     except OSError as e:
         return _respond(err('DISK_ERROR', f'Eliminazione non riuscita: {e}'))
     return jsonify(ok())
+
+
+# ── Motori a richiesta (engines.py) ─────────────────────────────────────
+def _engines_wanted():
+    parts = router.get_parts()
+    return {parts[t]['destination']['device_alias'] for t in daw.active_tracks()
+            if parts[t]['destination']['kind'] == 'external'}
+
+
+def _engine_part_ids(key):
+    return [t for t, p in enumerate(router.get_parts())
+            if p['destination']['kind'] == 'external' and p['destination']['device_alias'] == key]
+
+
+def _engine_parts(key):
+    """Suono e CC delle parti che usano il motore."""
+    parts = router.get_parts()
+    for t in _engine_part_ids(key):
+        router.apply_part(parts[t], send='all')
+
+
+def _engine_ports_ready(key):
+    try:
+        with JACK_LOCK, jack_routes.Jack() as j:
+            if not j.source_ports(jack_routes.SOURCES[key][1]):
+                return False
+    except jack_routes.JackUnavailable:
+        return False
+    router.refresh_ports()
+    if not router.output_bound(key):
+        return False
+    if key == mug73_link.MUG73_ALIAS and mug73 is not None:
+        mug73.kick()                          # anche il suo controllo TCP deve rispondere
+        return mug73.connected
+    return True
+
+
+def _engine_ready(key):
+    """Motore appena partito: collegamenti audio, poi suoni delle parti e comandi (non conserva nulla)."""
+    if key == organ_link.ORGAN_ALIAS:
+        time.sleep(1.0)                       # setBfree registra il MIDI subito dopo le porte audio
+        _organ_after_restart()
+        _engine_parts(key)
+        return
+    with STATE_LOCK:
+        state = get_last_state()
+    with JACK_LOCK:
+        jack_routes.apply(jack_routes.routes_view(state), **_fx_kwargs(state))
+    if key == mug73_link.MUG73_ALIAS:
+        _mug73_resend()
+        socketio.emit('mug73_changed', {'reason': 'sound'})
+        return
+    _engine_parts(key)
+    send_all = {'epiano': _epiano_send_all, 'solina': _solina_send_all, 'dx7': _dx7_send_all,
+                'cguitar': functools.partial(_guitar_send_all, 'cguitar')}[key]
+    if not send_all():
+        print(f'[Motori] Comandi di {key} non tutti inviati')
+
+
+def _engine_before_stop(key):
+    if key == mug73_link.MUG73_ALIAS:         # e' l'unico che tiene da se' le manopole
+        block, _warning = _mug73_capture()
+        if block:
+            save_state('mug73_stash', block)
+
+
+def _engine_commands(key):
+    if key == organ_link.ORGAN_ALIAS:
+        _organ_write_cfg()
+    with STATE_LOCK:
+        state = get_last_state()
+    return engines.commands(key, state)
+
+
+def _engine_changed(key, phase):
+    socketio.emit('engine_status', {'engine': key, 'phase': phase})
+    socketio.emit('ports_status', router.ports_status_payload())
+    ids = _engine_part_ids(key)
+    if ids:
+        notify_parts_changed(ids, sound_change=False)
+
+
+engine_hub = engines.EngineHub(ENGINES, _engines_wanted, _engine_commands, _engine_ports_ready, _engine_ready,
+                               before_stop=_engine_before_stop, on_change=_engine_changed,
+                               busy=lambda key: key == organ_link.ORGAN_ALIAS and organ_process.busy())
+router.set_engine_status(engine_hub.status)
+engine_hub.start_thread()
 
 
 if __name__ == '__main__':

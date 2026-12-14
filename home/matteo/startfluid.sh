@@ -48,10 +48,10 @@ fi
 # 6. MIDI: il router di MatSynth (midi_router.py) collega tastiere e synth. FluidSynth non si collega da solo
 #    a nessuna porta (midi.autoconnect=0): la tastiera arriva a FluidSynth solo attraverso il router.
 
-# 7. JACK e synth Mug-73 (mug73d).
-#    JACK e' sempre acceso: FluidSynth esce tramite JACK e i collegamenti si scelgono nella matrice di
+# 7. JACK. E' sempre acceso: FluidSynth esce tramite JACK e i collegamenti si scelgono nella matrice di
 #    Impostazioni (audio_routes, applicati da jack_routes.py), per esempio uscite 3-4.
-#    "mug73": true   avvia anche Mug-73.
+#    Mug-73, organo, piano elettrico, Solina, DX7 e chitarra classica NON partono qui: li accende MatSynth quando
+#    una traccia li usa (matsynth_web/engines.py).
 #    JACK serve per condividere la scheda e funziona con qualsiasi scheda (dmix di ALSA no: per esempio
 #    il Fantom accetta solo float, che dmix non sa mixare).
 #    Se JACK non parte (scheda spenta, frequenza non supportata) si ripiega su FluidSynth da solo su ALSA
@@ -63,25 +63,6 @@ fi
 #                           Se si sentono crepitii: jack_period 256.
 #      mug73_outputs ("1,2")   uscite della scheda per Mug-73 (FluidSynth resta su 1-2). Con un mixer
 #                           multicanale (XR18: ritorni USB 1-18) per esempio "3,4": canale suo sul mixer.
-MUG73=$(jq -r '.mug73 // false' "$STATE_FILE" 2>/dev/null)
-MUG73_BIN="/home/matteo/mug73/mug73d"
-# "epiano": true  avvia il piano elettrico epianod (home/matteo/epiano, mda ePiano).
-EPIANO=$(jq -r '.epiano // false' "$STATE_FILE" 2>/dev/null)
-EPIANO_BIN="/home/matteo/epiano/epianod"
-# "solina": true  avvia la Solina solinad (home/matteo/solina, DSP proprio).
-SOLINA=$(jq -r '.solina // false' "$STATE_FILE" 2>/dev/null)
-SOLINA_BIN="/home/matteo/solina/solinad"
-# "dx7": true  avvia il DX7 dx7d (home/matteo/dx7, motore FM di Dexed); le voci gliele manda MatSynth.
-DX7=$(jq -r '.dx7 // false' "$STATE_FILE" 2>/dev/null)
-DX7_BIN="/home/matteo/dx7/dx7d"
-# "cguitar": true  avvia la chitarra classica guitard (home/matteo/guitar, DSP proprio, porta MIDI ALSA "Classica").
-# Le altre chitarre dello strumento Chitarra sono del SoundFont (FluidSynth). La classica di prima (tocco "Nessuno",
-# CC83) e' dentro lo stesso guitard.
-CGUITAR=$(jq -r '.cguitar // false' "$STATE_FILE" 2>/dev/null)
-GUITAR_BIN="/home/matteo/guitar/guitard"
-# "organ": true  avvia l'organo Hammond setBfree (apt install setbfree a2jmidid).
-ORGAN=$(jq -r '.organ // false' "$STATE_FILE" 2>/dev/null)
-command -v setBfree >/dev/null && command -v a2jmidid >/dev/null || ORGAN=false
 num_key() {  # num_key chiave default minimo massimo
     local v
     v=$(jq -r ".$1 // empty" "$STATE_FILE" 2>/dev/null)
@@ -90,8 +71,6 @@ num_key() {  # num_key chiave default minimo massimo
 JACK_RATE=$(num_key audio_rate 48000 8000 192000)
 JACK_PERIOD=$(num_key jack_period 128 16 2048)
 JACK_PERIODS=$(num_key jack_periods 3 2 8)
-MUG73_OUT=$(jq -r '.mug73_outputs // "1,2"' "$STATE_FILE" 2>/dev/null)
-[[ "$MUG73_OUT" =~ ^[0-9]+,[0-9]+$ ]] || MUG73_OUT="1,2"
 # Ingresso di registrazione delle tracce audio ("audio_input": [n] o [n, n+1]): quanti ingressi aprire, 0 = nessuno
 JACK_IN=$(jq -r '(.audio_input // []) | max // 0' "$STATE_FILE" 2>/dev/null)
 [[ "$JACK_IN" =~ ^[0-9]+$ ]] && [ "$JACK_IN" -le 64 ] || JACK_IN=0
@@ -108,11 +87,6 @@ killall -9 mug73d epianod solinad dx7d guitard mateq matrev matfx matape setBfre
 # i log della sessione precedente restano leggibili (xrun, limitatore di Mug-73) dopo un riavvio
 for LOG in /tmp/jackd.log /tmp/mug73d.log /tmp/epianod.log /tmp/solinad.log /tmp/dx7d.log /tmp/guitard-classical.log /tmp/setbfree.log; do [ -s "$LOG" ] && mv -f "$LOG" "${LOG%.log}.prev.log"; done
 
-[ -x "$MUG73_BIN" ] || MUG73=false
-[ -x "$EPIANO_BIN" ] || EPIANO=false
-[ -x "$SOLINA_BIN" ] || SOLINA=false
-[ -x "$DX7_BIN" ] || DX7=false
-[ -x "$GUITAR_BIN" ] || { CGUITAR=false; EGUITAR=false; }
 if command -v jackd >/dev/null; then
     export JACK_NO_AUDIO_RESERVATION=1
     JACK_DEV="${AUDIO_DEVICE#plug}"          # plughw:CARD=X -> hw:CARD=X (JACK converte il formato da se')
@@ -123,14 +97,15 @@ if command -v jackd >/dev/null; then
     # torna alla sola uscita (si suona, non si registra).
     if [ "$JACK_IN" -gt 0 ]; then MODES="pochi tutti uscita"; else MODES="uscita"; fi
     for MODE in $MODES; do
-        # -p (prima di -d): poche porte, ~70 MB di memoria condivisa in meno rispetto al default.
+        # -p (prima di -d): 256 porte e non il default (2048, ~70 MB di memoria condivisa in piu'). Caso peggiore: matfx
+        # 149 (8 effetti in send + Master), synth, scheda e ponte MIDI dell'organo ~70, tracce/export/ascolto ~10.
         # Dopo -d alsa: -p periodo, -n periodi, -P solo uscita, -i numero di ingressi (altrimenti tutti).
+        PORTS=256
         case "$MODE" in
-            pochi) PORTS=64; DIR_OPTS=(-i "$JACK_IN") ;;
-            tutti) PORTS=64; DIR_OPTS=() ;;
-            *)     PORTS=64; DIR_OPTS=(-P) ;;    # 18 uscite (XR18) + synth, EQ, tracce e click superano 32
+            pochi) DIR_OPTS=(-i "$JACK_IN") ;;
+            tutti) DIR_OPTS=() ;;
+            *)     DIR_OPTS=(-P) ;;    # 18 uscite (XR18) + synth, EQ, tracce e click superano 32
         esac
-        [ "$ORGAN" = "true" ] && PORTS=128   # il ponte MIDI dell'organo registra una porta per ogni porta ALSA
         for RATE in "$JACK_RATE" "$OTHER_RATE"; do
             rm -f "$JACK_SOCK"               # resto di un jackd terminato con kill -9
             jackd -R -P 75 -p "$PORTS" -d alsa -d "$JACK_DEV" -r "$RATE" -p "$JACK_PERIOD" -n "$JACK_PERIODS" \
@@ -156,7 +131,7 @@ if command -v jackd >/dev/null; then
     fi
     if [ "$USE_JACK" != 1 ]; then
         touch "$NO_JACK_FLAG"
-        echo "JACK non partito su $JACK_DEV: FluidSynth da solo su ALSA, Mug-73 e organo spenti (vedi /tmp/jackd.log)"
+        echo "JACK non partito su $JACK_DEV: FluidSynth da solo su ALSA, gli altri strumenti non ci sono (vedi /tmp/jackd.log)"
     fi
 fi
 
@@ -178,7 +153,7 @@ echo "Reverb Level:  $REVERB"
 echo "Chorus Level:  $CHORUS"
 echo "MIDI:          router MatSynth (FluidSynth senza autoconnect)"
 if [ "$USE_JACK" = 1 ]; then
-    echo "Audio:         JACK su $JACK_DEV ($JACK_RATE Hz, ${JACK_PERIOD}x$JACK_PERIODS), Mug-73: $MUG73"
+    echo "Audio:         JACK su $JACK_DEV ($JACK_RATE Hz, ${JACK_PERIOD}x$JACK_PERIODS)"
 fi
 echo "=========================================="
 
@@ -205,46 +180,6 @@ fluidsynth -i -s \
 # Attendi che FluidSynth si avvii
 sleep 2
 
-# Mug-73: porta MIDI "Mug-73" (destinazione per il router), uscita su JACK, controllo su 127.0.0.1:7373.
-# Non conserva lo stato: suono e tempo glieli rimanda MatSynth.
-if [ "$USE_JACK" = 1 ] && [ "$MUG73" = "true" ]; then
-    # preset: Bank Select + Program Change (0 = fabbrica, 1 = i tuoi, mug73_presets.py)
-    "$MUG73_BIN" --backend jack --jack-connect "system:playback_${MUG73_OUT%,*},system:playback_${MUG73_OUT#*,}"         --presets /home/matteo/mug73/mug73-presets.json --user-presets /home/matteo/mug73/mug73-user.json         > /tmp/mug73d.log 2>&1 &
-    sleep 1
-fi
-# Piano elettrico: porta MIDI ALSA "EPiano" (destinazione per il router), uscita JACK; le note arrivano dal router.
-if [ "$USE_JACK" = 1 ] && [ "$EPIANO" = "true" ]; then
-    "$EPIANO_BIN" --jack-connect "system:playback_1,system:playback_2" > /tmp/epianod.log 2>&1 &
-    sleep 1
-fi
-# Solina: porta MIDI ALSA "Solina", uscita JACK; le note arrivano dal router.
-if [ "$USE_JACK" = 1 ] && [ "$SOLINA" = "true" ]; then
-    "$SOLINA_BIN" --jack-connect "system:playback_1,system:playback_2" > /tmp/solinad.log 2>&1 &
-    sleep 1
-fi
-# DX7: porta MIDI ALSA "DX7", uscita JACK; note e voci (SysEx) arrivano dal router.
-if [ "$USE_JACK" = 1 ] && [ "$DX7" = "true" ]; then
-    "$DX7_BIN" --jack-connect "system:playback_1,system:playback_2" > /tmp/dx7d.log 2>&1 &
-    sleep 1
-fi
-# Chitarra classica: porta MIDI ALSA "Classica", uscita JACK; le note arrivano dal router.
-if [ "$USE_JACK" = 1 ] && [ "$CGUITAR" = "true" ]; then
-    "$GUITAR_BIN" --model classical --jack-connect "system:playback_1,system:playback_2" > /tmp/guitard-classical.log 2>&1 &
-    sleep 1
-fi
-# Organo setBfree: il pacchetto Debian ha solo JACK MIDI. a2jmidid (-e: anche le porte del kernel) porta in
-# JACK la porta ALSA "Midi Through", su cui scrive il router (organ_link.py).
-ROUTES_WAIT=8
-if [ "$USE_JACK" = 1 ] && [ "$ORGAN" = "true" ]; then
-    a2jmidid -e > /tmp/a2jmidid.log 2>&1 &
-    sleep 2
-    # setBfree di MatSynth (home/matteo/setbfree: CC7 = volume generale dopo il Leslie), se no quello del pacchetto
-    SETBFREE_BIN=/home/matteo/setbfree/setBfree
-    [ -x "$SETBFREE_BIN" ] || SETBFREE_BIN=setBfree
-    "$SETBFREE_BIN" "midi.port=a2j:Midi Through.*capture.*" jack.out.left=system:playback_1 jack.out.right=system:playback_2 \
-        > /tmp/setbfree.log 2>&1 &
-    ROUTES_WAIT=20   # setBfree impiega diversi secondi a registrare le porte
-fi
 # Effetti (matfx: EQ e riverbero a istanze libere, un solo client JACK; istanze, collegamenti e valori in "fx" di
 # last_state.json, o ricavati dalle vecchie chiavi "eq" / "reverb"). Parte se JACK e' acceso e il programma e'
 # installato. Il supervisore lo riavvia e, se cade, rimette le sorgenti dritte alle uscite. Se non gira, l'audio va
@@ -256,8 +191,8 @@ if [ "$USE_JACK" = 1 ] && [ -x "$MATFX_DIR/matfx" ]; then
 fi
 if [ "$USE_JACK" = 1 ]; then
     # Collegamenti della matrice di Impostazioni (audio_routes) e grafo degli effetti. Se non riesce restano quelli qui
-    # sopra: FluidSynth su 1-2 (autoconnect) e Mug-73 su MUG73_OUT.
-    /usr/bin/python3 /home/matteo/matsynth_web/jack_routes.py apply "$STATE_FILE" --wait "$ROUTES_WAIT" \
+    # sopra: FluidSynth su 1-2 (autoconnect).
+    /usr/bin/python3 /home/matteo/matsynth_web/jack_routes.py apply "$STATE_FILE" --wait 8 \
         || echo "Collegamenti audio salvati non applicati del tutto (vedi riga [jack_routes] qui sopra)"
 fi
 

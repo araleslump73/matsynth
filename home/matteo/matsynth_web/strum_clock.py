@@ -105,15 +105,25 @@ def accent_of(k, m, slot):
     return ACC_OFF
 
 
-def locate(beat, tempo, meters, subdiv=SUBDIV_AUTO, swing=0.5, three=0):
-    """Lo slot della mano piu' vicino al battito `beat` del brano. tempo: TempoMap, meters: MeterMap."""
+def _grid(m, bar, subdiv, swing, slots_fn):
+    """(durata dello slot, slot della battuta, swing) della battuta `bar` di metro m. Con `slots_fn(m, bar)` il numero di
+    slot lo decide lo schema dello stile (strum_styles): lo swing vale solo se ogni pulsazione ha un numero pari di slot."""
+    if slots_fn is not None:
+        n = max(1, int(slots_fn(m, bar)))
+        k = n / m.num
+        return m.bar_beats / n, n, swing if k == int(k) and int(k) % 2 == 0 else 0.5
+    slot = slot_beats(subdiv, m)
+    return slot, n_slots_of(m, slot), swing if subdiv != SUBDIV_TRIPLET else 0.5
+
+
+def locate(beat, tempo, meters, subdiv=SUBDIV_AUTO, swing=0.5, three=0, slots_fn=None):
+    """Lo slot della mano piu' vicino al battito `beat` del brano. tempo: TempoMap, meters: MeterMap.
+    `slots_fn(meter, battuta) -> numero di slot`: la griglia la da' lo schema (Ritmo), non la suddivisione."""
     orig = beat = max(0.0, float(beat))
     for _ in range(2):          # una nota un attimo prima del battere e' del battere dopo: si rifa' sulla battuta nuova
         bar, start, length = meters.bar_at(beat)
         m = meters.meter_at(start)
-        slot = slot_beats(subdiv, m)
-        n = n_slots_of(m, slot)
-        sw = swing if subdiv != SUBDIV_TRIPLET else 0.5
+        slot, n, sw = _grid(m, bar, subdiv, swing, slots_fn)
         off = orig - start
         k0 = int(round(off / slot))
         best = min(range(max(0, k0 - 1), k0 + 2), key=lambda k: abs(off - (_nominal(k, slot, sw) if k < n else n * slot)))
@@ -135,13 +145,37 @@ class Hand:
     def reset(self):
         self._anchor = self._last = None
 
-    def slot_at(self, now, info, subdiv=SUBDIV_AUTO, swing=0.5, three=0):
+    def next_slot(self, now, info, subdiv=SUBDIV_AUTO, swing=0.5, three=0, slots_fn=None):
+        """Lo slot dopo quello in cui siamo: (secondi da `now`, Slot). Per la ripetizione dell'accordo tenuto."""
+        beat, tempo, meters, cursor = info
+        if beat is None:
+            if self._anchor is None:
+                self._anchor = now
+            bpm = tempo.bpm_at(max(0.0, cursor or 0.0))
+            spb = 60.0 / bpm
+            beat = (now - self._anchor) / spb
+            tempo = tempo_map_mod.TempoMap.constant(bpm)
+            meters = meter_map_mod.MeterMap.constant(meters.meter_at(max(0.0, cursor or 0.0)))
+            live = spb
+        else:
+            live = None
+        s = locate(beat, tempo, meters, subdiv, swing, three, slots_fn)
+        b0 = beat - s.err
+        bar, start, length = meters.bar_at(b0 + 1e-6)
+        m = meters.meter_at(start)
+        _slot, _n, sw = _grid(m, bar, subdiv, swing, slots_fn)
+        nb = start + _nominal(s.slot + 1, s.slot_beats, sw) if s.slot + 1 < s.n_slots else start + length
+        nxt = locate(nb, tempo, meters, subdiv, swing, three, slots_fn)
+        dt = (nb - beat) * live if live else tempo.b2s(nb) - tempo.b2s(beat)
+        return max(0.005, dt), nxt
+
+    def slot_at(self, now, info, subdiv=SUBDIV_AUTO, swing=0.5, three=0, slots_fn=None):
         """Lo Slot per la pennata all'istante `now`. info = (beat | None, TempoMap, MeterMap, battito del cursore):
         con `beat` il trasporto suona (posizione nel brano), senza si suona dal vivo."""
         beat, tempo, meters, cursor = info
         if beat is not None:
             self._anchor = self._last = None
-            return locate(beat, tempo, meters, subdiv, swing, three)
+            return locate(beat, tempo, meters, subdiv, swing, three, slots_fn)
         # dal vivo: BPM e metro sotto il cursore, battere = prima pennata dopo una pausa
         cursor = max(0.0, cursor or 0.0)
         bpm = tempo.bpm_at(cursor)
@@ -151,4 +185,4 @@ class Hand:
         self._last = now
         m = meters.meter_at(cursor)
         return locate((now - self._anchor) / spb, tempo_map_mod.TempoMap.constant(bpm), meter_map_mod.MeterMap.constant(m),
-                      subdiv, swing, three)
+                      subdiv, swing, three, slots_fn)

@@ -182,41 +182,75 @@ function pyList(name) {
     const m = STRUM_PY.match(new RegExp(name + " = \\(([^)]*)\\)", 's'));
     return [...m[1].matchAll(/'(\w+)'/g)].map((x) => x[1]);
 }
-test('SHAPE: chiavi 102-118 e valori iniziali come strum.py (NAMES, DEFAULTS, KEY_OF)', () => {
+test('SHAPE: chiavi e valori iniziali come strum.py (NAMES, DEFAULTS, RHYTHM_KEYS)', () => {
     const names = pyList('NAMES');
-    assert.deepEqual(Object.keys(GT.SHAPE), names);
     const defs = STRUM_PY.match(/DEFAULTS = \{([^}]*)\}/s)[1];
-    names.forEach((n, i) => {
+    const rk = { pace: 'PACE_KEY', voicing: 'VOICING_KEY', intensity: 'INTENSITY_KEY', chuck_lvl: 'CHUCK_LVL_KEY',
+        chuck_kind: 'CHUCK_KIND_KEY', chuck_chord: 'CHUCK_CHORD_KEY' };
+    Object.keys(GT.SHAPE).forEach((n) => {
+        if (rk[n]) {
+            assert.equal(GT.SHAPE[n][0], +STRUM_PY.match(new RegExp(rk[n] + " = '(\\d+)'"))[1], n);
+            return;
+        }
+        const i = names.indexOf(n);
+        assert.ok(i >= 0, n);
         assert.equal(GT.SHAPE[n][0], 102 + i, n);
         assert.equal(GT.SHAPE[n][1], +defs.match(new RegExp("'" + n + "': (\\d+)"))[1], n);
     });
+    assert.equal(GT.SHAPE.style[0], 119);
 });
 
-test('subdivOf e strumChoice: fasce e "A tempo" = alternato + CC102', () => {
-    assert.deepEqual([0, 40, 70, 120].map(GT.subdivOf), ['auto', 'eighth', 'sixteenth', 'triplet']);
-    assert.deepEqual(GT.SUBDIV.map((o) => GT.subdivOf(o[1])), ['auto', 'eighth', 'sixteenth', 'triplet']);
-    assert.equal(GT.strumChoice(80, 127), 'sync');
-    assert.equal(GT.strumChoice(80, 0), 'alternate');
-    assert.equal(GT.strumChoice(40, 127), 'down');
-    assert.equal(GT.strumChoice(0, 127), 'off');
+const STYLES_PY = fs.readFileSync(path.join(__dirname, '../../home/matteo/matsynth_web/strum_styles.py'), 'utf8');
+test('RHYTHM: stessi stili, ordine, velocita\' e schema in 4/4 di strum_styles.py', () => {
+    const block = STYLES_PY.split('STYLES = (')[1].split('\n)\n')[0];
+    const py = block.split("{'id': ").slice(1).map((b) => {
+        const id = b.match(/^'(\w+)'/)[1];
+        const fam = b.match(/'family': '(\w+)'/)[1];
+        const sp = b.match(/'speed': (\d+)/);
+        const pat = b.match(/'4\/4': \[([^\]]*)\]/);
+        return { id, fam, speed: sp ? +sp[1] : undefined, pat: pat ? [...pat[1].matchAll(/'([^']*)'/g)].map((m) => m[1]) : undefined };
+    });
+    assert.deepEqual(GT.RHYTHM.map((r) => r.id), py.map((r) => r.id));
+    GT.RHYTHM.forEach((r, i) => {
+        assert.equal(r.fam, py[i].fam, r.id);
+        assert.equal(r.speed, py[i].speed, r.id);
+        assert.deepEqual(r.pat, py[i].pat, r.id);
+        assert.equal(GT.styleIdOf(GT.styleValue(r.id)), r.id);
+    });
 });
 
-test('shapeOf: CC della parte, altrimenti il valore iniziale', () => {
-    const sh = GT.shapeOf({ cc: { 102: 127, 116: 0, 111: 'x' } });
-    assert.equal(sh.sync, 127);
+test('styleIdOf e handOf: stile dalla 119, Ripeti di prima solo col comando a tempo', () => {
+    assert.equal(GT.styleIdOf(0), null);
+    assert.equal(GT.styleIdOf(1), 'drums');
+    assert.equal(GT.styleIdOf(40, 127), 'folk');
+    assert.equal(GT.styleIdOf(40, 0), null);
+    assert.equal(GT.styleIdOf(120, 127), 'ballad');
+    assert.equal(GT.handOf(0, { style: 3 }), 'off');
+    assert.equal(GT.handOf(40, { style: 0 }), 'free');
+    assert.equal(GT.handOf(80, { style: 3 }), 'rhythm');
+    assert.equal(GT.handOf(80, { style: 56, sync: 0 }), 'free');
+});
+
+test('shapeOf, paceOf e durata della pennata col Ritmo', () => {
+    const sh = GT.shapeOf({ cc: { 119: 3, 116: 0, 111: 'x', 20: 110 } });
+    assert.equal(sh.style, 3);
     assert.equal(sh.ring, 0);
     assert.equal(sh.profile, 48);
-    assert.equal(GT.shapeOf(null).ring, 48);
+    assert.equal(GT.paceOf(sh.pace), 'double');
+    assert.equal(GT.shapeOf(null).voicing, 127);
+    assert.deepEqual(GT.PACES.map((p) => GT.paceOf(p[1])), ['half', 'normal', 'double']);
+    assert.equal(Math.round(GT.rhythmSpreadMs(127)), 12);
+    assert.equal(Math.round(GT.rhythmSpreadMs(0)), 70);
+    assert.ok(GT.rhythmSpreadMs(64, true) > GT.rhythmSpreadMs(64));
 });
 
-test('stili: ognuno si riconosce una volta applicato, e solo lui', () => {
-    GT.STYLES.forEach((st) => {
-        const sh = Object.assign(GT.shapeOf(null), st.shape);
-        assert.equal(GT.styleOf(st.strum, st.speed, sh), st.id, st.id);
-        sh.swing = (sh.swing + 20) % 128;
-        assert.equal(GT.styleOf(st.strum, st.speed, sh), null, st.id + ' modificato');
-    });
-    GT.STYLES.forEach((st) => assert.ok(Object.keys(st.shape).every((n) => n in GT.SHAPE), st.id));
+test('glyphOf: ogni passo di ogni schema ha un disegno', () => {
+    GT.RHYTHM.forEach((r) => (r.pat || []).join('').split('').forEach((c) => {
+        const g = GT.glyphOf(c);
+        assert.ok(c === '.' ? g[0] === 'rest' : g[0] !== 'rest', r.id + ' ' + c);
+    }));
+    assert.equal(GT.glyphOf('D')[2], true);
+    assert.equal(GT.glyphOf('u')[0], 'up');
 });
 
 test('shapeText: unita\' vere', () => {
@@ -228,4 +262,13 @@ test('shapeText: unita\' vere', () => {
     assert.equal(GT.shapeText('h_time', 127), '15 ms');
     assert.equal(GT.shapeText('profile', 48), '−4%');
     assert.equal(GT.shapeText('profile', 96), '0%');
+});
+
+
+test('chuckKindOf: fasce della 23 come strum.Rhythm', () => {
+    assert.equal(GT.chuckKindOf(undefined), 'style');
+    assert.equal(GT.chuckKindOf(42), 'style');
+    assert.equal(GT.chuckKindOf(43), 'left');
+    assert.equal(GT.chuckKindOf(85), 'palm');
+    GT.CHUCK_KINDS.forEach((k) => assert.equal(GT.chuckKindOf(k[1]), k[0]));
 });

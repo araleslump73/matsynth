@@ -51,7 +51,10 @@ PROJECT_SUFFIX = '.matsynth.json'
 # 91 (reverb) e 93 (chorus): mandate per parte opzionali (stesso criterio di midi_router); 85 sustain, 86/87 strum, 88 corde reali, 89 tono:
 # comandi del router, anch'essi opzionali (midi_router.ROUTER_KEYS).
 REQUIRED_CC_KEYS = ('7', '10', '71', '72', '73', '74', '75')
-CC_KEYS = REQUIRED_CC_KEYS + ('91', '93', '85', '86', '87', '88', '89') + tuple(str(k) for k in range(102, 119))   # 102-118: forma della pennata (strum.PARAM_KEYS)
+# 102-119: forma della pennata e stile del Ritmo (strum.PARAM_KEYS); 20, 21, 90: andatura, accordo da chitarra e
+# intensita' del Ritmo (strum.RHYTHM_KEYS)
+CC_KEYS = REQUIRED_CC_KEYS + ('91', '93', '85', '86', '87', '88', '89') + tuple(str(k) for k in range(102, 120)) \
+    + ('20', '21', '90', '22', '23', '24')
 DEFAULT_CC = {'7': 100, '10': 64, '71': 64, '72': 64, '73': 64, '74': 64, '75': 64}
 ID_RE = re.compile(r'^[\w-]{1,64}$')            # Unicode \w (stem legacy con accenti)
 ALIAS_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')

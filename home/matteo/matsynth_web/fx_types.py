@@ -10,24 +10,25 @@ Parte pura, provata in tests/test_fx_types.py.
 
 # Ordine = ordine di FX_TYPES in fxgraph.h. `params`: (chiave, predefinito). `send`: puo' essere un send (restituisce
 # solo il trattato). `max`: quante istanze al massimo. `cost`: peso sul budget, misurato come costo di CPU stereo rispetto
-# al riverbero (= 1) dal benchmark di mateq/fxnew_selftest.c (arrotondato per eccesso).
+# al riverbero (= 1) dal benchmark di mateq/fxnew_selftest.c sul Pi (arrotondato per eccesso; il riverbero e' il 4,5% di
+# un core).
 FX_TYPES = {
-    'eq':     {'params': (), 'send': False, 'max': 8, 'cost': 0.4},
+    'eq':     {'params': (), 'send': False, 'max': 8, 'cost': 0.3},
     'rev':    {'params': (), 'send': True, 'max': 4, 'cost': 1.0},
     'comp':   {'params': (('thresh', 0.5), ('ratio', 0.45), ('attack', 0.25), ('release', 0.45), ('makeup', 0.15)),
-               'send': False, 'max': 2, 'cost': 0.25},
-    'drive':  {'params': (('gain', 0.4), ('tone', 0.5), ('level', 0.5), ('type', 0.0)),
-               'send': False, 'max': 2, 'cost': 0.85},
-    'cab':    {'params': (('model', 0.0), ('low', 0.5), ('presence', 0.5), ('mix', 1.0)),
-               'send': False, 'max': 2, 'cost': 0.8},
-    'chorus': {'params': (('rate', 0.25), ('depth', 0.5), ('mix', 0.5), ('voices', 0.0)),
-               'send': True, 'max': 2, 'cost': 0.55},
-    'phaser': {'params': (('rate', 0.3), ('depth', 0.7), ('feedback', 0.4), ('stages', 0.0), ('mix', 0.8)),
-               'send': False, 'max': 2, 'cost': 0.65},
-    'trem':   {'params': (('rate', 0.4), ('depth', 0.6), ('shape', 0.0), ('stereo', 0.5)),
                'send': False, 'max': 2, 'cost': 0.1},
+    'drive':  {'params': (('gain', 0.4), ('tone', 0.5), ('level', 0.5), ('type', 0.0)),
+               'send': False, 'max': 2, 'cost': 0.55},
+    'cab':    {'params': (('model', 0.0), ('low', 0.5), ('presence', 0.5), ('mix', 1.0)),
+               'send': False, 'max': 2, 'cost': 0.6},
+    'chorus': {'params': (('rate', 0.25), ('depth', 0.5), ('mix', 0.5), ('voices', 0.0)),
+               'send': True, 'max': 2, 'cost': 0.2},
+    'phaser': {'params': (('rate', 0.3), ('depth', 0.7), ('feedback', 0.4), ('stages', 0.0), ('mix', 0.8)),
+               'send': False, 'max': 2, 'cost': 0.4},
+    'trem':   {'params': (('rate', 0.4), ('depth', 0.6), ('shape', 0.0), ('stereo', 0.5)),
+               'send': False, 'max': 2, 'cost': 0.05},
     'delay':  {'params': (('time', 0.3), ('feedback', 0.35), ('tone', 0.6), ('mix', 0.3), ('pingpong', 0.0)),
-               'send': True, 'max': 2, 'cost': 0.4},
+               'send': True, 'max': 2, 'cost': 0.2},
 }
 ORDER = tuple(FX_TYPES)
 NEW_TYPES = tuple(t for t in ORDER if FX_TYPES[t]['params'])        # quelli con le sole manopole 0-1

@@ -1446,8 +1446,7 @@
          * Una pastiglia per effetto: nome, chi ci entra, LED acceso. Un tocco apre la sua scheda sotto (una alla volta, per
          * non allargare la strip): manopole, accensione, livelli dei send e preset (fx_card.js). Si creano e collegano nella
          * patchbay (finestra Collegamenti). Senza matfx (JACK spento, non installato) le schede restano spente e dicono perche'. */
-        var FX_COLORS = { eq: '#ffb347', rev: '#b794ff' };
-        var FX_ICONS = { eq: 'fa-sliders-h', rev: 'fa-water' };
+        var FX_COLORS = root.MatSynth.fxPedals.COLORS, FX_ICONS = root.MatSynth.fxPedals.ICONS;
         var fxListEl = $('lv-fx-list'), fxCardEl = $('lv-fx-card');
         var fx = { list: [], available: false, open: null, card: null, cardSig: null, labels: {}, active: [], wide: false };
 
@@ -1545,7 +1544,7 @@
         function fxName(inst, list) {
             if (inst.name) return inst.name;
             var same = list.filter(function (i) { return i.type === inst.type; });
-            var base = inst.type === 'eq' ? 'EQ' : tx('live.rev_titolo');
+            var base = inst.type === 'eq' ? 'EQ' : inst.type === 'rev' ? tx('live.rev_titolo') : root.MatSynth.fxPedals.baseName(inst.type, tx);
             return same.length > 1 ? base + ' ' + inst.id.replace(/^\D+/, '') : base;
         }
         function fxLabelOf(src) { return fx.labels[src] || src; }

@@ -1,4 +1,4 @@
-/* matfx - effetti di MatSynth (EQ e riverbero) in un solo client JACK, con piu' istanze liberamente collegabili.
+/* matfx - effetti di MatSynth (EQ, riverbero, compressore, drive, cassa, chorus, phaser, tremolo, delay) in un solo client JACK, con piu' istanze liberamente collegabili.
  *
  *   insert: sorgenti -> matfx:<id>_in_L/R    -> matfx:<id>_out_L/R -> uscite della scheda (o un'altra istanza)
  *   send:   sorgenti -> matfx:<id>_<sorgente>_L/R (ognuna col suo livello) -> riverbero (solo coda) -> <id>_out_L/R
@@ -10,9 +10,10 @@
  *
  * Controllo: datagrammi UDP su 127.0.0.1:<porta> (formato in fxgraph.h):
  *   "G\nS ...\nN ...\nP ...\n"      grafo completo (idempotente); con un ciclo o un errore non cambia nulla
- *   "p <id> v1 v2 v3 [v4 v5]"       solo i parametri di un'istanza (manopole)
+ *   "p <id> v1 v2 ..."              solo i parametri di un'istanza (manopole)
  *   "l <id> <sorgente> <livello>"   solo il livello di un send
  *   "m <dB> <limitatore 0|1>"       solo volume e limitatore dello stadio Master
+ *   "r <id>"                        riduzione di un compressore: risponde "r <id> <dB>" (<= 0)
  *   "q"                             livelli del Master: risponde al mittente "m <acceso> <picco L> <picco R> <guadagno lim.>"
  *                                   (lineari, da l'ultima "q")
  * Niente connessione; risposta solo a "q".
@@ -23,7 +24,7 @@
  *
  *   matfx [--port 7393] [--name matfx]
  *
- * Il DSP sta in eq.h e rev.h, il grafo in fxgraph.h (provati offline senza JACK).
+ * Il DSP sta in eq.h, rev.h, comp.h, drive.h, cab.h, chorus.h, phaser.h, trem.h, delay.h (tabella in fxtypes.h), il grafo in fxgraph.h (provati offline senza JACK).
  */
 #include <arpa/inet.h>
 #include <errno.h>
@@ -36,18 +37,16 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include "eq.h"
-#include "fxgraph.h"
+#include "fxtypes.h"
 #include "master.h"
-#include "rev.h"
 
+#define FX_T_COMP 2
 #define FX_MAXN 8192                     /* periodo massimo gestito (campioni) */
 
 typedef struct {                         /* stato del DSP di un'istanza: sopravvive ai cambi di grafo */
     char id[FX_IDLEN];
     int type;
-    eq_t eq;
-    rev_t rev;
+    void *st;                            /* stato del DSP (FX_DSP[type].size byte) */
     char sname[FX_MAXSRC][FX_IDLEN];     /* livelli di send per nome di sorgente (solo thread di controllo li crea) */
     _Atomic float slvl[FX_MAXSRC];
     int nsname;
@@ -82,7 +81,7 @@ static float g_tmp[2][FX_MAXN];
 static float g_macc[2][FX_MAXN];                      /* ingresso del Master */
 static master_t g_master;
 static dsp_t *g_dsp[2 * FX_MAXSLOT];                  /* istanze vive (anche quelle di un grafo vecchio in attesa di liberarsi) */
-static preg_t g_ports[8 * FX_MAXSLOT * 2 + 16];
+static preg_t g_ports[256];                           /* quante ne da' jackd (startfluid.sh): il caso peggiore e' 148 + grafo uscente */
 static int g_nports;
 
 /* ═══════════ thread audio ═══════════ */
@@ -117,8 +116,7 @@ static int process(jack_nframes_t n, void *arg) {
         int inner = s->next >= 0 || s->tomaster;
         if (inner) { o0 = g_tmp[0]; o1 = g_tmp[1]; memset(p0, 0, n * sizeof(float)); memset(p1, 0, n * sizeof(float)); }
         if (!s->on) { memset(o0, 0, n * sizeof(float)); memset(o1, 0, n * sizeof(float)); }
-        else if (s->d->type == 0) eq_process(&s->d->eq, in0, in1, o0, o1, n);
-        else rev_process(&s->d->rev, in0, in1, o0, o1, n);
+        else FX_DSP[s->d->type].proc(s->d->st, in0, in1, o0, o1, n);
         if (inner) {
             float *t0 = s->next >= 0 ? g_acc[s->next][0] : g_macc[0], *t1 = s->next >= 0 ? g_acc[s->next][1] : g_macc[1];
             for (uint32_t k = 0; k < n; k++) { t0[k] += o0[k]; t1[k] += o1[k]; }
@@ -165,17 +163,19 @@ static dsp_t *new_dsp(const char *id, int type) {
     if (!d) return NULL;
     snprintf(d->id, sizeof d->id, "%s", id);
     d->type = type;
-    if (type == 0) eq_init(&d->eq);
-    else if (rev_init(&d->rev, g_fs, 0.0, 0.5, 0.5, 0.25)) { free(d); return NULL; }
+    d->st = calloc(1, FX_DSP[type].size);
+    if (!d->st || FX_DSP[type].init(d->st, g_fs)) { free(d->st); free(d); return NULL; }
     for (size_t i = 0; i < sizeof g_dsp / sizeof g_dsp[0]; i++) if (!g_dsp[i]) { g_dsp[i] = d; return d; }
-    if (type == 1) rev_free(&d->rev);
+    if (FX_DSP[type].done) FX_DSP[type].done(d->st);
+    free(d->st);
     free(d);
     return NULL;
 }
 
 static void free_dsp(dsp_t *d) {
     for (size_t i = 0; i < sizeof g_dsp / sizeof g_dsp[0]; i++) if (g_dsp[i] == d) g_dsp[i] = NULL;
-    if (d->type == 1) rev_free(&d->rev);
+    if (FX_DSP[d->type].done) FX_DSP[d->type].done(d->st);
+    free(d->st);
     free(d);
 }
 
@@ -188,10 +188,8 @@ static int sname_index(dsp_t *d, const char *src) {
 }
 
 static void set_params(dsp_t *d, const double *p, int np) {
-    if (d->type == 0) { if (np >= 3) eq_set(&d->eq, g_fs, p[0], p[1], p[2]); return; }
-    if (np < 3) return;
-    rev_set(&d->rev, p[0], p[1], p[2], np >= 4 ? p[3] : (double)atomic_load(&d->rev.pre));
-    if (np >= 5) rev_set_lowcut(&d->rev, p[4]);
+    if (np < FX_TYPES[d->type].np_min) return;
+    FX_DSP[d->type].set(d->st, g_fs, p, np > FX_MAXP ? FX_MAXP : np);
 }
 
 static cfg_t *g_live;                                   /* grafo in uso (solo thread di controllo) */
@@ -215,8 +213,105 @@ static int same_structure(const fx_graph_t *a, const fx_graph_t *b) {
     return 1;
 }
 
+/* Porte e istanze del grafo `g` dentro `c`, senza pubblicarlo. -1 = manca qualcosa (porte JACK o memoria): `c` non va
+ * usato, ma il giro si finisce lo stesso, cosi' restano segnate (`used`) tutte le porte vecchie che servono ancora. */
+static int build_cfg(const fx_graph_t *g, cfg_t *c) {
+    int order[FX_MAXSLOT], next[FX_MAXSLOT], pos[FX_MAXSLOT], ret = 0;
+    if (fx_order(g, order, next)) return -1;
+    for (int k = 0; k < g->n; k++) pos[order[k]] = k;
+    c->n = g->n;
+    if (g->master) {
+        if (!g_live || !g_live->master) {               /* appena acceso: si riparte senza code del limitatore */
+            master_init(&g_master, g_fs);
+            master_set(&g_master, g->master_db, g->master_limit);
+        }
+        if (port_pair(c->min, "master_in", JackPortIsInput) && port_pair(c->mout, "master_out", JackPortIsOutput)) c->master = 1;
+        else { fprintf(stderr, "matfx: porte del Master non registrate\n"); ret = -1; }
+    }
+    for (int k = 0; k < g->n; k++) {
+        const fx_spec_t *sp = &g->s[order[k]];
+        cslot_t *s = &c->s[k];
+        dsp_t *d = find_dsp(sp->id, sp->type);
+        if (!d) d = new_dsp(sp->id, sp->type);
+        if (!d) { fprintf(stderr, "matfx: memoria esaurita per %s\n", sp->id); ret = -1; continue; }
+        s->d = d;
+        s->mode = sp->mode;
+        s->on = sp->on;
+        s->next = next[order[k]] >= 0 ? pos[next[order[k]]] : -1;
+        s->tomaster = sp->tomaster && c->master;
+        char base[64];
+        int ok = 1;
+        snprintf(base, sizeof base, "%s_out", sp->id);
+        ok &= port_pair(s->out, base, JackPortIsOutput);
+        if (sp->mode == 0) {
+            snprintf(base, sizeof base, "%s_in", sp->id);
+            ok &= port_pair(s->in, base, JackPortIsInput);
+        } else {
+            if (FX_DSP[sp->type].wet) FX_DSP[sp->type].wet(d->st, 1);
+            for (int j = 0; j < sp->nsend; j++) {
+                int idx = sname_index(d, sp->snd[j].src);
+                if (idx < 0) continue;
+                atomic_store_explicit(&d->slvl[idx], sp->snd[j].lvl, memory_order_relaxed);
+                snprintf(base, sizeof base, "%s_%s", sp->id, sp->snd[j].src);
+                if (!port_pair(s->snd[s->nsend].p, base, JackPortIsInput)) { ok = 0; continue; }
+                s->snd[s->nsend].lvl = &d->slvl[idx];
+                s->nsend++;
+            }
+        }
+        if (sp->mode == 0 && FX_DSP[sp->type].wet) FX_DSP[sp->type].wet(d->st, 0);
+        if (!ok) { fprintf(stderr, "matfx: porte non registrate per %s\n", sp->id); ret = -1; }
+        if (sp->np) set_params(d, sp->p, sp->np);
+    }
+    return ret;
+}
+
+static void publish(cfg_t *c) {
+    cfg_t *old = atomic_exchange_explicit(&g_cfg, c, memory_order_acq_rel);
+    g_live = c;
+    usleep(250000);                                      /* alcuni periodi: il thread audio non usa piu' il grafo vecchio */
+    free(old);
+}
+
+static void drop_unused_ports(void) {
+    for (int i = 0; i < g_nports;) {
+        if (!g_ports[i].used) {
+            jack_port_unregister(g_client, g_ports[i].p);
+            g_ports[i] = g_ports[--g_nports];
+        } else i++;
+    }
+}
+
+static void drop_unused_dsp(void) {                      /* quelle che il grafo in uso non cita */
+    for (size_t i = 0; i < sizeof g_dsp / sizeof g_dsp[0]; i++) {
+        dsp_t *d = g_dsp[i];
+        if (!d) continue;
+        int in_use = 0;
+        for (int k = 0; g_live && k < g_live->n; k++) if (g_live->s[k].d == d) in_use = 1;
+        if (!in_use) free_dsp(d);
+    }
+}
+
+/* Passa al grafo `g`; -1 = non ci sta: porte e istanze nate nel tentativo spariscono e quello in uso non cambia. */
+static int try_graph(const fx_graph_t *g) {
+    int n0 = g_nports;                                   /* le porte nuove si aggiungono in coda */
+    for (int i = 0; i < g_nports; i++) g_ports[i].used = 0;
+    cfg_t *c = calloc(1, sizeof *c);
+    if (!c) return -1;
+    if (build_cfg(g, c)) {
+        free(c);
+        while (g_nports > n0) jack_port_unregister(g_client, g_ports[--g_nports].p);
+        drop_unused_dsp();
+        return -1;
+    }
+    publish(c);
+    g_live_spec = *g;
+    drop_unused_ports();
+    drop_unused_dsp();
+    return 0;
+}
+
 static void apply_graph(const fx_graph_t *g) {
-    int order[FX_MAXSLOT], next[FX_MAXSLOT], pos[FX_MAXSLOT];
+    int order[FX_MAXSLOT], next[FX_MAXSLOT];
     if (fx_order(g, order, next)) { fprintf(stderr, "matfx: grafo con un ciclo, ignorato\n"); return; }
     if (g->master) master_set(&g_master, g->master_db, g->master_limit);
     if (g_live && same_structure(g, &g_live_spec)) {                 /* solo livelli e parametri */
@@ -234,73 +329,18 @@ static void apply_graph(const fx_graph_t *g) {
         g_live_spec = *g;
         return;
     }
-    for (int k = 0; k < g->n; k++) pos[order[k]] = k;
-    for (int i = 0; i < g_nports; i++) g_ports[i].used = 0;
-    cfg_t *c = calloc(1, sizeof *c);
-    if (!c) return;
-    c->n = g->n;
-    if (g->master) {
-        if (!g_live || !g_live->master) {               /* appena acceso: si riparte senza code del limitatore */
-            master_init(&g_master, g_fs);
-            master_set(&g_master, g->master_db, g->master_limit);
-        }
-        if (port_pair(c->min, "master_in", JackPortIsInput) && port_pair(c->mout, "master_out", JackPortIsOutput)) c->master = 1;
-        else fprintf(stderr, "matfx: porte del Master non registrate\n");
+    if (!try_graph(g)) return;
+    int stale = 0;                                       /* porte che il grafo nuovo non usa e che gli tolgono posto */
+    for (int i = 0; i < g_nports; i++) stale += !g_ports[i].used;
+    cfg_t *none = stale ? calloc(1, sizeof *none) : NULL;
+    if (none) {                                          /* un istante senza effetti per liberarle, poi si riprova */
+        fx_graph_t prev = g_live_spec;
+        publish(none);
+        drop_unused_ports();
+        if (!try_graph(g)) return;
+        if (try_graph(&prev)) fprintf(stderr, "matfx: grafo di prima non ripristinato\n");
     }
-    dsp_t *used[FX_MAXSLOT] = { 0 };
-    for (int k = 0; k < g->n; k++) {
-        const fx_spec_t *sp = &g->s[order[k]];
-        cslot_t *s = &c->s[k];
-        dsp_t *d = find_dsp(sp->id, sp->type);
-        if (!d) d = new_dsp(sp->id, sp->type);
-        if (!d) { fprintf(stderr, "matfx: memoria esaurita per %s\n", sp->id); free(c); return; }
-        used[k] = d;
-        s->d = d;
-        s->mode = sp->mode;
-        s->on = sp->on;
-        s->next = next[order[k]] >= 0 ? pos[next[order[k]]] : -1;
-        s->tomaster = sp->tomaster && c->master;
-        char base[64];
-        int ok = 1;
-        snprintf(base, sizeof base, "%s_out", sp->id);
-        ok &= port_pair(s->out, base, JackPortIsOutput);
-        if (sp->mode == 0) {
-            snprintf(base, sizeof base, "%s_in", sp->id);
-            ok &= port_pair(s->in, base, JackPortIsInput);
-        } else {
-            rev_set_wet_only(&d->rev, 1);
-            for (int j = 0; j < sp->nsend; j++) {
-                int idx = sname_index(d, sp->snd[j].src);
-                if (idx < 0) continue;
-                atomic_store_explicit(&d->slvl[idx], sp->snd[j].lvl, memory_order_relaxed);
-                snprintf(base, sizeof base, "%s_%s", sp->id, sp->snd[j].src);
-                if (!port_pair(s->snd[s->nsend].p, base, JackPortIsInput)) { ok = 0; continue; }
-                s->snd[s->nsend].lvl = &d->slvl[idx];
-                s->nsend++;
-            }
-        }
-        if (sp->type == 1 && sp->mode == 0) rev_set_wet_only(&d->rev, 0);
-        if (!ok) { fprintf(stderr, "matfx: porte non registrate per %s\n", sp->id); }
-        if (sp->np) set_params(d, sp->p, sp->np);
-    }
-    cfg_t *old = atomic_exchange_explicit(&g_cfg, c, memory_order_acq_rel);
-    g_live = c;
-    g_live_spec = *g;
-    usleep(250000);                                      /* alcuni periodi: il thread audio non usa piu' il grafo vecchio */
-    free(old);
-    for (int i = 0; i < g_nports;) {                     /* porte che non servono piu' */
-        if (!g_ports[i].used) {
-            jack_port_unregister(g_client, g_ports[i].p);
-            g_ports[i] = g_ports[--g_nports];
-        } else i++;
-    }
-    for (size_t i = 0; i < sizeof g_dsp / sizeof g_dsp[0]; i++) {
-        dsp_t *d = g_dsp[i];
-        if (!d) continue;
-        int in_use = 0;
-        for (int k = 0; k < g->n; k++) if (used[k] == d) in_use = 1;
-        if (!in_use) free_dsp(d);
-    }
+    fprintf(stderr, "matfx: grafo rifiutato: porte JACK o memoria insufficienti\n");
 }
 
 static void handle(char *buf, int sock, const struct sockaddr_in *from) {
@@ -311,15 +351,15 @@ static void handle(char *buf, int sock, const struct sockaddr_in *from) {
         apply_graph(&g);
         return;
     }
-    char *tok[8], *sv = NULL;
+    char *tok[12], *sv = NULL;
     int nt = 0;
-    for (char *t = strtok_r(buf, " \t\r\n", &sv); t && nt < 8; t = strtok_r(NULL, " \t\r\n", &sv)) tok[nt++] = t;
-    if (nt >= 5 && !strcmp(tok[0], "p")) {                 /* parametri: l'istanza deve esserci */
+    for (char *t = strtok_r(buf, " \t\r\n", &sv); t && nt < 12; t = strtok_r(NULL, " \t\r\n", &sv)) tok[nt++] = t;
+    if (nt >= 3 && !strcmp(tok[0], "p")) {                 /* parametri: l'istanza deve esserci */
         int i = find_live(tok[1]);
         if (i < 0) return;
-        double v[5];
+        double v[FX_MAXP];
         int np = 0;
-        for (; np < 5 && 2 + np < nt; np++) v[np] = atof(tok[2 + np]);
+        for (; np < FX_MAXP && 2 + np < nt; np++) v[np] = atof(tok[2 + np]);
         set_params(g_live->s[i].d, v, np);
     } else if (nt == 3 && !strcmp(tok[0], "m")) {          /* volume e limitatore del Master */
         if (g_live && g_live->master) master_set(&g_master, atof(tok[1]), atoi(tok[2]));
@@ -329,6 +369,13 @@ static void handle(char *buf, int sock, const struct sockaddr_in *from) {
         if (on) master_read(&g_master, &l, &r, &gr);
         char out[96];
         int len = snprintf(out, sizeof out, "m %d %.5f %.5f %.5f\n", on, l, r, gr);
+        sendto(sock, out, (size_t)len, 0, (const struct sockaddr *)from, sizeof *from);
+    } else if (nt == 2 && !strcmp(tok[0], "r")) {          /* riduzione del compressore: "r <id> <dB>" */
+        int i = find_live(tok[1]);
+        float gr = 0;
+        if (i >= 0 && g_live->s[i].d->type == FX_T_COMP) gr = atomic_load_explicit(&((comp_t *)g_live->s[i].d->st)->gr_db, memory_order_relaxed);
+        char out[64];
+        int len = snprintf(out, sizeof out, "r %s %.2f\n", tok[1], gr);
         sendto(sock, out, (size_t)len, 0, (const struct sockaddr *)from, sizeof *from);
     } else if (nt == 4 && !strcmp(tok[0], "l")) {          /* livello di un send */
         int i = find_live(tok[1]);

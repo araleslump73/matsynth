@@ -1,10 +1,10 @@
-"""Effetti dell'uscita (EQ e riverbero) a istanze libere: modello, validazione, piano dei collegamenti e invio a matfx.
+"""Effetti dell'uscita (EQ, riverbero e pedali da chitarra: compressore, drive, cassa, chorus, phaser, tremolo, delay) a istanze libere: modello, validazione, piano dei collegamenti e invio a matfx.
 
-matfx (home/matteo/mateq) e' un solo client JACK che ospita fino a MAX_INSTANCES istanze di EQ e riverbero. Ogni
-istanza e' di uno di due tipi di collegamento:
+matfx (home/matteo/mateq) e' un solo client JACK che ospita fino a MAX_INSTANCES istanze di effetti (i tipi stanno in
+fx_types.py, con limiti per tipo e un budget di carico). Ogni istanza e' di uno di due tipi di collegamento:
   - insert: le sorgenti elencate in `sources` entrano nell'effetto, che esce sulla sua `out`;
-  - send (solo riverbero): ogni sorgente di `sends` ha il suo livello (0-1) verso il riverbero, che restituisce solo
-    la coda (`mix` e' il livello di ritorno). La sorgente resta collegata come prima.
+  - send (solo rev, chorus, delay): ogni sorgente di `sends` ha il suo livello (0-1) verso l'effetto, che restituisce
+    solo il trattato (`mix` e' il livello di ritorno). La sorgente resta collegata come prima.
 `out` e' una coppia di uscite fisiche ("1,2") oppure "fx:<id>" (l'uscita entra in un'altra istanza: catena interna).
 
 Stato in last_state.json, chiave `fx`: {"v": 2, "instances": [{"id", "type", "mode", "on", "params", "sources",
@@ -20,18 +20,19 @@ import re
 import socket
 
 import eq_link
+import fx_types
 import master_link
 import rev_link
 
 UDP_HOST = '127.0.0.1'
 UDP_PORT = 7393
 MAX_INSTANCES = 8
-MAX_REV = 4                       # il riverbero e' la parte pesante: al massimo quattro
+MAX_REV = fx_types.max_of('rev')  # il riverbero e' la parte pesante: al massimo quattro
 SOURCE_KEYS = ('fluidsynth', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'cguitar', 'matape')    # come jack_routes.SOURCES
-TYPES = ('eq', 'rev')
+TYPES = fx_types.ORDER
 MODES = ('insert', 'send')
 _PAIR = re.compile(r'^(\d{1,2}),(\d{1,2})$')
-_ID = re.compile(r'^(eq|rev)[1-9]\d?$')
+_ID = re.compile(r'^(' + '|'.join(fx_types.ORDER) + r')[1-9]\d?$')
 DEFAULT_OUT = '1,2'
 MAX_NAME = 24                     # nome scelto dall'utente ("Riv piano"); vuoto = "EQ 1", "Riverbero 2"
 
@@ -47,11 +48,15 @@ def valid_pair(p):
 def default_params(type_):
     if type_ == 'eq':
         return {b: 0 for b in eq_link.BANDS}
+    if type_ in fx_types.NEW_TYPES:
+        return fx_types.defaults(type_)
     return {k: rev_link.DEFAULT[k] for k in rev_link.PARAMS}
 
 
 def _params(type_, raw):
     """Parametri validi con i predefiniti per quanto manca (stesse regole di /api/eq e /api/reverb)."""
+    if type_ in fx_types.NEW_TYPES:
+        return fx_types.clean(type_, raw)
     out = default_params(type_)
     if isinstance(raw, dict):
         keys = eq_link.BANDS if type_ == 'eq' else rev_link.PARAMS
@@ -92,7 +97,7 @@ def _clean(raw):
         return None
     type_ = raw['type']
     mode = raw.get('mode') if raw.get('mode') in MODES else 'insert'
-    if type_ == 'eq':
+    if mode == 'send' and not fx_types.send_ok(type_):
         mode = 'insert'
     out = raw.get('out')
     if not (valid_pair(out) or (isinstance(out, str) and out.startswith('fx:') and _ID.match(out[3:]) and out[3:] != id_)):
@@ -111,15 +116,16 @@ def _clean(raw):
 def normalize(raw_list):
     """Lista grezza -> lista valida: istanze scartate se rotte o doppie o oltre i limiti, uscite verso istanze che non
     esistono riportate a 1-2, cicli spezzati."""
-    out, seen, nrev = [], set(), 0
+    out, seen, count = [], set(), {}
     for raw in raw_list if isinstance(raw_list, list) else ():
         inst = _clean(raw)
         if not inst or inst['id'] in seen or len(out) >= MAX_INSTANCES:
             continue
-        if inst['type'] == 'rev':
-            if nrev >= MAX_REV:
-                continue
-            nrev += 1
+        if count.get(inst['type'], 0) >= fx_types.max_of(inst['type']):
+            continue
+        if fx_types.load(out) + fx_types.cost(inst['type']) > fx_types.BUDGET:
+            continue
+        count[inst['type']] = count.get(inst['type'], 0) + 1
         seen.add(inst['id'])
         out.append(inst)
     ids = {i['id'] for i in out}
@@ -153,8 +159,11 @@ def check(instances):
     """Istanze (gia' normalizzate o appena modificate) -> messaggio d'errore o None."""
     if len(instances) > MAX_INSTANCES:
         return f'al massimo {MAX_INSTANCES} effetti'
-    if sum(i['type'] == 'rev' for i in instances) > MAX_REV:
-        return f'al massimo {MAX_REV} riverberi'
+    for t in TYPES:
+        if sum(i['type'] == t for i in instances) > fx_types.max_of(t):
+            return f"al massimo {fx_types.max_of(t)} effetti di tipo {t}" if t != 'rev' else f'al massimo {MAX_REV} riverberi'
+    if fx_types.load(instances) > fx_types.BUDGET:
+        return 'rack pieno: troppi effetti pesanti, togline uno'
     ids = _by_id(instances)
     for i in instances:
         if i['out'].startswith('fx:') and i['out'][3:] not in ids:
@@ -209,9 +218,9 @@ def new_id(instances_, type_):
 def add(instances_, type_, mode='insert'):
     """Aggiunge un'istanza -> (nuova lista, istanza, None) oppure (None, None, messaggio)."""
     if type_ not in TYPES:
-        return None, None, 'tipo: eq o rev'
-    if mode not in MODES or (type_ == 'eq' and mode == 'send'):
-        return None, None, 'modo: insert (o send solo per il riverbero)'
+        return None, None, 'tipo: ' + ', '.join(TYPES)
+    if mode not in MODES or (mode == 'send' and not fx_types.send_ok(type_)):
+        return None, None, 'modo: insert (o send solo per riverbero, chorus e delay)'
     nid = new_id(instances_, type_)
     inst = make(nid, type_, mode)
     new = instances_ + [inst]
@@ -219,16 +228,64 @@ def add(instances_, type_, mode='insert'):
     return (None, None, bad) if bad else (new, inst, None)
 
 
+def add_chain(instances_, routes, chain_id, src='cguitar'):
+    """Catena chitarra pronta (fx_presets.CHAINS): comp -> drive -> cab -> chorus -> delay, la sorgente `src` entra nel primo
+    e l'ultimo esce dove usciva la sorgente (la prima coppia dei suoi collegamenti, o 1-2). -> (istanze, routes, [id], None)
+    oppure (None, None, None, messaggio). `routes` = {sorgente: [destinazioni]} come jack_routes.routes_view."""
+    import fx_presets
+    chain = fx_presets.CHAINS.get(chain_id)
+    if chain is None:
+        return None, None, None, 'catena sconosciuta: ' + ', '.join(fx_presets.CHAINS)
+    if src not in SOURCE_KEYS:
+        return None, None, None, f'sorgente sconosciuta: {src}'
+    mine = routes.get(src) if isinstance(routes.get(src), list) else []
+    pair = next((p for p in mine if valid_pair(p)), DEFAULT_OUT)
+    new = [dict(i, params=dict(i['params']), sources=list(i['sources']), sends=dict(i['sends'])) for i in instances_]
+    made = []
+    for t in fx_presets.CHAIN_ORDER:
+        nid = new_id(new, t)
+        if nid is None:
+            return None, None, None, f'troppi effetti di tipo {t}'
+        inst = make(nid, t, 'insert', t in chain['on'], fx_presets.factory_params(t, chain['presets'][t]))
+        new.append(inst)
+        made.append(inst)
+    for k, inst in enumerate(made):
+        inst['out'] = 'fx:' + made[k + 1]['id'] if k + 1 < len(made) else pair
+    made[0]['sources'] = [src]
+    # La sorgente lascia gli insert in cui era: lasciarla li' vorrebbe dire suonare il segnale pulito in parallelo ai
+    # pedali. Se era in un EQ o riverbero, la catena ci finisce dentro, cosi' il suono passa ancora di li'.
+    after = None
+    for i in new:
+        if i not in made and i['mode'] == 'insert' and src in i['sources']:
+            i['sources'] = [s for s in i['sources'] if s != src]
+            if after is None and i['type'] in ('eq', 'rev'):
+                after = i['id']
+    if after:
+        made[-1]['out'] = 'fx:' + after
+    bad = check(new)
+    if bad:
+        return None, None, None, bad
+    direct, inserts = _wires(src, mine, new)
+    new_routes = {s: list(routes[s]) for s in SOURCE_KEYS if isinstance(routes.get(s), list)}
+    new_routes[src] = _compile(direct, inserts, new)
+    return new, new_routes, [i['id'] for i in made], None
+
+
 def remove(instances_, id_):
-    """Toglie un'istanza; chi usciva da lei torna sulle uscite 1-2. -> (nuova lista, None) o (None, messaggio)."""
-    if id_ not in _by_id(instances_):
+    """Toglie un'istanza e richiude la catena: chi usciva da lei esce dove usciva lei e, se la catena continua, le sue
+    sorgenti passano all'effetto successivo. -> (nuova lista, None) o (None, messaggio)."""
+    gone = _by_id(instances_).get(id_)
+    if gone is None:
         return None, f'effetto sconosciuto: {id_}'
+    heir = gone['out'][3:] if gone['mode'] == 'insert' and gone['out'].startswith('fx:') else None
     rest = []
     for i in instances_:
         if i['id'] != id_:
             j = dict(i)
             if j['out'] == f'fx:{id_}':
-                j['out'] = DEFAULT_OUT
+                j['out'] = gone['out'] if gone['out'] != f"fx:{j['id']}" else DEFAULT_OUT
+            if j['id'] == heir and j['mode'] == 'insert':
+                j['sources'] = [s for s in SOURCE_KEYS if s in j['sources'] or s in gone['sources']]
             rest.append(j)
     return rest, None
 
@@ -248,10 +305,15 @@ def update(instances_, id_, body):
             continue
         changed = True
         if k == 'params':
-            mod = eq_link if cur['type'] == 'eq' else rev_link
-            ch, bad = mod.update(v)
-            if bad or 'enabled' in ch:
-                return None, None, bad or 'params: usa "on" per accendere o spegnere'
+            if cur['type'] in fx_types.NEW_TYPES:
+                ch, bad = fx_types.update(cur['type'], v)
+                if bad:
+                    return None, None, bad
+            else:
+                mod = eq_link if cur['type'] == 'eq' else rev_link
+                ch, bad = mod.update(v)
+                if bad or 'enabled' in ch:
+                    return None, None, bad or 'params: usa "on" per accendere o spegnere'
             new['params'].update(ch)
         elif k == 'name':
             if not isinstance(v, str):
@@ -262,8 +324,8 @@ def update(instances_, id_, body):
                 return None, None, 'on: vero o falso'
             new['on'] = v
         elif k == 'mode':
-            if v not in MODES or (cur['type'] == 'eq' and v == 'send'):
-                return None, None, 'mode: insert (o send solo per il riverbero)'
+            if v not in MODES or (v == 'send' and not fx_types.send_ok(cur['type'])):
+                return None, None, 'mode: insert (o send solo per riverbero, chorus e delay)'
             new['mode'] = v
         elif k == 'out':
             if not (valid_pair(v) or (isinstance(v, str) and v.startswith('fx:') and v[3:] in _by_id(instances_) and v[3:] != id_)):
@@ -326,17 +388,26 @@ def source_plan(src, pairs, instances_):
     [id], 'sends': [(id, livello)]}; muta = niente. Le istanze accese di cui e' fra le `sources` la prendono e il suo diretto verso la
     coppia su cui escono sparisce; i send si aggiungono. Le altre coppie restano dritte. Senza collegamenti diretti
     la sorgente non suona dritta ne' negli insert, ma i suoi send restano: in Patchbay un cavo solo verso un riverbero
-    in send vuol dire "solo effetto" (100% wet)."""
+    in send vuol dire "solo effetto" (100% wet). Un insert spento in testa a una catena si salta: la sorgente entra nel
+    primo effetto acceso a valle."""
     act = active(instances_)
     direct = list(pairs)
     inserts, sends = [], []
-    for i in act:
-        if i['mode'] == 'insert' and src in i['sources'] and direct:
+    for i in instances_:
+        if i['mode'] != 'insert' or src not in i['sources'] or not pairs:     # `pairs`, non `direct`: con due insert
+            continue                                                       # il primo svuota le dirette, il secondo vale
+        if not i['on']:
+            kind, v = resolve_out(instances_, i)
+            if kind != 'fx':
+                continue
+            i = _by_id(instances_)[v]
+        if i['id'] not in inserts:
             inserts.append(i['id'])
             fp = final_pair(instances_, i)
             if fp in direct:
                 direct.remove(fp)
-        elif i['mode'] == 'send' and i['sends'].get(src, 0) > 0:
+    for i in act:
+        if i['mode'] == 'send' and i['sends'].get(src, 0) > 0:
             sends.append((i['id'], i['sends'][src]))
     return {'direct': direct, 'inserts': inserts, 'sends': sends}
 
@@ -393,7 +464,8 @@ def graph_message(instances_, with_params=False, master=None):
 
 
 def params_text(inst):
-    keys = eq_link.BANDS if inst['type'] == 'eq' else rev_link.PARAMS
+    keys = fx_types.keys(inst['type']) if inst['type'] in fx_types.NEW_TYPES else (
+        eq_link.BANDS if inst['type'] == 'eq' else rev_link.PARAMS)
     return ' '.join(_num(inst['params'][k]) for k in keys)
 
 
@@ -416,6 +488,38 @@ def send_graph(instances_, with_params=False, master=None, port=UDP_PORT, sock_f
 
 def send_params(inst, port=UDP_PORT, sock_factory=socket.socket):
     return _send(f"p {inst['id']} {params_text(inst)}\n".encode('ascii'), port, sock_factory)
+
+
+def parse_gr(data):
+    """Risposta di matfx a "r <id>": b"r comp1 -3.25\n" -> (id, riduzione in dB <= 0) o None."""
+    try:
+        t = data.decode('ascii').split()
+        gr = float(t[2])
+        if t[0] != 'r' or gr != gr or not -60 <= gr <= 0:
+            return None
+        return t[1], gr
+    except (UnicodeDecodeError, ValueError, IndexError):
+        return None
+
+
+def query_gr(inst_id, port=UDP_PORT, timeout=0.08, sock_factory=socket.socket):
+    """Riduzione di guadagno (dB, <= 0) di un compressore, chiesta a matfx; None se matfx non risponde."""
+    if not _ID.match(inst_id or ''):
+        return None
+    try:
+        s = sock_factory(socket.AF_INET, socket.SOCK_DGRAM)
+    except OSError:
+        return None
+    try:
+        s.settimeout(timeout)
+        s.bind((UDP_HOST, 0))
+        s.sendto(f'r {inst_id}\n'.encode('ascii'), (UDP_HOST, port))
+        got = parse_gr(s.recvfrom(64)[0])
+        return got[1] if got and got[0] == inst_id else None
+    except OSError:
+        return None
+    finally:
+        s.close()
 
 
 def send_level(inst_id, src, level, port=UDP_PORT, sock_factory=socket.socket):

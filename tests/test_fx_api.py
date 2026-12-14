@@ -51,6 +51,58 @@ class FxApiTest(unittest.TestCase):
         self.assertEqual((b['instances'][0]['params']['low'], b['instances'][1]['on']), (4, True))
         self.assertNotIn('fx', self._state())                            # leggere non scrive
 
+    def test_pedals_add_update_and_types_in_body(self):
+        b = self.client.get('/api/fx').get_json()
+        self.assertEqual(set(b['types']), {'eq', 'rev', 'comp', 'drive', 'cab', 'chorus', 'phaser', 'trem', 'delay'})
+        self.assertGreater(b['budget'], b['load'])
+        r = self.client.post('/api/fx', json={'type': 'delay', 'mode': 'send'}).get_json()
+        self.assertEqual(r['added'], 'delay1')
+        r = self.client.post('/api/fx/delay1', json={'params': {'time': 0.6, 'pingpong': 1}, 'save': False})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.params[-1][0], 'delay1')
+        self.assertEqual(self.params[-1][1]['time'], 0.6)
+        self.assertEqual(self.client.post('/api/fx/delay1', json={'params': {'time': 7}}).status_code, 400)
+        self.assertEqual(self.client.post('/api/fx', json={'type': 'drive', 'mode': 'send'}).status_code, 400)
+        self.assertEqual(self.client.post('/api/fx', json={'type': 'flanger'}).status_code, 400)
+
+    def test_guitar_chain_takes_the_guitar_off_the_eq_and_ends_in_it(self):
+        self._write({'cguitar': True, 'audio_routes': {'cguitar': ['1,2']}, 'fx': {'v': 2, 'instances': [
+            {'id': 'eq2', 'type': 'eq', 'mode': 'insert', 'on': True, 'sources': ['mug73', 'cguitar'], 'out': '1,2'}]}})
+        r = self.client.post('/api/fx/chain', json={'chain': 'crunch'})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        by = {i['id']: i for i in r.get_json()['fx']['instances']}
+        self.assertEqual(by['eq2']['sources'], ['mug73'])
+        self.assertEqual(by['delay1']['out'], 'fx:eq2')
+        self.assertEqual(self._state()['audio_routes']['cguitar'], ['1,2'])
+
+    def test_guitar_chain_creates_pedals_and_keeps_guitar_routed(self):
+        self._write({'cguitar': True, 'audio_routes': {'cguitar': ['1,2']}})
+        r = self.client.post('/api/fx/chain', json={'chain': 'crunch'})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        body = r.get_json()
+        self.assertEqual(body['added'], ['comp1', 'drive1', 'cab1', 'chorus1', 'delay1'])
+        by = {i['id']: i for i in body['fx']['instances']}
+        self.assertEqual(by['comp1']['sources'], ['cguitar'])
+        self.assertEqual((by['comp1']['out'], by['drive1']['out'], by['cab1']['out'], by['chorus1']['out'], by['delay1']['out']),
+                         ('fx:drive1', 'fx:cab1', 'fx:chorus1', 'fx:delay1', 'fx:eq1'))
+        self.assertEqual([i for i in ('comp1', 'drive1', 'cab1', 'chorus1', 'delay1') if by[i]['on']], ['comp1', 'drive1', 'cab1'])
+        self.assertEqual(by['drive1']['params']['gain'], 0.4)             # preset di fabbrica "crunch"
+        self.assertEqual(self._state()['audio_routes']['cguitar'], ['1,2'])
+        self.assertTrue(self.applied)
+        # una seconda catena non entra: oltre i limiti per tipo (comp/drive/... al massimo 2) o il budget
+        self.assertEqual(self.client.post('/api/fx/chain', json={'chain': 'nonesiste'}).status_code, 400)
+        self.assertEqual(self.client.post('/api/fx/chain', json={}).status_code, 400)
+
+    def test_comp_meter(self):
+        self.client.post('/api/fx', json={'type': 'comp'})
+        with mock.patch.object(self.app.fx_link, 'query_gr', lambda i, **k: -4.5):
+            self.client.post('/api/fx/comp1', json={'on': False})
+            self.assertEqual(self.client.get('/api/fx/comp1/meter').get_json()['gr'], None)       # spento
+            self.client.post('/api/fx/comp1', json={'on': True})
+            self.assertEqual(self.client.get('/api/fx/comp1/meter').get_json()['gr'], -4.5)
+        self.assertEqual(self.client.get('/api/fx/eq1/meter').status_code, 400)
+        self.assertEqual(self.client.get('/api/fx/zz9/meter').status_code, 404)
+
     def test_drag_sends_but_does_not_write_then_final_saves(self):
         self._write({'mug73': False})
         r = self.client.post('/api/fx/eq1', json={'params': {'low': 5}, 'save': False})

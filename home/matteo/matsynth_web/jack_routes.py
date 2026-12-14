@@ -46,9 +46,9 @@ SOURCES = {
     'cguitar': ('Chitarra classica', 'Classica'),
     'matape': ('Tracce audio', 'matape'),
 }
-# matape gira solo quando il progetto ha tracce audio (lo collega app.py appena parte): all'avvio la sua
-# assenza e' normale e non va aspettata.
-ON_DEMAND = ('matape',)
+# matape gira solo quando il progetto ha tracce audio, i motori solo quando una traccia li usa (li collega app.py
+# appena partono): all'avvio la loro assenza e' normale e non va aspettata.
+ON_DEMAND = ('matape', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'cguitar')     # idem i motori (engines.py)
 FX_CLIENT = 'matfx'
 FX_ALIVE = FX_CLIENT + ':alive'      # porta sempre presente: matfx e' in esecuzione anche senza istanze
 MAX_OUTPUTS = 64
@@ -95,11 +95,6 @@ def routes_view(state):
             if isinstance(v, list) and len(v) <= MAX_PAIRS_PER_SOURCE and all(valid_dest(p) for p in v):
                 out[k] = _sorted_pairs(v)
     return out
-
-
-def enabled_routes(routes, state):
-    """Senza i motori facoltativi spenti (Mug-73, organo, piano elettrico): non vanno aspettati ne' segnalati mancanti."""
-    return {k: v for k, v in routes.items() if k not in ('mug73', 'organ', 'epiano', 'solina', 'dx7', 'cguitar') or state.get(k) is True}
 
 
 def routes_update(data):
@@ -526,13 +521,12 @@ def _main(argv):
         print('[jack_routes] nessun collegamento salvato: restano quelli di avvio')
         return 0
     routes = routes_view(state)
-    routes = enabled_routes(routes, state)
     deadline = time.time() + wait
     while True:
         res = apply(routes, fx=fx, with_params=True, fx_wait=3.0, master=master)
         if not res['missing'] or time.time() >= deadline:
             break
-        time.sleep(0.5)                  # mug73d o FluidSynth non hanno ancora registrato le porte
+        time.sleep(0.5)                  # FluidSynth non ha ancora registrato le porte
     time.sleep(1)                        # un autoconnect in ritardo non deve vincere sui collegamenti salvati
     res = apply(routes, fx=fx, with_params=True, fx_wait=3.0, master=master)
     print('[jack_routes] ' + json.dumps(res, ensure_ascii=False))

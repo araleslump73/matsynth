@@ -50,6 +50,24 @@ class ModelTest(unittest.TestCase):
         self.assertEqual(insts[0]['out'], '1,2')                        # chi usciva nell'istanza tolta torna sulle uscite
         self.assertIsNotNone(fx_link.remove(insts, 'eq7')[1])
 
+    def test_two_inserts_on_the_same_pair_both_take_the_source(self):
+        fx = [fx_link.make('eq2', 'eq', sources=['cguitar']), fx_link.make('comp1', 'comp', sources=['cguitar'])]
+        self.assertEqual(fx_link.source_plan('cguitar', ['1,2'], fx), {'direct': [], 'inserts': ['eq2', 'comp1'], 'sends': []})
+
+    def test_bypassing_the_first_pedal_keeps_the_rest_of_the_chain(self):
+        fx = [fx_link.make('comp1', 'comp', on=False, sources=['cguitar'], out='fx:drive1'), fx_link.make('drive1', 'drive')]
+        self.assertEqual(fx_link.source_plan('cguitar', ['1,2'], fx), {'direct': [], 'inserts': ['drive1'], 'sends': []})
+        fx[1]['on'] = False
+        self.assertEqual(fx_link.source_plan('cguitar', ['1,2'], fx), {'direct': ['1,2'], 'inserts': [], 'sends': []})
+
+    def test_removing_a_pedal_closes_the_chain(self):
+        fx = [fx_link.make('comp1', 'comp', sources=['cguitar'], out='fx:cab1'), fx_link.make('cab1', 'cab', out='fx:chorus1'),
+              fx_link.make('chorus1', 'chorus', out='fx:delay1'), fx_link.make('delay1', 'delay')]
+        rest = {i['id']: i for i in fx_link.remove(fx, 'chorus1')[0]}
+        self.assertEqual(rest['cab1']['out'], 'fx:delay1')
+        rest = {i['id']: i for i in fx_link.remove(fx, 'comp1')[0]}
+        self.assertEqual(rest['cab1']['sources'], ['cguitar'])
+
     def test_update_validation(self):
         insts = [fx_link.make('eq1', 'eq'), fx_link.make('rev1', 'rev')]
         new, inst, bad = fx_link.update(insts, 'eq1', {'params': {'mid': 6}, 'save': False})

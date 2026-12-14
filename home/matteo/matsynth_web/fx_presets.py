@@ -1,4 +1,4 @@
-"""Preset degli effetti di matfx (EQ e riverbero), come quelli del piano elettrico (epiano_presets.py).
+"""Preset degli effetti di matfx (EQ, riverbero e pedali da chitarra), come quelli del piano elettrico (epiano_presets.py).
 
 Per ogni tipo due famiglie: quelli di fabbrica (sola lettura, qui sotto) e i tuoi ("u:<n>"), salvati con un nome in un
 file a parte. Un preset e' solo i parametri (le bande dell'EQ o le cinque manopole del riverbero): accensione, modo,
@@ -11,10 +11,11 @@ import os
 import re
 
 import eq_link
+import fx_types
 import rev_link
 
 FORMAT = 'matsynth-fx-presets'
-TYPES = ('eq', 'rev')
+TYPES = fx_types.ORDER
 MAX_USER = 50                     # per tipo
 MAX_NAME = 32
 
@@ -36,10 +37,72 @@ FACTORY = {
         # chitarra (classica e SoundFont): stanza media, coda ~1,2 s, smorzata, pre-delay corto, niente fango sotto
         {'id': 'guitar', 'name': 'Chitarra', 'params': {'mix': 0.2, 'decay': 0.42, 'damp': 0.62, 'pre': 0.12, 'lowcut': 0.6}},
     ],
+    # pedali da chitarra: manopole 0-1 nell'ordine di fx_types.FX_TYPES (comp: thresh ratio attack release makeup, ecc.)
+    'comp': [
+        {'id': 'strum', 'name': 'Pennata pulita', 'params': {'thresh': 0.5, 'ratio': 0.5, 'attack': 0.3, 'release': 0.45, 'makeup': 0.2}},
+        {'id': 'sustain', 'name': 'Sustain', 'params': {'thresh': 0.35, 'ratio': 0.75, 'attack': 0.2, 'release': 0.65, 'makeup': 0.3}},
+        {'id': 'gentle', 'name': 'Leggero', 'params': {'thresh': 0.6, 'ratio': 0.3, 'attack': 0.35, 'release': 0.4, 'makeup': 0.1}},
+        {'id': 'limit', 'name': 'Limitatore', 'params': {'thresh': 0.7, 'ratio': 1.0, 'attack': 0.05, 'release': 0.3, 'makeup': 0.1}},
+    ],
+    'drive': [
+        {'id': 'blues', 'name': 'Blues', 'params': {'gain': 0.25, 'tone': 0.45, 'level': 0.55, 'type': 0.0}},
+        {'id': 'crunch', 'name': 'Crunch', 'params': {'gain': 0.4, 'tone': 0.5, 'level': 0.5, 'type': 0.0}},
+        {'id': 'lead', 'name': 'Lead', 'params': {'gain': 0.7, 'tone': 0.55, 'level': 0.45, 'type': 0.5}},
+        {'id': 'fuzz', 'name': 'Fuzz', 'params': {'gain': 0.6, 'tone': 0.5, 'level': 0.35, 'type': 1.0}},
+    ],
+    'cab': [
+        {'id': 'open12', 'name': '1x12 aperto', 'params': {'model': 0.0, 'low': 0.5, 'presence': 0.5, 'mix': 1.0}},
+        {'id': 'cab212', 'name': '2x12', 'params': {'model': 0.333, 'low': 0.5, 'presence': 0.5, 'mix': 1.0}},
+        {'id': 'cab412', 'name': '4x12 inglese', 'params': {'model': 0.667, 'low': 0.55, 'presence': 0.45, 'mix': 1.0}},
+        {'id': 'bright', 'name': 'Brillante', 'params': {'model': 1.0, 'low': 0.5, 'presence': 0.5, 'mix': 1.0}},
+    ],
+    'chorus': [
+        {'id': 'light', 'name': 'Leggero', 'params': {'rate': 0.2, 'depth': 0.35, 'mix': 0.35, 'voices': 0.0}},
+        {'id': 'classic', 'name': 'Classico', 'params': {'rate': 0.3, 'depth': 0.5, 'mix': 0.5, 'voices': 0.0}},
+        {'id': 'lush', 'name': 'Lussureggiante', 'params': {'rate': 0.25, 'depth': 0.6, 'mix': 0.55, 'voices': 1.0}},
+        {'id': 'eighties', 'name': 'Anni \'80', 'params': {'rate': 0.45, 'depth': 0.7, 'mix': 0.6, 'voices': 1.0}},
+    ],
+    'phaser': [
+        {'id': 'soft', 'name': 'Morbido', 'params': {'rate': 0.25, 'depth': 0.6, 'feedback': 0.3, 'stages': 0.0, 'mix': 0.6}},
+        {'id': 'classic', 'name': 'Classico', 'params': {'rate': 0.3, 'depth': 0.7, 'feedback': 0.45, 'stages': 1.0, 'mix': 0.8}},
+        {'id': 'deep', 'name': 'Profondo', 'params': {'rate': 0.2, 'depth': 0.9, 'feedback': 0.7, 'stages': 1.0, 'mix': 1.0}},
+    ],
+    'trem': [
+        {'id': 'gentle', 'name': 'Dolce', 'params': {'rate': 0.35, 'depth': 0.4, 'shape': 0.0, 'stereo': 0.0}},
+        {'id': 'classic', 'name': 'Classico', 'params': {'rate': 0.45, 'depth': 0.6, 'shape': 0.1, 'stereo': 0.0}},
+        {'id': 'pan', 'name': 'Autopan', 'params': {'rate': 0.35, 'depth': 0.7, 'shape': 0.0, 'stereo': 1.0}},
+        {'id': 'choppy', 'name': 'Spezzato', 'params': {'rate': 0.55, 'depth': 0.9, 'shape': 0.9, 'stereo': 0.0}},
+    ],
+    # delay: time 0-1 = 20 + 1480 * v^2 ms (0,23 = 98 ms, 0,5 = 390 ms, 0,66 = 665 ms)
+    'delay': [
+        {'id': 'slap', 'name': 'Slapback', 'params': {'time': 0.23, 'feedback': 0.12, 'tone': 0.6, 'mix': 0.3, 'pingpong': 0.0}},
+        {'id': 'echo', 'name': 'Eco', 'params': {'time': 0.5, 'feedback': 0.4, 'tone': 0.55, 'mix': 0.3, 'pingpong': 0.0}},
+        {'id': 'tape', 'name': 'Nastro', 'params': {'time': 0.45, 'feedback': 0.55, 'tone': 0.4, 'mix': 0.3, 'pingpong': 0.0}},
+        {'id': 'ambient', 'name': 'Ambient', 'params': {'time': 0.66, 'feedback': 0.6, 'tone': 0.45, 'mix': 0.35, 'pingpong': 1.0}},
+    ],
 }
 
 
+# Catene chitarra pronte (Patchbay > "Catena chitarra"): comp -> drive -> cab -> chorus -> delay, create in un colpo con
+# i preset di fabbrica indicati; `on` = quali pedali nascono accesi (gli altri restano pronti, spenti = saltati).
+CHAIN_ORDER = ('comp', 'drive', 'cab', 'chorus', 'delay')
+CHAINS = {
+    'clean': {'on': ('comp', 'chorus'), 'presets': {'comp': 'strum', 'drive': 'blues', 'cab': 'open12', 'chorus': 'light', 'delay': 'slap'}},
+    'crunch': {'on': ('comp', 'drive', 'cab'), 'presets': {'comp': 'strum', 'drive': 'crunch', 'cab': 'cab212', 'chorus': 'light', 'delay': 'echo'}},
+    'lead': {'on': ('comp', 'drive', 'cab', 'delay'), 'presets': {'comp': 'sustain', 'drive': 'lead', 'cab': 'cab412', 'chorus': 'classic', 'delay': 'tape'}},
+    'ambient': {'on': ('comp', 'chorus', 'delay'), 'presets': {'comp': 'gentle', 'drive': 'blues', 'cab': 'open12', 'chorus': 'lush', 'delay': 'ambient'}},
+}
+
+
+def factory_params(type_, pid):
+    """Parametri del preset di fabbrica `pid` del tipo, o None."""
+    p = next((x for x in FACTORY.get(type_, ()) if x['id'] == pid), None)
+    return dict(p['params']) if p else None
+
+
 def keys(type_):
+    if type_ in fx_types.NEW_TYPES:
+        return fx_types.keys(type_)
     return eq_link.BANDS if type_ == 'eq' else rev_link.PARAMS
 
 
@@ -47,7 +110,7 @@ def clean_params(type_, raw):
     """Parametri completi e validi del tipo, o None."""
     if type_ not in TYPES or not isinstance(raw, dict):
         return None
-    check = eq_link.db_value if type_ == 'eq' else rev_link._unit
+    check = eq_link.db_value if type_ == 'eq' else rev_link._unit        # i tipi nuovi: manopole 0-1 come il riverbero
     out = {}
     for k in keys(type_):
         v = check(raw.get(k))

@@ -214,3 +214,19 @@ test('layoutPatch: colonne sorgenti -> effetti in catena -> scheda; le posizioni
     assert.deepEqual([p.x, p.y], [900 + R.PB.W, 500 + R.PB.HEAD + R.PB.ROW / 2]);
     assert.match(R.wirePath(0, 0, 100, 50), /^M0\.0 0\.0 C/);
 });
+
+test('patchModel: catena chitarra comp -> drive -> cab -> chorus -> delay, colori e nomi dei pedali', () => {
+    const chain = ['comp', 'drive', 'cab', 'chorus', 'delay'].map((t, k, a) => FX({ id: t + '1', type: t, params: {}, out: k + 1 < a.length ? 'fx:' + a[k + 1] + '1' : '1,2',
+        sources: k ? [] : ['cguitar'], on: t !== 'cab' }));
+    const m = R.patchModel(patchIn({ routes: { cguitar: ['1,2'] }, on: { cguitar: true }, sources: [{ id: 'cguitar', label: 'Chitarra' }],
+        fx: { present: true, instances: chain } }));
+    assert.deepEqual(m.nodes.filter(n => n.kind === 'fx').map(n => n.id), ['fx:comp1', 'fx:drive1', 'fx:cab1', 'fx:chorus1', 'fx:delay1']);
+    const colors = m.nodes.filter(n => n.kind === 'fx').map(n => n.color);
+    assert.equal(new Set(colors).size, 5, 'ogni tipo ha il suo colore');
+    const w = m.wires.map(x => x.from + '>' + x.to + (x.dim ? ' dim' : ''));
+    assert.deepEqual(w, ['src:cguitar>fx:comp1', 'fx:comp1>fx:drive1', 'fx:drive1>fx:cab1', 'fx:cab1>fx:chorus1 dim', 'fx:chorus1>fx:delay1', 'fx:delay1>out:1,2']);
+    assert.equal(m.nodes.find(n => n.id === 'fx:cab1').off, true);
+    assert.ok(!/\d$/.test(R.fxLabel(chain[1], chain)));
+    const two = chain.concat([FX({ id: 'drive2', type: 'drive', params: {} })]);
+    assert.match(R.fxLabel(two[1], two), /1$/);
+});

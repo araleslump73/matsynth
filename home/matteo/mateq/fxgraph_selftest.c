@@ -70,6 +70,25 @@ int main(void) {
     CHECK(parse("G\nM 1 0\n", &g, err) == -1, "riga M corta accettata");
     CHECK(parse("G\nM 0 0 1\n", &g, err) == 0 && g.n == 0 && !g.master, "riga M spenta rifiutata");
 
+    /* tipi da chitarra: nomi, send ammessi solo a rev/chorus/delay, numero di parametri per tipo */
+    CHECK(parse("G\nS c1 comp insert 1 d1\nS d1 drive insert 1 k1\nS k1 cab insert 1 ch1\nS ch1 chorus insert 1 ph1\n"
+                "S ph1 phaser insert 1 tr1\nS tr1 trem insert 1 dl1\nS dl1 delay insert 1 -\n"
+                "P c1 0.4 0.5 0.2 0.4 0.1\nP d1 0.5 0.5 0.5 0\nP k1 0 0.5 0.5 1\nP ch1 0.3 0.5 0.4 1\n"
+                "P ph1 0.3 0.7 0.4 0 0.5\nP tr1 0.4 0.6 0 0.5\nP dl1 0.3 0.4 0.6 0.3 1\n", &g, err) == 0, "catena chitarra rifiutata: %s", err);
+    CHECK(g.n == 7 && g.s[0].type == 2 && g.s[1].type == 3 && g.s[2].type == 4 && g.s[3].type == 5 && g.s[4].type == 6 && g.s[5].type == 7 && g.s[6].type == 8, "tipi letti male");
+    CHECK(g.s[0].np == 5 && g.s[1].np == 4 && g.s[4].np == 5 && g.s[6].p[4] == 1, "parametri dei tipi nuovi letti male");
+    CHECK(fx_order(&g, order, next) == 0 && order[0] == 0 && order[6] == 6, "catena comp->...->delay ordinata male");
+    CHECK(parse("G\nS a chorus send 1 -\nN a cguitar 0.5\nS b delay send 1 -\n", &g, err) == 0, "send di chorus/delay rifiutato: %s", err);
+    CHECK(parse("G\nS a drive send 1 -\n", &g, err) == -1, "drive send accettato");
+    CHECK(parse("G\nS a comp send 1 -\n", &g, err) == -1, "comp send accettato");
+    CHECK(parse("G\nS a cab send 1 -\n", &g, err) == -1, "cab send accettato");
+    CHECK(parse("G\nS a phaser send 1 -\n", &g, err) == -1, "phaser send accettato");
+    CHECK(parse("G\nS a trem send 1 -\n", &g, err) == -1, "trem send accettato");
+    CHECK(parse("G\nS a eq insert 1 -\nP a 1 2 3 4\n", &g, err) == -1, "EQ con 4 numeri accettato");
+    CHECK(parse("G\nS a delay insert 1 -\nP a 1 2 3 4 5 6\n", &g, err) == -1, "delay con 6 numeri accettato");
+    CHECK(parse("G\nS a delay insert 1 -\nP a\n", &g, err) == -1, "P senza numeri accettato");
+    CHECK(parse("G\nS a flanger insert 1 -\n", &g, err) == -1, "tipo sconosciuto accettato");
+
     if (fails) { printf("%d controlli falliti\n", fails); return 1; }
     printf("fxgraph_selftest: tutto ok\n");
     return 0;

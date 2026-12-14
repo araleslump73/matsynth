@@ -29,7 +29,7 @@ class PresetsTest(unittest.TestCase):
 
     def test_save_replace_delete_roundtrip(self):
         user, nxt = fx_presets.read_user(self.path)
-        self.assertEqual((user, nxt), ({'eq': [], 'rev': []}, 1))
+        self.assertEqual((user, nxt), ({t: [] for t in fx_presets.TYPES}, 1))
         user, nxt, e, bad = fx_presets.save_user(user, nxt, 'eq', '  Mio   EQ ', {'low': 2, 'mid': -1.5, 'high': 0})
         self.assertIsNone(bad)
         self.assertEqual((e['name'], e['id']), ('Mio EQ', 1))
@@ -42,16 +42,16 @@ class PresetsTest(unittest.TestCase):
         self.assertEqual(fx_presets.resolve('eq', 'u:1', back)['params']['low'], 3)
         self.assertEqual(fx_presets.resolve('rev', 'hall', back)['name'], 'Sala')
         self.assertIsNone(fx_presets.delete_user(back, 'u:9'))
-        self.assertEqual(fx_presets.delete_user(back, 'u:1'), {'eq': [], 'rev': []})
+        self.assertEqual(fx_presets.delete_user(back, 'u:1'), {t: [] for t in fx_presets.TYPES})
 
     def test_bad_input(self):
-        user = {'eq': [], 'rev': []}
+        user = {t: [] for t in fx_presets.TYPES}
         for t, name, params in (('x', 'a', {}), ('eq', ' ', {'low': 0, 'mid': 0, 'high': 0}), ('eq', 'a', {'low': 13, 'mid': 0, 'high': 0}),
                                 ('rev', 'a', {'mix': 0.2}), ('eq', 'a', {'low': True, 'mid': 0, 'high': 0})):
             self.assertIsNotNone(fx_presets.save_user(user, 1, t, name, params)[3], (t, name, params))
         with open(self.path, 'w') as f:
             f.write('{rotto')
-        self.assertEqual(fx_presets.read_user(self.path), ({'eq': [], 'rev': []}, 1))
+        self.assertEqual(fx_presets.read_user(self.path), ({t: [] for t in fx_presets.TYPES}, 1))
 
 
 class NameTest(unittest.TestCase):

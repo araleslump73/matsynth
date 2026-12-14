@@ -3,13 +3,20 @@
  *
  * Formato (un datagramma, righe separate da '\n'; la prima riga e' "G"):
  *   G
- *   S <id> <eq|rev> <insert|send> <0|1> <uscita>     uno per istanza; uscita = "-" (le uscite fisiche le collega
+ *   S <id> <tipo> <insert|send> <0|1> <uscita>        uno per istanza; tipo = uno di FX_TYPES (eq rev comp drive cab chorus
+ *                                                       phaser trem delay); send solo per i tipi con send_ok (rev chorus delay);
+ *                                                       uscita = "-" (le uscite fisiche le collega
  *                                                       jack_routes.py) oppure l'id di un'altra istanza
  *   N <id> <sorgente> <livello>                       send: una riga per sorgente, livello 0..1
- *   P <id> v1 v2 v3 [v4 v5]                           eq: basso medio alto (dB); rev: mix decay damp pre lowcut (0..1)
+ *   P <id> v1 v2 ...                                  da np_min a FX_MAXP numeri; eq: basso medio alto (dB); gli altri 0..1,
+ *                                                       nell'ordine di FX_TYPES.par (rev: mix decay damp pre lowcut; comp: thresh
+ *                                                       ratio attack release makeup; drive: gain tone level type; cab: model low
+ *                                                       presence mix; chorus: rate depth mix voices; phaser: rate depth feedback
+ *                                                       stages mix; trem: rate depth shape stereo; delay: time feedback tone mix pingpong)
  *   M <0|1> <dB> <limitatore 0|1>                     stadio Master (master.h): con 1 matfx apre master_in/master_out;
  *                                                       un'istanza con uscita "^" esce dentro il Master (senza JACK)
  * L'insieme e' lo stato completo: cio' che non e' elencato sparisce.
+ * Se non ci sta (porte JACK o memoria) matfx lo rifiuta per intero e tiene quello di prima.
  */
 #ifndef MATFX_FXGRAPH_H
 #define MATFX_FXGRAPH_H
@@ -22,18 +29,28 @@
 #define FX_MAXSLOT 8
 #define FX_MAXSRC 8
 #define FX_IDLEN 16
+#define FX_MAXP 8
+
+/* Tipi di effetto: l'indice e' il campo `type`. Stesso ordine di FX_DSP (fxtypes.h). np_min = numero minimo di
+ * parametri in una riga P (e in un "p"); send_ok = puo' essere un send. */
+typedef struct { const char *name; int np_min, np_max, send_ok; } fx_typemeta_t;
+static const fx_typemeta_t FX_TYPES[] = {
+    { "eq", 3, 3, 0 }, { "rev", 3, 5, 1 }, { "comp", 1, 5, 0 }, { "drive", 1, 4, 0 }, { "cab", 1, 4, 0 },
+    { "chorus", 1, 4, 1 }, { "phaser", 1, 5, 0 }, { "trem", 1, 4, 0 }, { "delay", 1, 5, 1 },
+};
+#define FX_NTYPES ((int)(sizeof FX_TYPES / sizeof FX_TYPES[0]))
 
 typedef struct {
     char id[FX_IDLEN];
-    int type;                       /* 0 = eq, 1 = rev */
-    int mode;                       /* 0 = insert, 1 = send (solo rev) */
+    int type;                       /* indice in FX_TYPES */
+    int mode;                       /* 0 = insert, 1 = send (solo i tipi con send_ok) */
     int on;
     char out[FX_IDLEN];             /* "" = uscita fisica, altrimenti id di un'altra istanza */
     int tomaster;                   /* uscita "^": dentro lo stadio Master (out resta "") */
     int nsend;
     struct { char src[FX_IDLEN]; float lvl; } snd[FX_MAXSRC];
     int np;                         /* quanti parametri sono stati dati */
-    double p[5];
+    double p[FX_MAXP];
 } fx_spec_t;
 
 typedef struct {
@@ -77,9 +94,11 @@ static int fx_parse(char *text, fx_graph_t *g, char *err, size_t errlen) {
             if (fx_find(g, tok[1]) >= 0) FX_FAIL("id doppio: %s", tok[1]);
             fx_spec_t *s = &g->s[g->n];
             strcpy(s->id, tok[1]);
-            if (!strcmp(tok[2], "eq")) s->type = 0; else if (!strcmp(tok[2], "rev")) s->type = 1; else FX_FAIL("tipo sconosciuto: %s", tok[2]);
+            s->type = -1;
+            for (int t = 0; t < FX_NTYPES; t++) if (!strcmp(tok[2], FX_TYPES[t].name)) s->type = t;
+            if (s->type < 0) FX_FAIL("tipo sconosciuto: %s", tok[2]);
             if (!strcmp(tok[3], "insert")) s->mode = 0; else if (!strcmp(tok[3], "send")) s->mode = 1; else FX_FAIL("modo sconosciuto: %s", tok[3]);
-            if (s->type == 0 && s->mode == 1) FX_FAIL("l'EQ non puo' essere un send");
+            if (s->mode == 1 && !FX_TYPES[s->type].send_ok) FX_FAIL("%s non puo' essere un send", tok[2]);
             s->on = atoi(tok[4]) != 0;
             if (!strcmp(tok[5], "^")) s->tomaster = 1;
             else if (strcmp(tok[5], "-")) {
@@ -103,12 +122,12 @@ static int fx_parse(char *text, fx_graph_t *g, char *err, size_t errlen) {
             strcpy(s->snd[k].src, tok[2]);
             s->snd[k].lvl = fx_clamp01f(atof(tok[3]));
         } else if (!strcmp(tok[0], "P")) {
-            if (nt < 5 || nt > 7) FX_FAIL("riga P: da 3 a 5 numeri");
             int i = fx_find(g, tok[1]);
             if (i < 0) FX_FAIL("P: istanza sconosciuta %s", tok[1]);
             fx_spec_t *s = &g->s[i];
             s->np = nt - 2;
-            if (s->np < 3) FX_FAIL("P: almeno 3 numeri");
+            if (s->np < FX_TYPES[s->type].np_min || s->np > FX_TYPES[s->type].np_max)
+                FX_FAIL("P %s: da %d a %d numeri", tok[1], FX_TYPES[s->type].np_min, FX_TYPES[s->type].np_max);
             for (int k = 0; k < s->np; k++) s->p[k] = atof(tok[2 + k]);
         } else if (!strcmp(tok[0], "M")) {
             if (nt != 4) FX_FAIL("riga M: servono 3 campi");

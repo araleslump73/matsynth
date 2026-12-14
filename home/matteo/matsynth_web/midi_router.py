@@ -75,7 +75,9 @@ REQUIRED_CC_KEYS = ('7', '10', '71', '72', '73', '74', '75')
 SUSTAIN_KEY = '85'
 TONE_KEY = '89'
 # 102-119 forma della pennata e strum "a tempo" (strum.PARAM_KEYS)
-ROUTER_KEYS = (SUSTAIN_KEY, strum.STRUM_KEY, strum.SPEED_KEY, strings.REAL_KEY, TONE_KEY) + strum.PARAM_KEYS
+# 20 andatura, 21 accordo da chitarra, 90 intensita', 22/23/24 volume, tipo e accordo delle stoppate del Ritmo
+# (strum.RHYTHM_KEYS; lo stile e' la 119)
+ROUTER_KEYS = (SUSTAIN_KEY, strum.STRUM_KEY, strum.SPEED_KEY, strings.REAL_KEY, TONE_KEY) + strum.PARAM_KEYS + strum.RHYTHM_KEYS
 ROUTER_CCS = frozenset(int(k) for k in ROUTER_KEYS)
 CC_KEYS = REQUIRED_CC_KEYS + ('91', '93') + ROUTER_KEYS
 DEFAULT_CC = {'7': 100, '10': 64, '71': 64, '72': 64, '73': 64, '74': 64, '75': 64}
@@ -899,6 +901,7 @@ class MidiRouter:
         self.started = False
         self.last_recovery = []
         self.startup_warnings = []
+        self._engine_status = None
         self._rebuild_tables()
 
     # ── ciclo di vita ──────────────────────────────────────────────────
@@ -1335,8 +1338,20 @@ class MidiRouter:
         with self._cfg_lock:
             if self._devices is None or alias not in self._devices:
                 return 'missing'
+            if direction == 'output' and self._engine_status is not None:
+                status = self._engine_status(alias)     # motore a richiesta spento: 'loading' o 'offline'
+                if status:
+                    return status
             return self._status.get((alias, direction),
                                     'unbound' if self._devices[alias][direction] is None else 'missing')
+
+    def set_engine_status(self, fn):
+        """fn(alias) -> 'loading' | 'offline' | None (vale lo stato della porta). Chiamata sotto _cfg_lock."""
+        self._engine_status = fn
+
+    def output_bound(self, alias):
+        """La porta d'uscita dell'alias e' aperta (senza il filtro dei motori)."""
+        return (alias, 'output') in self._bound
 
     def internal_status(self):
         return self._internal_status
@@ -1615,10 +1630,71 @@ class MidiRouter:
         self.send_track(t, mido.Message('note_off', channel=self._routes[t][1], note=note, velocity=0), mutable=True,
                         gate=gate, live=live, _raw=True)
 
+    def set_drum_style(self, fn):
+        """`fn(istante monotonic) -> stile della batteria | None`: per il Ritmo "Segui la batteria"."""
+        self._drum_style_fn = fn
+
+    def _rhythm(self, t):
+        """Il Ritmo della parte `t` (strum.Rhythm) o None."""
+        fn = getattr(self, '_drum_style_fn', None)
+        return strum.rhythm_of(self._parts[t], self._classical_strum(),
+                               (lambda: fn(time.monotonic())) if fn is not None else None)
+
+    def _rhythm_go(self, t, gen, events, step, rh):
+        for e in events:
+            delay, note, vel, ctx = e[:4]
+            gid = e[4] if len(e) > 4 else None        # passata a vuoto: parte solo se nessun accordo l'ha annullata
+            fire = (lambda n=note, v=vel, c=ctx, g=gid: (g is None or self._strum.ghost_fire(t, g))
+                    and self._rhythm_send(t, n, v, c, gen))
+            if delay <= 0:
+                fire()
+            else:
+                self._deferred.call_later(delay, fire)
+        if step is not None and rh is not None and self._emit_fn is not None:
+            bar, slot, toks, pulses = step
+            self._emit('strum_step', {'part': t, 'style': rh.chosen, 'playing': rh.style, 'tokens': toks, 'slot': slot,
+                                      'bar': bar, 'pulses': pulses})
+
+    def _rhythm_send(self, t, note, vel, ctx, gen):
+        if self._strum.generation(t) != gen:
+            return
+        gate, live = ctx
+        ch = self._routes[t][1]
+        if note < 0:                                # comando allo strumento (la stoppata di guitard, strum.DEAD_CC)
+            msg = mido.Message('control_change', channel=ch, control=-note, value=vel)
+        else:
+            msg = mido.Message('note_on' if vel else 'note_off', channel=ch, note=note, velocity=vel)
+        self.send_track(t, msg, mutable=True, gate=gate, live=live, _raw=True)
+
+    def _rhythm_tick(self, t, token):
+        rh = self._rhythm(t)
+        r = self._strum.rhythm_tick(t, token, rh)
+        if r is None:
+            return
+        gen, events, dt, step = r
+        self._rhythm_go(t, gen, events, step, rh)
+        if dt is not None:
+            self._deferred.call_later(dt, lambda: self._rhythm_tick(t, token))
+        elif self._emit_fn is not None:
+            self._emit('strum_step', {'part': t, 'style': None, 'playing': None, 'tokens': '', 'slot': -1, 'bar': -1,
+                                      'pulses': 0})
+
     def _strum_collect(self, t):
+        rh = self._rhythm(t)
+        if rh is not None:                         # Ritmo: accompagna a tempo finche' tieni l'accordo
+            gen, events, arm, step = self._strum.rhythm_collect(t, rh)
+            self._rhythm_go(t, gen, events, step, rh)
+            if arm is not None:
+                token, dt = arm
+                self._deferred.call_later(dt, lambda: self._rhythm_tick(t, token))
+            return
         cc = self._parts[t]['cc']
         mode, speed = strum.cfg_of(self._parts[t], self._classical_strum())
-        gen, events, damps = self._strum.collect(t, mode, speed, strum.Params(cc))
+        prm = strum.Params(cc)
+        gen, events, damps = self._strum.collect(t, mode, speed, prm)
+        self._strum_dispatch(t, gen, events, damps)
+
+    def _strum_dispatch(self, t, gen, events, damps):
         for delay, note, vel, ctx in events:
             fire = (lambda n=note, v=vel, c=ctx: self._strum_fire(t, n, v, c, gen))
             if delay <= 0:

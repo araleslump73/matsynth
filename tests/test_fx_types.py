@@ -111,9 +111,9 @@ class FxLinkTest(unittest.TestCase):
         self.assertIsNone(fx_link.check(heavy))
         self.assertEqual(fx_link.normalize(heavy), heavy)
         full = [fx_link.make('rev%d' % n, 'rev') for n in (1, 2, 3, 4)] + [fx_link.make('drive1', 'drive'), fx_link.make('drive2', 'drive'),
-                                                                        fx_link.make('cab1', 'cab')]
+                                                                        fx_link.make('cab1', 'cab'), fx_link.make('cab2', 'cab')]
         self.assertIn('rack pieno', fx_link.check(full))
-        self.assertEqual(len(fx_link.normalize(full)), 6)          # il cab non entra nel budget
+        self.assertEqual(len(fx_link.normalize(full)), 7)          # il secondo cab non entra nel budget
 
     def test_guitar_chain_fits(self):
         chain = [fx_link.make(i, t) for i, t in (('comp1', 'comp'), ('drive1', 'drive'), ('cab1', 'cab'),

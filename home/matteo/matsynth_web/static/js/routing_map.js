@@ -20,7 +20,9 @@
 })(typeof window !== 'undefined' ? window : this, function (root) {
     'use strict';
 
-    var tx = (typeof module === 'object' && module.exports ? require('./i18n.js') : root.MatSynth.i18n).t;
+    var isNode = typeof module === 'object' && module.exports;
+    var tx = (isNode ? require('./i18n.js') : root.MatSynth.i18n).t;
+    var P = isNode ? require('./fx_pedals.js') : root.MatSynth.fxPedals;
     var api = {};
 
     /* ══════════════════ Parte pura ══════════════════ */
@@ -83,7 +85,7 @@
     }
     function fxLabel(inst, list) {
         if (inst.name) return inst.name;
-        var base = inst.type === 'eq' ? 'EQ' : tx('routing.riverbero');
+        var base = inst.type === 'eq' ? 'EQ' : inst.type === 'rev' ? tx('routing.riverbero') : P.baseName(inst.type, tx);
         var same = list.filter(function (i) { return i.type === inst.type; });
         return same.length > 1 ? base + ' ' + String(inst.id).replace(/^\D+/, '') : base;
     }
@@ -282,7 +284,7 @@
      * in collegamenti JACK ed effetti. Qui: modello dei nodi e dei cavi, disposizione e forma dei cavi. */
 
     var SRC_COLORS = { fluidsynth: '#29b6f6', mug73: '#ff9f43', organ: '#e8c547', epiano: '#ff6b9d', solina: '#4cd99a', dx7: '#3fd0c0', cguitar: '#e0a95a', matape: '#9aa4b8' };
-    var FX_COLORS = { eq: '#ffb347', rev: '#b794ff' };
+    var FX_COLORS = P.COLORS;
     var SYS_COLOR = '#8892a6';
     var PB = { W: 200, HEAD: 38, ROW: 28, PAD: 40, GAPX: 120, GAPY: 28, VIZ: 40 };
 
@@ -553,6 +555,35 @@
                 changed();
             });
         }
+        // "Catena chitarra": un menu con le catene pronte (fx_presets.CHAINS), una richiesta sola.
+        function chainMenu() {
+            var wrap = h('span', { class: 'pb-chain' });
+            var btn = h('button', { type: 'button', class: 'pb-btn pb-btn-chain', 'aria-haspopup': 'true', 'aria-expanded': 'false', title: tx('fxp.catena_aiuto') });
+            btn.appendChild(h('i', { class: 'fas fa-guitar', 'aria-hidden': 'true' }));
+            btn.appendChild(doc.createTextNode(' ' + tx('fxp.catena')));
+            var menu = h('div', { class: 'pb-chain-menu', role: 'menu', hidden: 'hidden' });
+            [['clean', tx('fxp.chain_clean')], ['crunch', tx('fxp.chain_crunch')], ['lead', tx('fxp.chain_lead')], ['ambient', tx('fxp.chain_ambient')]].forEach(function (c) {
+                var it = h('button', { type: 'button', class: 'pb-chain-it', role: 'menuitem' }, c[1]);
+                it.addEventListener('click', function () {
+                    menu.hidden = true;
+                    btn.setAttribute('aria-expanded', 'false');
+                    http.request('POST', '/api/fx/chain', { chain: c[0] }).then(function (r) {
+                        if (!r.ok) { fail(r); return; }
+                        note = { text: tx('fxp.chain_creata', { n: (r.body.added || []).length }), kind: 'info' };
+                        if (r.body.fx && Array.isArray(r.body.fx.instances)) data.fx.instances = r.body.fx.instances;
+                        if (r.body.routes) data.routes = r.body.routes;
+                        draw(true);
+                        refreshStatus();
+                        changed();
+                    });
+                });
+                menu.appendChild(it);
+            });
+            btn.addEventListener('click', function () { menu.hidden = !menu.hidden; btn.setAttribute('aria-expanded', menu.hidden ? 'false' : 'true'); });
+            wrap.appendChild(btn);
+            wrap.appendChild(menu);
+            return wrap;
+        }
         function removeFx(id) {
             http.request('DELETE', '/api/fx/' + id).then(function (r) {
                 if (!r.ok) { fail(r); return; }
@@ -597,17 +628,34 @@
             });
             bar.appendChild(tabs);
             if (tab === 'patch' && data.fx) {
-                var list = fxList(), nrev = list.filter(function (i) { return i.type === 'rev'; }).length;
-                var max = data.fx.max || 8, maxRev = data.fx.max_rev || 4;
+                var list = fxList(), max = data.fx.max || 8, types = data.fx.types || {};
+                var budget = data.fx.budget || 0, load = list.reduce(function (a, i) { return a + ((types[i.type] || {}).cost || 0); }, 0);
+                var full = false;
                 var tools = h('div', { class: 'pb-tools' });
-                [['eq', tx('routing.fx_aggiungi_eq'), 'fa-sliders-h', list.length >= max], ['rev', tx('routing.fx_aggiungi_rev'), 'fa-water', list.length >= max || nrev >= maxRev]].forEach(function (d) {
-                    var b = h('button', { type: 'button', class: 'pb-btn pb-btn-' + d[0] });
-                    b.appendChild(h('i', { class: 'fas ' + d[2], 'aria-hidden': 'true' }));
+                // Chiavi scritte per esteso: i testi non si compongono a pezzi (cosi' si trovano e si traducono).
+                [['eq', tx('routing.fx_aggiungi_eq')], ['rev', tx('routing.fx_aggiungi_rev')], ['comp', tx('fxp.aggiungi_comp')], ['drive', tx('fxp.aggiungi_drive')],
+                    ['cab', tx('fxp.aggiungi_cab')], ['chorus', tx('fxp.aggiungi_chorus')], ['phaser', tx('fxp.aggiungi_phaser')],
+                    ['trem', tx('fxp.aggiungi_trem')], ['delay', tx('fxp.aggiungi_delay')]].forEach(function (d) {
+                    var info = types[d[0]] || {}, n = list.filter(function (i) { return i.type === d[0]; }).length;
+                    var heavy = budget && load + (info.cost || 0) > budget;
+                    if (heavy) full = true;
+                    var b = h('button', { type: 'button', class: 'pb-btn pb-btn-' + d[0], style: '--pc:' + P.color(d[0]) });
+                    b.appendChild(h('i', { class: 'fas ' + P.icon(d[0]), 'aria-hidden': 'true' }));
                     b.appendChild(doc.createTextNode(' ' + d[1]));
-                    if (d[3]) b.disabled = true;
+                    if (list.length >= max || n >= (info.max || (d[0] === 'rev' ? data.fx.max_rev || 4 : max)) || heavy) {
+                        b.disabled = true;
+                        if (heavy) b.title = tx('fxp.rack_pieno');
+                    }
                     b.addEventListener('click', function () { addFx(d[0]); });
                     tools.appendChild(b);
                 });
+                if (budget) {
+                    var pct = Math.min(100, Math.round(load / budget * 100));
+                    var meter = h('span', { class: 'pb-load' + (pct >= 85 ? ' is-high' : ''), title: tx('fxp.carico', { pct: pct }), role: 'img', 'aria-label': tx('fxp.carico', { pct: pct }) });
+                    meter.appendChild(h('span', { class: 'pb-load-bar', style: 'width:' + pct + '%' }));
+                    tools.appendChild(meter);
+                }
+                tools.appendChild(chainMenu());
                 var re = h('button', { type: 'button', class: 'pb-btn pb-btn-ghost', title: tx('patch.riordina'), 'aria-label': tx('patch.riordina') });
                 re.appendChild(h('i', { class: 'fas fa-magic', 'aria-hidden': 'true' }));
                 re.addEventListener('click', function () { posSaved = {}; savePos(); draw(true); });
@@ -695,6 +743,20 @@
                 gg.appendChild(s('path', { d: d, class: 'pb-viz-eq' }));
                 gEl.appendChild(gg);
             }
+            function vizPedal(gEl, n) {                  // la stessa visualizzazione della scheda, ridotta: SVG annidato
+                var x0 = n.x + 16, y0 = n.y + PB.HEAD + PB.ROW + 4, w = PB.W - 32, hh = PB.VIZ - 8;
+                gEl.appendChild(s('rect', { x: x0, y: y0, width: w, height: hh, rx: 6, class: 'pb-viz-bg' }));
+                var tmp = doc.createElement('div');
+                tmp.innerHTML = P.viz(n.type, n.params);
+                var sv = tmp.firstChild;
+                if (!sv) return;
+                sv.setAttribute('x', String(x0));
+                sv.setAttribute('y', String(y0));
+                sv.setAttribute('width', String(w));
+                sv.setAttribute('height', String(hh));
+                sv.setAttribute('class', 'fxv pb-viz-pedal');
+                gEl.appendChild(sv);
+            }
             function vizRev(gEl, n) {
                 var p = n.params || {}, x0 = n.x + 16, y0 = n.y + PB.HEAD + PB.ROW + 4, w = PB.W - 32, hh = PB.VIZ - 8;
                 gEl.appendChild(s('rect', { x: x0, y: y0, width: w, height: hh, rx: 6, class: 'pb-viz-bg' }));
@@ -716,7 +778,7 @@
                 if (n.warn) gEl.appendChild(s('text', { x: n.x + PB.W - 14, y: n.y + 24, class: 'pb-flag', 'text-anchor': 'end' }, '⚠'));
                 n.ins.forEach(function (id, i) { port(gEl, n, id, 'in', i, n.kind === 'sys' ? n.portLabels[i] : n.kind === 'fx' ? 'in' : '', n.portWarn && n.portWarn[i]); });
                 n.outs.forEach(function (id, i) { port(gEl, n, id, 'out', i, n.kind === 'fx' ? 'out' : '', false); });
-                if (n.kind === 'fx') (n.type === 'eq' ? vizEq : vizRev)(gEl, n);
+                if (n.kind === 'fx') (n.type === 'eq' ? vizEq : P.isPedal(n.type) ? vizPedal : vizRev)(gEl, n);
                 gEl.appendChild(s('title', {}, n.label + ' · ' + n.sub));
                 nodesG.appendChild(gEl);
             });
@@ -1051,7 +1113,7 @@
                 ttl.appendChild(nameIn);
                 ttl.appendChild(h('i', { class: 'fas fa-pen pb-name-ic', 'aria-hidden': 'true' }));
                 head.appendChild(ttl);
-                if (inst.type === 'rev') {
+                if (P.sendOk(inst.type)) {
                     var seg = h('div', { class: 'pb-seg', role: 'group', 'aria-label': tx('patch.modo') });
                     [['insert', tx('patch.insert')], ['send', tx('patch.send')]].forEach(function (m) {
                         var b = h('button', { type: 'button', 'aria-pressed': inst.mode === m[0] ? 'true' : 'false' }, m[1]);

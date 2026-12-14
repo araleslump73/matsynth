@@ -25,7 +25,9 @@
 // manda il pannello, vedi guitar_params.py):
 //   CC70 brillantezza, CC71 posizione del pizzico, CC72 cassa, CC73 durata, CC74 strum, CC75 velocita' strum,
 //   CC76 corde reali, CC77 rumori, CC79 escursione bend, CC81 palm mute, CC82 tocco, CC83 tocco "Nessuno",
-//   CC85 battimenti (64 = normale, 0 nessuno)
+//   CC85 battimenti (64 = normale, 0 nessuno), CC80 stoppata (da 64: le note dei 100 ms dopo suonano stoppate, la
+//   mano sinistra appoggiata: corda cupa che si ferma in ~30 ms, colpo sulla cassa, raschio del plettro; lo manda il
+//   Ritmo di strum.py prima di una pennata stoppata)
 //   (da 64 in su suona la classica di prima, senza tocchi: guitard_flat_engine.h, stesso processo, cambio al volo)
 // A fasce: strum (0-31 spento, 32-63 giu', 64-95 alternato, 96-127 su), bend (0-42: 2, 43-85: 5, 86-127: 12 semitoni),
 // tocco (0-42 polpastrello, 43-85 unghia, 86-127 plettro).
@@ -166,6 +168,9 @@ struct Tune {
     float rampMs[2];           // durata (min, max) della salita dell'uscita, in ms
     float tilt[2];             // il passa-basso dell'eccitazione e del rumore scalano con (fondamentale/330 Hz)^-tilt: note gravi piu' aperte
     float slopeTilt;           // la perdita sulle alte frequenze scala con (fondamentale/330 Hz)^slopeTilt: acute piu' veloci, gravi piu' lente
+    // stoppata (CC80): T60 massimo (s), perdita alte x, corda x, colpo sulla cassa x, passa-basso dell'eccitazione x,
+    // rumore nella corda x, raschio del plettro (livello, ms, passa-alto Hz, passa-basso Hz)
+    float dead[10];
 };
 Tune T = {
     {{2.6f, 0.015f, 4.f, 1200.f, 700.f, 0.f, 3.4f, 0.2f, 1.f},
@@ -177,7 +182,8 @@ Tune T = {
     {3.9f, 4.7f},
     {0.03f, 0.97f, 1.3f},
     {8.7156f, 11.f, 12.938f, 4.0327f, 4.0361f, 5.0435f},
-    1.04f, 1.f, 9.486f, {804.2f, 1291.7f}, {3.79f, 18.24f}, {0.596f, 0.1324f}, 0.3324f};
+    1.04f, 1.f, 9.486f, {804.2f, 1291.7f}, {3.79f, 18.24f}, {0.596f, 0.1324f}, 0.3324f,
+    {0.084f, 8.4f, 0.47f, 0.315f, 0.0735f, 8.f, 0.47f, 16.5f, 80.f, 1078.f}};
 constexpr float kOutB = .8f;               // peso in uscita della polarizzazione orizzontale
 constexpr float kCentRatio = .0005776f;    // delta ritardo relativo per cent (ln 2 / 1200)
 constexpr float kGlEnd = .08f;             // sotto questi cent la tension modulation e' finita
@@ -213,6 +219,8 @@ struct Voice {
     float peak = 0;
     int quietChunks = 0;
     bool dirty = true;            // ricalcolare N/apc/perdita
+    bool dead = false;            // nota stoppata (CC80): la mano sinistra appoggiata, suona solo il colpo
+    float deadT60 = 0, deadSlope = 1;   // stoppata: quanto la corda ci mette a fermarsi, ogni volta un po' diverso
 };
 
 class Guitar {
@@ -254,6 +262,11 @@ public:
         case 7: volume_ = v; return;
         case 64: pedal_ = v >= 64; if (!pedal_) releaseHeld(); return;
         case 120: case 123: allOff(); return;
+        case 80:   // stoppata: le note dei prossimi 100 ms; 127 mano ben appoggiata, 64 appena appoggiata (piu' corda)
+            deadUntil_ = v >= 64 ? t_ + (uint64_t)(kDeadWindowS * sr_) : 0;
+            deadLoose_ = v >= 64 ? (127 - v) / 63.f : 0.f;
+            return;
+        case 86: deadVar_ = .6f + 1.6f * v / 127.f; return;   // quanto cambia una stoppata dall'altra (Umanizza del Ritmo)
         }
         if (c < 70 || c > 85) return;
         val_[c] = (uint8_t)v;
@@ -318,6 +331,11 @@ private:
     float bendRange() const { int v = val_[79]; return v < 43 ? 2.f : v < 86 ? 5.f : 12.f; }
     int touch() const { if (touchOv_ >= 0) return touchOv_; int v = val_[82]; return v < 43 ? 0 : v < 86 ? 1 : 2; }
     int touchOv_ = -1;   // tocco di questa nota (tocco a velocity), -1 = quello del comando 82
+    uint64_t deadUntil_ = 0;   // CC80: fino a qui le note sono stoppate (pennata stoppata del Ritmo, strum.py)
+    static constexpr float kDeadWindowS = .1f;
+    float deadLoose_ = 0;      // CC80 sotto 127: la mano preme meno, le corde suonano un po' di piu'
+    float deadVar_ = .6f;      // CC86: ampiezza delle differenze fra una stoppata e l'altra (0,6 .. 2,2)
+    float dv(float spread) { return std::max(.15f, 1 + deadVar_ * spread * rnd(seed_)); }
     float palm() const { return std::max(p(81), liveMute_); }
     int fretsOn(int s) const { return s == kStrings - 1 ? 24 : 19; }   // la corda acuta arriva al 24°
     void markAll() { for (auto &v : v_) v.dirty = true; }
@@ -404,6 +422,13 @@ private:
         v.note = note; v.k = k; v.vel = vel;
         v.pitch = v.pitchT = (float)base; v.glideStep = 0;
         v.age = ++clock_; v.onTime = t_; v.quietChunks = 0; v.peak = 1;
+        v.dead = t_ < deadUntil_;
+        if (v.dead) {   // la mano non preme mai uguale: ogni corda si ferma un po' diversa, ogni tanto una scappa
+            const float L = deadLoose_;
+            v.deadT60 = T.dead[0] * dv(.45f) * (1 + 3 * L);
+            if (uni(seed_) < (.12f + .3f * L) * deadVar_) v.deadT60 *= 2.5f;
+            v.deadSlope = T.dead[1] * (1 - .4f * L) * dv(.25f);
+        }
 
         // ogni pizzicata e' un po' diversa: posizione, polarizzazione, battimento, intonazione dell'attacco
         const float F = vel / 127.f, x = std::pow(F, 1.2f), pm = palm(), br = p(70), nzf = .5f + 1.5f * p(77);
@@ -458,6 +483,15 @@ private:
                     kTouchGain[t] * (t == 2 ? std::pow(fB / 165.f, -.35f) : 1.f) * (1.f + .5f * clampf(b - 1.f, 0.f, 1.f)) *
                     (t == 0 ? 1.f + .99f * clampf((fB - 500.f) / 250.f, 0.f, 1.f) : 1.f);   // il polpastrello sulle note acute
         v.excN = 0; v.excEl = v.excEl2 = 0;
+        if (v.dead) {   // stoppata: poca corda (cupa), il colpo della mano sulla cassa, il plettro che gratta le corde morte
+            const float L = deadLoose_;   // e anche colpo e raschio cambiano ogni volta: dove batte la mano, quanto gratta
+            v.excGain *= T.dead[2] * dv(.3f) * (1 + .8f * L);
+            v.excBody *= T.dead[3] * dv(.4f);
+            v.excEa = 1 - std::exp(-2 * kPi * std::min(a.fc * T.dead[4] * dv(.25f), .45f * sr_) / sr_);
+            v.nzGain *= T.dead[5] * dv(.3f);
+            burst(v, T.dead[6] * (.25f + .75f * x) * dv(.4f), T.dead[7] * dv(.3f), T.dead[8] * dv(.2f), T.dead[9] * dv(.25f));
+            return;
+        }
         // rumori diretti: tic d'unghia, strisciata del plettro, un tonfo appena percettibile col polpastrello
         const float nz = p(77) * (.3f + .7f * x) * 3.2f * a.click;
         if (t == 1) burst(v, nz, 1.2f, 900, 3200);
@@ -492,6 +526,7 @@ private:
         slope *= std::pow(f0 / 330.f, T.slopeTilt);
         if (v.k == 2) { t60 *= 1.2f; slope *= .5f; }
         if (pm > 0) { t60 *= 1 - .95f * pm; slope *= 1 + 5 * pm; }
+        if (v.dead) { t60 = std::min(t60, v.deadT60); slope *= v.deadSlope; }   // stoppata: la corda si ferma subito, cupa
         t60 = std::max(t60, .03f);
         float E = slope * std::max(fm - f0k, 0.f) * .001f;   // dB/s in piu' a fm rispetto alla fondamentale
         if (!ringing) { t60 = std::min(t60, .08f + .25f * dec); E = std::max(E, 90.f / t60); }
@@ -724,6 +759,7 @@ public:
         if (c == 74) { strum_ = v; if (strumMode() == 0) flushStrum(); return; }
         if (c == 75) { speed_ = v; return; }
         if (c == 76) { tn_.cc(c, v); return; }   // la classica di prima non ha corde "libere"
+        if (c == 80 || c == 86) { tn_.cc(c, v); return; }   // stoppata: solo il motore coi tocchi (per quello di prima CC80 e' la cassa dell'elettrica)
         if (c == 120 || c == 123) { nPend_ = nQueue_ = 0; collecting_ = false; }
         tn_.cc(c, v); fl_.cc(c, v);
     }
@@ -1044,6 +1080,22 @@ int main(int argc, char **argv) {
         }
         printf("%s\n", ok ? "ok: 5 note, una pennata sola, in ordine" : "ERRORE");
         return ok ? 0 : 1;
+    }
+    if (mode == "play") {   // eventi da file ("secondi n|f|c numero valore" per riga, in ordine) -> wav: ascolti offline
+        if (argc < 5) { fprintf(stderr, "uso: guitar_test play classical eventi.txt out.wav [CC=v...]\n"); return 2; }
+        for (int i = 5; i < argc; i++) { int c, v; if (sscanf(argv[i], "%d=%d", &c, &v) == 2) g_synth.cc(c, v); }
+        g_synth.cc(74, 0);
+        FILE *f = fopen(argv[3], "r");
+        if (!f) { perror(argv[3]); return 2; }
+        double t, now = 0; char k; int a, v;
+        while (fscanf(f, "%lf %c %d %d", &t, &k, &a, &v) == 4) {
+            if (t > now) { R.run(t - now); now = (double)R.out.size() / R.sr; }
+            if (k == 'n' && v) g_synth.noteOn(a, v); else if (k == 'n' || k == 'f') g_synth.noteOff(a); else if (k == 'c') g_synth.cc(a, v);
+        }
+        fclose(f);
+        R.run(2.0);
+        writeWav(argv[4], R.out, R.sr);
+        return R.bad ? 1 : 0;
     }
     if (mode == "sweep") {   // stessa nota e stesso accordo con il comando a 0, 64, 127
         if (argc < 4) { fprintf(stderr, "uso: guitar_test sweep classical CC\n"); return 2; }

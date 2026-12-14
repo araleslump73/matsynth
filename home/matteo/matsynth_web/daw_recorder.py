@@ -266,6 +266,8 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
             self.router.set_live_gate(self._live_audible)   # D35: mute/solo valgono anche per cio' che si suona dal vivo (vedi mute_live)
         if hasattr(self.router, 'set_beat_clock'):
             self.router.set_beat_clock(self._strum_beat_info)   # lo strum "a tempo" segue il brano (strum_clock.py)
+        if hasattr(self.router, 'set_drum_style'):
+            self.router.set_drum_style(self._strum_drum_style)  # il Ritmo della chitarra "Segui la batteria"
         print(f"[DAW] MIDI input: {getattr(self.midi_input, 'name', None)}, "
               f"interno: {self.router.internal_status()}")
 
@@ -283,6 +285,22 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
                     sec = a + (sec - a) % (b - a)
             return tempo.s2b(sec), tempo, meters, None
         return None, tempo, meters, tempo.s2b(self.timeline_position)
+
+    def _strum_drum_style(self, now):
+        """Lo stile della clip batterista nel punto in cui si suona (quella che c'e' li', se no la prossima, se no
+        l'ultima), o None se il brano non ha batteria. Solo letture: la chiama il router dal suo thread."""
+        try:
+            info = self._strum_beat_info(now)
+            beat = info[0] if info[0] is not None else (info[3] or 0.0)
+            clips = [c for ch in range(16) for c in list(self.clips.get(ch, ())) if 'drums' in c]
+        except Exception:
+            return None
+        if not clips:
+            return None
+        clips.sort(key=lambda c: c['start_beat'])
+        pick = next((c for c in clips if c['start_beat'] <= beat < c['end_beat']), None) \
+            or next((c for c in clips if c['start_beat'] > beat), None) or clips[-1]
+        return (pick.get('drums') or {}).get('style')
 
     @property
     def midi_input(self):

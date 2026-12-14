@@ -1,5 +1,5 @@
 /* MatSynth - fx_card.js
- * Scheda di un effetto di matfx (EQ a 3 bande o riverbero), la stessa in Suona (pannello Effetti) e nella patchbay della
+ * Scheda di un effetto di matfx (EQ a 3 bande, riverbero o pedale da chitarra: fx_pedals.js), la stessa in Suona (pannello Effetti) e nella patchbay della
  * finestra Collegamenti. Le manopole mandano POST /api/fx/<id>: una richiesta alla volta per scheda (l'ultimo valore
  * vince), su disco solo a manopola rilasciata (`save`).
  *
@@ -19,7 +19,9 @@
 })(typeof window !== 'undefined' ? window : this, function (root) {
     'use strict';
 
-    var tx = (typeof module === 'object' && module.exports ? require('./i18n.js') : root.MatSynth.i18n).t;
+    var isNode = typeof module === 'object' && module.exports;
+    var tx = (isNode ? require('./i18n.js') : root.MatSynth.i18n).t;
+    var P = isNode ? require('./fx_pedals.js') : root.MatSynth.fxPedals;
 
     // Parametri del riverbero (0..1 sul server, 0..100 sulla manopola): chiave, testo, colore.
     var REV = [['mix', 'live.rev_mix', '#6fb6ff'], ['decay', 'live.rev_durata', '#b794ff'], ['damp', 'live.rev_scuro', '#ff9f43'],
@@ -102,8 +104,146 @@
                 ['low', 'mid', 'high'].forEach(function (k) { eq[k] = Math.max(-12, Math.min(12, Number(i.params[k]) || 0)); });
                 ui.update({ id: i.id, eq: eq }, !enabled);
             };
-        } else buildRev();
+        } else if (P.isPedal(inst.type)) buildPedal();
+        else buildRev();
         return finish();
+
+        /* Pedale da chitarra (comp, drive, cab, chorus, phaser, trem, delay): custodia colorata con LED, visualizzazione
+         * viva (SVG di fx_pedals.js, animata solo da CSS), scelte a bottoni, manopole e pedale a pestone per accendere. */
+        function buildPedal() {
+            var type = inst.type, color = P.color(type), specs = P.PARAMS[type];
+            var el = h('div', 'au-eq fx-pedal fx-pedal-' + type + (opts.compact !== false ? ' fx-pedal-compact' : ' fx-wide'));
+            el.style.setProperty('--pc', color);
+            el.setAttribute('role', 'group');
+            el.setAttribute('aria-label', title);
+            el.title = tx(P.helpKey(type));
+            var head = h('div', 'au-eq-head fx-pedal-head');
+            var icon = h('span', 'au-eq-icon fx-pedal-ico');
+            icon.setAttribute('aria-hidden', 'true');
+            icon.appendChild(h('i', 'fas ' + P.icon(type)));
+            head.appendChild(icon);
+            head.appendChild(h('span', 'au-eq-title', title));
+            var badge = h('span', 'au-eq-badge', '');
+            head.appendChild(badge);
+            head.appendChild(h('span', 'fx-led'));
+            el.appendChild(head);
+            card.el = el;
+            power(head);
+            card.foot = h('div', 'fx-foot');                // il tasto di accensione diventa il pedale a pestone, in fondo
+            card.foot.appendChild(card.powerBtn);
+            var vizBox = h('div', 'fxv-box');
+            el.appendChild(vizBox);
+            var grText = null;
+            if (type === 'comp') {
+                grText = h('span', 'fxv-grtxt', '');
+                grText.title = tx('fxp.gr');
+                vizBox.appendChild(grText);
+            }
+            var optRow = h('div', 'fx-opts');
+            var knobRow = h('div', 'au-eq-knobs fx-pedal-knobs');
+            var knobs = {}, segs = {}, vizSig = null;
+            specs.forEach(function (d) {
+                if (d.choice) {
+                    var seg = h('div', 'fx-seg');
+                    seg.setAttribute('role', 'group');
+                    seg.setAttribute('aria-label', tx(d.label));
+                    var bs = d.choice.map(function (c) {
+                        var b = h('button', 'fx-seg-b', tx(c[1]));
+                        b.type = 'button';
+                        b.addEventListener('click', function () {
+                            if (!card.enabled) { if (opts.onBlocked) opts.onBlocked(); return; }
+                            var p = {};
+                            p[d.key] = c[0] / 100;
+                            card.inst = Object.assign({}, card.inst, { params: Object.assign({}, card.inst.params, p) });
+                            push({ params: p, save: true });
+                            card.update(card.inst, card.enabled);
+                            if (opts.onParams) opts.onParams(card.inst.params);
+                        });
+                        seg.appendChild(b);
+                        return b;
+                    });
+                    optRow.appendChild(seg);
+                    segs[d.key] = { buttons: bs, choice: d.choice };
+                    return;
+                }
+                var k = pp.createKnob({ label: tx(d.label), ariaLabel: title + ' ' + tx(d.label), min: 0, max: 100,
+                    def: unit100(inst.params[d.key]), color: d.color, format: d.fmt,
+                    onChange: function (v, final) {
+                        var p = {};
+                        p[d.key] = v / 100;
+                        push({ params: p, save: !!final });
+                        card.inst.params[d.key] = v / 100;
+                        paintViz();                           // la visualizzazione segue la manopola mentre la trascini
+                    },
+                    onBlocked: opts.onBlocked });
+                var wrap = h('div', 'au-eq-band');
+                wrap.appendChild(k.el);
+                knobRow.appendChild(wrap);
+                knobs[d.key] = k;
+            });
+            if (optRow.childNodes.length) el.appendChild(optRow);
+            el.appendChild(knobRow);
+            function paintViz() {
+                var p = card.inst ? card.inst.params : inst.params;
+                var sig = specs.map(function (d) { return Math.round((Number(p[d.key]) || 0) * 100); }).join(',');
+                if (sig === vizSig) return;
+                vizSig = sig;
+                var old = vizBox.querySelector('svg');
+                var tmp = h('div');
+                tmp.innerHTML = P.viz(type, p);                // solo numeri e classi nostre: niente testo dell'utente
+                var svg = tmp.firstChild;
+                if (!svg) return;
+                if (old) vizBox.replaceChild(svg, old); else vizBox.insertBefore(svg, vizBox.firstChild);
+                if (type === 'comp') paintGr(card.gr || 0);
+            }
+            function paintGr(db) {                            // barra a destra: 0 dB = vuota, -24 dB = piena
+                card.gr = db;
+                var bar = vizBox.querySelector('.fxv-gr');
+                if (bar) {
+                    var hh = Math.min(1, Math.max(0, -db / 24)) * 44;
+                    bar.setAttribute('height', String(Math.round(hh * 10) / 10));
+                }
+                if (grText) grText.textContent = db < -0.4 ? Math.round(db * 10) / 10 + ' dB' : '';
+            }
+            // Meter del compressore: una richiesta ogni 160 ms solo mentre la scheda e' in pagina, accesa e visibile.
+            // Come il Master di Live: la richiesta successiva parte solo a risposta arrivata (mai due insieme).
+            var meterTimer = null, meterOn = false;
+            function meterWanted() { return type === 'comp' && card.on && card.enabled && card.el.isConnected && !doc.hidden; }
+            function meterTick() {
+                meterTimer = null;
+                if (!meterOn) return;
+                if (!meterWanted()) { meterTimer = root.setTimeout(meterTick, 400); return; }     // in pausa: ricontrolla piano
+                opts.api.request('GET', '/api/fx/' + card.id + '/meter').then(function (r) {
+                    if (!meterOn) return;
+                    paintGr(r.ok && r.body && typeof r.body.gr === 'number' ? r.body.gr : 0);
+                    meterTimer = root.setTimeout(meterTick, 160);
+                });
+            }
+            function meterSync() {
+                var want = type === 'comp' && card.on && card.enabled;
+                if (want && !meterOn) { meterOn = true; meterTimer = root.setTimeout(meterTick, 0); }
+                else if (!want && meterOn) { meterOn = false; if (meterTimer) root.clearTimeout(meterTimer); meterTimer = null; paintGr(0); }
+            }
+            card.stopPedal = function () { meterOn = false; if (meterTimer) root.clearTimeout(meterTimer); meterTimer = null; };
+            coreUpdate = function (i, enabled) {
+                specs.forEach(function (d) {
+                    if (d.choice) {
+                        var sg = segs[d.key], v = (Number(i.params[d.key]) || 0) * 100, best = 0, bd = 1e9;
+                        sg.choice.forEach(function (c, n) { var dd = Math.abs(c[0] - v); if (dd < bd) { bd = dd; best = n; } });
+                        sg.buttons.forEach(function (b, n) { b.setAttribute('aria-pressed', n === best ? 'true' : 'false'); b.disabled = !enabled; });
+                        return;
+                    }
+                    if (!knobs[d.key].dragging()) knobs[d.key].set(unit100(i.params[d.key]));
+                    knobs[d.key].setEnabled(enabled);
+                });
+                el.classList.toggle('is-on', i.on === true);
+                el.classList.toggle('is-disabled', !enabled);
+                var t = (i.mode === 'send' ? tx('live.fx_send') + ' \u00b7 ' : '') + (i.on ? tx('live.rev_on') : tx('live.rev_off'));
+                if (badge.textContent !== t) badge.textContent = t;
+                paintViz();
+                meterSync();
+            };
+        }
 
         function buildRev() {
             var el = h('div', 'au-eq lv-rev' + (opts.compact !== false ? ' au-eq-compact' : ' fx-wide'));
@@ -156,8 +296,9 @@
             card.inst = inst;                              // prima di tutto: i preset gia' in memoria si disegnano subito
             var extras = h('div', 'fx-extras');
             card.el.appendChild(extras);
+            if (card.foot) card.el.appendChild(card.foot);       // il pedale a pestone sta in fondo, sotto preset e send
             var modeSeg = null, modeBtns = {};
-            if (opts.modeSwitch && card.type === 'rev') {      // Insert (in serie) / Send (in parallelo, livello per sorgente)
+            if (opts.modeSwitch && P.sendOk(card.type)) {      // Insert (in serie) / Send (in parallelo, livello per sorgente)
                 modeSeg = h('div', 'fx-mode');
                 modeSeg.setAttribute('role', 'group');
                 modeSeg.setAttribute('aria-label', tx('patch.modo'));
@@ -260,7 +401,7 @@
                     list.forEach(function (p) {
                         var o = doc.createElement('option');
                         o.value = p.id;
-                        o.textContent = (p.user ? '★ ' : '') + presetName(p);
+                        o.textContent = (p.user ? '★ ' : '') + presetName(p, card.type);
                         if (samePreset(p)) o.selected = true;
                         sel.appendChild(o);
                     });
@@ -277,7 +418,7 @@
                 chips.setAttribute('aria-label', tx('fxc.preset'));
                 list.forEach(function (p) {
                     var wrap = h('span', 'fx-chip-wrap' + (p.user ? ' is-user' : ''));
-                    var b = h('button', 'fx-chip', presetName(p));
+                    var b = h('button', 'fx-chip', presetName(p, card.type));
                     b.type = 'button';
                     b.setAttribute('aria-pressed', samePreset(p) ? 'true' : 'false');
                     b.addEventListener('click', function () { applyPreset(p); });
@@ -318,7 +459,7 @@
                 unsub = store.subscribe(drawPresets);
                 store.load();
             }
-            card.destroy = function () { if (unsub) unsub(); };
+            card.destroy = function () { if (unsub) unsub(); if (card.stopPedal) card.stopPedal(); };
             card.update = function (i, enabled) {
                 card.inst = Object.assign({}, i, { params: Object.assign({}, i.params), sends: Object.assign({}, i.sends) });
                 card.enabled = enabled;
@@ -334,9 +475,12 @@
     }
 
     // Nome di un preset di fabbrica nella lingua scelta, i tuoi col nome salvato (stessi id di fx_presets.FACTORY).
-    var PRESET_KEYS = { flat: 'fxc.p_flat', warm: 'fxc.p_warm', bright: 'fxc.p_bright', presence: 'fxc.p_presence', smile: 'fxc.p_smile',
+    var PRESET_KEYS_OLD = { flat: 'fxc.p_flat', warm: 'fxc.p_warm', bright: 'fxc.p_bright', presence: 'fxc.p_presence', smile: 'fxc.p_smile',
         thin: 'fxc.p_thin', room: 'fxc.p_room', plate: 'fxc.p_plate', hall: 'fxc.p_hall', church: 'fxc.p_church', ambient: 'fxc.p_ambient' };
-    function presetName(p) { return !p.user && PRESET_KEYS[p.id] ? tx(PRESET_KEYS[p.id]) : String(p.name || p.id); }
+    function presetName(p, type) {
+        var k = p.user ? null : type && P.presetKey(type, p.id) || PRESET_KEYS_OLD[p.id];
+        return k ? tx(k) : String(p.name || p.id);
+    }
 
     // Elenco dei preset, uno per pagina: letto una volta, aggiornato con l'evento `fx_presets` (salvati altrove).
     var shared = null;
