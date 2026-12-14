@@ -894,6 +894,7 @@ class MidiRouter:
         self._shared_cc = {}                # alias -> chiavi CC uniche per lo strumento (set_shared_cc)
         self._deferred = _Deferred()
         self._strum = strum.Strummer(time.monotonic)   # strum delle chitarre (strum.py); set_beat_clock gli da' il brano
+        self._audition = {}          # t -> (valore dello stile, note) dell'anteprima dell'editor degli strumming
         self._strings = strings.Strings()              # corde reali delle chitarre del SoundFont (strings.py)
         self._poll_stop = threading.Event()
         self._poll_thread = None
@@ -1636,9 +1637,41 @@ class MidiRouter:
 
     def _rhythm(self, t):
         """Il Ritmo della parte `t` (strum.Rhythm) o None."""
+        heard = self._audition.get(t)
+        if heard is not None:
+            return strum.audition_rhythm(self._parts[t], heard[0])
         fn = getattr(self, '_drum_style_fn', None)
         return strum.rhythm_of(self._parts[t], self._classical_strum(),
                                (lambda: fn(time.monotonic())) if fn is not None else None)
+
+    def strum_audition(self, t, value, notes, velocity=96, seconds=90.0):
+        """Anteprima dell'editor degli strumming: la traccia suona il tuo stile `value` sull'accordo `notes`, nel metro
+        dello stile, anche a strum spento. Dopo `seconds` si ferma da sola (browser chiuso). -> False se non puo'."""
+        if not strum.is_any_guitar(self._parts[t]) or strum.audition_rhythm(self._parts[t], value) is None:
+            return False
+        if self._audition.get(t) is None or not self._strum.rhythm_running(t):     # ferma (anche dopo un panic)
+            self._audition[t] = (value, tuple(notes))
+            for n in notes:
+                self._strum_note(t, mido.Message('note_on', channel=self._routes[t][1], note=n, velocity=velocity),
+                                 None, False)
+        else:
+            self._audition[t] = (value, self._audition[t][1])     # gia' in ascolto: cambia solo lo stile
+        self._deferred.call_later(seconds, lambda token=self._audition[t]: self._audition.get(t) is token
+                                  and self.strum_audition_stop(t))
+        return True
+
+    def strum_audition_stop(self, t):
+        heard = self._audition.pop(t, None)
+        if heard is None:
+            return
+        rh = strum.audition_rhythm(self._parts[t], heard[0])
+        gen, events = self._strum.rhythm_release(t, heard[1], rh)
+        if not events:
+            return
+        self._rhythm_go(t, gen, events, None, rh)
+        if self._emit_fn is not None:
+            self._emit('strum_step', {'part': t, 'style': None, 'playing': None, 'tokens': '', 'slot': -1, 'bar': -1,
+                                      'pulses': 0})
 
     def _rhythm_go(self, t, gen, events, step, rh):
         for e in events:
@@ -1761,6 +1794,26 @@ class MidiRouter:
             self._close_out_port(op)
             self._dead_outs[_desc_key(op.desc)] = op    # cleanup al ritorno (sez. 3.5)
         self._emit_events(events)
+
+    def drop_output(self, alias):
+        """Lascia l'uscita di `alias`: la riapre il prossimo refresh_ports.
+
+        Serve quando il processo dietro la porta viene rilanciato subito: il nuovo ha lo stesso nome e numero ALSA,
+        l'enumerazione non vede differenze e la porta aperta resterebbe collegata a quello vecchio."""
+        with self._enum_lock:
+            with self._cfg_lock:
+                name = self._bound.get((alias, 'output'))
+                op = self._outs.pop(name, None) if name else None
+                if op is None:
+                    return
+                for key, bound in list(self._bound.items()):
+                    if bound == name and key[1] == 'output':
+                        self._status[key] = 'missing'
+                        del self._bound[key]
+                self._rebuild_tables()
+                self._last_signature = None
+            self._close_out_port(op)
+            self._dead_outs[_desc_key(op.desc)] = op    # cleanup al ritorno, come per una porta persa
 
     # ── rilascio note / PANIC ──────────────────────────────────────────
 

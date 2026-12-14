@@ -254,3 +254,24 @@
 .pb-name:hover { border-color: #30304a; }
 .pb-name:focus { outline: none; border-color: var(--ms-accent); background: #10101a; }
 .pb-name-ic { color: #5a5a78; font-size: 0.75rem; }
+
+/* Filtro "solo collegati" */
+.pb-focus { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; margin-right: auto; }
+.pb-focus button { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; max-width: 100%; padding: 0 18px; border-radius: 22px; font: inherit; font-weight: 800; cursor: pointer;
+    border: 1px solid #7c5cd6; background: rgba(28, 22, 48, 0.96); color: #efe8ff; box-shadow: 0 0 18px rgba(183, 148, 255, 0.35), 0 6px 16px rgba(0, 0, 0, 0.45); animation: pb-focus-in 0.18s ease-out; }
+.pb-focus button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pb-focus .pb-focus-off { flex-direction: row-reverse; background: linear-gradient(135deg, #6d45d8, #9a4fd0); border-color: #c9adff; color: #fff; }
+.pb-focus button:active { transform: scale(0.96); }
+.pb-focus button:focus-visible { outline: none; box-shadow: var(--ms-focus); }
+.pb-port.is-picked .pb-port-ring { stroke: #c9adff; filter: drop-shadow(0 0 6px #b794ff); }
+.rt-filter { cursor: pointer; }
+.rt-filter .rt-filter-hit { fill: transparent; stroke: none; }
+.rt-node .rt-filter .rt-filter-bg { fill: #1c1630; stroke: #7c5cd6; stroke-width: 1; }
+.rt-node .rt-filter .rt-filter-ic { fill: #c9adff; }
+.rt-node .rt-filter:hover .rt-filter-bg, .rt-node .rt-filter:focus-visible .rt-filter-bg { fill: #6d45d8; stroke: #e5d8ff; }
+.rt-filter:hover .rt-filter-ic { fill: #fff; }
+.rt-filter:focus-visible { outline: none; }
+.pb-svg.is-focusing .pb-nodes, .pb-svg.is-focusing .pb-wires, .rt-scroll.is-focusing svg { animation: pb-focus-fade 0.32s ease-out; }
+@keyframes pb-focus-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
+@keyframes pb-focus-fade { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .pb-focus button, .pb-svg.is-focusing .pb-nodes, .pb-svg.is-focusing .pb-wires, .rt-scroll.is-focusing svg { animation: none; } }

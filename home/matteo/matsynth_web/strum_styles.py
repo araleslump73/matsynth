@@ -20,6 +20,7 @@ I metri senza schema scritto (5/4, 7/8, 11/8...) si fanno a gruppi da 2 e 3 puls
 """
 
 import meter as meter_mod
+import strum_user
 
 # chiave della parte 119: numero dello stile (1..len). Le fasce di prima (Ripeti, 16-127 a passi di 16) si leggono
 # ancora: LEGACY le traduce.
@@ -78,6 +79,7 @@ STYLES = (
      'cells': {4: {2: 'R.dU', 3: 'R.dUdU'}, 8: {2: 'Ru', 3: 'R.u'}}},
 )
 BY_ID = {s['id']: s for s in STYLES}
+USER = {}      # valore della chiave 119 -> id dei tuoi strumming (set_user)
 IDS = tuple(s['id'] for s in STYLES)
 LEGACY = {16: 'rock', 32: 'folk', 48: 'pop', 64: 'rock', 80: 'reggae', 96: 'waltz', 112: 'ballad'}   # fasce di Ripeti
 # lo stile della batteria (drum_patterns / drummer.STYLES) -> quello della chitarra che ci sta sopra
@@ -92,11 +94,14 @@ STRUM_TOKENS = frozenset('DdUuXxckR')
 SOUNDING = frozenset('DdUuXxckBA123TPR')
 
 
-def style_of(v):
-    """Lo stile dal valore della chiave 119 (None = nessuno: la chitarra suona ogni accordo una volta)."""
+def style_of(v, synced=False):
+    """Lo stile dal valore della chiave 119 (None = nessuno: la chitarra suona ogni accordo una volta). `synced`: il
+    comando "a tempo" del vecchio Ripeti e' acceso, i valori alti sono le sue fasce e non i tuoi strumming."""
     v = int(v or 0)
     if v <= 0:
         return None
+    if not synced and v in USER:
+        return USER[v]
     if v in LEGACY or (v >= 16 and v - v % 16 in LEGACY):
         return LEGACY[v - v % 16]
     return IDS[v - 1] if v <= len(IDS) else None
@@ -105,6 +110,33 @@ def style_of(v):
 def value_of(style_id):
     """Il valore della chiave 119 per lo stile."""
     return IDS.index(style_id) + 1
+
+
+def set_user(entries):
+    """I tuoi strumming (strum_user), al posto di quelli di prima. Uno cancellato non si sceglie piu' ma resta in BY_ID:
+    il router puo' starlo suonando."""
+    global USER
+    user = {}
+    for e in entries:
+        sid = 'u%d' % e['value']
+        BY_ID[sid] = {'id': sid, 'family': strum_user.family_of(e['bars']), 'speed': e['speed'], 'meter': e['meter'],
+                      'pat': {e['meter']: [b['g'] for b in e['bars']]},
+                      'force': {e['meter']: [b['f'] for b in e['bars']]}}
+        user[e['value']] = sid
+    USER = user
+    _cache.clear()
+
+
+def level_of(ch):
+    """La forza scritta nella riga ('1'..'9' = 20%..100%), o None = quella della lettera."""
+    return (int(ch) + 1) / 10.0 if ch in '123456789' and ch else None
+
+
+def forces(style_id, m, bar, pace='normal'):
+    """La riga della forza della battuta, lunga come bar_tokens; '' se lo stile non ne ha in questo metro."""
+    f = BY_ID[style_id].get('force')
+    cyc = f.get(f'{m.num}/{m.den}') if f and not m.groups else None
+    return _pick(cyc, bar, pace) if cyc else ''
 
 
 def pace_of(v):
@@ -166,7 +198,10 @@ def cycle(style_id, m):
 
 def bar_tokens(style_id, m, bar, pace='normal'):
     """I passi della battuta numero `bar` (da 0): una stringa, un carattere per passo."""
-    cyc = cycle(style_id, m)
+    return _pick(cycle(style_id, m), bar, pace)
+
+
+def _pick(cyc, bar, pace):
     nb = len(cyc)
     if pace == 'double':
         return cyc[(2 * bar) % nb] + cyc[(2 * bar + 1) % nb]

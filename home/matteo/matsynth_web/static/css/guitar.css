@@ -268,6 +268,16 @@
 .gt-rg.gt-hit-b > * { animation: gt-hit-b 0.28s ease-out; }
 @keyframes gt-hit-a { 0% { opacity: 0.4; } 100% { opacity: 1; } }
 @keyframes gt-hit-b { 0% { opacity: 0.4; } 100% { opacity: 1; } }
+.gt-rwrap { position: relative; display: flex; }
+.gt-rwrap > .gt-rcard { flex: 1; min-width: 0; }
+.gt-rwrap .gt-rname { padding-right: 30px; }
+.gt-redit {
+    position: absolute; top: 4px; right: 4px; width: 36px; height: 36px; border: 0; border-radius: 50%; font-size: 0.78rem;
+    color: var(--gt-accent); background: rgba(0, 0, 0, 0.45); box-shadow: inset 0 0 0 1px rgba(var(--gt-rgb), 0.45); touch-action: manipulation;
+}
+.gt-redit:hover { color: #17120a; background: var(--gt-accent); box-shadow: 0 0 12px rgba(var(--gt-rgb), 0.7); }
+.gt-radd { align-items: center; justify-content: center; border: 0; background: transparent; box-shadow: none; outline: 1.5px dashed rgba(var(--gt-rgb), 0.55); outline-offset: -2px; }
+.gt-rplus { font-size: 1.7rem; line-height: 1; color: var(--gt-accent); text-shadow: 0 0 12px rgba(var(--gt-rgb), 0.9); }
 .gt-rfam-follow .gt-rgrid { grid-template-columns: minmax(0, 1fr); }
 .gt-rfam-follow .gt-rcard { flex-direction: row; align-items: center; min-height: 54px; gap: 12px; }
 .gt-rfam-follow .gt-rstrip { order: -1; height: auto; margin: 0; }

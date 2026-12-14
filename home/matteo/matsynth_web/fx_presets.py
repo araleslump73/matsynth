@@ -194,3 +194,82 @@ def listing(user):
 def resolve(type_, pid, user):
     """Preset per tipo e id ("hall" o "u:<n>") o None."""
     return next((p for p in listing(user).get(type_, []) if p['id'] == pid), None)
+
+
+# ══════════════════ Catene tue ("c:<n>") ══════════════════
+# Una catena salvata e' la fila di pedali di una sorgente: per anello tipo, accensione e parametri. In un file a parte
+# (fx_chains.json) per non toccare quello dei preset. Caricarla su una sorgente = fx_link.add_chain(..., links=...).
+
+CHAINS_FORMAT = 'matsynth-fx-chains'
+MAX_CHAINS = 30
+MAX_LINKS = 8
+
+
+def clean_links(raw):
+    """[{type, on, params}] valida (parametri completi) o None."""
+    if not isinstance(raw, list) or not 0 < len(raw) <= MAX_LINKS:
+        return None
+    out = []
+    for ln in raw:
+        if not isinstance(ln, dict) or ln.get('type') not in TYPES or ln.get('type') == 'rev':
+            return None
+        params = clean_params(ln['type'], ln.get('params'))
+        if params is None:
+            return None
+        out.append({'type': ln['type'], 'on': ln.get('on') is not False, 'params': params})
+    return out
+
+
+def read_chains(path):
+    """-> ([voci], prossimo numero). File assente o rovinato: nessuna catena."""
+    try:
+        with open(path, encoding='utf-8') as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return [], 1
+    items = []
+    for e in doc.get('chains') or [] if isinstance(doc, dict) and isinstance(doc.get('chains'), list) else []:
+        if not isinstance(e, dict) or not isinstance(e.get('id'), int) or isinstance(e.get('id'), bool):
+            continue
+        links = clean_links(e.get('links'))
+        if links and isinstance(e.get('name'), str) and e['name'].strip():
+            items.append({'id': e['id'], 'name': e['name'][:MAX_NAME], 'links': links})
+    top = max([e['id'] for e in items] or [0]) + 1
+    nxt = doc.get('next') if isinstance(doc, dict) else None
+    return items, max(top, nxt) if isinstance(nxt, int) and not isinstance(nxt, bool) else top
+
+
+def write_chains(path, items, nxt):
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump({'format': CHAINS_FORMAT, 'version': 1, 'next': nxt, 'chains': items}, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def save_chain(items, nxt, name, links):
+    """Aggiunge la catena o sostituisce quella con lo stesso nome. -> (voci, prossimo, voce, errore)."""
+    if not isinstance(name, str) or not name.strip():
+        return items, nxt, None, 'name: nome della catena atteso'
+    name = re.sub(r'\s+', ' ', name.strip())[:MAX_NAME]
+    snap = clean_links(links)
+    if snap is None:
+        return items, nxt, None, 'catena vuota o non valida'
+    old = next((e for e in items if e['name'].lower() == name.lower()), None)
+    if old is None and len(items) >= MAX_CHAINS:
+        return items, nxt, None, 'troppe catene (massimo %d)' % MAX_CHAINS
+    entry = {'id': old['id'] if old else nxt, 'name': name, 'links': snap}
+    out = [entry if e is old else e for e in items] if old else items + [entry]
+    return out, nxt if old else nxt + 1, entry, None
+
+
+def delete_chain(items, cid):
+    """-> voci senza `cid` ("c:<n>"), o None se non c'e'."""
+    keep = [e for e in items if 'c:%d' % e['id'] != cid]
+    return keep if len(keep) != len(items) else None
+
+
+def chains_listing(items):
+    """[{id, name|None, types, user}]: prima quelle di fabbrica (nome tradotto dalla pagina), poi le tue."""
+    return ([{'id': k, 'name': None, 'types': list(CHAIN_ORDER), 'on': list(v['on']), 'user': False} for k, v in CHAINS.items()] +
+            [{'id': 'c:%d' % e['id'], 'name': e['name'], 'types': [ln['type'] for ln in e['links']],
+              'on': [ln['type'] for ln in e['links'] if ln['on']], 'user': True} for e in items])

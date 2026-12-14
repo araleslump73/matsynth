@@ -228,25 +228,32 @@ def add(instances_, type_, mode='insert'):
     return (None, None, bad) if bad else (new, inst, None)
 
 
-def add_chain(instances_, routes, chain_id, src='cguitar'):
-    """Catena chitarra pronta (fx_presets.CHAINS): comp -> drive -> cab -> chorus -> delay, la sorgente `src` entra nel primo
-    e l'ultimo esce dove usciva la sorgente (la prima coppia dei suoi collegamenti, o 1-2). -> (istanze, routes, [id], None)
-    oppure (None, None, None, messaggio). `routes` = {sorgente: [destinazioni]} come jack_routes.routes_view."""
+def add_chain(instances_, routes, chain_id, src='cguitar', links=None):
+    """Catena pronta (fx_presets.CHAINS: comp -> drive -> cab -> chorus -> delay) o, con `links` = [{type, on, params}],
+    una catena salvata dall'utente: la sorgente `src` entra nel primo e l'ultimo esce dove usciva la sorgente (la prima
+    coppia dei suoi collegamenti, o 1-2). -> (istanze, routes, [id], None) oppure (None, None, None, messaggio).
+    `routes` = {sorgente: [destinazioni]} come jack_routes.routes_view."""
     import fx_presets
-    chain = fx_presets.CHAINS.get(chain_id)
-    if chain is None:
-        return None, None, None, 'catena sconosciuta: ' + ', '.join(fx_presets.CHAINS)
+    if links is None:
+        chain = fx_presets.CHAINS.get(chain_id)
+        if chain is None:
+            return None, None, None, 'catena sconosciuta: ' + ', '.join(fx_presets.CHAINS)
+        links = [{'type': t, 'on': t in chain['on'], 'params': fx_presets.factory_params(t, chain['presets'][t])}
+                 for t in fx_presets.CHAIN_ORDER]
+    if not links:
+        return None, None, None, 'catena vuota'
     if src not in SOURCE_KEYS:
         return None, None, None, f'sorgente sconosciuta: {src}'
     mine = routes.get(src) if isinstance(routes.get(src), list) else []
     pair = next((p for p in mine if valid_pair(p)), DEFAULT_OUT)
     new = [dict(i, params=dict(i['params']), sources=list(i['sources']), sends=dict(i['sends'])) for i in instances_]
     made = []
-    for t in fx_presets.CHAIN_ORDER:
+    for ln in links:
+        t = ln['type']
         nid = new_id(new, t)
         if nid is None:
             return None, None, None, f'troppi effetti di tipo {t}'
-        inst = make(nid, t, 'insert', t in chain['on'], fx_presets.factory_params(t, chain['presets'][t]))
+        inst = make(nid, t, 'insert', bool(ln.get('on', True)), ln.get('params'))
         new.append(inst)
         made.append(inst)
     for k, inst in enumerate(made):
@@ -675,3 +682,128 @@ def graph_edit(routes, instances_, op, frm, to, level=None):
         if inserts:
             new_routes[s] = _compile(direct, inserts, insts)
     return new_routes, insts, note, None
+
+
+# ══════════════════ Vista Catene: una fila di pedali per sorgente ══════════════════
+# La finestra Collegamenti mostra ogni sorgente come una pedaliera: la sua catena principale (gli insert a cui arriva,
+# in ordine) divisa in una parte privata (solo sua: si riordina, si allunga, si accorcia) e una coda condivisa (effetti
+# a cui arrivano anche altre sorgenti, ad es. un EQ comune: resta in fondo e non si sposta, se no cambierebbe il suono
+# delle altre). Gli insert a cui non arriva nessuna sorgente stanno nel "cassetto".
+
+def _walk(by, start):
+    """Id lungo la catena da `start` (compreso), seguendo le uscite verso altri effetti."""
+    path, cur = [], start
+    while cur in by and cur not in path:
+        path.append(cur)
+        out = by[cur]['out']
+        cur = out[3:] if out.startswith('fx:') else None
+    return path
+
+
+def _reached(instances_, by, src):
+    """Id a cui arriva la sorgente `src` attraverso i suoi insert."""
+    seen = set()
+    for i in instances_:
+        if i['mode'] == 'insert' and src in i['sources']:
+            seen.update(_walk(by, i['id']))
+    return seen
+
+
+def chain_view(instances_, src):
+    """-> {'entry': id|None, 'private': [id], 'shared': [id], 'extra': [id], 'pair': coppia in fondo|None}.
+    `extra` = altri ingressi della sorgente (catene in parallelo: si cambiano solo in Patchbay)."""
+    by = _by_id(instances_)
+    entries = [i['id'] for i in instances_ if i['mode'] == 'insert' and src in i['sources']]
+    if not entries:
+        return {'entry': None, 'private': [], 'shared': [], 'extra': [], 'pair': None}
+    path = _walk(by, entries[0])
+    others = set()
+    for s in SOURCE_KEYS:
+        if s != src:
+            others |= _reached(instances_, by, s)
+    k = next((n for n, iid in enumerate(path) if iid in others), len(path))
+    return {'entry': entries[0], 'private': path[:k], 'shared': path[k:], 'extra': entries[1:],
+            'pair': chain_pair(instances_, by[entries[0]])}
+
+
+def drawer(instances_):
+    """Insert a cui non arriva nessuna sorgente (muti, pronti da mettere in una catena)."""
+    by = _by_id(instances_)
+    used = set()
+    for s in SOURCE_KEYS:
+        used |= _reached(instances_, by, s)
+    return [i['id'] for i in instances_ if i['mode'] == 'insert' and i['id'] not in used]
+
+
+def edit_chain(instances_, routes, src, order, out=None, insert=None):
+    """Riscrive in un colpo la parte privata della catena di `src`: `order` = id degli insert nell'ordine voluto
+    (presi dalla sua parte privata o dal cassetto); quelli tolti finiscono nel cassetto. `out` = coppia in fondo (solo
+    senza coda condivisa: li' decide l'effetto condiviso). `insert` = {'type', 'at'}: crea un effetto nuovo e lo mette
+    in posizione `at` di `order`. `routes` = {sorgente: [destinazioni]} (jack_routes.routes_view).
+    -> (istanze, routes, id creato|None, None) oppure (None, None, None, messaggio)."""
+    def no(msg):
+        return None, None, None, msg
+    if src not in SOURCE_KEYS:
+        return no(f'sorgente sconosciuta: {src}')
+    if not isinstance(order, list) or any(not isinstance(x, str) for x in order) or len(set(order)) != len(order):
+        return no('order: lista di effetti senza doppioni')
+    if out is not None and not valid_pair(out):
+        return no('out: una coppia ("1,2")')
+    insts = [dict(i, params=dict(i['params']), sources=list(i['sources']), sends=dict(i['sends'])) for i in instances_]
+    added = None
+    if insert is not None:
+        t, at = (insert.get('type'), insert.get('at')) if isinstance(insert, dict) else (None, None)
+        if t not in TYPES:
+            return no('insert.type: ' + ', '.join(TYPES))
+        if not isinstance(at, int) or isinstance(at, bool) or not 0 <= at <= len(order):
+            return no('insert.at: posizione nella fila')
+        added = new_id(insts, t)
+        if added is None:
+            return no(f'troppi effetti di tipo {t}')
+        insts.append(make(added, t, 'insert'))
+        order = order[:at] + [added] + order[at:]
+    view = chain_view(insts, src)
+    if view['extra']:
+        return no('questa sorgente entra in piu\' catene: cambiala dalla Patchbay')
+    allowed = set(view['private']) | set(drawer(insts))
+    bad_id = next((x for x in order if x not in allowed), None)
+    if bad_id is not None:
+        return no(f'{bad_id}: non si puo\' mettere qui (sconosciuto, in send o usato da un\'altra sorgente)')
+    by = _by_id(insts)
+    mine = list(routes.get(src) or []) if isinstance(routes.get(src), list) else []
+    direct, _ = _wires(src, mine, insts)
+    old = view['pair']
+    if old is not None and old in direct:
+        direct.remove(old)
+    shared = view['shared']
+    if shared:
+        sp = chain_pair(insts, by[shared[0]])
+        if out is not None and out != sp:
+            return no(f"in fondo c'e' un effetto condiviso: esce su {sp.replace(',', '-')}")
+        end = 'fx:' + shared[0]
+    else:
+        end = out or old or (direct[0] if direct else DEFAULT_OUT)
+        if end in direct:
+            direct.remove(end)
+    pair = chain_pair(insts, by[shared[0]]) if shared else end
+    for iid in set(view['private']) | set(order) | set(shared[:1]):
+        by[iid]['sources'] = [s for s in by[iid]['sources'] if s != src]
+    for iid in view['private']:
+        if iid not in order:
+            by[iid]['out'] = pair                     # nel cassetto: muto, ma con un'uscita sensata
+    for k, iid in enumerate(order):
+        by[iid]['out'] = 'fx:' + order[k + 1] if k + 1 < len(order) else end
+    head = order[0] if order else (shared[0] if shared else None)
+    if head:
+        by[head]['sources'] = [s for s in SOURCE_KEYS if s in by[head]['sources'] or s == src]
+    elif end not in direct:
+        direct.append(end)                            # niente pedali: la sorgente va dritta dove usciva la catena
+    bad = check(insts)
+    if bad:
+        return no(bad)
+    inserts = [i['id'] for i in insts if i['mode'] == 'insert' and src in i['sources']]
+    new_routes = {s: list(routes[s]) for s in SOURCE_KEYS if isinstance(routes.get(s), list)}
+    new_routes[src] = _compile(direct, inserts, insts)
+    if len(new_routes[src]) > 8:
+        return no('al massimo 8 uscite per sorgente')
+    return insts, new_routes, added, None

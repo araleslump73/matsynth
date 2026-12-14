@@ -17,6 +17,8 @@ Comandi della parte (chiavi CC di midi_router, mai mandate cosi' a FluidSynth): 
 import random
 import threading
 
+import meter as meter_mod
+import meter_map
 import strum_clock
 import strum_styles
 
@@ -145,10 +147,11 @@ class Rhythm:
     """Il Ritmo di una parte: stile (strum_styles), andatura, intensita', swing, umanizzazione, accordo da chitarra.
     `style` e' gia' risolto (con "Segui la batteria" e' lo stile che corrisponde alla batteria in quel punto)."""
     __slots__ = ('style', 'family', 'pace', 'intensity', 'swing', 'human', 'voicing', 'speed', 'classical', 'prm',
-                 'chosen', 'palm', 'chuck_lvl', 'chuck_chord')
+                 'chosen', 'palm', 'chuck_lvl', 'chuck_chord', 'meter')
 
-    def __init__(self, style, cc, speed, classical=False, chosen=None):
+    def __init__(self, style, cc, speed, classical=False, chosen=None, meter=None):
         cc = cc or {}
+        self.meter = meter              # anteprima dell'editor: il metro dello schema, non quello del brano
         self.style = style
         self.chosen = chosen or style
         self.family = strum_styles.BY_ID[style]['family']
@@ -170,8 +173,23 @@ class Rhythm:
     def tokens(self, m, bar):
         return strum_styles.bar_tokens(self.style, m, bar, self.pace)
 
+    def forces(self, m, bar):
+        return strum_styles.forces(self.style, m, bar, self.pace)
+
     def slots(self, m, bar):
         return len(self.tokens(m, bar))
+
+
+def audition_rhythm(part, value):
+    """Il Ritmo dell'anteprima dell'editor: il tuo stile `value` com'e' scritto (metro, velocita'), con intensita', swing
+    e stoppate della parte. None se lo stile non c'e'."""
+    style = strum_styles.USER.get(value)
+    if style is None:
+        return None
+    d = strum_styles.BY_ID[style]
+    cc = {k: v for k, v in (part.get('cc') or {}).items() if k != PACE_KEY}
+    num, den = d['meter'].split('/')
+    return Rhythm(style, cc, d['speed'], classical=is_classical_part(part), meter=meter_mod.normalize(int(num), int(den)))
 
 
 def rhythm_of(part, classical=None, drum_style=None):
@@ -181,11 +199,12 @@ def rhythm_of(part, classical=None, drum_style=None):
     if not mode:
         return None
     cc = part.get('cc') or {}
-    chosen = strum_styles.style_of(cc.get(strum_styles.STYLE_KEY))
+    v = cc.get(strum_styles.STYLE_KEY)
+    synced = cc.get(KEY_OF['sync'], 0) >= 64
+    chosen = strum_styles.style_of(v, synced)
     if chosen is None:
         return None
-    v = cc.get(strum_styles.STYLE_KEY)
-    if int(v) >= 16 and cc.get(KEY_OF['sync'], 0) < 64:     # Ripeti di prima: valeva solo col comando a tempo
+    if int(v) >= 16 and not synced and int(v) not in strum_styles.USER:     # Ripeti di prima: valeva solo col comando a tempo
         return None
     style = chosen
     if chosen == 'drums':
@@ -193,7 +212,14 @@ def rhythm_of(part, classical=None, drum_style=None):
     return Rhythm(style, cc, speed, classical=is_classical_part(part), chosen=chosen)
 
 
-def rhythm_events(tok, chord, vel, rh, slot_s, rng, sounding=(), index=None):
+def _in_meter(rh, info):
+    """L'anteprima conta nel metro dello schema, a mano libera (senza la griglia del brano)."""
+    if rh.meter is None:
+        return info
+    return None, info[1], meter_map.MeterMap(rh.meter), 0.0
+
+
+def rhythm_events(tok, chord, vel, rh, slot_s, rng, sounding=(), index=None, level=None):
     """Un passo del Ritmo -> [(ritardo_s, nota, velocity)] (velocity 0 = note-off; nota negativa = CC -nota di valore
     velocity, solo DEAD_CC per la Classica), in ordine di tempo.
 
@@ -204,10 +230,13 @@ def rhythm_events(tok, chord, vel, rh, slot_s, rng, sounding=(), index=None):
     if tok == '.' or not chord:
         return []
     if tok == 'X' and rh.palm:
+        if level is not None:
+            vel *= level / strum_styles.LEVEL['X']
         return _palm_events(chord, vel, rh, slot_s, rng, sounding, index)
     notes, down = strum_styles.strings_of(tok, chord)
     prm = rh.prm
-    lvl = strum_styles.LEVEL.get(tok, 0.8) * rh.intensity
+    base = strum_styles.LEVEL.get(tok, 0.8)
+    lvl = (base if level is None else level) * rh.intensity
     human = 0.25 + 0.75 * rh.human            # un po' di mano umana c'e' sempre; la manopola Umanizza ne aggiunge
     # durata della pennata: dalla manopola (a tempo una pennata e' rapida: 12-70 ms su sei corde), piu' morbida sulla
     # classica, piu' svelta in su, sempre dentro il passo
@@ -215,6 +244,8 @@ def rhythm_events(tok, chord, vel, rh, slot_s, rng, sounding=(), index=None):
     total = (hi - (hi - lo) * max(0, min(127, rh.speed or 0)) / 127.0) / 1000.0 * (1.25 if rh.classical else 1.0)
     if not down:
         total *= 0.75
+    if level is not None:       # forza scritta: un colpo piu' forte del solito passa le corde piu' svelto
+        total *= max(0.75, min(1.3, 1 - FORCE_SPEED * (level - base)))
     gap = total / 5.0
     if tok in 'T123P':
         gap = 0.004 if tok in 'TP' else 0.0
@@ -468,6 +499,7 @@ class Strummer:
         self._rsound = {}      # t -> {nota} note del Ritmo che suonano (le spegne il Ritmo stesso)
         self._released = {}    # t -> istante in cui si sono staccate tutte le dita
         self._rplayed = {}     # t -> (istante, battuta, slot) dell'ultimo passo suonato
+        self._rforce = {}      # (t, battuta) -> (passi, riga della forza)
         self._rvel = {}        # t -> deriva lenta della forza, battuta per battuta
         self._rdefer = {}      # t -> (istante, passo, durata, slot): passo arrivato mentre si premeva l'accordo
         self._rghost = {}      # t -> (id, note accese, note spente): passata a vuoto in attesa (annullata dall'accordo)
@@ -635,9 +667,10 @@ class Strummer:
             info = self._grid(at) if self._grid is not None else None
             if info is None:
                 return gen, [], None, None
+            info = _in_meter(rh, info)
             hand = self._hand.setdefault(t, strum_clock.Hand())
             slot = hand.slot_at(at, info, swing=rh.swing, slots_fn=rh.slots)
-            toks, pulses = self._bar_tokens(rh, info, slot)
+            toks, pulses = self._bar_tokens(t, rh, info, slot)
             tok = toks[slot.slot] if slot.slot < len(toks) else '.'
             spb = 60.0 / slot.bpm
             slot_s = slot.slot_beats * spb
@@ -646,16 +679,18 @@ class Strummer:
                 dfr = self._rdefer.pop(t, None)
                 if dfr is not None and now - dfr[0] <= 2 * WINDOW_MS / 1000.0:
                     _at, dtok, dslot_s, dslot = dfr      # il passo e' caduto mentre si premeva: suona adesso, con tutto l'accordo
-                    return gen, self._strike(t, dtok, rh, dslot_s, now, dslot), None, (dslot.bar, dslot.slot, toks, pulses)
+                    return (gen, self._strike(t, dtok, rh, dslot_s, now, dslot, level=self._level(t, dtok, dslot)), None,
+                            (dslot.bar, dslot.slot, toks, pulses))
                 played = self._rplayed.get(t)
                 late = slot.err * spb
                 if played and played[1:] == (slot.bar, slot.slot) and 0 <= late <= RETRIGGER_S and tok in strum_styles.SOUNDING:
-                    return gen, self._strike(t, tok, rh, slot_s, now, slot), None, (slot.bar, slot.slot, toks, pulses)
+                    return (gen, self._strike(t, tok, rh, slot_s, now, slot, level=self._level(t, tok, slot)), None,
+                            (slot.bar, slot.slot, toks, pulses))
                 return gen, [], None, None
             if tok not in strum_styles.SOUNDING:
                 # si attacca su una pausa: suona subito il passo d'inizio dello stile
                 tok = strum_styles.BY_ID[rh.style].get('start') or ('B' if rh.family == 'finger' else 'D')
-            events = self._strike(t, tok, rh, slot_s, now, slot)
+            events = self._strike(t, tok, rh, slot_s, now, slot, level=self._level(t, tok, slot))
             dt, _nxt = hand.next_slot(now, info, swing=rh.swing, slots_fn=rh.slots)
             self._token += 1
             self._rep[t] = (self._token, now)
@@ -678,10 +713,11 @@ class Strummer:
                 return gen, self._rhythm_stop(t, rh), None, None
             if held:
                 self._rkeys[t] = {n: v for n, (v, _c) in held.items()}
+            info = _in_meter(rh, info)
             hand = self._hand.setdefault(t, strum_clock.Hand())
             slot = hand.slot_at(now, info, swing=rh.swing, slots_fn=rh.slots)
             dt, _nxt = hand.next_slot(now, info, swing=rh.swing, slots_fn=rh.slots)
-            toks, pulses = self._bar_tokens(rh, info, slot)
+            toks, pulses = self._bar_tokens(t, rh, info, slot)
             tok = toks[slot.slot] if slot.slot < len(toks) else '.'
             self.last_slot[t] = slot
             spb = 60.0 / slot.bpm
@@ -700,7 +736,7 @@ class Strummer:
                 self._rghost[t] = (self._ghost_id, after - before, before - after)
                 self._rsound[t] = before             # si applica solo se la passata parte davvero (ghost_fire)
                 return gen, [(d + GHOST_S, n, v, c, self._ghost_id) for d, n, v, c in events], dt, step
-            events = self._strike(t, tok, rh, slot_s, now, slot)
+            events = self._strike(t, tok, rh, slot_s, now, slot, level=self._level(t, tok, slot))
             return gen, events, dt, step
 
     def ghost_fire(self, t, gid):
@@ -718,16 +754,47 @@ class Strummer:
             self._gfired = self._gfired[-15:] + [gid]
             return True
 
-    def _bar_tokens(self, rh, info, slot):
+    def _bar_tokens(self, t, rh, info, slot):
         beat, _tempo, meters, cursor = info
         m = meters.meter_at(max(0.0, beat if beat is not None else (cursor or 0.0)))
-        if beat is None:                            # dal vivo la battuta e' contata dalla mano
-            return rh.tokens(m, slot.bar), m.num
-        _bar, start, _len = meters.bar_at(max(0.0, beat - slot.err) + 1e-6)
-        m = meters.meter_at(start)
-        return rh.tokens(m, slot.bar), m.num
+        if beat is not None:                        # dal vivo invece la battuta e' contata dalla mano
+            _bar, start, _len = meters.bar_at(max(0.0, beat - slot.err) + 1e-6)
+            m = meters.meter_at(start)
+        toks = rh.tokens(m, slot.bar)
+        self._rforce[(t, slot.bar)] = (toks, rh.forces(m, slot.bar))
+        if len(self._rforce) > 32:
+            del self._rforce[next(iter(self._rforce))]
+        return toks, m.num
 
-    def _strike(self, t, tok, rh, slot_s, now, slot, quiet=False):
+    def _level(self, t, tok, slot):
+        """La forza scritta per il passo, se `tok` e' proprio quello dello schema (non il passo d'inizio o a vuoto)."""
+        toks, f = self._rforce.get((t, slot.bar), ('', ''))
+        i = slot.slot
+        return strum_styles.level_of(f[i]) if i < len(f) and i < len(toks) and toks[i] == tok else None
+
+    def rhythm_running(self, t):
+        with self._lock:
+            return t in self._rep or t in self._pending
+
+    def rhythm_release(self, t, notes, rh):
+        """Lascia `notes` (l'anteprima dell'editor). Se non resta altro tenuto il Ritmo si ferma subito.
+        -> (generazione, eventi)."""
+        with self._lock:
+            held = self._held.get(t) or {}
+            for n in notes:
+                held.pop(n, None)
+            gen = self._gen.get(t, 0)
+            if held:
+                return gen, []
+            self._released[t] = self._clock()
+            self._pending.pop(t, None)
+            self._opened.pop(t, None)
+            self._rkeys.pop(t, None)
+            if t not in self._rep:
+                return gen, []
+            return gen, self._rhythm_stop(t, rh)
+
+    def _strike(self, t, tok, rh, slot_s, now, slot, quiet=False, level=None):
         """(con il lock) Gli eventi di un passo, e lo stato delle note che suonano."""
         keys = self._rkeys.get(t) or {}
         if tok == '.' or not keys:
@@ -740,7 +807,7 @@ class Strummer:
             self._rvel[t] = drift
         vel *= drift[1] * (0.5 if quiet else 1.0)
         sounding = self._rsound.setdefault(t, set())
-        ev = rhythm_events(tok, chord, vel, rh, slot_s, self._rng, sounding, index=slot.slot)
+        ev = rhythm_events(tok, chord, vel, rh, slot_s, self._rng, sounding, index=slot.slot, level=level)
         for _d, n, v in ev:
             if n < 0:
                 continue

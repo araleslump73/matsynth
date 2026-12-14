@@ -45,6 +45,8 @@ import solina_presets
 import guitar_link
 import guitar_params
 import guitar_presets
+import strum_styles
+import strum_user
 import dx7_banks
 import dx7_link
 import dx7_params
@@ -1431,6 +1433,7 @@ def _routes_body(state, jack):
     return {"routes": jack_routes.routes_view(state), "saved": isinstance(state.get('audio_routes'), dict),
             "sources": [{"id": k, "label": v[0]} for k, v in jack_routes.SOURCES.items()],
             **{k: k in ENGINES for k in engines.KEYS}, "jack": jack,
+            "running": [k for k in engines.KEYS if engine_hub.phase(k) == 'ready'],   # accesi adesso (patchbay)
             "fx": {"instances": jack_routes.fx_of(state), "max": fx_link.MAX_INSTANCES, "max_rev": fx_link.MAX_REV,
                    "types": fx_types.schema(), "budget": fx_types.BUDGET, "load": fx_types.load(jack_routes.fx_of(state)),
                    "present": bool(isinstance(jack, dict) and (jack.get('fx') or {}).get('present'))}}
@@ -1569,30 +1572,122 @@ def api_fx_add():
     _fx_save_and_route(new)
     return jsonify(ok(added=inst['id'], **_fx_body(new)))
 
+FX_CHAINS_FILE = '/home/matteo/matsynth_web/fx_chains.json'
+_fx_chains_lock = threading.Lock()
+
+
+def _fx_graph_commit(state, routes, insts):
+    """Salva collegamenti + effetti (STATE_LOCK gia' preso dal chiamante): routes passate da jack_routes.routes_update."""
+    state['audio_routes'] = routes
+    if routes.get('mug73') and jack_routes.valid_pair(routes['mug73'][0]):
+        state['mug73_outputs'] = routes['mug73'][0]
+    state['fx'] = fx_link.block(insts)
+    _write_state_atomic(state)
+
+
+def _fx_graph_apply(state, insts, note=None, **extra):
+    """Dopo _fx_commit, fuori dal lock: un solo invio a matfx + JACK, risposta come /api/audio_graph."""
+    _fx_live['list'] = insts
+    pairs = _fx_kwargs(state)
+    with JACK_LOCK:
+        jack_routes.apply(state['audio_routes'], with_params=True, **pairs)
+        jack = jack_routes.status(**pairs)
+    body = _routes_body(state, jack)
+    if note:
+        body['message'] = note
+    body.update(extra)
+    socketio.emit('fx_changed', {})
+    return jsonify(ok(**body))
+
+
 @app.route('/api/fx/chain', methods=['POST'])
 def api_fx_chain():
-    """Catena chitarra pronta (fx_presets.CHAINS): crea i pedali e collega la Classica. Corpo: {chain: 'clean'|...}."""
+    """Catena pronta (fx_presets.CHAINS) o tua ("c:<n>"): crea i pedali e ci fa entrare la sorgente.
+    Corpo: {chain: 'clean'|...|'c:3', src: 'cguitar' (predefinita)}."""
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return _respond(err('BAD_REQUEST', 'atteso un oggetto {chain}', {'field': 'chain'}, http=400))
+    links = None
+    cid = data.get('chain')
+    if isinstance(cid, str) and cid.startswith('c:'):
+        items, _n = fx_presets.read_chains(FX_CHAINS_FILE)
+        hit = next((e for e in items if 'c:%d' % e['id'] == cid), None)
+        if hit is None:
+            return _respond(err('NOT_FOUND', 'catena sconosciuta', {'field': 'chain'}, http=404))
+        links = hit['links']
     base = _fx_current_list()                  # prima del lock: lo prende anche lui (non rientrante)
     with STATE_LOCK:
         state = get_last_state()
-        new, routes, ids, bad = fx_link.add_chain(base, jack_routes.routes_view(state), data.get('chain'))
+        new, routes, ids, bad = fx_link.add_chain(base, jack_routes.routes_view(state), cid,
+                                                  data.get('src') or 'cguitar', links)
         if not bad:
             routes, bad = jack_routes.routes_update(routes)
         if bad:
             return _respond(err('BAD_REQUEST', bad, {'field': 'chain'}, http=400))
-        state['audio_routes'] = routes
-        state['fx'] = fx_link.block(new)
-        _write_state_atomic(state)
-    _fx_live['list'] = new
-    pairs = _fx_kwargs(state)
-    with JACK_LOCK:
-        jack_routes.apply(routes, with_params=True, **pairs)
-        jack = jack_routes.status(**pairs)
-    socketio.emit('fx_changed', {})
-    return jsonify(ok(added=ids, **_routes_body(state, jack)))
+        _fx_graph_commit(state, routes, new)
+    return _fx_graph_apply(state, new, added=ids)
+
+
+# Vista Catene (finestra Collegamenti): la fila di pedali di una sorgente si riscrive in un colpo (fx_link.edit_chain).
+# Corpo: {order: [id...], out?: "1,2", insert?: {type, at}}.
+@app.route('/api/fx/chain/<src>', methods=['POST'])
+def api_fx_chain_edit(src):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _respond(err('BAD_REQUEST', 'atteso un oggetto {order}', {'field': 'order'}, http=400))
+    base = _fx_current_list()
+    with STATE_LOCK:
+        state = get_last_state()
+        insts, routes, added, bad = fx_link.edit_chain(base, jack_routes.routes_view(state), src, data.get('order'),
+                                                       data.get('out'), data.get('insert'))
+        if not bad:
+            routes, bad = jack_routes.routes_update(routes)
+        if bad:
+            return _respond(err('BAD_REQUEST', bad, {'field': 'order'}, http=400))
+        _fx_graph_commit(state, routes, insts)
+    return _fx_graph_apply(state, insts, **({'added': added} if added else {}))
+
+
+@app.route('/api/fx/chains')
+def api_fx_chains():
+    items, _n = fx_presets.read_chains(FX_CHAINS_FILE)
+    return jsonify(ok(chains=fx_presets.chains_listing(items)))
+
+
+@app.route('/api/fx/chains', methods=['POST'])
+def api_fx_chain_save():
+    """{src, name}: salva la parte privata della catena della sorgente (tipi, accensione, manopole) come catena tua."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _respond(err('BAD_REQUEST', 'atteso un oggetto {src, name}', {'field': 'name'}))
+    insts = _fx_current_list()
+    by = {i['id']: i for i in insts}
+    view = fx_link.chain_view(insts, data.get('src'))
+    links = [{'type': by[i]['type'], 'on': by[i]['on'], 'params': by[i]['params']} for i in view['private']]
+    with _fx_chains_lock:
+        items, nxt = fx_presets.read_chains(FX_CHAINS_FILE)
+        items, nxt, entry, bad = fx_presets.save_chain(items, nxt, data.get('name'), links)
+        if bad:
+            return _respond(err('BAD_REQUEST', bad, {'field': 'name'}))
+        try:
+            fx_presets.write_chains(FX_CHAINS_FILE, items, nxt)
+        except OSError as e:
+            return _respond(err('DISK_ERROR', 'catena non salvata: %s' % e))
+    return jsonify(ok(id='c:%d' % entry['id'], chains=fx_presets.chains_listing(items)))
+
+
+@app.route('/api/fx/chains/<cid>', methods=['DELETE'])
+def api_fx_chain_delete(cid):
+    with _fx_chains_lock:
+        items, nxt = fx_presets.read_chains(FX_CHAINS_FILE)
+        keep = fx_presets.delete_chain(items, cid)
+        if keep is None:
+            return _respond(err('NOT_FOUND', 'catena sconosciuta', {'field': 'id'}, http=404))
+        try:
+            fx_presets.write_chains(FX_CHAINS_FILE, keep, nxt)
+        except OSError as e:
+            return _respond(err('DISK_ERROR', 'catena non cancellata: %s' % e))
+    return jsonify(ok(chains=fx_presets.chains_listing(keep)))
 
 @app.route('/api/fx/<fx_id>/meter', methods=['GET'])
 def api_fx_meter(fx_id):
@@ -3876,6 +3971,70 @@ def api_guitar_preset_delete(key, pid):
     body = _guitar_presets_body(key, keep)
     socketio.emit(key + '_presets', body)
     return jsonify(ok(**body))
+
+
+# ── I tuoi strumming (strum_user.py, editor strum_editor.js): sono dell'impianto, i brani ne ricordano il valore ──
+STRUM_USER_FILE = '/home/matteo/matsynth_web/strum_user.json'
+_strum_user_lock = threading.Lock()
+strum_styles.set_user(strum_user.read(STRUM_USER_FILE)[0])
+AUDITION_NOTES = (40, 47, 52, 55, 59, 64)      # Mi minore a vuoto: sei corde piene
+
+
+def _strum_user_store(items, nxt, origin=''):
+    """Scrive, ricarica nel motore e avvisa i pannelli. -> None, o la risposta d'errore."""
+    try:
+        midi_router.atomic_write_json(STRUM_USER_FILE, strum_user.document(items, nxt))
+    except (OSError, ps.StoreError) as e:
+        return _respond(err('DISK_ERROR', 'strumming non salvato: %s' % e))
+    strum_styles.set_user(items)
+    socketio.emit('strum_styles', {'styles': items, 'origin': origin})
+    return None
+
+
+@app.route('/api/strum/styles')
+def api_strum_styles():
+    return jsonify(ok(styles=strum_user.read(STRUM_USER_FILE)[0]))
+
+
+@app.route('/api/strum/styles', methods=['POST'])
+def api_strum_style_save():
+    """{value?, name, meter, speed, bars: [{g, f}]}: senza `value` ne crea uno nuovo."""
+    data = request.get_json(silent=True)
+    origin = data.get('origin') if isinstance(data, dict) else None
+    origin = origin[:40] if isinstance(origin, str) else ''
+    with _strum_user_lock:
+        items, nxt = strum_user.read(STRUM_USER_FILE)
+        items, nxt, entry, bad = strum_user.save(items, nxt, data)
+        if bad:
+            return _respond(err('BAD_REQUEST', bad, {'field': 'bars'}))
+        failed = _strum_user_store(items, nxt, origin)
+    return failed or jsonify(ok(value=entry['value'], styles=items))
+
+
+@app.route('/api/strum/styles/<int:value>', methods=['DELETE'])
+def api_strum_style_delete(value):
+    with _strum_user_lock:
+        items, nxt = strum_user.read(STRUM_USER_FILE)
+        keep = [e for e in items if e['value'] != value]
+        if len(keep) == len(items):
+            return _respond(err('NOT_FOUND', 'strumming sconosciuto', {'field': 'value'}))
+        failed = _strum_user_store(keep, nxt)
+    return failed or jsonify(ok(styles=keep))
+
+
+@app.route('/api/strum/audition', methods=['POST'])
+def api_strum_audition():
+    """{part, value}: la traccia suona lo stile su un accordo di Mi minore; value null = ferma."""
+    data = request.get_json(silent=True)
+    part = data.get('part') if isinstance(data, dict) else None
+    value = data.get('value') if isinstance(data, dict) else None
+    if not isinstance(part, int) or not 0 <= part <= 15 or not (value is None or isinstance(value, int)):
+        return _respond(err('BAD_REQUEST', 'part 0..15 e value attesi', {'field': 'part'}))
+    if value is None:
+        router.strum_audition_stop(part)
+    elif not router.strum_audition(part, value, AUDITION_NOTES):
+        return _respond(err('BAD_REQUEST', 'la traccia non ha una chitarra', {'field': 'part'}))
+    return jsonify(ok())
 
 
 def _dx7_body():
@@ -7038,6 +7197,7 @@ def _engine_before_stop(key):
 
 
 def _engine_commands(key):
+    router.drop_output(key)                   # il processo di prima e' appena stato chiuso
     if key == organ_link.ORGAN_ALIAS:
         _organ_write_cfg()
     with STATE_LOCK:

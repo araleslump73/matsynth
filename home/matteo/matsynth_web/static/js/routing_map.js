@@ -272,6 +272,43 @@
         return seen;
     }
 
+    /* Filtro "solo collegati": da `id` si segue il segnale a valle (in avanti) e a monte (all'indietro), separatamente.
+     * Restano solo i collegamenti percorsi: il diretto di una sorgente non entra nel filtro di un'uscita che non tocca. */
+    function walk(edges, id) {
+        var nodes = {}, used = [];
+        nodes[id] = true;
+        [['from', 'to'], ['to', 'from']].forEach(function (d) {
+            var visited = {}, stack = [id];
+            visited[id] = true;
+            while (stack.length) {
+                var cur = stack.pop();
+                edges.forEach(function (e, k) {
+                    if (e[d[0]] !== cur) return;
+                    used[k] = true;
+                    var next = e[d[1]];
+                    if (!visited[next]) { visited[next] = true; nodes[next] = true; stack.push(next); }
+                });
+            }
+        });
+        return { nodes: nodes, edges: edges.filter(function (e, k) { return used[k]; }) };
+    }
+    function focusGraph(graph, id) {
+        var w = walk(graph.edges, id);
+        return { nodes: graph.nodes.filter(function (n) { return w.nodes[n.id]; }), edges: w.edges };
+    }
+    // Patchbay: `id` e' 'src:x', 'fx:x' o una coppia di uscite 'out:1,2'. Della scheda audio restano solo le coppie raggiunte.
+    function focusPatch(model, id) {
+        var w = walk(model.wires, id), nodes = [];
+        model.nodes.forEach(function (n) {
+            if (n.kind !== 'sys') { if (w.nodes[n.id]) nodes.push(n); return; }
+            var keep = [];
+            n.ins.forEach(function (p, i) { if (w.nodes[p]) keep.push(i); });
+            function pick(list) { return keep.map(function (i) { return list[i]; }); }
+            if (keep.length) nodes.push(Object.assign({}, n, { ins: pick(n.ins), portLabels: pick(n.portLabels), portWarn: pick(n.portWarn) }));
+        });
+        return { nodes: nodes, wires: w.edges };
+    }
+
     function signature(g) {
         return JSON.stringify([g.nodes.map(function (n) { return [n.id, n.label, n.sub, n.warn, n.off]; }),
             g.edges.map(function (e) { return [e.from, e.to, e.warn]; })]);
@@ -402,6 +439,8 @@
     }
 
     api.patchModel = patchModel;
+    api.focusPatch = focusPatch;
+    api.focusGraph = focusGraph;
     api.layoutPatch = layoutPatch;
     api.portXY = portXY;
     api.wirePath = wirePath;
@@ -431,7 +470,7 @@
         var probe = doc.createElement('div');
         probe.innerHTML = '<svg></svg>';
         var SVG = probe.firstChild.namespaceURI;
-        var data = { devices: null, routes: null, mug73On: true, jack: null, fx: null, sources: [] };
+        var data = { devices: null, routes: null, mug73On: true, jack: null, fx: null, sources: [], running: [] };
         var gen = 0, lastSig = null, redrawTimer = null, laidOut = null, note = null;
 
         function s(tag, attrs, text) {
@@ -492,12 +531,13 @@
         /* ── Effetti e patchbay ── */
         var TAB_KEY = 'matsynth.routing.tab', POS_KEY = 'matsynth.patchbay.pos', ZOOM_KEY = 'matsynth.patchbay.zoom';
         var ZMIN = 0.4, ZMAX = 2;
-        var tab = 'patch', sel = null, armedPort = null, posSaved = {}, patchEls = null, inspSig = null, card = null, zoom = 1;
+        var focus = null, focusPos = {}, focusAnim = false;          // filtro "solo collegati" (non si salva)
+        var tab = 'chains', sel = null, armedPort = null, posSaved = {}, patchEls = null, inspSig = null, card = null, zoom = 1;
         // Vista della patchbay (scorrimento del grafo e del riquadro di dettaglio) tenuta fra un disegno e l'altro:
         // scegliere un nodo o girare una manopola non sposta piu' quello che si sta guardando.
         var view = null, revealSel = false;
         try {
-            tab = root.localStorage.getItem(TAB_KEY) === 'map' ? 'map' : 'patch';
+            tab = { map: 'map', patch: 'patch' }[root.localStorage.getItem(TAB_KEY)] || 'chains';
             posSaved = JSON.parse(root.localStorage.getItem(POS_KEY) || '{}') || {};
             zoom = clampZoom(+root.localStorage.getItem(ZOOM_KEY) || 1);
         } catch (e) { /* storage bloccato */ }
@@ -506,6 +546,13 @@
         function savePos() { try { root.localStorage.setItem(POS_KEY, JSON.stringify(posSaved)); } catch (e) { /* resta per questa volta */ } }
         function fxList() { return data.fx && Array.isArray(data.fx.instances) ? data.fx.instances : []; }
         function fxInst(id) { return fxList().filter(function (i) { return i.id === id; })[0] || null; }
+        function setFocus(id) {
+            focus = id;
+            focusPos = {};                                   // posizioni del filtro: quelle salvate non si toccano
+            focusAnim = true;
+            if (patchEls) { patchEls.stage.scrollLeft = 0; patchEls.stage.scrollTop = 0; }
+            draw(true);
+        }
         function errText(r) { return MS.partPanel && MS.partPanel.errorText ? MS.partPanel.errorText(r) : tx('routing.errore'); }
         function changed() { doc.dispatchEvent(new root.CustomEvent('matsynth:fxchange')); }
         function absorb(b) {                                 // corpo di _routes_body (audio_routes, audio_graph)
@@ -513,6 +560,7 @@
             if (isObj(b.routes)) data.routes = b.routes;
             if (isObj(b.fx) && Array.isArray(b.fx.instances)) data.fx = b.fx;
             if (Array.isArray(b.sources)) data.sources = b.sources;
+            if (Array.isArray(b.running)) data.running = b.running;
             if (isObj(b.jack)) data.jack = { running: b.jack.running === true, outputs: +b.jack.outputs || 0 };
             ['mug73', 'organ', 'epiano', 'solina', 'dx7', 'cguitar'].forEach(function (k) { if (typeof b[k] === 'boolean') data[k + 'On'] = b[k]; });
         }
@@ -545,6 +593,7 @@
             });
         }
         function addFx(type) {
+            focus = null;                                    // il nuovo effetto potrebbe non essere nel filtro
             http.request('POST', '/api/fx', { type: type, mode: type === 'rev' ? 'send' : 'insert' }).then(function (r) {
                 if (!r.ok) { fail(r); return; }
                 note = null;
@@ -566,6 +615,7 @@
                 var it = h('button', { type: 'button', class: 'pb-chain-it', role: 'menuitem' }, c[1]);
                 it.addEventListener('click', function () {
                     menu.hidden = true;
+                    focus = null;
                     btn.setAttribute('aria-expanded', 'false');
                     http.request('POST', '/api/fx/chain', { chain: c[0] }).then(function (r) {
                         if (!r.ok) { fail(r); return; }
@@ -599,9 +649,9 @@
         }
 
         function patchInput() {
-            return { routes: data.routes, fx: data.fx, sources: data.sources, jack: data.jack,
-                on: { mug73: data.mug73On, organ: data.organOn, epiano: data.epianoOn, solina: data.solinaOn, dx7: data.dx7On,
-                    cguitar: data.cguitarOn } };
+            var on = {};                                        // in patchbay solo i motori accesi (engines.py)
+            data.running.forEach(function (k) { on[k] = true; });
+            return { routes: data.routes, fx: data.fx, sources: data.sources, jack: data.jack, on: on };
         }
         function nodeName(id) {
             var m = patchEls && patchEls.byId[id.indexOf('out:') === 0 ? 'sys' : id];
@@ -614,13 +664,16 @@
         function header() {
             var bar = h('div', { class: 'pb-bar' });
             var tabs = h('div', { class: 'pb-tabs', role: 'tablist' });
-            [['patch', tx('patch.titolo'), 'fa-project-diagram'], ['map', tx('patch.mappa'), 'fa-route']].forEach(function (d) {
+            [['chains', tx('chains.titolo'), 'fa-grip-lines'], ['patch', tx('patch.titolo'), 'fa-project-diagram'], ['map', tx('patch.mappa'), 'fa-route']].forEach(function (d) {
                 var b = h('button', { type: 'button', role: 'tab', class: 'pb-tab', 'aria-selected': tab === d[0] ? 'true' : 'false' });
                 b.appendChild(h('i', { class: 'fas ' + d[2], 'aria-hidden': 'true' }));
                 b.appendChild(doc.createTextNode(' ' + d[1]));
                 b.addEventListener('click', function () {
                     if (tab === d[0]) return;
                     tab = d[0];
+                    focus = null;                            // le viste hanno nodi diversi
+                    chainsUi.menu = null;
+                    if (sel && sel.kind !== 'fx') sel = null;      // un effetto scelto resta scelto fra Catene e Patchbay
                     try { root.localStorage.setItem(TAB_KEY, tab); } catch (e) { /* niente */ }
                     draw(true);
                 });
@@ -658,7 +711,7 @@
                 tools.appendChild(chainMenu());
                 var re = h('button', { type: 'button', class: 'pb-btn pb-btn-ghost', title: tx('patch.riordina'), 'aria-label': tx('patch.riordina') });
                 re.appendChild(h('i', { class: 'fas fa-magic', 'aria-hidden': 'true' }));
-                re.addEventListener('click', function () { posSaved = {}; savePos(); draw(true); });
+                re.addEventListener('click', function () { posSaved = {}; focusPos = {}; savePos(); draw(true); });
                 tools.appendChild(re);
                 bar.appendChild(tools);
             }
@@ -667,10 +720,22 @@
 
         function drawPatch() {
             if (!data.routes) { body.appendChild(h('p', { class: 'ms-note' }, tx('patch.caricamento'))); return; }
-            var model = patchModel(patchInput());
-            var L = layoutPatch(model, posSaved);
+            var full = patchModel(patchInput());
+            var exists = function (id) {
+                return full.nodes.some(function (n) { return n.id === id || (n.kind === 'sys' && n.ins.indexOf(id) >= 0); });
+            };
+            if (focus && !exists(focus)) focus = null;          // effetto eliminato, motore spento...
+            if (sel && (sel.kind === 'src' || sel.kind === 'out') && !exists(sel.id)) sel = null;
+            var model = focus ? focusPatch(full, focus) : full;
+            var L = layoutPatch(model, focus ? focusPos : posSaved);
             var byId = {};
             L.nodes.forEach(function (n) { byId[n.id] = n; });
+            function selId() { return !sel || sel.kind === 'wire' ? null : sel.kind === 'fx' ? 'fx:' + sel.id : sel.id; }
+            function nameIn(id) {                               // nome di un nodo o di una coppia, anche se filtrato via
+                var sys = id.indexOf('out:') === 0;
+                var n = full.nodes.filter(function (x) { return x.id === (sys ? 'sys' : id); })[0];
+                return !n ? id : sys ? n.label + ' ' + n.portLabels[n.ins.indexOf(id)] : n.label;
+            }
             if (sel && sel.kind === 'fx' && !fxInst(sel.id)) sel = null;
             if (sel && sel.kind === 'wire' && !model.wires.some(function (w) { return w.from === sel.from && w.to === sel.to; })) sel = null;
 
@@ -705,7 +770,7 @@
                     if (!a || !b) return;
                     var d = wirePath(a.x, a.y, b.x, b.y);
                     var isSel = sel && sel.kind === 'wire' && sel.from === w.from && sel.to === w.to;
-                    var rel = sel && sel.kind === 'fx' && (w.from === 'fx:' + sel.id || w.to === 'fx:' + sel.id);
+                    var rel = selId() && (w.from === selId() || w.to === selId());
                     var g = s('g', { class: 'pb-wire pb-' + w.kind + (w.dim ? ' is-dim' : '') + (isSel ? ' is-sel' : '') + (rel ? ' is-rel' : ''),
                         'data-wire': k, style: '--wc:' + w.color });
                     g.appendChild(s('path', { d: d, class: 'pb-wire-glow' }));
@@ -722,8 +787,9 @@
             }
             function port(gEl, n, id, dir, idx, label, warn) {
                 var p = portXY(n, dir, idx);
+                var picked = sel && sel.kind === 'out' && sel.id === id;
                 var connected = model.wires.some(function (w) { return dir === 'in' ? w.to === id : w.from === id; });
-                var pg = s('g', { class: 'pb-port pb-port-' + dir + (connected ? ' is-linked' : '') + (warn ? ' is-warn' : '') + (armedPort === id && dir === 'out' ? ' is-armed' : ''),
+                var pg = s('g', { class: 'pb-port pb-port-' + dir + (connected ? ' is-linked' : '') + (warn ? ' is-warn' : '') + (armedPort === id && dir === 'out' ? ' is-armed' : '') + (picked ? ' is-picked' : ''),
                     'data-port': id, 'data-dir': dir, role: 'button', tabindex: '-1', 'aria-label': (dir === 'in' ? tx('patch.ingresso') : tx('patch.uscita')) + ' ' + nodeName(id) });
                 pg.appendChild(s('circle', { cx: p.x, cy: p.y, r: 16, class: 'pb-port-hit' }));
                 pg.appendChild(s('circle', { cx: p.x, cy: p.y, r: 7, class: 'pb-port-ring' }));
@@ -766,7 +832,7 @@
                     ' Q' + (sx + (ex - sx) * 0.25) + ' ' + (y0 + hh - 3) + ' ' + ex + ' ' + (y0 + hh - 3) + ' Z', class: 'pb-viz-rev' }));
             }
             L.nodes.forEach(function (n) {
-                var isSel = sel && sel.kind === 'fx' && n.fxId === sel.id;
+                var isSel = n.id === selId();
                 var gEl = s('g', { class: 'pb-node pb-k-' + n.kind + (n.type ? ' pb-t-' + n.type : '') + (n.off ? ' is-off' : '') + (n.warn ? ' is-warn' : '') + (isSel ? ' is-sel' : ''),
                     'data-node': n.id, style: '--nc:' + n.color, tabindex: '0', role: 'button', 'aria-label': n.label + ', ' + n.sub });
                 gEl.appendChild(s('rect', { x: n.x, y: n.y, width: PB.W, height: n.h, rx: 14, class: 'pb-card', filter: 'url(#pb-shadow)' }));
@@ -784,8 +850,11 @@
             });
             drawWires();
 
+            if (focusAnim) { svg.classList.add('is-focusing'); focusAnim = false; }
             stage.appendChild(svg);
             wrapEl.appendChild(stage);
+            var id = selId();
+            if (focus || id) placeFocusBar(focusBar(focus && nameIn(focus), id && id !== focus ? id : null, id && nameIn(id)));
             wrapEl.appendChild(zoomBar());
             var msg = note ? note : sel ? null : { text: tx(armedPort ? 'patch.tocca_ingresso' : 'patch.aiuto', { nome: armedPort ? nodeName(armedPort) : '' }), kind: 'hint' };
             if (msg) wrapEl.appendChild(h('p', { class: 'pb-toast pb-note-' + msg.kind, role: msg.kind === 'error' ? 'alert' : 'status' }, msg.text));
@@ -799,6 +868,27 @@
             patchEls = { svg: svg, stage: stage, insp: insp, byId: byId, model: model, L: L, drawWires: drawWires, tempG: tempG, portAt: portAt };
             wire(stage, svg);
             restoreView();
+        }
+
+        // Barra del filtro sopra il grafo: "Solo: X ✕" quando e' attivo, "Solo collegati" sulla scelta.
+        function focusBar(on, pick, pickName) {
+            var bar = h('div', { class: 'pb-focus' + (on ? ' is-on' : '') });
+            function button(cls, icon, text, label, run) {
+                var b = h('button', { type: 'button', class: cls, title: label, 'aria-label': label });
+                b.appendChild(h('i', { class: 'fas ' + icon, 'aria-hidden': 'true' }));
+                if (text) b.appendChild(h('span', {}, text));
+                b.addEventListener('click', run);
+                bar.appendChild(b);
+            }
+            if (on) button('pb-focus-off', 'fa-times', tx('patch.solo_di', { nome: on }), tx('patch.solo_togli'), function () { setFocus(null); });
+            if (pick) button('pb-focus-go', 'fa-filter', tx('patch.solo'), tx('patch.solo_aiuto', { nome: pickName }), function () { setFocus(pick); });
+            return bar;
+        }
+
+        // Accanto alle schede, non sopra il grafo: non copre i nodi.
+        function placeFocusBar(el) {
+            var bar = body.querySelector('.pb-bar');
+            bar.insertBefore(el, bar.children[1] || null);
         }
 
         /* ── Zoom e vista ── */
@@ -873,6 +963,12 @@
             else if (y1 <= t + m) st.scrollTop = y0 - m;
         }
 
+        function pickOf(n, pair) {
+            if (n.kind === 'fx') return { kind: 'fx', id: n.fxId };
+            if (n.kind === 'src') return { kind: 'src', id: n.id };
+            return pair ? { kind: 'out', id: pair } : null;
+        }
+
         // Interazione: cavi trascinati da un'uscita a un ingresso (o tocca uscita, poi ingresso), nodi trascinati,
         // sfondo trascinato = scorrimento. Una sola gestione col puntatore: niente differenze fra mouse, penna e dito.
         function wire(stage, svg) {
@@ -931,7 +1027,8 @@
                     g = { kind: 'tapin', to: port.getAttribute('data-port') };
                 } else if (nodeEl) {
                     var n = patchEls.byId[nodeEl.getAttribute('data-node')];
-                    g = { kind: 'node', el: nodeEl, n: n, start: p, ox: n.x, oy: n.y, moved: false };
+                    var row = Math.floor((p.y - n.y - PB.HEAD) / PB.ROW);       // riga toccata (porta o etichetta)
+                    g = { kind: 'node', el: nodeEl, n: n, start: p, ox: n.x, oy: n.y, moved: false, pair: n.kind === 'sys' ? n.ins[row] : null };
                 } else if (wireEl) {
                     g = { kind: 'wire', k: +wireEl.getAttribute('data-wire') };
                 } else {
@@ -995,13 +1092,14 @@
                     edit('connect', from, cur.to);
                 } else if (cur.kind === 'node') {
                     if (cur.moved) {
-                        posSaved[cur.n.id] = { x: cur.n.x, y: cur.n.y };
+                        (focus ? focusPos : posSaved)[cur.n.id] = { x: cur.n.x, y: cur.n.y };
                         savePos();
                         draw(true);
                         return;
                     }
                     if (armedPort) { armedPort = null; note = null; }
-                    sel = cur.n.kind === 'fx' && !(sel && sel.kind === 'fx' && sel.id === cur.n.fxId) ? { kind: 'fx', id: cur.n.fxId } : null;
+                    var next = pickOf(cur.n, cur.pair);
+                    sel = next && !(sel && sel.kind === next.kind && sel.id === next.id) ? next : null;
                     revealSel = true;
                     draw(true);
                 } else if (cur.kind === 'wire') {
@@ -1023,14 +1121,15 @@
                 if ((e.key === 'Enter' || e.key === ' ') && n) {
                     e.preventDefault();
                     var m = patchEls.byId[n.getAttribute('data-node')];
-                    if (m && m.kind === 'fx') { sel = { kind: 'fx', id: m.fxId }; revealSel = true; draw(true); }
+                    var next = m && pickOf(m, m.kind === 'sys' ? m.ins[0] : null);
+                    if (next) { sel = next; revealSel = true; draw(true); }
                 }
             });
         }
 
         // Riquadro sotto il grafo: il cavo scelto (livello del send, Scollega) o l'effetto scelto (modo, manopole, Elimina).
         function inspector(model) {
-            if (!sel) {
+            if (!sel || sel.kind === 'src' || sel.kind === 'out') {       // sorgenti e uscite: solo la barra del filtro
                 if (card && card.destroy) card.destroy();
                 card = null;
                 inspSig = null;
@@ -1149,10 +1248,159 @@
             return box;
         }
 
+        /* ── Catene: una fila di pedali per sorgente (fx_chains.js) ── */
+        var chainsUi = { menu: null }, chainBusy = false, chainsLoading = false, chainScroll = 0, chainInspSel = null;
+        function srcLabel(id) { var x = (data.sources || []).filter(function (q) { return q.id === id; })[0]; return x ? x.label : id; }
+        function canAdd(type) {
+            var list = fxList(), max = data.fx.max || 8, types = data.fx.types || {}, info = types[type] || {};
+            var budget = data.fx.budget || 0, load = list.reduce(function (a, i) { return a + ((types[i.type] || {}).cost || 0); }, 0);
+            var n = list.filter(function (i) { return i.type === type; }).length;
+            if (budget && load + (info.cost || 0) > budget) return { ok: false, title: tx('fxp.rack_pieno') };
+            if (list.length >= max || n >= (info.max || max)) return { ok: false, title: tx('chains.troppi') };
+            return { ok: true };
+        }
+        function chainModel() { return MS.fxChains.chainRows(patchInput()); }
+        function chainRow(src) { return chainModel().rows.filter(function (r) { return r.src === src; })[0] || null; }
+        function chainEdit(src, body) {
+            chainBusy = true;
+            draw(true);
+            return http.request('POST', '/api/fx/chain/' + encodeURIComponent(src), body).then(function (r) {
+                chainBusy = false;
+                if (!r.ok) { fail(r); return r; }
+                note = r.body && r.body.message ? { text: r.body.message, kind: 'info' } : null;
+                absorb(r.body);
+                if (r.body && r.body.added) sel = { kind: 'fx', id: r.body.added };
+                draw(true);
+                changed();
+                return r;
+            });
+        }
+        function chainPlace(id, from, to, at) {
+            var FC = MS.fxChains;
+            if (from === to) {
+                if (!from) return;
+                var row = chainRow(from);
+                if (!row) return;
+                var order = FC.moveIn(row.private, id, at);
+                if (order.join() !== row.private.join()) chainEdit(from, { order: order });
+                return;
+            }
+            var first = from ? chainEdit(from, { order: FC.without((chainRow(from) || { private: [] }).private, id) }) : Promise.resolve({ ok: true });
+            first.then(function (r) {
+                if (!r.ok || !to) return;
+                var dest = chainRow(to);
+                if (dest) chainEdit(to, { order: FC.insertAt(dest.private, id, at) });
+            });
+        }
+        // Livello di un send dalla fila: mentre si trascina va a matfx senza salvare (solo se resta acceso: accendere
+        // o spegnere un send rifa' i collegamenti, quindi si fa al rilascio).
+        var sendBusy = false, sendPending = null;
+        function chainSend(fxId, src, level, final) {
+            var inst = fxInst(fxId);
+            if (!inst) return;
+            var before = +((inst.sends || {})[src]) || 0;
+            var sends = Object.assign({}, inst.sends);
+            if (level > 0) sends[src] = level; else delete sends[src];
+            if (!final) {
+                if (!(level > 0 && before > 0)) return;
+                inst.sends = sends;
+                if (sendBusy) { sendPending = [fxId, src, level]; return; }
+                sendBusy = true;
+                fxPost(fxId, { sends: sends, save: false }, true).then(function () {
+                    sendBusy = false;
+                    if (sendPending) { var p = sendPending; sendPending = null; chainSend(p[0], p[1], p[2], false); }
+                });
+                return;
+            }
+            sendPending = null;
+            inst.sends = sends;
+            fxPost(fxId, { sends: sends });
+        }
+        function needChains() {
+            if (data.chains || chainsLoading) return;
+            chainsLoading = true;
+            http.request('GET', '/api/fx/chains').then(function (r) {
+                chainsLoading = false;
+                if (r.ok && r.body && Array.isArray(r.body.chains)) { data.chains = r.body.chains; draw(true); }
+            });
+        }
+        function loadChain(src, cid) {
+            chainBusy = true;
+            draw(true);
+            http.request('POST', '/api/fx/chain', { chain: cid, src: src }).then(function (r) {
+                chainBusy = false;
+                if (!r.ok) { fail(r); return; }
+                absorb(r.body);
+                note = { text: tx('chains.caricata', { nome: srcLabel(src), n: (r.body.added || []).length }), kind: 'info' };
+                draw(true);
+                changed();
+            });
+        }
+        function saveChain(src, name) {
+            http.request('POST', '/api/fx/chains', { src: src, name: name }).then(function (r) {
+                if (!r.ok) { fail(r); return; }
+                data.chains = r.body.chains;
+                note = { text: tx('chains.salvata', { nome: name }), kind: 'info' };
+                draw(true);
+            });
+        }
+        function deleteChain(cid) {
+            http.request('DELETE', '/api/fx/chains/' + encodeURIComponent(cid)).then(function (r) {
+                if (!r.ok) { fail(r); return; }
+                data.chains = r.body.chains;
+                draw(true);
+            });
+        }
+
+        function drawChains(force) {
+            var csig = 'c|' + JSON.stringify([data.routes, data.fx, data.jack, data.sources, sel, note, data.running, chainsUi.menu, data.chains, chainBusy]);
+            if (!force && csig === lastSig) return;
+            lastSig = csig;
+            var oldMain = body.querySelector('.fc-main'), oldInsp = body.querySelector('.fc-work > .pb-insp');
+            if (oldMain) chainScroll = oldMain.scrollTop;
+            var inspTop = oldInsp ? oldInsp.scrollTop : 0;
+            body.textContent = '';
+            body.appendChild(header());
+            if (!data.routes || !data.fx || !MS.fxChains) { body.appendChild(h('p', { class: 'ms-note' }, tx('patch.caricamento'))); return; }
+            if (sel && sel.kind === 'fx' && !fxInst(sel.id)) sel = null;
+            if (sel && sel.kind !== 'fx') sel = null;
+            var work = h('div', { class: 'pb-work fc-work' });
+            var main = h('div', { class: 'fc-main' });
+            main.appendChild(MS.fxChains.render({
+                doc: doc, h: h, tx: tx, P: P, ui: chainsUi, list: fxList(), model: chainModel(), busy: chainBusy,
+                sel: sel && sel.kind === 'fx' ? sel.id : null, chains: data.chains || null,
+                srcColor: function (id) { return SRC_COLORS[id] || SYS_COLOR; },
+                fxLabel: function (inst) { return fxLabel(inst, fxList()); },
+                sourceLabel: srcLabel, canAdd: canAdd,
+                on: {
+                    redraw: function () { draw(true); },
+                    select: function (id) { sel = id ? { kind: 'fx', id: id } : null; note = null; draw(true); },
+                    edit: chainEdit, place: chainPlace, send: chainSend,
+                    toggle: function (id, on) { fxPost(id, { on: on }); },
+                    loadChain: loadChain, saveChain: saveChain, deleteChain: deleteChain, needChains: needChains
+                }
+            }));
+            if (note) main.insertBefore(h('p', { class: 'fc-note pb-note-' + note.kind, role: note.kind === 'error' ? 'alert' : 'status' }, note.text), main.firstChild);
+            main.appendChild(h('p', { class: 'fc-hint' }, tx('chains.aiuto')));
+            work.appendChild(main);
+            var insp = inspector(null);
+            var selKey = JSON.stringify(sel);
+            if (insp) {
+                if (chainInspSel !== selKey) { insp.classList.add('is-new'); inspTop = 0; }
+                work.appendChild(insp);
+            }
+            chainInspSel = insp ? selKey : null;
+            body.appendChild(work);
+            main.scrollTop = chainScroll;
+            if (insp) insp.scrollTop = inspTop;
+        }
+
         function draw(force) {
-            panel.classList.toggle('is-patch', tab === 'patch');
+            panel.classList.toggle('is-patch', tab === 'patch' || tab === 'chains');
+            panel.classList.toggle('is-chains', tab === 'chains');
+            if (tab === 'chains') { drawChains(force); return; }
             if (tab === 'patch') {
-                var psig = 'p|' + JSON.stringify([data.routes, data.fx, data.jack, data.sources, sel, armedPort, note, data.mug73On, data.organOn, data.epianoOn, data.solinaOn, data.dx7On, data.cguitarOn]);
+                var psig = 'p|' + JSON.stringify([data.routes, data.fx, data.jack, data.sources, sel, armedPort, note, data.running, focus]);
                 if (!force && psig === lastSig) return;
                 lastSig = psig;
                 keepView();
@@ -1166,7 +1414,7 @@
 
         function drawMap(force) {
             var g = graph();
-            var sig = signature(g) + '|' + JSON.stringify([data.jack, data.fx]);
+            var sig = signature(g) + '|' + JSON.stringify([data.jack, data.fx, focus]);
             if (!force && sig === lastSig) return;
             lastSig = sig;
             body.textContent = '';
@@ -1175,9 +1423,16 @@
                 body.appendChild(h('p', { class: 'ms-note' }, tx('routing.nessuna_traccia')));
                 return;
             }
+            if (focus && !g.nodes.some(function (n) { return n.id === focus; })) focus = null;
+            if (focus) {
+                var name = g.nodes.filter(function (n) { return n.id === focus; })[0].label;
+                g = focusGraph(g, focus);
+                placeFocusBar(focusBar(name, null, null));
+            }
             var L = layout(g);
             laidOut = { graph: g };
-            var wrap = h('div', { class: 'rt-scroll' });
+            var wrap = h('div', { class: 'rt-scroll' + (focusAnim ? ' is-focusing' : '') });
+            focusAnim = false;
             var svg = s('svg', { viewBox: '0 0 ' + L.width + ' ' + L.height, width: L.width, height: L.height, class: 'rt-svg', role: 'group', 'aria-label': tx('routing.mappa_aria') });
             var heads = { 0: tx('routing.ingressi'), 1: tx('routing.tracce'), 2: tx('routing.suonano_con'), 3: tx('routing.effetti'), 4: tx('routing.uscite_audio') };
             L.cols.forEach(function (c) { svg.appendChild(s('text', { x: c.x, y: 18, class: 'rt-head' }, heads[c.col])); });
@@ -1192,6 +1447,16 @@
                 if (n.sub) gEl.appendChild(s('text', { x: n.x + 14, y: n.y + 36, class: 'rt-sub' }, cut(n.sub, 26)));
                 if (n.warn) gEl.appendChild(s('text', { x: n.x + n.w - 14, y: n.y + 28, class: 'rt-flag', 'text-anchor': 'end' }, '⚠'));
                 gEl.appendChild(s('title', {}, n.label + (n.sub ? ' · ' + n.sub : '')));
+                if (n.id !== focus) {                        // imbuto nell'angolo: il tocco sul nodo continua ad aprire la schermata
+                    var label = tx('patch.solo_aiuto', { nome: n.label });
+                    var fb = s('g', { class: 'rt-filter', 'data-focus': n.id, tabindex: '0', role: 'button', 'aria-label': label });
+                    var cx = n.x + n.w - 3, cy = n.y + 3;
+                    fb.appendChild(s('circle', { cx: cx, cy: cy, r: 17, class: 'rt-filter-hit' }));
+                    fb.appendChild(s('circle', { cx: cx, cy: cy, r: 10, class: 'rt-filter-bg' }));
+                    fb.appendChild(s('path', { d: 'M' + (cx - 5) + ' ' + (cy - 4) + 'h10l-4 4.5v4.5l-2-1.5v-3z', class: 'rt-filter-ic' }));
+                    fb.appendChild(s('title', {}, label));
+                    gEl.appendChild(fb);
+                }
                 svg.appendChild(gEl);
             });
             wrap.appendChild(svg);
@@ -1209,6 +1474,8 @@
             wrap.addEventListener('focusin', function (e) { var n = e.target.closest ? e.target.closest('[data-node]') : null; highlight(wrap, n ? n.getAttribute('data-node') : null); });
             wrap.addEventListener('focusout', function () { highlight(wrap, null); });
             wrap.addEventListener('click', function (e) {
+                var fb = e.target.closest ? e.target.closest('[data-focus]') : null;
+                if (fb) { setFocus(fb.getAttribute('data-focus')); return; }
                 var n = e.target.closest ? e.target.closest('[data-node]') : null;
                 if (!n) return;
                 var id = n.getAttribute('data-node');
@@ -1219,7 +1486,7 @@
             });
             wrap.addEventListener('keydown', function (e) {
                 if (e.key !== 'Enter' && e.key !== ' ') return;
-                var n = e.target.closest ? e.target.closest('[data-node]') : null;
+                var n = e.target.closest ? e.target.closest('[data-focus], [data-node]') : null;
                 if (!n) return;
                 e.preventDefault();
                 n.dispatchEvent(new root.MouseEvent('click', { bubbles: true }));
@@ -1251,6 +1518,7 @@
                 data.cguitarOn = r.body.cguitar === true;
                 data.fx = isObj(r.body.fx) && Array.isArray(r.body.fx.instances) ? r.body.fx : null;
                 data.sources = Array.isArray(r.body.sources) ? r.body.sources : [];
+                data.running = Array.isArray(r.body.running) ? r.body.running : [];
                 data.jack = isObj(r.body.jack) ? { running: r.body.jack.running === true, outputs: +r.body.jack.outputs || 0 } : null;
                 draw(false);
             });
@@ -1265,9 +1533,21 @@
         ['parts', 'daw'].forEach(function (d) { state.subscribe(d, soon); });
         // Effetti cambiati da un altro tablet o da Suona (manopola rilasciata, accensione, collegamenti): si rilegge.
         if (http.on) http.on('fx_changed', function () { if (!panel.hidden) refreshStatus(); });
+        // Un motore che si accende o si spegne a pannello aperto entra o esce dal grafo.
+        if (http.on) http.on('engine_status', function () { if (!panel.hidden) refreshStatus(); });
         // Patchbay da tastiera: Canc scollega il cavo scelto, Esc lascia la scelta.
         doc.addEventListener('keydown', function (e) {
-            if (panel.hidden || tab !== 'patch' || !(sel || armedPort)) return;
+            if (panel.hidden) return;
+            if (focus && e.key === 'Escape' && !(sel || armedPort)) { e.preventDefault(); e.stopPropagation(); setFocus(null); return; }
+            if (tab === 'chains' && e.key === 'Escape' && (chainsUi.menu || sel)) {
+                if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) && !chainsUi.menu) return;
+                e.preventDefault();
+                e.stopPropagation();
+                if (chainsUi.menu) chainsUi.menu = null; else { sel = null; note = null; }
+                draw(true);
+                return;
+            }
+            if (tab !== 'patch' || !(sel || armedPort)) return;
             var t = e.target;
             if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
             if ((e.key === 'Delete' || e.key === 'Backspace') && sel && sel.kind === 'wire' && sel.from.indexOf('fx:') !== 0) {
@@ -1288,7 +1568,7 @@
             if (visible === wasVisible) return;
             wasVisible = visible;
             if (visible) load();
-            else { gen += 1; clearTimeout(redrawTimer); }
+            else { gen += 1; clearTimeout(redrawTimer); focus = null; }
         }).observe(panel, { attributes: true, attributeFilter: ['hidden'] });
     };
 

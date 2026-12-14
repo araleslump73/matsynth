@@ -18,6 +18,7 @@
     var CHUNK_S = 0.02;          // durata di un blocco PCM (piu' corto = meno ritardo minimo)
     var MAX_AHEAD_S = 0.8;       // oltre margine + questo si scarta (orologi del Pi e del PC diversi, raffiche)
     var STORE = 'ms.listen';
+    var NODATA_MS = 4000;        // il Pi manda audio anche quando e' silenzio: cosi' a lungo senza dati = flusso fermo
 
     var $ = function (id) { return document.getElementById(id); };
     var btn, pop, go, sub, note;
@@ -25,6 +26,7 @@
     var s = null;                // sessione d'ascolto in corso
     var ctx = null, gain = null, anL = null, anR = null, meterRaf = 0;
     var peaks = [0, 0], peakHold = [0, 0];
+    var lastRestart = 0;         // ultimo riavvio automatico (al massimo uno ogni 20 s)
 
     function load() {
         try { Object.assign(prefs, JSON.parse(localStorage.getItem(STORE) || '{}')); } catch (e) { /* default */ }
@@ -62,6 +64,14 @@
                 return reader.read().then(function (r) {
                     if (r.done) { if (s === sess) fail(t('listen.interrotto')); return; }
                     if (s !== sess) return;
+                    if (Date.now() - (sess.watched || 0) >= 1000) {
+                        sess.watched = Date.now();
+                        // scadenza una tantum, spostata avanti finche' i dati arrivano
+                        clearTimeout(sess.dead);
+                        sess.dead = setTimeout(function () { if (s === sess) recover(sess, 'nodata', false); }, NODATA_MS);
+                        watch(sess);
+                        if (s !== sess) return;
+                    }
                     pend = concat(pend, r.value);
                     if (!rate) {
                         if (pend.length < 8) return pump();
@@ -139,8 +149,50 @@
     function housekeeping(sess, now) {
         if (now - (sess.hk || 0) < 1000) return;
         sess.hk = now;
-        if (sess.audio) catchUp(sess.audio);
+        if (sess.audio) { catchUp(sess.audio); watch(sess); }
         if (sess.started) tick(sess);
+    }
+
+    // ── Guardiano ──
+    // L'uscita audio del browser puo' fermarsi da sola (sessione remota, cambio di dispositivo): l'orologio del
+    // contesto si blocca, i blocchi vengono scartati e si resta muti. Qui si riattiva, poi si rifa' il contesto.
+    // Lo scandiscono i dati in arrivo (una volta al secondo), anche a finestra nascosta; per Opus l'indicatore.
+    function watch(sess) {
+        if (s !== sess || !sess.started) return;
+        var clock = ctx.currentTime;
+        var frozen = ctx.state !== 'running' || clock === sess.clock;
+        sess.clock = clock;
+        if (!frozen) {
+            if (sess.stuck) { sess.stuck = 0; pop.classList.remove('is-error'); tick(sess); }
+            return;
+        }
+        sess.stuck = (sess.stuck || 0) + 1;
+        sess.next = 0;
+        if (sess.stuck === 1) report('stuck');
+        var p = ctx.resume();
+        if (p && p.catch) p.catch(function () { /* serve un tocco */ });
+        if (sess.stuck >= 3) recover(sess, 'rebuild', true);
+    }
+
+    function recover(sess, why, newContext) {
+        if (Date.now() - lastRestart < 20000) {          // gia' provato da poco: lo si dice, non si gira a vuoto
+            sub.textContent = t('listen.uscita_ferma');
+            pop.classList.add('is-error');
+            return;
+        }
+        lastRestart = Date.now();
+        report(why);
+        stop(true);
+        if (newContext && ctx) {
+            ctx.close();
+            ctx = null;
+        }
+        start();
+    }
+
+    // Lascia traccia nel log del Pi (la riga della richiesta), per capire dopo cosa e' successo.
+    function report(why) {
+        fetch('/api/listen?why=' + why + '&ctx=' + ctx.state, { cache: 'no-store' }).catch(function () { /* niente */ });
     }
 
     // ── Sessione ──
@@ -158,6 +210,7 @@
         var sess = s;
         s = null;
         if (!sess) return;
+        clearTimeout(sess.dead);
         if (sess.abort) sess.abort.abort();
         if (sess.audio) { sess.audio.pause(); sess.audio.removeAttribute('src'); sess.audio.load(); }
         if (sess.node) sess.node.disconnect();
@@ -280,6 +333,8 @@
         renderPrefs();
         btn.addEventListener('click', function () { openPop(pop.hidden); });
         go.addEventListener('click', function () { if (s) stop(); else start(); });
+        // un tocco qualsiasi riattiva un'uscita che il browser ha sospeso
+        document.addEventListener('pointerdown', function () { if (s && ctx && ctx.state !== 'running') ctx.resume(); }, true);
         pop.addEventListener('click', function (e) {
             var f = e.target.closest('.ls-fmt');
             if (!f) return;

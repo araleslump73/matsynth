@@ -552,6 +552,20 @@ class RouterConcurrencyTests(unittest.TestCase):
         self.assertEqual(router.record_preflight([0]),
                          [{'track': 0, 'alias': 'keyboard-main', 'status': 'missing'}])
 
+    def test_dropped_output_reopens_on_a_relaunched_engine(self):
+        router, be = self._router(outputs=(FLUID_NAME, FANTOM_NAME), registry=_registry_with_fantom_out())
+        old = be.outputs[FANTOM_NAME]
+        new = be.add_output(FANTOM_NAME)           # processo rilanciato: stesso nome e numero
+        router.refresh_ports()
+        router.send_device('fantom', ON60)
+        self.assertEqual(new.sent, [])             # l'enumerazione da sola non se ne accorge
+        router.drop_output('fantom')
+        router.refresh_ports()
+        del old.sent[:]
+        self.assertTrue(router.send_device('fantom', ON60))
+        self.assertEqual(old.sent, [])
+        self.assertIn(('note_on', 60), [(m.type, getattr(m, 'note', None)) for m in new.sent])
+
     def test_l2_port_return_sends_cleanup_without_tracked_notes(self):
         events = []
         parts = [_external_part(t, 5) if t == 2 else midi_router.default_part(t) for t in range(16)]

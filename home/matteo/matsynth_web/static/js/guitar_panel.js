@@ -92,6 +92,16 @@
         { id: 'rumba', fam: 'strum', speed: 104, pat: ['D.XudUXu', 'R.XudUXu'] },
         { id: 'rasgueado', fam: 'strum', speed: 104, pat: ['R.dUR.dU'] }
     ];
+    // I tuoi strumming (strum_editor.js, /api/strum/styles): id 'u<valore della 119>'
+    var userStyles = [];
+    function setUserStyles(list) {
+        userStyles = (list || []).map(function (e) {
+            var fingers = e.bars.every(function (b) { return /^[BA123TP.]+$/.test(b.g); });
+            return { id: 'u' + e.value, value: e.value, fam: fingers ? 'finger' : 'strum', speed: e.speed, name: e.name, meter: e.meter,
+                pat: e.bars.map(function (b) { return b.g; }), force: e.bars.map(function (b) { return b.f; }), bars: e.bars };
+        });
+    }
+    function userById(id) { for (var i = 0; i < userStyles.length; i++) if (userStyles[i].id === id) return userStyles[i]; return null; }
     var LEGACY = { 16: 'rock', 32: 'folk', 48: 'pop', 64: 'rock', 80: 'reggae', 96: 'waltz', 112: 'ballad' };   // Ripeti di prima
     var PACES = [['half', 20, '½×'], ['normal', 64, '1×'], ['double', 110, '2×']];
     // regolazioni fini: [gruppo, [comandi]]; il gruppo `free` vale solo per la mano Libera
@@ -99,12 +109,17 @@
         ['ring', ['ring']]];
     var SHAPE_SWITCHES = { damp: true };
 
-    function rhythmById(id) { for (var i = 0; i < RHYTHM.length; i++) if (RHYTHM[i].id === id) return RHYTHM[i]; return null; }
-    function styleValue(id) { for (var i = 0; i < RHYTHM.length; i++) if (RHYTHM[i].id === id) return i + 1; return 0; }
+    function rhythmById(id) { for (var i = 0; i < RHYTHM.length; i++) if (RHYTHM[i].id === id) return RHYTHM[i]; return userById(id); }
+    function styleValue(id) {
+        for (var i = 0; i < RHYTHM.length; i++) if (RHYTHM[i].id === id) return i + 1;
+        var u = userById(id);
+        return u ? u.value : 0;
+    }
     // Lo stile del Ritmo dai comandi della parte (come strum.rhythm_of), o null = mano Libera.
     function styleIdOf(v, sync) {
         v = Number(v) || 0;
         if (v <= 0) return null;
+        if ((Number(sync) || 0) < 64 && userById('u' + v)) return 'u' + v;
         if (v >= 16) return (Number(sync) || 0) >= 64 ? LEGACY[v - v % 16] || null : null;
         return v <= RHYTHM.length ? RHYTHM[v - 1].id : null;
     }
@@ -303,6 +318,43 @@
         w.className = 'gt-ticon-w';
         w.innerHTML = '<svg class="gt-ticon" viewBox="0 0 24 24" aria-hidden="true"><path d="' + path + '"/></svg>';
         return w;
+    }
+
+    function drawGlyph(g, gl, H) {
+        var kind = gl[0], acc = gl[2], cls = 'gt-gl' + (acc ? ' gt-acc' : '');
+        if (kind === 'down' || kind === 'up') {
+            var len = (H - 8) * gl[1], top = kind === 'down' ? 4 : H - 4 - len, bot = top + len;
+            g.appendChild(svgEl('path', { class: cls, d: kind === 'down'
+                ? 'M0 ' + top + 'V' + bot + 'M-3 ' + (bot - 4) + 'L0 ' + bot + 'L3 ' + (bot - 4)
+                : 'M0 ' + bot + 'V' + top + 'M-3 ' + (top + 4) + 'L0 ' + top + 'L3 ' + (top + 4) }));
+        } else if (kind === 'mute') {
+            g.appendChild(svgEl('path', { class: cls, d: 'M-3 9L3 17M3 9L-3 17' }));
+        } else if (kind === 'bass') {
+            g.appendChild(svgEl('circle', { class: cls + (acc ? ' gt-fill' : ''), cx: 0, cy: H - 6, r: 3 }));
+        } else if (kind === 'finger') {
+            g.appendChild(svgEl('circle', { class: cls + ' gt-fill', cx: 0, cy: H - 6 - gl[1] * 4.5, r: 1.8 }));
+        } else if (kind === 'pinch') {
+            if (gl[1] === 0) g.appendChild(svgEl('circle', { class: cls + ' gt-fill', cx: 0, cy: H - 6, r: 3 }));
+            [1, 2, 3].forEach(function (f) {
+                if (gl[1] === 0 && f < 3) return;
+                g.appendChild(svgEl('circle', { class: cls + ' gt-fill', cx: 0, cy: H - 6 - f * 4.5, r: 1.8 }));
+            });
+        } else if (kind === 'rasg') {
+            g.appendChild(svgEl('path', { class: cls, d: 'M-4 4L-1 20M-1.5 4L1 20M1 4L3 20M3.5 4L5 20' }));
+        } else {
+            g.appendChild(svgEl('circle', { class: 'gt-rest', cx: 0, cy: H / 2, r: 0.9 }));
+        }
+    }
+    var svgNs = null;
+    function svgEl(tag, attrs) {
+        if (!svgNs) {                     // il namespace lo da' il parser HTML (nessun URL scritto nel codice)
+            var probe = root.document.createElement('div');
+            probe.innerHTML = '<svg></svg>';
+            svgNs = probe.firstChild.namespaceURI;
+        }
+        var n = root.document.createElementNS(svgNs, tag);
+        Object.keys(attrs).forEach(function (k) { n.setAttribute(k, attrs[k]); });
+        return n;
     }
 
     // opts: {api, state, partId, model, getPart(), sendCC(cc, v, final), createKnob, createCoalescer, say, errorText}
@@ -598,7 +650,87 @@
             sec.appendChild(grid);
             deck.appendChild(sec);
         });
+        var mine = el('div', 'gt-rfam gt-rfam-mine');
+        mine.appendChild(el('span', 'gt-rfam-title', tx('strum.miei')));
+        var mineGrid = el('div', 'gt-rgrid');
+        mineGrid.setAttribute('role', 'group');
+        mineGrid.setAttribute('aria-label', tx('strum.miei'));
+        mine.appendChild(mineGrid);
+        deck.appendChild(mine);
         hand.appendChild(deck);
+
+        var editor = null, mineKey = '';
+        function drawMine() {
+            var key = JSON.stringify(userStyles);
+            if (key === mineKey) return;
+            mineKey = key;
+            Object.keys(cards).forEach(function (id) { if (id.charAt(0) === 'u') delete cards[id]; });
+            mineGrid.textContent = '';
+            userStyles.forEach(function (st) {
+                var wrap = el('div', 'gt-rwrap');
+                var b = btn('gt-rcard');
+                b.setAttribute('data-id', st.id);
+                b.appendChild(el('span', 'gt-rname', st.name));
+                b.appendChild(el('span', 'gt-rsub', st.meter));
+                var strip = el('span', 'gt-rstrip');
+                b.appendChild(strip);
+                b.addEventListener('click', function () { chooseStyle(st.id); });
+                cards[st.id] = { el: b, strip: strip, sub: b.querySelector ? b.querySelector('.gt-rsub') : null, tokens: undefined, ph: null, cells: [] };
+                var pen = btn('gt-redit');
+                pen.setAttribute('aria-label', tx('strum.modifica') + ': ' + st.name);
+                pen.title = tx('strum.modifica');
+                var ic = el('i', 'fas fa-pen');
+                ic.setAttribute('aria-hidden', 'true');
+                pen.appendChild(ic);
+                pen.addEventListener('click', function () { chooseStyle(st.id); openEditor(st.value); });
+                wrap.appendChild(b);
+                wrap.appendChild(pen);
+                mineGrid.appendChild(wrap);
+                drawStrip(st.id, st.pat[0], +st.meter.split('/')[0]);
+            });
+            var add = btn('gt-rcard gt-radd');
+            add.appendChild(el('span', 'gt-rplus', '+'));
+            add.appendChild(el('span', 'gt-rname', tx('strum.nuovo')));
+            add.addEventListener('click', newStyle);
+            mineGrid.appendChild(add);
+        }
+        function takeStyles(list, origin) {
+            setUserStyles(list);
+            drawMine();
+            paintStrum();
+            if (editor) editor.remote(list, origin);
+        }
+        function openEditor(value) {
+            var SE = root.MatSynth && root.MatSynth.strumEditor, u = userById('u' + value);
+            if (!SE || !u || editor) return;
+            editor = SE.open({ api: api, partId: opts.partId, theme: model.theme, say: opts.say, errorText: opts.errorText,
+                style: { value: u.value, name: u.name, meter: u.meter, speed: u.speed, bars: u.bars },
+                presets: RHYTHM.filter(function (r) { return r.pat; }).map(function (r) { return { label: styleLabel(r.id), pat: r.pat, speed: r.speed }; }),
+                svg: svgEl, glyph: function (g, c, H) { drawGlyph(g, glyphOf(c), H); },
+                onClose: function () {
+                    editor = null;
+                    api.request('GET', '/api/strum/styles').then(function (r) {
+                        if (dead || !r.ok || !r.body) return;
+                        takeStyles(r.body.styles);
+                        var st = userById('u' + value);
+                        if (st) chooseStyle(st.id);
+                        else sendShape('style', styleValue('pop'));           // cancellato: si torna al pop
+                    });
+                } });
+        }
+        function newStyle() {
+            var SE = root.MatSynth && root.MatSynth.strumEditor;
+            if (!SE) return;
+            var on = handNow() === 'rhythm' ? rhythmById(styleIdOf(shape.style, shape.sync)) : null;      // parte da quello che suoni
+            var body = SE.starter(SE.freeName(userStyles, tx('strum.mio')), on && on.pat, on && on.speed);
+            api.request('POST', '/api/strum/styles', body).then(function (r) {
+                if (!r.ok) { fail(r); return; }
+                if (dead) return;
+                takeStyles(r.body.styles);
+                chooseStyle('u' + r.body.value);
+                openEditor(r.body.value);
+            });
+        }
 
         // comandi sotto: velocita' della pennata (tutte e due), e del Ritmo intensita', andatura, swing, umanizza, accordo
         var ctl = el('div', 'gt-hand-row gt-not-off');
@@ -732,45 +864,10 @@
             }
             c.strip.appendChild(svg);
         }
-        function drawGlyph(g, gl, H) {
-            var kind = gl[0], acc = gl[2], cls = 'gt-gl' + (acc ? ' gt-acc' : '');
-            if (kind === 'down' || kind === 'up') {
-                var len = (H - 8) * gl[1], top = kind === 'down' ? 4 : H - 4 - len, bot = top + len;
-                g.appendChild(svgEl('path', { class: cls, d: kind === 'down'
-                    ? 'M0 ' + top + 'V' + bot + 'M-3 ' + (bot - 4) + 'L0 ' + bot + 'L3 ' + (bot - 4)
-                    : 'M0 ' + bot + 'V' + top + 'M-3 ' + (top + 4) + 'L0 ' + top + 'L3 ' + (top + 4) }));
-            } else if (kind === 'mute') {
-                g.appendChild(svgEl('path', { class: cls, d: 'M-3 9L3 17M3 9L-3 17' }));
-            } else if (kind === 'bass') {
-                g.appendChild(svgEl('circle', { class: cls + (acc ? ' gt-fill' : ''), cx: 0, cy: H - 6, r: 3 }));
-            } else if (kind === 'finger') {
-                g.appendChild(svgEl('circle', { class: cls + ' gt-fill', cx: 0, cy: H - 6 - gl[1] * 4.5, r: 1.8 }));
-            } else if (kind === 'pinch') {
-                if (gl[1] === 0) g.appendChild(svgEl('circle', { class: cls + ' gt-fill', cx: 0, cy: H - 6, r: 3 }));
-                [1, 2, 3].forEach(function (f) {
-                    if (gl[1] === 0 && f < 3) return;
-                    g.appendChild(svgEl('circle', { class: cls + ' gt-fill', cx: 0, cy: H - 6 - f * 4.5, r: 1.8 }));
-                });
-            } else if (kind === 'rasg') {
-                g.appendChild(svgEl('path', { class: cls, d: 'M-4 4L-1 20M-1.5 4L1 20M1 4L3 20M3.5 4L5 20' }));
-            } else {
-                g.appendChild(svgEl('circle', { class: 'gt-rest', cx: 0, cy: H / 2, r: 0.9 }));
-            }
-        }
-        var svgNs = null;
-        function svgEl(tag, attrs) {
-            if (!svgNs) {                     // il namespace lo da' il parser HTML (nessun URL scritto nel codice)
-                var probe = d.createElement('div');
-                probe.innerHTML = '<svg></svg>';
-                svgNs = probe.firstChild.namespaceURI;
-            }
-            var n = d.createElementNS(svgNs, tag);
-            Object.keys(attrs).forEach(function (k) { n.setAttribute(k, attrs[k]); });
-            return n;
-        }
         // Un passo suonato (evento strum_step del router): la scheda dello stile scelto si accende e il cursore avanza.
         var stepOn = null, flip = false;
         function onStep(m) {
+            if (editor) editor.step(m);
             if (m.slot < 0 || !m.style) {
                 if (stepOn && cards[stepOn]) cards[stepOn].el.classList.remove('gt-playing');
                 stepOn = null;
@@ -1133,6 +1230,9 @@
         var unsubStep = api.on && Number.isInteger(opts.partId) ? api.on('strum_step', function (m) {
             if (!dead && m && m.part === opts.partId) onStep(m);
         }) : function () {};
+        drawMine();
+        var unsubStyles = api.on ? api.on('strum_styles', function (m) { if (!dead && m && m.styles) takeStyles(m.styles, m.origin); }) : function () {};
+        api.request('GET', '/api/strum/styles').then(function (r) { if (!dead && r.ok && r.body && r.body.styles) takeStyles(r.body.styles); });
         // Classica: valori e preset; per tutti: se guitard e' acceso (scheda Classica)
         api.request('GET', url).then(function (r) {
             if (dead) return;
@@ -1146,7 +1246,8 @@
             destroy: function () {
                 if (palmHeld !== null) coal.push('palm', palmHeld, null, true);   // chiuso col dito ancora giu'
                 if (learn) learn.destroy();
-                dead = true; unsub(); unsubPresets(); unsubAct(); unsubStep(); coal.flush();
+                if (editor) editor.close();
+                dead = true; unsub(); unsubPresets(); unsubAct(); unsubStep(); unsubStyles(); coal.flush();
                 timers.splice(0).forEach(function (id) { root.clearTimeout(id); });
                 if (raf && root.cancelAnimationFrame) root.cancelAnimationFrame(raf);
                 box.remove();
@@ -1154,7 +1255,7 @@
         };
     }
 
-    return { STRUM: STRUM, LAYOUT: LAYOUT, DEFAULTS: DEFAULTS, SEGMENTS: SEGMENTS, SWITCHES: SWITCHES, SF_GROUPS: SF_GROUPS,
+    return { setUserStyles: setUserStyles, STRUM: STRUM, LAYOUT: LAYOUT, DEFAULTS: DEFAULTS, SEGMENTS: SEGMENTS, SWITCHES: SWITCHES, SF_GROUPS: SF_GROUPS,
         segmentOf: segmentOf, touchChoice: touchChoice, knobText: knobText, strumGapMs: strumGapMs, sfKnobText: sfKnobText, presetLabel: presetLabel, modelChips: modelChips,
         SHAPE: SHAPE, CHUCK_KINDS: CHUCK_KINDS, chuckKindOf: chuckKindOf, RHYTHM: RHYTHM, PACES: PACES, FINE: FINE, styleIdOf: styleIdOf, styleValue: styleValue, handOf: handOf, paceOf: paceOf,
         shapeOf: shapeOf, rhythmSpreadMs: rhythmSpreadMs, glyphOf: glyphOf, shapeText: shapeText, strumOrder: strumOrder, fretPos: fretPos, fingerPos: fingerPos, Fingers: Fingers, fold: fold, vibHz: vibHz, ringTau: ringTau,

@@ -230,3 +230,21 @@ test('patchModel: catena chitarra comp -> drive -> cab -> chorus -> delay, color
     const two = chain.concat([FX({ id: 'drive2', type: 'drive', params: {} })]);
     assert.match(R.fxLabel(two[1], two), /1$/);
 });
+
+test('focusPatch: solo il percorso scelto; dell uscita restano le coppie raggiunte, senza il diretto estraneo', () => {
+    const m = R.patchModel(patchIn({ routes: { fluidsynth: ['1,2'], mug73: ['3,4'] }, fx: { present: true, instances: [] }, on: { mug73: true } }));
+    const f = R.focusPatch(m, 'out:3,4');
+    assert.deepStrictEqual(f.nodes.map((n) => n.id), ['src:mug73', 'sys']);
+    assert.deepStrictEqual(f.nodes[1].ins, ['out:3,4']);
+    assert.strictEqual(f.nodes[1].portLabels.length, 1);
+    assert.deepStrictEqual(f.wires.map((w) => w.from + '>' + w.to), ['src:mug73>out:3,4']);
+    assert.deepStrictEqual(R.focusPatch(m, 'src:fluidsynth').nodes.map((n) => n.id), ['src:fluidsynth', 'sys']);
+});
+
+test('focusGraph: a monte e a valle, senza i fratelli', () => {
+    const g = { nodes: ['i', 't1', 't2', 'a', 'b'].map((id) => ({ id })), edges: [
+        { from: 'i', to: 't1' }, { from: 'i', to: 't2' }, { from: 't1', to: 'a' }, { from: 't2', to: 'b' }] };
+    const f = R.focusGraph(g, 't1');
+    assert.deepStrictEqual(f.nodes.map((n) => n.id), ['i', 't1', 'a']);
+    assert.strictEqual(f.edges.length, 2);
+});
