@@ -253,3 +253,17 @@
 /* Dentro una scheda che ha gia' il suo riquadro (pannello parte, Dettagli di Studio) la riga non ne ripete il bordo */
 .pp-kg-send .mxs, .st-mix-sec .mxs { padding: 0; background: none; border: 0; box-shadow: none; }
 .pp-kg-send { flex: 1 1 280px; }
+
+/* Insert / Send nel foglio, e "+" tra i ritorni */
+.mx-addmode { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+.mx-addmode .fx-mode-b { min-height: 56px; display: grid; gap: 2px; place-items: center; padding: 6px 8px; border: 0; border-radius: 12px; color: var(--ms-text-dim);
+    background: linear-gradient(180deg, #20202e, #161620); box-shadow: inset 0 0 0 1px #2a2a3c; transition: box-shadow .15s, color .15s; }
+.mx-addmode .fx-mode-b small { font-size: .62rem; opacity: .75; text-align: center; }
+.mx-addmode .fx-mode-b[aria-pressed="true"] { color: var(--ms-text); box-shadow: inset 0 0 0 1px var(--fc, #b794ff), 0 0 16px color-mix(in srgb, var(--fc, #b794ff) 30%, transparent); }
+.mx-addmode .fx-mode-b:disabled { opacity: .35; }
+.mx-addfx.is-off, .mx-addfx:disabled { opacity: .3; filter: grayscale(1); box-shadow: inset 0 0 0 1px #2a2a3c; }
+.mx-ret-add-li { list-style: none; display: grid; place-items: center; padding: 0 6px; }
+.mx-ret-add { min-width: 56px; min-height: 96px; border: 1px dashed #3a3a52; border-radius: 12px; background: transparent; color: var(--ms-text-dim);
+    display: grid; place-items: center; gap: 4px; font-size: .62rem; transition: color .15s, border-color .15s, box-shadow .15s; }
+.mx-ret-add:hover { color: var(--ms-text); border-color: #b794ff; box-shadow: 0 0 16px rgba(183,148,255,.25); }
+.mx-ret-add i { font-size: 1.1rem; }

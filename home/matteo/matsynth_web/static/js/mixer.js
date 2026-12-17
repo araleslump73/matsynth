@@ -413,6 +413,10 @@
                 retsSig = rsig;
                 rets.textContent = '';
                 m.returns.forEach(function (r, i) { rets.appendChild(buildReturn(r, i)); });
+                var addRet = h('li', { class: 'mx-ret-add-li' }, [h('button', { type: 'button', class: 'mx-ret-add', 'aria-label': tx('mixer.nuovo_ritorno'), title: tx('mixer.nuovo_ritorno') }, [
+                    h('i', { class: 'fas fa-plus', 'aria-hidden': 'true' }), h('span', { text: tx('mixer.nuovo_ritorno') })])]);
+                addRet.firstChild.addEventListener('click', function () { openSheet({ kind: 'add', strip: null }); });
+                rets.appendChild(addRet);
             }
             wireGlow();
             if (sheet) refreshSheet();
@@ -480,6 +484,7 @@
                     sourceLabel: function (src) { return src; },
                     onToggle: function () { load(); } });
                 o.card.update(inst, m.available);
+                sheetBody.appendChild(modeToggle(inst, o));
                 sheetBody.appendChild(o.card.el);
                 if (o.strip && !o.ret) {
                     var rm = h('button', { type: 'button', class: 'mx-btn mx-btn-quiet' }, [h('i', { class: 'fas fa-trash-alt', 'aria-hidden': 'true' }), ' ' + tx('mixer.togli_dalla_catena')]);
@@ -487,21 +492,37 @@
                     sheetBody.appendChild(h('div', { class: 'mx-sheet-actions' }, [moveBtn(o.strip, inst.id, -1), moveBtn(o.strip, inst.id, 1), rm]));
                 }
             } else if (o.kind === 'add' && force) {
-                sheetTitle.textContent = tx('mixer.aggiungi_a', { nome: o.strip.name });
-                sheetEl.style.setProperty('--fc', o.strip.color);
+                var sendOnly = !o.strip;
+                if (sendOnly) o.mode = 'send'; else if (!o.mode) o.mode = 'insert';
+                sheetTitle.textContent = sendOnly ? tx('mixer.nuovo_ritorno') : tx('mixer.aggiungi_a', { nome: o.strip.name });
+                sheetEl.style.setProperty('--fc', o.strip ? o.strip.color : '#b794ff');
                 sheetBody.textContent = '';
+                if (!sendOnly) {
+                    var seg = h('div', { class: 'fx-mode mx-addmode', role: 'group', 'aria-label': tx('patch.modo') });
+                    [['insert', 'mixer.modo_insert', 'mixer.modo_insert_aiuto'], ['send', 'mixer.modo_send', 'mixer.modo_send_aiuto']].forEach(function (md) {
+                        var sb = h('button', { type: 'button', class: 'fx-mode-b', 'aria-pressed': String(o.mode === md[0]), title: tx(md[2]) }, [
+                            h('strong', { text: tx(md[1]) }), h('small', { text: tx(md[2]) })]);
+                        sb.addEventListener('click', function () { o.mode = md[0]; refreshSheet(true); });
+                        seg.appendChild(sb);
+                    });
+                    sheetBody.appendChild(seg);
+                }
                 var grid = h('div', { class: 'mx-addgrid' });
                 P.ORDER.forEach(function (t) {
-                    var b = h('button', { type: 'button', class: 'mx-addfx' }, [h('i', { class: 'fas ' + P.icon(t), 'aria-hidden': 'true' }), h('span', { text: fxBase(t) })]);
+                    var okHere = o.mode !== 'send' || SEND_TYPES.indexOf(t) >= 0;
+                    var b = h('button', { type: 'button', class: 'mx-addfx' + (okHere ? '' : ' is-off'), disabled: !okHere, title: okHere ? '' : tx('mixer.solo_in_serie') }, [
+                        h('i', { class: 'fas ' + P.icon(t), 'aria-hidden': 'true' }), h('span', { text: fxBase(t) })]);
                     b.style.setProperty('--fc', P.color(t));
                     b.addEventListener('click', function () {
+                        if (!okHere) return;
+                        if (o.mode === 'send') { addReturn(t); return; }
                         var ids = chainIds(o.strip);
                         chainEdit(o.strip, ids, { type: t, at: ids.length }, function (added) { if (added) openSheet({ kind: 'fx', id: added, strip: o.strip }); else closeSheet(); });
                     });
                     grid.appendChild(b);
                 });
                 sheetBody.appendChild(grid);
-                sheetBody.appendChild(h('p', { class: 'mx-hint', text: tx('mixer.aggiungi_aiuto') }));
+                sheetBody.appendChild(h('p', { class: 'mx-hint', text: tx(o.mode === 'send' ? 'mixer.aggiungi_aiuto_send' : 'mixer.aggiungi_aiuto') }));
             } else if (o.kind === 'eq' && force) {
                 sheetTitle.textContent = 'EQ · ' + o.strip.name;
                 sheetEl.style.setProperty('--fc', P.color('eq'));
@@ -530,6 +551,51 @@
                 chainEdit(s, next);
             });
             return b;
+        }
+        var SEND_TYPES = ['rev', 'chorus', 'delay'];      // fx_types.FX_TYPES[..]['send']
+        // Nuovo ritorno: istanza in modo send; ogni striscia ne ha la manopola e il foglio si apre sull'effetto.
+        function addReturn(type) {
+            http.request('POST', '/api/fx', { type: type, mode: 'send' }).then(function (r) {
+                if (!r.ok) { say(errText(r), 'error'); return; }
+                doc.dispatchEvent(new root.CustomEvent('matsynth:fxchange'));
+                load();
+                var id = r.body ? r.body.added : null;
+                if (id) openSheet({ kind: 'fx', id: id, ret: { name: fxBase(type), color: P.color(type) } }); else closeSheet();
+            });
+        }
+        // Insert / Send di un effetto che lo ammette. Send -> Insert: entra nella catena delle sorgenti che gli mandavano
+        // (o della striscia da cui e' aperto); il backend toglie i send delle tracce. Insert -> Send: esce dalle catene.
+        function modeToggle(inst, o) {
+            var wrap = h('div', { class: 'fx-mode mx-addmode', role: 'group', 'aria-label': tx('patch.modo') });
+            var can = SEND_TYPES.indexOf(inst.type) >= 0;
+            var cur = inst.mode === 'send' || o.ret ? 'send' : 'insert';
+            [['insert', 'mixer.modo_insert', 'mixer.modo_insert_aiuto'], ['send', 'mixer.modo_send', 'mixer.modo_send_aiuto']].forEach(function (md) {
+                var off = !can && md[0] === 'send';
+                var b = h('button', { type: 'button', class: 'fx-mode-b', 'aria-pressed': String(cur === md[0]), disabled: off,
+                    title: off ? tx('mixer.solo_in_serie') : tx(md[2]) }, [h('strong', { text: tx(md[1]) }), h('small', { text: tx(md[2]) })]);
+                b.addEventListener('click', function () {
+                    if (cur === md[0]) return;
+                    var body = { mode: md[0] };
+                    if (md[0] === 'insert') {
+                        var srcs = [];
+                        (m.returns || []).forEach(function (r, ri) {
+                            if (r.id !== inst.id) return;
+                            m.strips.forEach(function (s) { if ((s.sends[ri] || 0) > 0.001 && !s.audio && srcs.indexOf(s.src) < 0) srcs.push(s.src); });
+                        });
+                        if (!srcs.length && o.strip && !o.strip.audio) srcs.push(o.strip.src);
+                        if (!srcs.length) { say(tx('mixer.scegli_traccia_insert'), 'info'); return; }
+                        body.sources = srcs;
+                    }
+                    http.request('POST', '/api/fx/' + encodeURIComponent(inst.id), body).then(function (r) {
+                        if (!r.ok) { say(errText(r), 'error'); return; }
+                        doc.dispatchEvent(new root.CustomEvent('matsynth:fxchange'));
+                        load();
+                        closeSheet();
+                    });
+                });
+                wrap.appendChild(b);
+            });
+            return wrap;
         }
         function chainEdit(s, order, insert, then) {
             var body = { order: order };
