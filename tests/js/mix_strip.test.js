@@ -42,8 +42,8 @@ test('sendsView: livelli, modo e catena dalla risposta normalizzata', () => {
     assert.equal(m.tracks[2].index, 3);
     const v = S.sendsView(m, 0);
     assert.equal(v.mode, 'pending');
-    assert.deepEqual(v.returns.map(r => [r.type, r.level]), [['rev', 0.4], ['delay', 0]]);
-    assert.equal(v.returns[1].exists, false);                            // Eco non esiste ancora: nasce al primo send
+    assert.deepEqual(v.returns.map(r => [r.type, r.level]), [['rev', 0.4]]);                  // solo i ritorni che esistono: niente segnaposto
+    assert.equal(S.returnsOf({ returns: [] }).length, 0);
     const o = S.sendsView(m, 3);
     assert.deepEqual(o.chain.map(c => c.id), ['eq1']);
     assert.deepEqual(o.shared, [4]);

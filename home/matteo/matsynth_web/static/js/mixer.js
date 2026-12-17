@@ -182,8 +182,8 @@
         var coalSend = pp.createCoalescer(function (key, v, meta) { meta.send(v, meta.final); }, S.SEND_MS);   // send: piu' radi
         var sentLevel = {};                              // ultimo livello inviato per striscia+ritorno (trascinamento)
         function setSend(s, r, v, final) {
-            coalSend.push('send:' + s.key + ':' + r.type, v, { final: final, send: function (val, fin) {
-                var key = s.key + ':' + r.type;
+            coalSend.push('send:' + s.key + ':' + (r.id || r.type), v, { final: final, send: function (val, fin) {
+                var key = s.key + ':' + (r.id || r.type);
                 var prev = sentLevel[key] === undefined ? s.sends[returnIndex(r)] || 0 : sentLevel[key];
                 sentLevel[key] = fin ? undefined : val;
                 var req = S.sendStep(http, s.index, s.sendMode, r, val, fin, prev);
@@ -200,7 +200,7 @@
             });
             wireGlow();
         }
-        function returnIndex(r) { for (var i = 0; i < m.returns.length; i++) if (m.returns[i].type === r.type) return i; return -1; }
+        function returnIndex(r) { for (var i = 0; i < m.returns.length; i++) if (r.id ? m.returns[i].id === r.id : m.returns[i].type === r.type) return i; return -1; }
 
         /* ── Aggiunte alla striscia di Suona: effetti in serie + mandate (sotto la sorgente), uscita (in fondo) ── */
         function slotPill(s, c) {

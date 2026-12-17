@@ -70,19 +70,14 @@
     // Sorgente JACK (chiave di jack_routes.SOURCES) di una traccia: le parti interne sono FluidSynth.
     function sourceKey(engine) { return engine === 'pi' ? 'fluidsynth' : (engine === 'audio' ? 'matape' : engine); }
 
-    // Ritorni dalla risposta di /api/mixer: istanze in modo send, piu' i predefiniti che non esistono ancora (nascono
-    // al primo send > 0). -> [{id|null, type, name, on, color, icon, params, exists}]
+    // Ritorni dalla risposta di /api/mixer: le istanze in modo send che esistono (si creano dal "+" Nuovo ritorno).
+    // -> [{id, type, name, on, color, icon, params, exists}]
     function returnsOf(mixer) {
         var list = isObj(mixer) && Array.isArray(mixer.returns) ? mixer.returns : [];
         var out = list.map(function (r) {
             var def = RETURNS.filter(function (d) { return d.type === r.type; })[0];
             return { id: r.id, type: r.type, name: r.name || (def ? tx(def.label) : r.id), on: r.on !== false, exists: true,
                 color: r.color || (def ? def.color : '#8892a6'), icon: def ? def.icon : 'fa-magic', params: r.params || {} };
-        });
-        RETURNS.forEach(function (d) {
-            if (!out.some(function (r) { return r.type === d.type; })) {
-                out.push({ id: null, type: d.type, name: tx(d.label), on: false, exists: false, color: d.color, icon: d.icon, params: {} });
-            }
         });
         return out;
     }
@@ -352,9 +347,9 @@
         var sent = {};                                   // ultimo livello inviato per ritorno durante il trascinamento
         function setSend(r, v, final) {
             var idx = index;
-            coal.push('send:' + idx + ':' + r.type, v, { final: final, send: function (val, fin) {
-                var prev = sent[r.type] === undefined ? r.level : sent[r.type];
-                sent[r.type] = fin ? undefined : val;
+            coal.push('send:' + idx + ':' + (r.id || r.type), v, { final: final, send: function (val, fin) {
+                var prev = sent[r.id || r.type] === undefined ? r.level : sent[r.id || r.type];
+                sent[r.id || r.type] = fin ? undefined : val;
                 var req = sendStep(http, idx, view ? view.mode : 'engine', r, val, fin, prev);
                 if (req) req.then(function (res) {
                     if (!res.ok) { say(errText(res), 'error'); return; }
