@@ -18,6 +18,7 @@
     <link rel="stylesheet" href="/static/css/routing.css">
     <link rel="stylesheet" href="/static/css/fx_pedals.css">
     <link rel="stylesheet" href="/static/css/fx_chains.css">
+    <link rel="stylesheet" href="/static/css/mixer.css">
     <link rel="stylesheet" href="/static/css/audio.css">
     <link rel="stylesheet" href="/static/css/explorer.css">
     <link rel="stylesheet" href="/static/css/instrument_picker.css">
@@ -130,7 +131,6 @@
                             <button type="button" class="ms-menu-item" role="menuitem" data-open-panel="library" data-section="home"><i class="fas fa-hdd" aria-hidden="true"></i><span>{{ t('shell.file') }}</span></button>
                         </div>
                         <div class="ms-menu-group" role="group" aria-label="{{ t('shell.impostazioni') }}">
-                            <button type="button" class="ms-menu-item" role="menuitem" data-open-panel="routing"><i class="fas fa-project-diagram" aria-hidden="true"></i><span>{{ t('routing.collegamenti') }}</span></button>
                             <button type="button" class="ms-menu-item" role="menuitem" data-open-panel="settings"><i class="fas fa-cog" aria-hidden="true"></i><span>{{ t('shell.impostazioni') }}</span></button>
                         </div>
                     </div>
@@ -225,15 +225,6 @@
     <div id="ms-panel-settings" class="ms-panel" role="dialog" aria-modal="true" aria-labelledby="ms-panel-settings-title" hidden>
         {% include 'partials/settings.html' %}
     </div>
-    <div id="ms-panel-routing" class="ms-panel" role="dialog" aria-modal="true" aria-labelledby="ms-panel-routing-title" hidden>
-        <div class="ms-panel-sheet">
-            <header class="ms-panel-head">
-                <h2 id="ms-panel-routing-title">{{ t('routing.collegamenti') }}</h2>
-                <button type="button" class="ms-icon-btn" data-close-panel aria-label="{{ t('routing.chiudi_i_collegamenti') }}"><i class="fas fa-times" aria-hidden="true"></i></button>
-            </header>
-            <div id="rt-body" class="ms-panel-body rt-body"></div>
-        </div>
-    </div>
     <div id="ms-panel-organ" class="ms-panel" role="dialog" aria-modal="true" aria-labelledby="ms-panel-organ-title" hidden>
         <div class="ms-panel-sheet os-sheet">
             <header class="ms-panel-head">
@@ -273,6 +264,7 @@
     <script src="/static/js/strum_editor.js"></script>
     <script src="/static/js/guitar_panel.js"></script>
     <script src="/static/js/dx7_panel.js"></script>
+    <script src="/static/js/mix_strip.js"></script>
     <script src="/static/js/part_panel.js"></script>
     <script src="/static/js/library.js"></script>
     <script src="/static/js/explorer.js"></script>
@@ -298,6 +290,7 @@
 <script src="/static/js/library_midi.js" defer></script>
 <script src="/static/js/export_dialog.js" defer></script>
 <script src="/static/js/routing_map.js" defer></script>
+<script src="/static/js/mixer.js" defer></script>
     <script src="/static/vendor/bootstrap/js/bootstrap.bundle.min.js"></script>
 </body>
 </html>

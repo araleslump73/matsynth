@@ -189,6 +189,19 @@ test('patchModel: nodi con porte, cavi come si vedono (insert prende il diretto,
         'fx:eq1>fx:rev1', 'fx:rev1>out:1,2', 'fx:rev2>out:3,4 dim']);
 });
 
+test('patchModel: FluidSynth e tracce audio compaiono solo se usati (progetto nuovo = nessun collegamento)', () => {
+    const none = R.patchModel(patchIn({ fx: { present: true, instances: [] }, on: {}, used: { fluidsynth: false, matape: false },
+        sources: [{ id: 'fluidsynth', label: 'FluidSynth' }, { id: 'matape', label: 'Tracce audio' }] }));
+    assert.deepEqual(none.nodes.map(n => n.id), ['sys']);
+    assert.equal(none.wires.length, 0);
+    const one = R.patchModel(patchIn({ fx: { present: true, instances: [] }, on: {}, used: { fluidsynth: true, matape: false },
+        sources: [{ id: 'fluidsynth', label: 'FluidSynth' }, { id: 'matape', label: 'Tracce audio' }] }));
+    assert.deepEqual(one.nodes.map(n => n.id), ['src:fluidsynth', 'sys']);
+    // un effetto collegato a una sorgente la tiene in vista anche senza tracce
+    const wired = R.patchModel(patchIn({ used: { fluidsynth: false, matape: false } }));
+    assert.ok(wired.nodes.some(n => n.id === 'src:fluidsynth'));
+});
+
 test('patchModel: sorgente muta in avviso, uscite usate ma assenti dalla scheda in avviso, matfx assente = tutto in bypass', () => {
     const m = R.patchModel(patchIn({ routes: { fluidsynth: [], mug73: ['7,8'] }, fx: { present: false, instances: [FX({ sources: ['mug73'], out: '7,8' })] } }));
     assert.ok(m.nodes.find(n => n.id === 'src:fluidsynth').warn);

@@ -148,3 +148,6 @@ home/matteo/guitar/guitard_flat
 home/matteo/dx7/dx7d
 home/matteo/dx7/banks/
 home/matteo/dx7/.dexed-src/
+
+# Grafo per agenti (graphify) — generato, non versionato
+graphify-out/

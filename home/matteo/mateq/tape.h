@@ -37,6 +37,7 @@
 #define TAPE_CHUNK 4096u                            /* fotogrammi letti per volta */
 #define TAPE_WIDTH (TAPE_SLOTS * 2)                 /* campioni per fotogramma del buffer */
 #define TAPE_FADE 144                               /* 3 ms a 48 kHz */
+#define TAPE_AUX 4                                  /* bus di send verso gli effetti */
 #define TAPE_EQ_BLOCK 256u                          /* fotogrammi filtrati per volta */
 #define REC_FRAMES (1u << 18)                       /* 5,5 s: la SD puo' fermarsi */
 
@@ -62,6 +63,8 @@ typedef struct {
     int64_t loop_start, loop_end;                   /* loop_end <= loop_start = nessun loop */
     _Atomic float gain[TAPE_SLOTS];                 /* volume voluto (0 = muta) */
     float now[TAPE_SLOTS];                          /* volume applicato (lato audio), per le rampe */
+    _Atomic float send[TAPE_SLOTS][TAPE_AUX];       /* livello verso il bus (0..1), dopo volume ed EQ; 0 = niente */
+    float send_now[TAPE_SLOTS][TAPE_AUX];           /* livello applicato (lato audio), per le rampe */
     eq_t eq[TAPE_SLOTS];                            /* si imposta con eq_set */
     uint32_t deficit;                               /* (lato audio) fotogrammi mancati da scartare per restare a tempo */
     atomic_ulong underruns;                         /* fotogrammi suonati come silenzio perche' il disco era in ritardo */
@@ -194,6 +197,7 @@ static inline void tape_join(tape_t *t, int i) {
 static inline void tape_snap_gains(tape_t *t) {
     for (int i = 0; i < TAPE_SLOTS; i++) {
         t->now[i] = atomic_load(&t->gain[i]);
+        for (int b = 0; b < TAPE_AUX; b++) t->send_now[i][b] = atomic_load(&t->send[i][b]);
         eq_snap(&t->eq[i]);
     }
 }
@@ -270,7 +274,13 @@ static inline void tape_skip(tape_t *t, uint32_t n) {
 
 /* Lato audio: somma `n` fotogrammi in l/r (che sovrascrive). `master0..master1`: rampa del volume d'insieme,
  * per fermarsi senza scatti. */
-static inline void tape_mix(tape_t *t, float *l, float *r, uint32_t n, float master0, float master1) {
+static inline void tape_mix(tape_t *t, float *l, float *r, uint32_t n, float master0, float master1);
+
+/* Come tape_mix, e in piu' SOMMA (senza azzerarli: lo fa chi chiama) nei bus di send aux[2*b] / aux[2*b+1] (L/R) per
+ * b < n_aux la traccia dopo volume ed EQ per il suo livello send[i][b] (rampa lineare sul blocco). Una traccia senza
+ * send (livello 0 ora e al blocco prima) costa come prima: niente cicli in piu'. */
+static inline void tape_mix_aux(tape_t *t, float *l, float *r, uint32_t n, float master0, float master1,
+                                float *const *aux, int n_aux) {
     memset(l, 0, n * sizeof *l);
     memset(r, 0, n * sizeof *r);
     if (t->deficit) {                                               /* prima si recupera il ritardo accumulato */
@@ -280,15 +290,25 @@ static inline void tape_mix(tape_t *t, float *l, float *r, uint32_t n, float mas
     }
     uint32_t tail = atomic_load(&t->tail), avail = atomic_load(&t->head) - tail;
     uint32_t k = t->deficit ? 0 : n < avail ? n : avail;
+    if (n_aux > TAPE_AUX) n_aux = TAPE_AUX;
     for (int i = 0; i < TAPE_SLOTS; i++) {
         float target = atomic_load(&t->gain[i]), g = t->now[i];
         t->now[i] = target;
+        float s0[TAPE_AUX], sstep[TAPE_AUX];
+        int sending = 0;
+        for (int b = 0; b < TAPE_AUX; b++) {
+            float st = atomic_load(&t->send[i][b]);
+            s0[b] = t->send_now[i][b];
+            sstep[b] = (st - s0[b]) / (float)n;
+            t->send_now[i][b] = st;
+            if (b < n_aux && (st > 0.0f || s0[b] > 0.0f)) sending = 1;
+        }
         if (!t->n_clips[i] || (g == 0.0f && target == 0.0f)) {            /* le clip cambiano solo a fermo */
             eq_clear_state(&t->eq[i]);
             continue;
         }
         float step = (target - g) / (float)n, m = master0, mstep = (master1 - master0) / (float)n;
-        if (eq_idle(&t->eq[i])) {                                       /* EQ piatto: somma diretta */
+        if (!sending && eq_idle(&t->eq[i])) {                           /* EQ piatto, niente send: somma diretta */
             for (uint32_t j = 0; j < k; j++) {
                 const int16_t *f = t->ring + (size_t)((tail + j) & (TAPE_RING_FRAMES - 1)) * TAPE_WIDTH;
                 float v = g * m * (1.0f / 32768.0f);
@@ -299,6 +319,7 @@ static inline void tape_mix(tape_t *t, float *l, float *r, uint32_t n, float mas
             }
             continue;
         }
+        int flat = eq_idle(&t->eq[i]);
         float el[TAPE_EQ_BLOCK], er[TAPE_EQ_BLOCK];                      /* prima l'EQ, poi il volume */
         for (uint32_t done = 0; done < k;) {
             uint32_t c = k - done < TAPE_EQ_BLOCK ? k - done : TAPE_EQ_BLOCK;
@@ -307,13 +328,29 @@ static inline void tape_mix(tape_t *t, float *l, float *r, uint32_t n, float mas
                 el[j] = f[2 * i] * (1.0f / 32768.0f);
                 er[j] = f[2 * i + 1] * (1.0f / 32768.0f);
             }
-            eq_process(&t->eq[i], el, er, el, er, c);
+            if (!flat) eq_process(&t->eq[i], el, er, el, er, c);
             for (uint32_t j = 0; j < c; j++) {
                 float v = g * m;
                 l[done + j] += v * el[j];
                 r[done + j] += v * er[j];
                 g += step;
                 m += mstep;
+            }
+            if (sending) {
+                /* post-fader: il segnale e' gia' con volume e master; il livello send e' una rampa a parte */
+                float gg = g - step * (float)c, mm = m - mstep * (float)c;
+                for (int b = 0; b < n_aux; b++) {
+                    if (s0[b] <= 0.0f && sstep[b] <= 0.0f && s0[b] + sstep[b] * (float)n <= 0.0f) continue;
+                    float *al = aux[2 * b] + done, *ar = aux[2 * b + 1] + done;
+                    float gb = gg, mb = mm;
+                    for (uint32_t j = 0; j < c; j++) {
+                        float v = gb * mb * (s0[b] + sstep[b] * (float)(done + j));
+                        al[j] += v * el[j];
+                        ar[j] += v * er[j];
+                        gb += step;
+                        mb += mstep;
+                    }
+                }
             }
             done += c;
         }
@@ -323,6 +360,10 @@ static inline void tape_mix(tape_t *t, float *l, float *r, uint32_t n, float mas
         t->deficit += n - k;
         atomic_fetch_add(&t->underruns, n - k);
     }
+}
+
+static inline void tape_mix(tape_t *t, float *l, float *r, uint32_t n, float master0, float master1) {
+    tape_mix_aux(t, l, r, n, master0, master1, NULL, 0);
 }
 
 /* ══════════════════ Registrazione ══════════════════ */

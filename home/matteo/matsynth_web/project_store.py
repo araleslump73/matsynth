@@ -38,6 +38,7 @@ import eq_link
 import fx_link
 import meter
 import meter_map
+import mixer_link
 import rev_link
 import tempo_map
 
@@ -570,7 +571,7 @@ PROJECT_KEYS = ('format', 'schema_version', 'id', 'name', 'created', 'modified',
                 'transport', 'sound', 'tracks', 'next_clip_id')
 PROJECT_OPTIONAL_KEYS = ('devices', 'source_scene', 'event_clip_ids', 'audio')
 TRACK_KEYS = ('id', 'name', 'color', 'mute', 'solo', 'events', 'clips')
-TRACK_OPTIONAL_KEYS = ('active',)     # traccia in uso (aggiungi/togli traccia); assente nei progetti vecchi
+TRACK_OPTIONAL_KEYS = ('active', 'sends')     # active: traccia in uso (aggiungi/togli traccia), assente nei progetti vecchi; sends: {fx_id: 0..1} verso i ritorni (mixer_link), assente se vuoto
 CLIP_KEYS = ('id', 'start_beat', 'end_beat', 'name', 'created_at')
 
 
@@ -721,6 +722,8 @@ def validate_project(doc):
         _keys(tr, tp, TRACK_KEYS, TRACK_OPTIONAL_KEYS)
         if 'active' in tr and not isinstance(tr['active'], bool):
             _fail(_join(tp, 'active'), 'bool atteso')
+        if 'sends' in tr and not mixer_link.valid_stored(tr['sends']):
+            _fail(_join(tp, 'sends'), '{fx_id: livello da 0 a 1} non vuoto atteso')
         if tr['id'] != i or not _is_int(tr['id']):
             _fail(_join(tp, 'id'), "deve essere uguale all'indice")
         _str(tr['name'], _join(tp, 'name'), 1, 32)
@@ -813,9 +816,11 @@ def project_to_session(doc):
     """
     migrate = not project_uses_clip_ids(doc)
     tracks, event_clips, clips = {}, {}, {}
-    names, colors, muted, solo, active = {}, {}, {}, {}, {}
+    names, colors, muted, solo, active, sends = {}, {}, {}, {}, {}, {}
     for tr in doc['tracks']:
         t = tr['id']
+        if 'sends' in tr:
+            sends[t] = dict(tr['sends'])
         if 'active' in tr:
             active[t] = tr['active']
         evs = [(float(ev[0]), ev[1]) for ev in tr['events']]
@@ -833,6 +838,7 @@ def project_to_session(doc):
     tp = doc['transport']
     return {
         **({'track_active': active} if active else {}),     # assente = progetto vecchio: lo deduce la DAW
+        'track_sends': sends,
         'tracks': tracks, 'event_clips': event_clips, 'clips': clips,
         'track_names': names, 'track_colors': colors, 'muted': muted, 'solo': solo,
         'bpm': tp['bpm'], 'beats_per_measure': tp['beats_per_measure'],
@@ -877,10 +883,12 @@ def build_project_doc(session, sound, meta):
                           'created_at': float(c.get('created_at') or 0.0),
                           **({'drums': c['drums']} if c.get('drums') else {})})
         name = str(session['track_names'].get(t) or f'Track {t + 1}')[:32] or f'Track {t + 1}'
+        active = bool((session.get('track_active') or {}).get(t, True))
+        sends = (session.get('track_sends') or {}).get(t) if active else None
         tracks.append({'id': t, 'name': name, 'color': int(session['track_colors'].get(t, t)),
                        'mute': bool(session['muted'].get(t)), 'solo': bool(session['solo'].get(t)),
-                       'active': bool((session.get('track_active') or {}).get(t, True)),
-                       'events': out, 'clips': clips})
+                       'active': active, 'events': out, 'clips': clips,
+                       **({'sends': dict(sends)} if sends else {})})
     doc = {
         'format': PROJECT_FORMAT,
         'schema_version': SUPPORTED_PROJECT_VERSION,

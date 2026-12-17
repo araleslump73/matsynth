@@ -48,20 +48,24 @@
 
     <section class="lv-mixer" id="lv-parts" aria-labelledby="lv-part-title">
         <div class="ms-card lv-card lv-mixer-card">
+            {# Testata del mixer (Suona e Mixer sono una scheda sola dal 2026-12-15): Console (strisce con effetti e
+               mandate, ritorni, master) | Patchbay (routing_map.js nello stesso riquadro). mixer.js guida il selettore. #}
             <div class="lv-mixer-head">
-                <h2 id="lv-part-title" class="ms-card-title">{{ t('live.parti') }}</h2>
+                <h2 id="lv-part-title" class="ms-card-title">{{ t('mixer.titolo') }}</h2>
                 <p id="lv-mix-status" class="pp-status lv-mix-status" role="status" aria-live="polite"></p>
+                <div class="mx-seg" role="tablist" aria-label="{{ t('mixer.vista') }}">
+                    <button type="button" role="tab" data-mx-view="console" aria-selected="true"><i class="fas fa-sliders-h" aria-hidden="true"></i><span>{{ t('mixer.console') }}</span></button>
+                    <button type="button" role="tab" data-mx-view="patch" aria-selected="false"><i class="fas fa-project-diagram" aria-hidden="true"></i><span>{{ t('mixer.patchbay') }}</span></button>
+                </div>
             </div>
             <div class="lv-mixrow">
                 <ul id="lv-strips" class="lv-strips" aria-label="{{ t('live.channel_strip_delle_16_parti') }}"></ul>
+                {# Ritorni Riverbero/Eco (mixer.js): fra le parti e il master, come le strisce di ritorno di una console. #}
+                <ol id="lv-returns" class="mx-returns lv-returns" aria-label="{{ t('mixer.ritorni') }}"></ol>
                 {# Strip master (F5): sempre visibile a destra delle parti (sotto, sul telefono). Vale solo per FluidSynth. #}
                 <div class="lv-master" id="lv-master" role="group" aria-labelledby="lv-master-title">
-                    {# Maniglia sul bordo sinistro: trascinata verso sinistra allarga la strip (live.js, larghezza ricordata). #}
-                    <div id="lv-master-grip" class="lv-master-grip" role="separator" aria-orientation="vertical" tabindex="0"
-                         aria-label="{{ t('live.master_allarga') }}" title="{{ t('live.master_allarga_aiuto') }}"><span class="lv-master-grip-bar" aria-hidden="true"></span></div>
-                    <span id="lv-master-wbadge" class="lv-master-wbadge" aria-hidden="true"></span>
                     <h3 id="lv-master-title" class="lv-master-title"><span class="lv-master-title-txt">{{ t('live.master_pi') }}</span></h3>
-                    {# Corpo: effetti sopra e FluidSynth sotto; con la strip larga stanno affiancati (container query in live.css). #}
+                    {# Corpo: volume generale e motore FluidSynth. #}
                     <div class="lv-master-body">
                         {# Volume generale: stadio Master di matfx (master_link.py) su tutto cio' che esce su 1-2, con limitatore.
                            Spento non costa nulla al Pi: l'audio va dritto (live.js, sezione "Volume generale"). #}
@@ -87,22 +91,35 @@
                             </div>
                             <p class="lv-out-note">{{ t('live.out_spento') }}</p>
                         </div>
-                        {# Effetti di matfx (EQ e riverbero, istanze libere): una pastiglia per effetto, la sua scheda sotto (live.js + fx_card.js). #}
-                        <div class="lv-fx lv-master-isolato" role="group" aria-labelledby="lv-fx-title">
-                            <h4 id="lv-fx-title" class="lv-fx-title">{{ t('live.fx_titolo') }}</h4>
-                            <div id="lv-fx-list" class="lv-fx-list"></div>
-                            <div id="lv-fx-card" class="lv-fx-card"></div>
-                        </div>
-                        <div class="lv-master-fs" role="group" aria-labelledby="lv-master-fs-title">
-                            <h4 id="lv-master-fs-title" class="lv-master-fs-title" title="{{ t('live.vale_solo_per_fluidsynth_non') }}">{{ t('live.fluidsynth_titolo') }}</h4>
-                            <div id="lv-master-rows" class="lv-master-rows"></div>
-                        </div>
+                        {# Motore FluidSynth (volume, riverbero e chorus interni): riquadro richiudibile di mixer.js #}
+                        <div id="lv-fs-host" class="lv-fs-host"></div>
                     </div>
                     <p id="lv-master-status" class="pp-status lv-master-status" role="status" aria-live="polite"></p>
                 </div>
             </div>
+            <div class="mx-offline" id="mx-offline" role="status" hidden></div>
+            {# Patchbay: lo stesso contenitore che era la finestra Collegamenti (id invariati: routing_map.js lo trova e si
+               accende quando non e' nascosto). #}
+            <div id="ms-panel-routing" class="mx-patch" role="region" aria-labelledby="ms-panel-routing-title" hidden>
+                <div class="ms-panel-sheet">
+                    <header class="ms-panel-head">
+                        <h2 id="ms-panel-routing-title">{{ t('mixer.patchbay') }}</h2>
+                    </header>
+                    <div id="rt-body" class="ms-panel-body rt-body"></div>
+                </div>
+            </div>
         </div>
     </section>
+
+    {# Foglio di dettaglio del mixer (effetto, nuovo effetto, EQ traccia audio, uscita): di lato su schermi larghi, dal basso
+       sul telefono e sul tablet in verticale. #}
+    <aside id="mx-sheet" class="mx-sheet" aria-hidden="true" aria-labelledby="mx-sheet-title">
+        <div class="mx-sheet-head">
+            <h3 id="mx-sheet-title"></h3>
+            <button type="button" class="ms-icon-btn" data-mx-close aria-label="{{ t('mixer.chiudi') }}"><i class="fas fa-times" aria-hidden="true"></i></button>
+        </div>
+        <div id="mx-sheet-body" class="mx-sheet-body"></div>
+    </aside>
 
     <section class="lv-col lv-detail" aria-labelledby="lv-detail-title">
         <div class="ms-card lv-card">

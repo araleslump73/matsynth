@@ -163,6 +163,9 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
         self._any_solo = False                            # cache: almeno una traccia in solo
         self.track_names = {i: f'Track {i+1}' for i in range(16)}
         self.track_colors = {i: i for i in range(16)}    # index into 16-color palette
+        # Send verso i ritorni di matfx (mixer_link): {canale: {fx_id: 0..1}}, solo i canali che ne hanno. Fuori
+        # dall'annulla (come muto e solo): si cambiano anche mentre suona.
+        self.track_sends = {}
         # Tracce "in uso" (aggiungi/togli traccia): uno slot inattivo e' inerte (niente suono, monitor, registrazione).
         # Qui tutte attive (compatibilita'); l'app parte senza tracce (`reset_active_tracks`).
         self.track_active = {i: True for i in range(16)}
@@ -1336,6 +1339,17 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
         self._content_changed()
         return True
     
+    def set_track_sends(self, channel, sends):
+        """Send MIDI di un canale ({fx_id: livello}, gia' puliti da mixer_link.check_sends; vuoto = nessuno). Non
+        annullabile e senza `daw_state_update` (durante un trascinamento sono molti): il progetto risulta modificato
+        e il Mixer ha il suo evento."""
+        if sends:
+            self.track_sends[channel] = dict(sends)
+        else:
+            self.track_sends.pop(channel, None)
+        self._content_changed()
+        return True
+
     def set_mute_live(self, mode):
         """Cosa zittisce il muto: 'all' = brano e tastiera (D35), 'song' = solo il brano registrato."""
         if mode not in ('all', 'song'):
@@ -1474,6 +1488,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
             self.track_active[ch] = True
             self.track_names[ch] = f'Track {ch + 1}'
             self.track_colors[ch] = ch
+            self.track_sends.pop(ch, None)          # una traccia nuova parte senza send (non eredita quelli di una tolta)
             self.muted[ch] = self.solo[ch] = False
             self._update_audible()
             self._emit_state_change()
@@ -5069,6 +5084,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
                 'clips': {ch: [dict(c) for c in self.clips[ch]] for ch in range(16)},
                 'track_names': dict(self.track_names), 'track_colors': dict(self.track_colors),
                 'track_active': dict(self.track_active),
+                'track_sends': {ch: dict(v) for ch, v in self.track_sends.items() if v},
                 'audio': [dict(t) for t in self.audio_tracks],
                 'muted': dict(self.muted), 'solo': dict(self.solo),
                 'bpm': self.bpm, 'tempo': self.tempo_points(), 'beats_per_measure': self.beats_per_measure,
@@ -5099,6 +5115,9 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
                 self.clips[ch] = [dict(c) for c in content['clips'].get(ch, [])]
                 self.track_names[ch] = content['track_names'].get(ch, f'Track {ch + 1}')
                 self.track_colors[ch] = content['track_colors'].get(ch, ch)
+                self.track_sends.pop(ch, None)
+                if content.get('track_sends', {}).get(ch):
+                    self.track_sends[ch] = dict(content['track_sends'][ch])
                 self.muted[ch] = bool(content['muted'].get(ch, False))
                 self.solo[ch] = bool(content['solo'].get(ch, False))
                 self.armed[ch] = False

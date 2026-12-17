@@ -1,0 +1,15 @@
+# Solo codice: documenti, dati e codice di terze parti fuori dal grafo
+docs/
+home/matteo/dx7/.dexed-src/
+home/matteo/dx7/banks/
+home/matteo/*/banks/
+**/static/vendor/
+**/__pycache__/
+tests/fixtures/
+*.syx
+*.mid
+*.md
+*.txt
+*.json
+*.html
+*.css

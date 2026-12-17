@@ -76,6 +76,8 @@ class FakeTape:
                 threading.Timer(self.ack_delay, self.stdout.queue.put, (reply,)).start()
             else:
                 self.stdout.queue.put(reply)
+        elif line.startswith('aux '):
+            self.stdout.queue.put(line + '\n')          # matape risponde `aux <n>` a bus registrati
         elif line.startswith('rec '):
             self.rec = line.split(' ', 2)[2]
         elif line == 'stop' and self.rec:
@@ -135,6 +137,24 @@ class EngineTest(unittest.TestCase, _Engine):
     def setUp(self):
         self.setup_engine()
         self.path = os.path.join(self.dir, NAME)
+
+    def test_aux_buses_and_sends_go_to_matape_and_survive_a_restart(self):
+        woke = threading.Event()
+        self.engine.on_aux = woke.set
+        self.engine.sync(self.one(), 0.0)
+        self.engine.set_sends(2, {(0, 0): 0.5, (0, 1): 0.25})
+        lines = self.procs[0].lines
+        self.assertEqual([l for l in lines if l.split()[0] in ('aux', 'send')],
+                         ['aux 2', 'send 0 0 0.5000', 'send 0 1 0.2500'])
+        self.assertTrue(woke.wait(3))                                  # bus registrati: i collegamenti JACK si rifanno
+        self.engine.set_sends(2, {(0, 0): 0.75, (0, 1): 0.25})         # trascinamento: un solo comando
+        self.assertEqual(lines[-1], 'send 0 0 0.7500')
+        self.engine.set_sends(1, {(0, 0): 0.75})                       # un bus in meno: niente `send` per il bus tolto
+        self.assertEqual(lines[-1], 'aux 1')
+        self.engine._kill()
+        self.engine.sync(self.one(), 0.0)                              # matape riparte: i bus tornano
+        again = [l for l in self.procs[1].lines if l.split()[0] in ('aux', 'send')]
+        self.assertEqual(again, ['aux 1', 'send 0 0 0.7500'])
 
     def one(self, start=0.0, gain=1.0, path=None):
         return {0: (((path or self.path, start, 0.0, 1.0),), gain)}

@@ -109,6 +109,68 @@ int main(void) {
     play(t, 32);                                                    /* continua da dove era */
     assert(s16(L[0]) == 1632 + 2532);
 
+    /* send: traccia 0 (mono, 100 + k) con livello 0.5 sul bus 1: meta' del segnale post-gain su quel bus, nulla sugli altri */
+    {
+        static float AL[4][64], AR[4][64];
+        float *ax[8];
+        for (int b = 0; b < 4; b++) { ax[2 * b] = AL[b]; ax[2 * b + 1] = AR[b]; }
+        tape_clear(t, 3);                                           /* resta solo la traccia 0 */
+        atomic_store(&t->send[0][1], 0.5f);
+        atomic_store(&t->gain[0], 2.0f);
+        tape_reset(t, 500);                                         /* reset prende il volume e il send senza rampa */
+        while (tape_fill(t)) { }
+        memset(AL, 0, sizeof AL); memset(AR, 0, sizeof AR);
+        tape_mix_aux(t, L, R, 32, 1.0f, 1.0f, ax, 4);
+        assert(s16(L[0]) == 1200 && s16(AL[1][0]) == 600 && s16(AR[1][0]) == 600);   /* (100 + 500) * 2 * 0.5 */
+        assert(s16(AL[1][31]) == s16(L[31] * 0.5f));
+        for (int b = 0; b < 4; b++)
+            if (b != 1) for (int j = 0; j < 32; j++) assert(AL[b][j] == 0 && AR[b][j] == 0);
+        /* bus non attivi (n_aux = 1): il bus 1 non e' toccato */
+        memset(AL, 0, sizeof AL); memset(AR, 0, sizeof AR);
+        tape_mix_aux(t, L, R, 32, 1.0f, 1.0f, ax, 1);
+        assert(AL[1][0] == 0 && AL[0][0] == 0);
+        /* livello 0: non tocca niente */
+        atomic_store(&t->send[0][1], 0.0f);
+        tape_reset(t, 500);
+        while (tape_fill(t)) { }
+        memset(AL, 0, sizeof AL); memset(AR, 0, sizeof AR);
+        tape_mix_aux(t, L, R, 32, 1.0f, 1.0f, ax, 4);
+        for (int b = 0; b < 4; b++) for (int j = 0; j < 32; j++) assert(AL[b][j] == 0 && AR[b][j] == 0);
+        assert(s16(L[0]) == 1200);                                  /* e il mix principale e' lo stesso */
+        /* gain 0: azzera anche il send */
+        atomic_store(&t->send[0][2], 1.0f);
+        atomic_store(&t->gain[0], 0.0f);
+        tape_reset(t, 500);
+        while (tape_fill(t)) { }
+        memset(AL, 0, sizeof AL); memset(AR, 0, sizeof AR);
+        tape_mix_aux(t, L, R, 32, 1.0f, 1.0f, ax, 4);
+        for (int b = 0; b < 4; b++) for (int j = 0; j < 32; j++) assert(AL[b][j] == 0 && AR[b][j] == 0);
+        /* rampa: da 0 a 1 sul blocco, senza salti (monotona, parte da 0) */
+        atomic_store(&t->gain[0], 1.0f);
+        tape_reset(t, 500);
+        atomic_store(&t->send[0][2], 0.0f);
+        tape_reset(t, 500);                                         /* parte da 0 */
+        while (tape_fill(t)) { }
+        memset(AL, 0, sizeof AL); memset(AR, 0, sizeof AR);
+        atomic_store(&t->send[0][2], 1.0f);
+        tape_mix_aux(t, L, R, 32, 1.0f, 1.0f, ax, 4);
+        assert(AL[2][0] == 0 && AL[2][16] > 0 && AL[2][16] < L[16] && AL[2][31] > AL[2][16] && AL[2][31] < L[31]);
+        /* con EQ attivo il send prende il segnale dopo l'EQ (uguale al mix con volume 1) */
+        eq_set(&t->eq[0], (double)RATE, 6.0, 0.0, 0.0);
+        eq_snap(&t->eq[0]);
+        atomic_store(&t->send[0][2], 0.5f);
+        tape_reset(t, 500);
+        while (tape_fill(t)) { }
+        memset(AL, 0, sizeof AL); memset(AR, 0, sizeof AR);
+        tape_mix_aux(t, L, R, 32, 1.0f, 1.0f, ax, 4);
+        for (int j = 0; j < 32; j++) assert(fabsf(AL[2][j] - 0.5f * L[j]) < 1e-6f);
+        eq_set(&t->eq[0], (double)RATE, 0.0, 0.0, 0.0);
+        eq_snap(&t->eq[0]);
+        for (int b = 0; b < 4; b++) atomic_store(&t->send[0][b], 0.0f);
+        atomic_store(&t->gain[0], 1.0f);
+        tape_reset(t, 0);
+    }
+
     /* oltre la fine: silenzio, non errore */
     tape_reset(t, 20000);
     play(t, 64);

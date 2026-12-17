@@ -16,10 +16,12 @@
     var api = MS.api, state = MS.state, units = MS.units, partPanel = MS.partPanel, library = MS.library;
 
     var VIEWS = ['live', 'studio', 'editor'];
+    // Il Mixer e' dentro Suona dal 2026-12-15: i vecchi link (#mixer, prefs.lastView) aprono Suona sulla Console.
+    var ALIAS = { mixer: 'live' };
     // Vista predefinita: Suona (ui-live l'ha resa operativa). Una vista scelta in precedenza (prefs.lastView) o
     // l'hash dell'URL hanno la precedenza.
     var DEFAULT_VIEW = 'live';
-    var PANELS = ['library', 'settings', 'routing', 'organ', 'organ-console'];
+    var PANELS = ['library', 'settings', 'organ', 'organ-console'];   // i Collegamenti sono la Patchbay del mixer di Suona
 
     var currentView = null;
     var openPanelName = null;
@@ -33,6 +35,7 @@
 
     /* ── Viste ─────────────────────────────────────────────────────────── */
     function showView(view) {
+        if (ALIAS[view]) view = ALIAS[view];
         if (VIEWS.indexOf(view) < 0) return false;
         var prev = currentView;
         VIEWS.forEach(function (v) {
@@ -42,7 +45,7 @@
         currentView = view;
         doc.body.setAttribute('data-view', view);
         // L'editor e' una sottovista di Studio: la voce di navigazione evidenziata resta Studio.
-        var navView = view === 'live' ? 'live' : 'studio';
+        var navView = view === 'editor' ? 'studio' : view;
         var buttons = doc.querySelectorAll('[data-view-target]');
         for (var i = 0; i < buttons.length; i++) {
             var on = buttons[i].getAttribute('data-view-target') === navView;
@@ -73,6 +76,13 @@
     }
 
     function openPanel(name, section) {
+        // Vecchio pannello Collegamenti: ora e' la Patchbay del mixer di Suona.
+        if (name === 'routing') {
+            closePanel();
+            showView('live');
+            doc.dispatchEvent(new root.CustomEvent('matsynth:mixermode', { detail: { mode: 'patch' } }));
+            return true;
+        }
         if (PANELS.indexOf(name) < 0) return false;
         var panel = $('ms-panel-' + name);
         if (!panel) return false;
@@ -412,7 +422,8 @@
         wireUi();
         renderConnection(); renderTransport(); renderDirty();
         var hash = (root.location && root.location.hash || '').replace('#', '');
-        var start = VIEWS.indexOf(hash) >= 0 ? hash : state.getPref('lastView', DEFAULT_VIEW);
+        var start = ALIAS[hash] || (VIEWS.indexOf(hash) >= 0 ? hash : state.getPref('lastView', DEFAULT_VIEW));
+        start = ALIAS[start] || start;
         showView(VIEWS.indexOf(start) >= 0 ? start : DEFAULT_VIEW);
         wireSocket();
     }

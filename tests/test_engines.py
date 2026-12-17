@@ -76,6 +76,36 @@ class HubTest(unittest.TestCase):
         self.assertIsNone(self.hub.status('dx7'))
         self.assertEqual(self.hub.status('organ'), 'loading')
 
+    def test_known_pid_is_checked_without_scanning_proc(self):
+        scans = []
+        w = self.w
+        hub = w.hub(('dx7',), pid_ok=lambda pid, name: w.alive.get(pid) == name)
+        real = hub._pids
+        hub._pids = lambda name: scans.append(name) or real(name)
+        w.wanted = {'dx7'}
+        hub.tick()                                               # avvio
+        hub.tick()                                               # primo controllo: il pid non e' noto -> scansione
+        n = len(scans)
+        for _ in range(5):
+            hub.tick()
+        self.assertEqual(len(scans), n)                          # poi basta il pid noto
+        self.assertEqual(hub.phase('dx7'), 'ready')
+        w.alive.clear()                                          # morto: se ne accorge e riprova
+        hub.tick()
+        self.assertEqual(hub.phase('dx7'), 'failed')
+        self.assertGreater(len(scans), n)                        # la scansione completa solo alla morte
+
+    def test_reused_pid_of_another_program_is_not_the_engine(self):
+        w = self.w
+        hub = w.hub(('dx7',), pid_ok=lambda pid, name: w.alive.get(pid) == name)
+        w.wanted = {'dx7'}
+        hub.tick()
+        hub.tick()
+        (pid,) = w.alive
+        w.alive[pid] = 'altro'                                   # stesso pid, un altro programma
+        hub.tick()
+        self.assertEqual(hub.phase('dx7'), 'failed')
+
     def test_stops_only_after_the_linger(self):
         self.w.wanted = {'organ'}
         self.hub.tick()

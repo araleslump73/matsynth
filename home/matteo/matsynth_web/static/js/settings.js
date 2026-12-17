@@ -218,16 +218,6 @@
         return Math.round(period * periods / rate * 10000) / 10;
     }
 
-    // Coppie di uscite consecutive di una scheda con `channels` canali ("1,2", "3,4", ...). Con canali
-    // sconosciuti (0) resta la sola 1-2; `keep` (il valore salvato) e' sempre tra le scelte.
-    function outputPairs(channels, keep) {
-        var pairs = [];
-        var n = channels >= 2 ? Math.min(channels, 64) : 2;
-        for (var a = 1; a + 1 <= n; a += 2) pairs.push(a + ',' + (a + 1));
-        if (keep && pairs.indexOf(keep) < 0) pairs.push(keep);
-        return pairs;
-    }
-
     // Solo i campi cambiati, nella forma di POST /api/save_hardware.
     function engineChanges(view, form) {
         var body = {};
@@ -238,110 +228,9 @@
         return body;
     }
 
-    // Matrice dei collegamenti audio (GET/POST /api/audio_routes, jack_routes.py). Una riga per coppia di
-    // uscite, una colonna per sorgente; {fluidsynth: ["1,2"], mug73: ["3,4"]}.
-    var ROUTE_SOURCES = [{ id: 'fluidsynth', label: 'FluidSynth' }, { id: 'mug73', label: 'Mug-73' },
-        { id: 'organ', label: tx('live.organo') }, { id: 'epiano', label: tx('live.piano_elettrico') }, { id: 'solina', label: 'Solina' }, { id: 'dx7', label: 'DX7' },
-        { id: 'cguitar', label: tx('guitar.classica') }, { id: 'matape', label: tx('audio.tracce_audio') }];
-    var PAIR_RE = /^(\d{1,2}),(\d{1,2})$/;
-
-    function validPair(p) {
-        var m = typeof p === 'string' ? PAIR_RE.exec(p) : null;
-        return !!m && +m[1] % 2 === 1 && +m[1] < 64 && +m[2] === +m[1] + 1;
-    }
-    // Destinazione: coppia stereo ("3,4") o uscita singola in mono ("3").
-    function validDest(p) { return validPair(p) || (typeof p === 'string' && /^[1-9]\d?$/.test(p) && +p <= 64); }
-    function pairStart(p) { return +p.split(',')[0]; }
-    function sortPairs(list) {
-        return list.filter(function (p, i) { return list.indexOf(p) === i; }).sort(function (a, b) {
-            return pairStart(a) - pairStart(b) || (a.indexOf(',') < 0 ? 1 : 0) - (b.indexOf(',') < 0 ? 1 : 0);
-        });
-    }
-    function pairLabel(p) { return p.indexOf(',') < 0 ? p + ' ' + tx('settings.mono') : p.replace(',', '–'); }
-
-    function routesView(body) {
-        var b = isObj(body) ? body : {};
-        var j = isObj(b.jack) ? b.jack : {};
-        var live = isObj(j.live) ? j.live : {};
-        var routes = {};
-        var sources = ROUTE_SOURCES.map(function (s) {
-            var r = isObj(b.routes) && Array.isArray(b.routes[s.id]) ? b.routes[s.id].filter(validDest) : [];
-            routes[s.id] = sortPairs(r);
-            var l = isObj(live[s.id]) ? live[s.id] : {};
-            return { id: s.id, label: s.label, present: l.present === true,
-                     live: Array.isArray(l.pairs) ? sortPairs(l.pairs.filter(validDest)) : [], irregular: l.irregular === true };
-        });
-        return {
-            routes: routes, sources: sources, mug73: b.mug73 === true, organ: b.organ === true, epiano: b.epiano === true, solina: b.solina === true, dx7: b.dx7 === true,
-            cguitar: b.cguitar === true,
-            jack: { running: j.running === true, rate: +j.rate || 0, buffer: +j.buffer || 0, outputs: +j.outputs || 0 }
-        };
-    }
-
-    // Righe della matrice: le coppie della scheda (JACK attivo: uscite reali; altrimenti i canali della scheda
-    // scelta) piu' quelle salvate che la scheda non ha, segnate `extra`.
-    function pairRows(channels, routes, mono) {
-        var rows = outputPairs(channels).map(function (p) { return { pair: p, extra: false }; });
-        if (mono) {
-            var n = channels >= 2 ? Math.min(channels, 64) : 2;
-            for (var i = 1; i <= n; i++) rows.push({ pair: String(i), extra: false });
-        }
-        var have = rows.map(function (r) { return r.pair; });
-        var saved = [];
-        Object.keys(routes || {}).forEach(function (k) { (routes[k] || []).forEach(function (p) { saved.push(p); }); });
-        sortPairs(saved).forEach(function (p) { if (have.indexOf(p) < 0) rows.push({ pair: p, extra: true }); });
-        return rows;
-    }
-
-    function copyRoutes(routes) {
-        var out = {};
-        Object.keys(routes || {}).forEach(function (k) { out[k] = (routes[k] || []).slice(); });
-        return out;
-    }
-
-    function toggleRoute(routes, src, pair) {
-        var out = copyRoutes(routes);
-        var list = out[src] || [];
-        var i = list.indexOf(pair);
-        if (i >= 0) list.splice(i, 1); else list.push(pair);
-        out[src] = sortPairs(list);
-        return out;
-    }
-
-    function samePairs(a, b) { return sortPairs(a || []).join(' ') === sortPairs(b || []).join(' '); }
-
-    // Solo le sorgenti cambiate, nella forma di POST /api/audio_routes.
-    function routesDiff(saved, edited) {
-        var out = {};
-        Object.keys(edited || {}).forEach(function (k) { if (!samePairs((saved || {})[k], edited[k])) out[k] = edited[k].slice(); });
-        return out;
-    }
-
-    // Riepilogo leggibile: cosa esce da ogni coppia, e le sorgenti che non escono da nessuna parte.
-    function routesSummary(routes, sources) {
-        var by = {}, silent = [];
-        sources.forEach(function (s) {
-            var r = routes[s.id] || [];
-            if (!r.length) silent.push(s.label);
-            r.forEach(function (p) { (by[p] = by[p] || []).push(s.label); });
-        });
-        var lines = sortPairs(Object.keys(by)).map(function (p) { return { pair: p, labels: by[p] }; });
-        return { lines: lines, silent: silent };
-    }
-
-    // Sorgenti in funzione con collegamenti reali diversi da quelli salvati (o fatti a mano con altri strumenti).
-    function liveMismatch(view) {
-        if (!view.jack.running) return [];
-        return view.sources.filter(function (s) {
-            return s.present && (s.irregular || !samePairs(s.live, view.routes[s.id]));
-        }).map(function (s) { return s.id; });
-    }
-
     var api = {
         SECTIONS: SECTIONS, ALIAS_RE: ALIAS_RE, RESTART_DOWN_WAIT_MS: RESTART_DOWN_WAIT_MS, RESTART_TOTAL_MS: RESTART_TOTAL_MS,
-        engineView: engineView, latencyMs: latencyMs, outputPairs: outputPairs, engineChanges: engineChanges,
-        routesView: routesView, pairRows: pairRows, toggleRoute: toggleRoute, routesDiff: routesDiff,
-        routesSummary: routesSummary, liveMismatch: liveMismatch, validPair: validPair, validDest: validDest,
+        engineView: engineView, latencyMs: latencyMs, engineChanges: engineChanges,
         validateAlias: validateAlias, portStatusInfo: portStatusInfo, descriptorLabel: descriptorLabel,
         portChoices: portChoices, deviceBody: deviceBody, networkView: networkView,
         wifiPasswordError: wifiPasswordError, wifiFormError: wifiFormError, netUrls: netUrls,
@@ -705,133 +594,11 @@
             load();
         }
 
-        /* ── Matrice dei collegamenti audio (JACK) ──────────────────────── */
-        // Un tocco prepara il cambio (casella tratteggiata), "Applica" lo salva e, se JACK gira, lo esegue
-        // subito senza riavviare. Le scelte si leggono sempre anche come testo (riepilogo), non solo dal colore.
-        function routesCard(host, gen) {
-            var view = null, edited = null, cardChannels = 0, applying = false;
-            var mono = h('input', { type: 'checkbox' });
-            mono.addEventListener('change', function () { draw(); });
-            var head = h('div', { class: 'st-line' }, [h('span', { class: 'st-key', text: 'JACK' }), h('span', { class: 'st-val', text: tx('settings.lettura') })]);
-            var grid = h('div', { class: 'st-matrix-wrap' });
-            var summary = h('div', { class: 'st-matrix-sum', 'aria-live': 'polite' });
-            var out = status();
-            var applyB = btn(tx('settings.applica'), 'st-primary', 'check');
-            var undoB = btn(tx('settings.annulla_modifiche'), 'ms-btn-secondary', 'undo');
-            applyB.disabled = undoB.disabled = true;
-            host.appendChild(card(tx('settings.collegamenti_audio'), [
-                note(tx('settings.da_quale_uscita_della_scheda') +
-                     tx('settings.piu_synth_sulla_stessa_coppia')),
-                head, h('label', { class: 'st-line' }, [mono, h('span', { text: tx('settings.uscite_singole') })]),
-                grid, summary, h('div', { class: 'ms-actions' }, [applyB, undoB]), out]));
-
-            function channels() { return view && view.jack.running && view.jack.outputs ? view.jack.outputs : cardChannels; }
-
-            function draw() {
-                if (!view) return;
-                var j = view.jack;
-                head.textContent = '';
-                head.appendChild(h('span', { class: 'st-key', text: 'JACK' }));
-                head.appendChild(badge(j.running ? { label: tx('settings.attivo'), tone: 'ok' } : { label: tx('settings.non_attivo'), tone: 'dim' }));
-                if (j.running) {
-                    head.appendChild(h('span', { class: 'st-val', text: [(j.rate / 1000).toLocaleString(i18n.locale()) + ' kHz',
-                        j.buffer + tx('settings.campioni'), j.outputs + tx('settings.uscite_3')].join(' · ') }));
-                }
-                var diff = routesDiff(view.routes, edited);
-                var mism = liveMismatch(view);
-                var table = h('table', { class: 'st-matrix' });
-                var hr = h('tr', null, [h('th', { scope: 'col', class: 'st-mx-corner', text: tx('settings.uscite') })]);
-                view.sources.forEach(function (s) {
-                    var engine = s.id !== 'fluidsynth' && s.id !== 'matape';
-                    var off = engine && !view[s.id];                         // non installato
-                    var idle = (s.id === 'matape' || engine) && !s.present;  // parte quando serve: assente e' normale
-                    var sub = !j.running ? '' : off ? tx('settings.non_installato') : idle ? (engine ? tx('settings.a_richiesta') : '') : !s.present ? tx('settings.non_avviato') : mism.indexOf(s.id) >= 0
-                        ? tx('settings.in_uso_3') + (s.live.map(pairLabel).join(', ') || tx('settings.nessuna')) + (s.irregular ? tx('settings.altri') : '') : '';
-                    hr.appendChild(h('th', { scope: 'col', 'data-off': off || (j.running && !s.present && !idle) ? 'true' : null }, [
-                        h('span', { text: s.label }), sub ? h('small', { text: sub }) : null]));
-                });
-                table.appendChild(h('thead', null, [hr]));
-                var tb = h('tbody');
-                pairRows(channels(), edited, mono.checked).forEach(function (row) {
-                    var tr = h('tr', { 'data-extra': row.extra ? 'true' : null }, [
-                        h('th', { scope: 'row' }, [h('span', { text: pairLabel(row.pair) }), row.extra ? h('small', { text: tx('settings.non_sulla_scheda') }) : null])]);
-                    view.sources.forEach(function (s) {
-                        var on = edited[s.id].indexOf(row.pair) >= 0;
-                        var was = view.routes[s.id].indexOf(row.pair) >= 0;
-                        var cell = h('button', {
-                            type: 'button', class: 'st-mx-cell', 'aria-pressed': on ? 'true' : 'false',
-                            'data-pending': on !== was ? 'true' : null,
-                            'aria-label': tx('settings.mx_cell', { source: s.label, pair: pairLabel(row.pair), state: on ? tx('settings.collegato') : tx('settings.scollegato'), pending: on !== was ? tx('settings.da_applicare') : '' })
-                        }, [h('span', { class: 'st-mx-dot', 'aria-hidden': 'true' })]);
-                        cell.addEventListener('click', function () {
-                            edited = toggleRoute(edited, s.id, row.pair);
-                            setStatus(out, '', '');
-                            draw();
-                            var again = grid.querySelector('[data-src="' + s.id + '"][data-pair="' + row.pair + '"]');
-                            if (again) again.focus();
-                        });
-                        cell.setAttribute('data-src', s.id);
-                        cell.setAttribute('data-pair', row.pair);
-                        tr.appendChild(h('td', null, [cell]));
-                    });
-                    tb.appendChild(tr);
-                });
-                table.appendChild(tb);
-                grid.textContent = '';
-                grid.appendChild(table);
-
-                var sum = routesSummary(edited, view.sources);
-                summary.textContent = '';
-                sum.lines.forEach(function (l) {
-                    summary.appendChild(h('p', { class: 'st-line' }, [h('span', { class: 'st-key', text: tx('settings.uscite_2') + pairLabel(l.pair) }),
-                        h('span', { class: 'st-val', text: l.labels.join(' + ') })]));
-                });
-                sum.silent.forEach(function (lbl) { summary.appendChild(h('p', { class: 'st-warn', text: tx('settings.silent_source', { source: lbl }) })); });
-                if (!j.running) summary.appendChild(note(tx('settings.jack_non_e_attivo_si') +
-                    tx('settings.i_collegamenti_salvati_valgono_dal')));
-                var pending = Object.keys(diff).length > 0;
-                applyB.disabled = undoB.disabled = applying || !pending;
-            }
-
-            // Niente busy(): riattiverebbe "Applica" dopo draw() anche senza modifiche in sospeso.
-            applyB.addEventListener('click', function () {
-                if (applying || !view) return;
-                var diff = routesDiff(view.routes, edited);
-                if (!Object.keys(diff).length) return;
-                applying = true;
-                draw();
-                setStatus(out, 'busy', tx('settings.applico_i_collegamenti'));
-                http.request('POST', '/api/audio_routes', { routes: diff }).then(function (r) {
-                        applying = false;
-                        if (gen !== loadGen) return;
-                        if (!r.ok) draw();
-                        if (!r.ok) { setStatus(out, 'error', tx('settings.collegamenti_non_salvati') + errorText(r)); return; }
-                        view = routesView(r.body);
-                        edited = copyRoutes(view.routes);
-                        var a = isObj(r.body.applied) ? r.body.applied : {};
-                        draw();
-                        if (!a.running) setStatus(out, 'ok', tx('settings.salvati_jack_non_e_attivo'));
-                        else if (Array.isArray(a.errors) && a.errors.length) setStatus(out, 'error', tx('settings.salvati_ma_non_applicati_del') + a.errors.join('; ') + '.');
-                        else if (Array.isArray(a.missing) && a.missing.length) setStatus(out, 'warn', tx('settings.applied_missing', { list: a.missing.map(function (k) {
-                            return (ROUTE_SOURCES.filter(function (s) { return s.id === k; })[0] || { label: k }).label; }).join(', ') }));
-                        else setStatus(out, 'ok', tx('settings.collegamenti_applicati_e_salvati'));
-                });
-            });
-            undoB.addEventListener('click', function () {
-                edited = copyRoutes(view.routes);
-                setStatus(out, '', '');
-                draw();
-            });
-
-            http.request('GET', '/api/audio_routes').then(function (r) {
-                if (gen !== loadGen) return;
-                if (!r.ok) { head.lastChild.textContent = tx('settings.non_disponibile'); setStatus(out, 'error', tx('settings.lettura_dei_collegamenti_non_riusc') + errorText(r)); return; }
-                view = routesView(r.body);
-                edited = copyRoutes(view.routes);
-                draw();
-            });
-
-            return { setChannels: function (n) { cardChannels = n; draw(); } };
+        /* ── Collegamenti audio: ora nel Mixer (vista Patchbay) ──────────── */
+        function routesCard(host) {
+            var go = btn(tx('settings.apri_patchbay'), 'st-primary', 'project-diagram');
+            go.addEventListener('click', function () { if (root.MatSynth.shell && root.MatSynth.shell.openPanel) root.MatSynth.shell.openPanel('routing'); });
+            host.appendChild(card(tx('settings.collegamenti_audio'), [note(tx('settings.collegamenti_nel_mixer')), h('div', { class: 'ms-actions' }, [go])]));
         }
 
         /* ── Ingresso di registrazione delle tracce audio (GET/POST /api/audio_input) ── */
@@ -885,7 +652,7 @@
                 field(tx('settings.scheda_audio'), audioSel, 'st-audio')]));
 
             // JACK (FluidSynth instradabile sulle uscite della scheda) e, sopra JACK, il synth Mug-73.
-            var engState = null, channelsOf = {};
+            var engState = null;
             function numSelect(id, values, fmt) {
                 return h('select', { id: id, class: 'ms-select', disabled: true },
                     values.map(function (v) { return h('option', { value: String(v), text: fmt(v) }); }));
@@ -906,7 +673,6 @@
                 [rateSel, periodSel, nperSel].forEach(function (c) { c.disabled = !engState.available; });
             }
             [rateSel, periodSel, nperSel].forEach(function (s) { s.addEventListener('change', drawLatency); });
-            audioSel.addEventListener('change', function () { matrix.setChannels(channelsOf[audioSel.value] || 0); });
             renderInput(host, gen);
 
             host.appendChild(card('JACK', [
@@ -939,7 +705,7 @@
                 note(tx('settings.a_0_db_mug_73')),
                 lvOut]));
             host.appendChild(card(tx('settings.strumenti_a_richiesta'), [note(tx('settings.strumenti_a_richiesta_nota'))]));
-            var matrix = routesCard(host, gen);
+            routesCard(host);
             host.appendChild(card(tx('settings.riavvio'), [
                 note(tx('settings.salvare_riavvia_il_servizio_matsyn')),
                 h('div', { class: 'ms-actions' }, [save]), box, out]));
@@ -964,7 +730,6 @@
                 var problems = [];
                 if (r0.ok) {
                     audioState = deviceListView(r0.body); fill(audioSel, audioState, tx('settings.nessuna_scheda_audio_rilevata'), null);
-                    (r0.body.devices || []).forEach(function (d) { if (isObj(d)) channelsOf[String(d.id)] = +d.channels || 0; });
                     engState = engineView(r0.body);
                     jackWarn.hidden = !engState.fallback;
                     lvSel.value = String(Math.round(engState.mug73_level_db / 2) * 2);
@@ -972,7 +737,6 @@
                     rateSel.value = String(engState.audio_rate);
                     periodSel.value = String(engState.jack_period);
                     nperSel.value = String(engState.jack_periods);
-                    matrix.setChannels(channelsOf[audioSel.value] || 0);
                     drawLatency();
                     drawSwitches();
                     jackNote.textContent = engState.available

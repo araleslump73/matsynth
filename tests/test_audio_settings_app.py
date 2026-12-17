@@ -231,6 +231,18 @@ class AudioSettingsApiTest(unittest.TestCase):
         time.sleep(1.3)
         self.run.assert_not_called()
 
+    def test_new_project_starts_without_effects(self):
+        # gli effetti sono del brano (sound.fx): un progetto nuovo non porta quelli del precedente
+        applied = []
+        orig = self.app._apply_fx
+        self.app._apply_fx = lambda fx: applied.append(fx)
+        try:
+            r = self.client.post('/api/projects/new', json={'discard_changes': True})
+        finally:
+            self.app._apply_fx = orig
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(applied, [{'instances': []}])
+
     def test_new_project_resets_tracks_and_optionally_internal_sounds(self):
         self.client.patch('/api/parts/0', json={'sound': {'bank': 0, 'program': 5, 'name': 'X'}, 'cc': {'73': 10, '7': 90}})
         self.client.patch('/api/parts/2', json={'destination': {'kind': 'external', 'device_alias': 'mug73', 'channel': 2}})

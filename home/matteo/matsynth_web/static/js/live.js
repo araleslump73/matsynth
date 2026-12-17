@@ -321,31 +321,6 @@
         return isFinite(v) && v < -0.3 ? '\u2212' + Math.min(99, -v).toFixed(1) : '';
     }
 
-    /* Larghezza della strip Master Pi (si allarga trascinando il bordo sinistro verso sinistra).
-     * min = la colonna stretta di sempre; wide = il secondo scatto del doppio tocco; oltre CARD_WIDE la scheda effetto
-     * diventa quella grande (preset a chip), oltre RACK FluidSynth va di fianco agli effetti (solo CSS). */
-    var MASTER_W = { min: 188, wide: 460, max: 820, cardWide: 330 };
-    // Larghezza ammessa: dentro [min, max], dove max lascia almeno `room` px alle strip delle parti.
-    function masterWidth(w, avail, room) {
-        var max = Math.min(MASTER_W.max, Math.max(MASTER_W.min, (Number(avail) || 0) - (room === undefined ? 220 : room)));
-        w = Number(w);
-        if (!isFinite(w)) return MASTER_W.min;
-        return Math.round(Math.max(MASTER_W.min, Math.min(max, w)));
-    }
-    // Tasti sulla maniglia: freccia a sinistra allarga (come il trascinamento), Home stretta, End larga al massimo.
-    function masterWidthKey(w, key, shift) {
-        var step = shift ? 80 : 20;
-        switch (key) {
-            case 'ArrowLeft': return w + step;
-            case 'ArrowRight': return w - step;
-            case 'Home': return MASTER_W.min;
-            case 'End': return MASTER_W.max;
-            default: return null;
-        }
-    }
-    // Doppio tocco sulla maniglia: stretta <-> larga.
-    function masterWidthToggle(w) { return w > (MASTER_W.min + MASTER_W.wide) / 2 ? MASTER_W.min : MASTER_W.wide; }
-
     // Tasti del fader (ruolo slider ARIA). Ritorna il nuovo valore o null se il tasto non e' gestito.
     function faderKey(value, key, shift) {
         var step = shift ? 10 : 1;
@@ -1202,97 +1177,16 @@
             }
         });
 
-        /* ── Master interno (F5): strip con tre fader verticali (Volume, Reverb, Chorus) ──
-         * Stesso componente fader delle parti, con scala propria (MASTER[].min/max/step); invio coalescato invariato. */
-        var masterHost = $('lv-master-rows');
+        /* ── Stato della strip Master Pi ──
+         * Il volume generale e' qui; effetti e motore FluidSynth stanno nel Mixer (vista Mixer, striscia Master). */
         var masterStatus = $('lv-master-status');
-        var masterEls = {};
         var masterTimer = null;
-        var masterDrag = null;                    // chiave dell'effetto sotto il dito
         function masterSay(msg, kind) {
             masterStatus.setAttribute('data-kind', kind || 'info');
             masterStatus.textContent = msg ? (kind === 'error' ? tx('live.errore') : kind === 'warn' ? tx('live.attenzione') : '') + msg : '';
             root.clearTimeout(masterTimer);
             if (msg && kind !== 'error' && kind !== 'warn') masterTimer = root.setTimeout(function () { masterStatus.textContent = ''; }, 4000);
         }
-        var masterValues = masterFromState(null);
-        var coal = pp.createCoalescer(function (key, val) {
-            api.command('effect_update', { type: key, val: val }, { method: 'GET', url: '/set_effect/' + encodeURIComponent(key) + '/' + val }).then(function (r) {
-                if (!r.ok) masterSay(pp.errorText(r), 'error');
-            });
-        }, pp.THROTTLE_MS);
-
-        var MASTER_SHORT = { gain: 'Vol', 'reverb.level': 'Rev', 'chorus.level': 'Cho' };
-        MASTER.forEach(function (d) {
-            var fill = h('span', { class: 'lv-fader-fill' });
-            var fader = h('div', { class: 'lv-fader lv-fader-master', role: 'slider', tabindex: '0', 'data-eff': d.key,
-                'aria-valuemin': String(d.min), 'aria-valuemax': String(d.max), 'aria-valuenow': String(d.def), 'aria-orientation': 'vertical',
-                'aria-label': d.label + tx('live.fluidsynth') }, [h('span', { class: 'lv-fader-track' }, [fill]), h('span', { class: 'lv-fader-thumb' })]);
-            var val = h('span', { class: 'lv-fader-val', text: formatMaster(d, d.def) });
-            masterHost.appendChild(h('div', { class: 'lv-master-ch' }, [h('span', { class: 'lv-master-lbl', 'aria-hidden': 'true', text: MASTER_SHORT[d.key] || d.label }), fader, val]));
-            masterEls[d.key] = { fader: fader, val: val, def: d, v: null };
-        });
-        function showMaster(key, value, known) {
-            var m = masterEls[key];
-            if (m.v !== value) {
-                m.v = value;
-                m.fader.style.setProperty('--v', masterFraction(m.def, value).toFixed(3));
-                m.fader.setAttribute('aria-valuenow', String(value));
-            }
-            var t = formatMaster(m.def, value) + (known === false ? '?' : '');
-            setText(m.val, t);
-            m.val.title = known === false ? tx('live.valore_non_letto_dal_server') : '';
-        }
-        function drawMaster() {
-            MASTER.forEach(function (d) {
-                if (masterDrag === d.key) return;
-                var v = masterValues[d.key];
-                showMaster(d.key, v.value, v.known);
-            });
-        }
-        function setMaster(key, v, final) {
-            masterValues[key] = { value: v, known: true };
-            showMaster(key, v, true);
-            coal.push(key, v, null, !!final);
-        }
-        function grabMaster(pt) {
-            var f = pt.target.closest('.lv-fader'), key = f.getAttribute('data-eff');
-            masterDrag = key;
-            if (f.setPointerCapture) { try { f.setPointerCapture(pt.pointerId); } catch (err) { /* puntatore gia' rilasciato */ } }
-            setMaster(key, masterFromFraction(masterEls[key].def, faderFraction(pt.clientY, f.getBoundingClientRect())), false);
-        }
-        var masterTouch = touchGate(masterHost, grabMaster);
-        masterHost.addEventListener('pointerdown', function (e) {
-            var f = e.target.closest ? e.target.closest('.lv-fader') : null;
-            if (!f) return;
-            e.preventDefault();
-            if (masterTouch && e.pointerType === 'touch') { masterTouch.down(e); return; }
-            grabMaster(e);
-        });
-        masterHost.addEventListener('pointermove', function (e) {
-            if (!masterDrag) return;
-            var m = masterEls[masterDrag];
-            setMaster(masterDrag, masterFromFraction(m.def, faderFraction(e.clientY, m.fader.getBoundingClientRect())), false);
-        });
-        function endDrag() {
-            if (!masterDrag) return;
-            var key = masterDrag;
-            masterDrag = null;
-            setMaster(key, masterValues[key].value, true);     // valore finale garantito
-        }
-        masterHost.addEventListener('pointerup', endDrag);
-        masterHost.addEventListener('pointercancel', endDrag);
-        masterHost.addEventListener('lostpointercapture', endDrag);
-        masterHost.addEventListener('keydown', function (e) {
-            var key = e.target.getAttribute ? e.target.getAttribute('data-eff') : null;
-            if (!key) return;
-            var m = masterEls[key];
-            var nv = masterKey(m.def, masterValues[key].value, e.key, e.shiftKey);
-            if (nv === null) return;
-            e.preventDefault();
-            e.stopPropagation();
-            setMaster(key, nv, true);
-        });
 
         /* ── Volume generale (stadio Master di matfx, master_link.py) ──
          * Tutto cio' che esce su 1-2 passa da qui: volume in dB e limitatore. Spento non costa nulla al Pi (le sorgenti vanno
@@ -1441,200 +1335,16 @@
             });
         }
 
-        /* ── Effetti (EQ e riverbero di matfx, istanze libere) ──
-         * Una pastiglia per effetto: nome, chi ci entra, LED acceso. Un tocco apre la sua scheda sotto (una alla volta, per
-         * non allargare la strip): manopole, accensione, livelli dei send e preset (fx_card.js). Si creano e collegano nella
-         * patchbay (finestra Collegamenti). Senza matfx (JACK spento, non installato) le schede restano spente e dicono perche'. */
-        var FX_COLORS = root.MatSynth.fxPedals.COLORS, FX_ICONS = root.MatSynth.fxPedals.ICONS;
-        var fxListEl = $('lv-fx-list'), fxCardEl = $('lv-fx-card');
-        var fx = { list: [], available: false, open: null, card: null, cardSig: null, labels: {}, active: [], wide: false };
-
-        /* ── Larghezza della strip Master Pi ──
-         * La maniglia sul bordo sinistro si trascina (verso sinistra = piu' larga); doppio tocco = stretta/larga; frecce da
-         * tastiera. La larghezza resta nelle preferenze. Oltre MASTER_W.cardWide la scheda effetto e' quella grande
-         * (manopole piu' grandi, preset a chip); il resto del layout lo fanno le container query di live.css. */
-        var masterEl = $('lv-master'), grip = $('lv-master-grip'), wBadge = $('lv-master-wbadge');
-        var mw = { w: MASTER_W.min, drag: null, lastTap: 0, badgeTimer: null };
-        function masterAvail() { var r = masterEl && masterEl.parentNode; return (r && r.clientWidth) || 99999; }   // nascosta: nessun limite
-        function applyMasterW(w, save) {
-            if (!masterEl) return;
-            mw.w = masterWidth(w, masterAvail());
-            masterEl.style.setProperty('--lvm-w', mw.w + 'px');
-            grip.setAttribute('aria-valuenow', String(mw.w));
-            grip.setAttribute('aria-valuetext', mw.w + ' px');
-            if (save) state.setPref('liveMasterW', mw.w);
-            fxTier();
-        }
-        function flashBadge() {
-            if (!wBadge) return;
-            wBadge.textContent = mw.w + ' px';
-            masterEl.classList.add('is-sizing');
-            root.clearTimeout(mw.badgeTimer);
-            if (!mw.drag) mw.badgeTimer = root.setTimeout(function () { masterEl.classList.remove('is-sizing'); }, 700);
-        }
-        if (masterEl && grip) {
-            grip.setAttribute('aria-valuemin', String(MASTER_W.min));
-            grip.setAttribute('aria-valuemax', String(MASTER_W.max));
-            grip.addEventListener('pointerdown', function (e) {
-                if (e.button !== undefined && e.button !== 0) return;
-                e.preventDefault();
-                mw.drag = { x: e.clientX, w: masterEl.getBoundingClientRect().width, moved: false };
-                if (grip.setPointerCapture) { try { grip.setPointerCapture(e.pointerId); } catch (err) { /* gia' rilasciato */ } }
-                masterEl.classList.add('is-resizing');
-                flashBadge();
-            });
-            grip.addEventListener('pointermove', function (e) {
-                if (!mw.drag) return;
-                var dx = mw.drag.x - e.clientX;
-                if (!mw.drag.moved && Math.abs(dx) < 3) return;
-                mw.drag.moved = true;
-                applyMasterW(mw.drag.w + dx, false);
-                flashBadge();
-            });
-            var endGrip = function (e) {
-                if (!mw.drag) return;
-                var moved = mw.drag.moved;
-                mw.drag = null;
-                masterEl.classList.remove('is-resizing');
-                if (moved) { applyMasterW(mw.w, true); mw.lastTap = 0; }
-                else if (e && e.type === 'pointerup') {
-                    var now = Date.now();
-                    if (now - mw.lastTap < 350) { mw.lastTap = 0; applyMasterW(masterWidthToggle(mw.w), true); }
-                    else mw.lastTap = now;
-                }
-                flashBadge();
-            };
-            grip.addEventListener('pointerup', endGrip);
-            grip.addEventListener('pointercancel', endGrip);
-            grip.addEventListener('lostpointercapture', endGrip);
-            grip.addEventListener('keydown', function (e) {
-                var nw = masterWidthKey(mw.w, e.key, e.shiftKey);
-                if (nw === null) return;
-                e.preventDefault();
-                e.stopPropagation();
-                applyMasterW(nw, true);
-                flashBadge();
-            });
-            if (root.ResizeObserver) new root.ResizeObserver(function () { fxTier(); }).observe(masterEl);
-            root.addEventListener('resize', function () { if (!mw.drag) applyMasterW(state.getPref('liveMasterW', MASTER_W.min), false); });
-            applyMasterW(state.getPref('liveMasterW', MASTER_W.min), false);
-        }
-        // Scheda grande o compatta secondo la larghezza vera (sul telefono la strip e' larga quanto lo schermo).
-        function fxTier() {
-            if (!masterEl) return;
-            var w = masterEl.clientWidth;
-            if (!w) return;                                   // vista nascosta: si decide quando si vede
-            var wide = w >= MASTER_W.cardWide;
-            if (wide !== fx.wide) { fx.wide = wide; drawFx(); }
-        }
-        // Accensione dalla pastiglia, senza aprire la scheda. Se il server dice no si torna indietro.
-        function fxPower(i) {
-            if (!fx.available) { fxBlocked(); return; }
-            var on = !i.on;
-            i.on = on;
-            drawFx();
-            api.request('POST', '/api/fx/' + encodeURIComponent(i.id), { on: on }).then(function (r) {
-                if (r.ok) return;
-                i.on = !on;
-                masterSay(fxName(i, fx.list) + ': ' + pp.errorText(r), 'error');
-                drawFx();
-            });
-        }
-        function fxName(inst, list) {
-            if (inst.name) return inst.name;
-            var same = list.filter(function (i) { return i.type === inst.type; });
-            var base = inst.type === 'eq' ? 'EQ' : inst.type === 'rev' ? tx('live.rev_titolo') : root.MatSynth.fxPedals.baseName(inst.type, tx);
-            return same.length > 1 ? base + ' ' + inst.id.replace(/^\D+/, '') : base;
-        }
-        function fxLabelOf(src) { return fx.labels[src] || src; }
-        function fxSummary(i) {
-            if (i.mode === 'send') {
-                var s = Object.keys(i.sends || {}).filter(function (k) { return i.sends[k] > 0; });
-                return s.length ? 'send · ' + s.map(function (k) { return fxLabelOf(k) + ' ' + Math.round(i.sends[k] * 100) + '%'; }).join(', ') : tx('live.fx_scollegato');
-            }
-            return (i.sources || []).length ? i.sources.map(fxLabelOf).join(', ') : tx('live.fx_scollegato');
-        }
-        function fxBlocked() { masterSay(tx('live.fx_non_disponibile'), 'warn'); }
-        function drawFx() {
-            if (!fxListEl) return;
-            var list = fx.list;
-            if (fx.open && !list.some(function (i) { return i.id === fx.open; })) fx.open = null;
-            fxListEl.textContent = '';
-            var focused = doc.activeElement && fxListEl.contains(doc.activeElement) ? doc.activeElement.getAttribute('data-fx-focus') : null;
-            list.forEach(function (i) {
-                var open = fx.open === i.id, name = fxName(i, list);
-                // Pastiglia: un tocco apre/chiude la scheda; l'interruttore a destra accende/spegne senza aprirla.
-                var b = h('button', { type: 'button', class: 'lv-fx-pill', 'aria-expanded': open ? 'true' : 'false', 'data-fx-focus': i.id + ':open',
-                    title: name + ' · ' + fxSummary(i) }, [
-                    h('span', { class: 'lv-fx-ico', 'aria-hidden': 'true' }, [h('i', { class: 'fas ' + (FX_ICONS[i.type] || 'fa-magic') })]),
-                    h('span', { class: 'lv-fx-txt' }, [h('span', { class: 'lv-fx-name', text: name }), h('span', { class: 'lv-fx-sum', text: fxSummary(i) })]),
-                    h('i', { class: 'fas fa-chevron-down lv-fx-chev', 'aria-hidden': 'true' })]);
-                b.addEventListener('click', function () { fx.open = open ? null : i.id; drawFx(); });
-                var pw = h('button', { type: 'button', class: 'lv-fx-pwr', 'aria-pressed': i.on ? 'true' : 'false', 'data-fx-focus': i.id + ':pwr',
-                    'aria-label': tx('live.fx_accendi', { nome: name }), title: tx('live.fx_accendi', { nome: name }) },
-                    [h('span', { class: 'lv-fx-led', 'aria-hidden': 'true' }), h('i', { class: 'fas fa-power-off', 'aria-hidden': 'true' })]);
-                pw.addEventListener('click', function () { fxPower(i); });
-                var unit = h('div', { class: 'lv-fx-unit' + (i.on ? ' is-on' : '') + (open ? ' is-open' : '') + (fx.available ? '' : ' is-off-line') }, [b, pw]);
-                unit.style.setProperty('--fc', FX_COLORS[i.type] || '#8892a6');
-                fxListEl.appendChild(unit);
-            });
-            var link = h('button', { type: 'button', class: 'lv-fx-link', 'data-fx-focus': 'link' }, [h('i', { class: 'fas fa-project-diagram', 'aria-hidden': 'true' }), ' ' + tx(list.length ? 'live.fx_collega' : 'live.fx_aggiungi')]);
-            link.addEventListener('click', function () { if (MS.shell && MS.shell.openPanel) MS.shell.openPanel('routing'); });
-            fxListEl.appendChild(link);
-            if (focused) { var back = fxListEl.querySelector('[data-fx-focus="' + focused + '"]'); if (back) back.focus(); }   // il ridisegno non perde il fuoco
-
-            var inst = list.filter(function (i) { return i.id === fx.open; })[0];
-            fxCardEl.style.setProperty('--fc', inst ? FX_COLORS[inst.type] || '#8892a6' : 'transparent');
-            var sig = inst ? inst.id + '|' + fxName(inst, list) + '|' + (fx.wide ? 'w' : 'c') : null;
-            if (sig !== fx.cardSig) {
-                if (fx.card && fx.card.destroy) fx.card.destroy();
-                fx.card = null;
-                fx.cardSig = null;
-                fxCardEl.textContent = '';
-                if (inst) {
-                    fx.card = root.MatSynth.fxCard.create({ inst: inst, title: fxName(inst, list), api: api, say: masterSay, onBlocked: fxBlocked,
-                        errorText: pp.errorText, presets: true, sourceLabel: fxLabelOf, compact: !fx.wide,
-                        modeSwitch: true, sendSources: function () { return fx.active.slice(); },
-                        onToggle: function (on) { inst.on = on; drawFx(); } });
-                    fxCardEl.appendChild(fx.card.el);
-                }
-                fx.cardSig = sig;                          // solo a scheda creata: un errore non deve bloccare la riapertura
-            }
-            if (fx.card && inst) fx.card.update(inst, fx.available);
-        }
-        function loadFx() {
-            api.request('GET', '/api/fx').then(function (r) {
-                var b = r.ok && r.body && typeof r.body === 'object' && Array.isArray(r.body.instances) ? r.body : null;
-                if (!b) return;
-                fx.available = !!b.available;
-                fx.list = b.instances;
-                (b.sources || []).forEach(function (x) { fx.labels[x.id] = x.label; });
-                fx.active = Array.isArray(b.active) ? b.active : (b.sources || []).map(function (x) { return x.id; });
-                drawFx();
-            });
-        }
-
-        function loadMaster() {
-            loadFx();
-            loadOut();
-            api.request('GET', '/get_state').then(function (r) {
-                if (!r.ok || !r.body || typeof r.body !== 'object') { masterSay(tx('live.valori_master_non_letti') + pp.errorText(r), 'warn'); return; }
-                masterValues = masterFromState(r.body);
-                drawMaster();
-            });
-        }
+        function loadMaster() { loadOut(); }
 
         /* ── Aggiornamenti ── */
         function redrawAll() {
             if (!visible()) { stale = true; return; }
             stale = false;
-            drawScenes(); drawParts(); drawMaster();
+            drawScenes(); drawParts();
             panel.refresh();
         }
 
-        if (api.on) api.on('sound_applied', function () { loadMaster(); });
-        doc.addEventListener('matsynth:fxchange', function () { loadFx(); });     // effetti cambiati nella patchbay
-        if (api.on) api.on('fx_changed', function () { loadFx(); });              // ... o da un altro tablet
 
         // Iscrizioni: una sola volta, per tutta la vita della pagina (la vista Suona non viene mai distrutta).
         state.subscribe('scene', function () { if (visible()) drawScenes(); else stale = true; });
@@ -1657,7 +1367,6 @@
         });
         doc.addEventListener('matsynth:viewchange', function (e) {
             // Solo ridisegno locale dai dati gia' in memoria: nessuna richiesta al cambio vista.
-            if (e.detail && e.detail.view === 'live' && masterEl) applyMasterW(state.getPref('liveMasterW', MASTER_W.min), false);   // ora c'e' la larghezza vera
             if (e.detail && e.detail.view === 'live' && stale) redrawAll();
             outPoll();                            // i livelli del volume generale solo con Suona in vista
         });
@@ -1700,6 +1409,6 @@
         organRuns: organRuns, stripOrder: stripOrder, mug73Section: mug73Section, mug73Tab: mug73Tab, MUG73_TABS: MUG73_TABS, freeManual: freeManual, rotorStep: rotorStep, scopePath: scopePath,
         masterFraction: masterFraction, masterFromFraction: masterFromFraction, masterKey: masterKey,
         OUT_DEF: OUT_DEF, outText: outText, meterFraction: meterFraction, grText: grText,
-        MASTER_W: MASTER_W, masterWidth: masterWidth, masterWidthKey: masterWidthKey, masterWidthToggle: masterWidthToggle, shortcutAction: shortcutAction, faderKey: faderKey, recordPlan: recordPlan
+        shortcutAction: shortcutAction, faderKey: faderKey, recordPlan: recordPlan
     };
 });

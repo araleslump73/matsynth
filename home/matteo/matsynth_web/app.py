@@ -53,6 +53,7 @@ import rev_link
 import jack_proc
 import jack_routes
 import master_link
+import mixer_link
 import mug73_link
 import cc_learn
 import epiano_link
@@ -1812,6 +1813,7 @@ def api_fx_delete(fx_id):
     if bad:
         return _respond(err('NOT_FOUND', bad, {'field': 'fx'}, http=404))
     _fx_save_and_route(new)
+    _mixer_reconcile()                        # i send verso l'effetto tolto spariscono dalle tracce
     return jsonify(ok(**_fx_body(new)))
 
 # Patchbay (finestra Collegamenti, come il Graph di qjackctl): un cavo tirato o tolto fra sorgenti, effetti e uscite.
@@ -1862,6 +1864,8 @@ def api_fx_set(fx_id):
         'sends' in data and _send_set(old) != _send_set(inst) and inst['mode'] == 'send')
     if structural:
         _fx_save_and_route(new)
+        if 'mode' in data:
+            _mixer_reconcile()                # un ritorno che non e' piu' send: via i send delle tracce
         return jsonify(ok(**_fx_body(new)))
     _fx_live['list'] = new
     if 'params' in data:
@@ -1877,6 +1881,357 @@ def api_fx_set(fx_id):
             _write_state_atomic(state)
         socketio.emit('fx_changed', {'id': fx_id})
     return jsonify(ok(**_fx_body(new, with_jack=False)))
+
+
+# ── Mixer: send per traccia verso i ritorni di matfx (mixer_link.py) ─────────────────────────────────────────
+# Ogni traccia ha `sends: {fx_id: livello}`; i ritorni sono le istanze matfx in modo 'send' (Riverbero ed Eco nascono
+# al primo send e si spengono a zero). Durante un trascinamento (`save: false`) si aggiorna il livello e parte un solo
+# datagramma (o un comando a matape): il grafo di matfx e i collegamenti JACK si rifanno solo quando cambia la
+# struttura (un ritorno nasce o si spegne, una sorgente passa da/a zero, cambia un bus aux). Niente disco finche'
+# non arriva `save: true`. Dopo ogni modifica l'evento socket `mixer` porta il delta.
+_mixer_lock = threading.RLock()
+_mixer = {'buses': {}, 'pending_audio': {}, 'signature': None, 'src': {}}
+
+
+def _mixer_source(part):
+    """Sorgente audio di una parte MIDI: 'fluidsynth' (interna), la chiave del motore, o l'alias esterno."""
+    d = part['destination']
+    return 'fluidsynth' if d['kind'] == 'internal' else (d['device_alias'] or 'external')
+
+
+def _mixer_tracks(parts=None):
+    """Descrittori (mixer_link) delle tracce MIDI in uso e delle tracce audio, nell'ordine di Studio."""
+    parts = parts if parts is not None else router.get_parts()
+    out = []
+    src = _mixer['src'] = {}                     # cache per il percorso veloce (_mixer_fast)
+    for ch in daw.active_tracks():
+        src[ch] = _mixer_source(parts[ch])
+        out.append({'key': f'm{ch}', 'kind': 'midi', 'n': ch, 'source': src[ch],
+                    'sends': dict(daw.track_sends.get(ch) or {})})
+    for t in daw.audio_tracks:
+        sends = _mixer['pending_audio'].get(t['id'], t.get('sends') or {})
+        out.append({'key': f"a{t['id']}", 'kind': 'audio', 'n': audio_tracks.AUDIO_BASE + t['id'], 'source': 'matape',
+                    'sends': dict(sends)})
+    return out
+
+
+def _mixer_store(tracks, save):
+    """Scrive i send dei descrittori nelle tracce (MIDI: in memoria; audio: dentro matape subito e nel modello solo
+    con `save`, perche' il modello emette tutto lo stato del DAW)."""
+    for t in tracks:
+        if t['kind'] == 'midi':
+            if (daw.track_sends.get(t['n']) or {}) != t['sends']:
+                daw.set_track_sends(t['n'], t['sends'])
+        else:
+            tid = t['n'] - audio_tracks.AUDIO_BASE
+            cur = next((x.get('sends') or {} for x in daw.audio_tracks if x['id'] == tid), {})
+            if save:
+                _mixer['pending_audio'].pop(tid, None)
+                if cur != t['sends']:
+                    daw.audio_update_track(tid, {'sends': dict(t['sends'])})
+            elif cur != t['sends']:
+                _mixer['pending_audio'][tid] = dict(t['sends'])
+
+
+def _mixer_jack(insts):
+    """Grafo a matfx e collegamenti JACK (come _fx_save_and_route, senza scrivere su disco)."""
+    _fx_live['list'] = insts
+    with STATE_LOCK:
+        state = get_last_state()
+    with JACK_LOCK:
+        jack_routes.apply(jack_routes.routes_view(state), fx=insts, with_params=True, master=master_link.view(state))
+    socketio.emit('fx_changed', {})
+
+
+def _mixer_matape(tracks, res):
+    eng = daw.audio_engine
+    if eng is not None:
+        eng.set_sends(mixer_link.aux_count(res['buses']), mixer_link.audio_levels(tracks, res['buses']))
+
+
+def _mixer_view_return(inst):
+    return {'id': inst['id'], 'type': inst['type'], 'name': inst['name'], 'on': inst['on'],
+            'params': dict(inst['params']), 'color': mixer_link.return_color(inst),
+            'default': mixer_link.RETURNS.get(inst['type'], {}).get('name') == inst['name']}
+
+
+def _mixer_commit(insts, tracks, res, save, touch_state=True):
+    """Manda `res` (mixer_link.apply_all) a matfx e matape. -> True se il grafo e' stato rifatto."""
+    _mixer['buses'] = res['buses']
+    _mixer_matape(tracks, res)
+    if res['structural']:
+        if save:
+            _fx_save_and_route(insts)
+        else:
+            _mixer_jack(insts)
+        return True
+    _fx_live['list'] = insts
+    for iid, src, lv in res['levels']:
+        fx_link.send_level(iid, src, lv)
+    if save and touch_state:
+        with STATE_LOCK:
+            state = get_last_state()
+            state['fx'] = fx_link.block(insts)
+            _write_state_atomic(state)
+    return False
+
+
+def _mixer_reconcile(touch=(), prune=True):
+    """Dopo un cambio che non viene dal Mixer (progetto aperto, effetto tolto o cambiato, traccia con altro motore):
+    toglie i send verso ritorni che non ci sono piu' e rifa la compilazione. Economico se non cambia nulla."""
+    try:
+        with _mixer_lock:
+            insts = _fx_current_list()
+            tracks = _mixer_tracks()
+            if prune:
+                for t in tracks:
+                    t['sends'] = mixer_link.prune(t['sends'], insts)
+            res = mixer_link.apply_all(insts, tracks, _mixer['buses'], touch)
+            sig = (tuple((t['key'], t['source'], tuple(sorted(t['sends'].items()))) for t in tracks),
+                   tuple((i['id'], i['mode'], i['on'], tuple(sorted(i['sends'].items()))) for i in insts))
+            if sig == _mixer['signature'] and not res['structural'] and not res['levels']:
+                return False
+            _mixer['signature'] = sig
+            _mixer_store(tracks, save=True)
+            _mixer_commit(res['insts'], tracks, res, save=False)
+            socketio.emit('mixer', {'delta': False, 'reason': 'reconcile'})
+            return True
+    except Exception as e:                          # il mixer non deve mai fermare il resto
+        print(f'[mixer] riallineamento non riuscito: {e}')
+        return False
+
+
+def _mixer_set_cc91(ch, level, save):
+    """Send di una parte FluidSynth al riverbero interno = CC91 della parte: messaggio MIDI subito (come ogni CC delle
+    parti: router.apply_part 'diff'), salvataggio nella parte solo con `save`."""
+    router.send_part_cc(ch, int(mixer_link.REV_CC), mixer_link.cc91(level))    # lo stesso percorso veloce degli slider
+    if save:
+        save_part(router.get_part(ch))
+        notify_parts_changed([ch])
+
+
+def _mixer_fast(n, data):
+    """Percorso veloce del trascinamento (`save: false`): solo il livello di un send che c'e' gia' (da > 0 a > 0) o il
+    CC91 di una parte FluidSynth. Niente copie dello stato, niente compilazione, niente disco, niente evento `mixer`
+    (lo manda il PATCH di rilascio, `save: true`, sul percorso completo): un datagramma a matfx, un comando a matape o
+    un CC. -> corpo della risposta, o None se serve il percorso completo (0 -> >0, ritorno nuovo o spento, traccia o
+    motore che la cache non conosce...)."""
+    if set(data) - {'sends', 'fluid_rev', 'save'} or _fx_live['list'] is None:
+        return None
+    raw = data.get('sends')
+    changes = {}
+    if raw is not None:
+        changes, bad = mixer_link.parse_changes(raw)
+        if bad:
+            return None
+    insts = _fx_live['list']
+    sendi = {i['id']: k for k, i in enumerate(insts) if i['mode'] == 'send'}
+    with _mixer_lock:
+        if n < audio_tracks.AUDIO_BASE:
+            src = _mixer['src'].get(n)
+            if src is None or not daw.track_active.get(n):
+                return None
+            fluid_rev = None
+            if 'fluid_rev' in data:
+                fluid_rev = mixer_link._level(data['fluid_rev'])
+                if fluid_rev is None or src != 'fluidsynth':
+                    return None
+            if src == 'fluidsynth':
+                for k in [k for k in changes if k in sendi and insts[sendi[k]]['type'] == 'rev']:
+                    fluid_rev = changes.pop(k)
+            steps = []
+            for iid, lv in changes.items():
+                if iid not in sendi or src not in mixer_link.SHARED_KEYS or lv <= 0:
+                    return None
+                inst = insts[sendi[iid]]
+                if not inst['on'] or inst['sends'].get(src, 0) <= 0:
+                    return None
+                steps.append((sendi[iid], iid, lv))
+            if not steps and fluid_rev is None:
+                return None
+            body = {}
+            if fluid_rev is not None:
+                router.send_part_cc(n, int(mixer_link.REV_CC), mixer_link.cc91(fluid_rev))
+                body['fluid_rev'] = mixer_link.from_cc91(mixer_link.cc91(fluid_rev))
+            group = [ch for ch, s in _mixer['src'].items() if s == src and daw.track_active.get(ch)]
+            for k, iid, lv in steps:
+                insts[k] = dict(insts[k], sends=dict(insts[k]['sends'], **{src: lv}))
+                fx_link.send_level(iid, src, lv)
+                for ch in group:
+                    daw.track_sends[ch] = dict(daw.track_sends.get(ch) or {}, **{iid: lv})
+            if steps:
+                body['sends'] = dict(daw.track_sends.get(n) or {})
+            return ok(tracks={str(n): body})
+        tid = n - audio_tracks.AUDIO_BASE
+        eng = daw.audio_engine
+        track = next((t for t in daw.audio_tracks if t['id'] == tid), None)
+        if track is None or eng is None or 'fluid_rev' in data or not changes:
+            return None
+        cur = _mixer['pending_audio'].get(tid, track.get('sends') or {})
+        buses = _mixer['buses']
+        for iid, lv in changes.items():
+            if iid not in buses or lv <= 0 or cur.get(iid, 0) <= 0:
+                return None
+        sends = dict(cur, **changes)
+        _mixer['pending_audio'][tid] = sends
+        levels = dict(eng.sends_wanted or {})
+        for iid, lv in changes.items():
+            levels[(tid, buses[iid])] = lv
+        eng.set_sends(eng.aux_wanted, levels)
+        return ok(tracks={str(n): {'sends': sends}})
+
+
+def _mixer_sources_changed():
+    """Una parte e' cambiata: se una traccia suona un altro motore (o ne e' nata/sparita una) si rifa la compilazione.
+    Il confronto e' economico: nessuna richiesta a matfx se le sorgenti sono le stesse."""
+    try:
+        sig = tuple((t['key'], t['source']) for t in _mixer_tracks())
+    except Exception:
+        return
+    if sig != _mixer.get('sources_sig'):
+        first = _mixer.get('sources_sig') is None
+        _mixer['sources_sig'] = sig
+        if not first:
+            _mixer_reconcile()
+
+
+def _mixer_aux_ready():
+    """matape ha registrato i bus ausiliari: li si collega agli ingressi send dei ritorni (fuori dal lock di matape)."""
+    with _mixer_lock:
+        insts = _fx_current_list()
+    with STATE_LOCK:
+        state = get_last_state()
+    with JACK_LOCK:
+        jack_routes.apply({}, fx=insts, with_params=False, master=master_link.view(state))
+
+
+@app.route('/api/mixer', methods=['GET'])
+def api_mixer():
+    """Tutto cio' che serve alla Console in una risposta: tracce, ritorni, insert con catene, uscite e Master."""
+    with STATE_LOCK:
+        state = get_last_state()
+    insts = _fx_current_list()
+    parts = router.get_parts()
+    tracks = _mixer_tracks(parts)
+    out_tracks = []
+    for t in tracks:
+        mode = mixer_link.mode_of(t['source'])
+        item = {'n': t['n'], 'kind': t['kind'], 'source': t['source'],
+                'source_label': (jack_routes.SOURCES.get(t['source']) or (t['source'],))[0],
+                'send_mode': mode, 'sends': mixer_link.effective(tracks, t),
+                'shared_with': mixer_link.shared_with(tracks, t) if t['source'] in mixer_link.SHARED_KEYS else []}
+        if mode == mixer_link.MODE_FLUID:        # send al riverbero interno: CC91 della parte, 0..1 (None = mai impostato)
+            item['fluid_rev'] = mixer_link.from_cc91(parts[t['n']]['cc'].get(mixer_link.REV_CC))
+        if t['kind'] == 'midi':
+            ch, part = t['n'], parts[t['n']]
+            item.update(name=daw.track_names[ch], color=daw.track_colors[ch], volume=part['cc'].get('7'),
+                        pan=part['cc'].get('10'), mute=bool(daw.muted[ch]), solo=bool(daw.solo[ch]),
+                        instrument=part['sound'].get('name'))
+        else:
+            at = next(x for x in daw.audio_tracks if x['id'] == t['n'] - audio_tracks.AUDIO_BASE)
+            item.update(name=at['name'], color=None, volume=at['volume'], pan=None, mute=at['mute'], solo=at['solo'],
+                        eq=dict(at.get('eq') or dict.fromkeys(eq_link.BANDS, 0)), instrument=None)
+        out_tracks.append(item)
+    with JACK_LOCK:
+        jack = jack_routes.status(**_fx_kwargs(state))
+    n_out = jack.get('outputs', 0) if jack.get('running') else 0
+    chains = {k: fx_link.chain_view(insts, k) for k in jack_routes.SOURCES}
+    return jsonify(ok(
+        tracks=out_tracks,
+        returns=[_mixer_view_return(i) for i in insts if i['mode'] == 'send'],
+        default_returns=[{'type': ty, 'name': d['name'], 'color': d['color'],
+                          'id': (mixer_link.find_return(insts, ty) or {}).get('id')}
+                         for ty, d in mixer_link.RETURNS.items()],
+        inserts={'instances': [{'id': i['id'], 'type': i['type'], 'name': i['name'], 'on': i['on'],
+                                'params': dict(i['params']), 'out': i['out'], 'sources': list(i['sources'])}
+                               for i in insts if i['mode'] == 'insert'],
+                 'chains': chains, 'drawer': fx_link.drawer(insts)},
+        outputs={'routes': jack_routes.routes_view(state),
+                 'pairs': [f'{a},{a + 1}' for a in range(1, n_out, 2)],
+                 'sources': [{'id': k, 'label': v[0]} for k, v in jack_routes.SOURCES.items()]},
+        master=_master_body(master_link.view(state), with_jack=False),
+        buses=dict(_mixer['buses']),
+        available={'matfx': bool(jack.get('running') and (jack.get('fx') or {}).get('present')),
+                   'jack': bool(jack.get('running'))}))
+
+
+@app.route('/api/mixer/track/<int:n>', methods=['PATCH'])
+def api_mixer_track(n):
+    """`{sends: {fx_id: livello}}` (anche parziale; 0 toglie) e/o `{return_type: 'rev'|'delay', level}` (manda al
+    ritorno predefinito, creandolo se manca). `save: false` durante il trascinamento: niente disco."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not ({'sends', 'return_type', 'fluid_rev'} & set(data)):
+        return _respond(err('BAD_REQUEST', 'atteso {sends: {fx_id: livello}} e/o {return_type, level}', {'field': 'sends'}, http=400))
+    save = data.get('save', True) is not False
+    if not save:
+        fast = _mixer_fast(n, data)
+        if fast is not None:
+            return jsonify(fast)
+    changes = {}
+    if 'sends' in data:
+        changes, bad = mixer_link.parse_changes(data['sends'])
+        if bad:
+            return _respond(err('BAD_REQUEST', bad, {'field': 'sends'}, http=400))
+    with _mixer_lock:
+        tracks = _mixer_tracks()
+        track = next((t for t in tracks if t['n'] == n), None)
+        if track is None:
+            return _respond(err('NOT_FOUND', f'Traccia {n} inesistente', {'kind': 'track', 'id': n}, http=404))
+        before = _fx_current_list()
+        insts = before
+        fluid_rev = None                       # traccia FluidSynth: il riverbero e' il CC91 della parte, non matfx
+        if 'fluid_rev' in data:
+            fluid_rev = mixer_link._level(data['fluid_rev'])
+            if fluid_rev is None or track['source'] != 'fluidsynth':
+                return _respond(err('BAD_REQUEST', 'fluid_rev: da 0 a 1, solo per una traccia FluidSynth', {'field': 'fluid_rev'}, http=400))
+        if track['source'] == 'fluidsynth':
+            kinds = {i['id']: i['type'] for i in before}
+            for k in [k for k in changes if kinds.get(k) == 'rev']:
+                fluid_rev = changes.pop(k)
+        if 'return_type' in data and track['source'] == 'fluidsynth' and data['return_type'] == 'rev':
+            fluid_rev = mixer_link._level(data.get('level'))
+            if fluid_rev is None:
+                return _respond(err('BAD_REQUEST', 'level: da 0 a 1', {'field': 'level'}, http=400))
+        elif 'return_type' in data:
+            lv = mixer_link._level(data.get('level'))
+            if lv is None:
+                return _respond(err('BAD_REQUEST', 'level: da 0 a 1', {'field': 'level'}, http=400))
+            insts, ret, _made, bad = mixer_link.ensure_return(before, data['return_type'])
+            if bad:
+                return _respond(err('BAD_REQUEST', bad, {'field': 'return_type'}, http=400))
+            changes = dict(changes, **{ret['id']: lv})
+        known = set(mixer_link.send_ids(insts))
+        unknown = [k for k, v in changes.items() if v > 0 and k not in known]
+        if unknown:
+            return _respond(err('BAD_REQUEST', f'ritorno sconosciuto (serve un effetto in modo send): {unknown[0]}',
+                                {'field': 'sends'}, http=400))
+        updates = mixer_link.patch(tracks, track, changes)
+        new_tracks = [dict(t, sends=updates.get(t['key'], t['sends'])) for t in tracks]
+        res = mixer_link.apply_all(insts, new_tracks, _mixer['buses'], touch=set(changes))
+        if res['over'] and any(i in res['over'] for i in changes):
+            return _respond(err('BAD_REQUEST', f'le tracce audio possono mandare al massimo a {mixer_link.MAX_BUSES} ritorni diversi',
+                                {'field': 'sends'}, http=400))
+        if save:
+            daw._content_changed()                 # il progetto risulta modificato (il percorso veloce non lo segna)
+        if fluid_rev is not None:
+            try:
+                _mixer_set_cc91(track['n'], fluid_rev, save)
+            except midi_router.RouterError as e:
+                return _respond(from_router_error(e))
+        _mixer_store(new_tracks, save)
+        rebuilt = _mixer_commit(res['insts'], new_tracks, res, save)
+        delta = {str(t['n']): {'sends': mixer_link.effective(new_tracks, t)} for t in new_tracks if t['key'] in updates}
+        delta.setdefault(str(track['n']), {'sends': mixer_link.effective(new_tracks, track)})
+        if fluid_rev is not None:
+            delta.setdefault(str(track['n']), {'sends': mixer_link.effective(new_tracks, track)})['fluid_rev'] = \
+                mixer_link.from_cc91(mixer_link.cc91(fluid_rev))
+        returns = [_mixer_view_return(i) for i in res['insts'] if i['mode'] == 'send']
+        body = {'delta': True, 'tracks': delta, 'save': save, 'structural': rebuilt}
+        if rebuilt or insts is not before:
+            body['returns'] = returns
+        socketio.emit('mixer', body)
+        return jsonify(ok(tracks=delta, returns=returns, structural=rebuilt, save=save,
+                           created=next((i['id'] for i in insts if i not in before), None) if insts is not before else None))
 
 
 # Preset degli effetti (fx_presets.py): di fabbrica e tuoi, per tipo. Applicarne uno e' un POST /api/fx/<id> {params}.
@@ -2729,6 +3084,7 @@ def daw_undo():
     try:
         success = daw.undo()
         if success:
+            _mixer_reconcile()
             return jsonify(ok("Undo eseguito", revision=daw.last_revision))
         if daw.is_playing or daw.is_recording:
             return _respond(err('TRANSPORT_ACTIVE', "undo non disponibile durante Play/Record",
@@ -2744,6 +3100,7 @@ def daw_redo():
     try:
         success = daw.redo()
         if success:
+            _mixer_reconcile()
             return jsonify(ok("Redo eseguito", revision=daw.last_revision))
         if daw.is_playing or daw.is_recording:
             return _respond(err('TRANSPORT_ACTIVE', "redo non disponibile durante Play/Record",
@@ -3289,6 +3646,7 @@ def daw_remove_track(channel):
             return _studio_result(None, 'Elimina traccia fallito')
         revision = daw.last_revision
         notify_parts_changed([channel], sound_change=False)     # i conflitti cambiano (solo le tracce attive contano)
+        _mixer_reconcile()
         return _studio_result(res, '', revision=revision)
     except Exception as e:
         return _respond(err('INTERNAL', str(e)))
@@ -4480,6 +4838,7 @@ def notify_parts_changed(part_ids, sound_change=True):
         _parts_update_pending.update(part_ids)
     router.call_later(0.1, _flush_parts_update, key='parts_update')
     engine_hub.poke()                  # una traccia puo' aver cambiato strumento
+    _mixer_sources_changed()           # ... e allora cambia il motore di cui valgono i suoi send
 
 
 @app.route('/api/parts')
@@ -6091,6 +6450,8 @@ def api_project_new():
         _reset_project_parts()
     project_state.set(None, ps.UNTITLED_PROJECT, False)
     _audio_cleanup()
+    _apply_fx({'instances': []})               # gli effetti sono del brano (sound.fx): un progetto nuovo parte senza
+    _mixer_reconcile()
     return jsonify(_project_payload(revision=daw.last_revision))
 
 
@@ -6159,6 +6520,7 @@ def api_project_open():
     results, globals_ok, disk, applied_warnings = _apply_sound(
         doc['sound'], pre, scene={'scene_id': None, 'name': None, 'dirty': False}, reset_controllers=True)
     _apply_fx(doc['sound'].get('fx'))
+    _mixer_reconcile()                       # send delle tracce -> livelli dei ritorni appena caricati
     warnings += applied_warnings
     partial = _partial_error(results, globals_ok, 'Suono del progetto') or disk
     # 6. Stato del progetto e della scena.
@@ -6432,6 +6794,19 @@ def handle_cc_update(data):
         return ack_err('BAD_REQUEST', str(e))
 
 
+@socketio.on('mixer_send')
+def handle_mixer_send(data):
+    """Trascinamento di un send via WebSocket, senza ack e senza risposta: `{n, sends?, fluid_rev?}` come il PATCH
+    /api/mixer/track/<n> con save:false. Va solo sul percorso veloce (_mixer_fast); se la struttura cambierebbe (0 -> >0,
+    ritorno nuovo...) si ignora: ci pensa il PATCH HTTP del primo passo e quello di rilascio (save:true)."""
+    try:
+        if not isinstance(data, dict) or isinstance(data.get('n'), bool) or not isinstance(data.get('n'), int):
+            return
+        _mixer_fast(data['n'], {k: v for k, v in data.items() if k in ('sends', 'fluid_rev')})
+    except Exception as e:
+        print(f"[WS] mixer_send error: {e}")
+
+
 @socketio.on('effect_update')
 def handle_effect_update(data):
     """Handle effect changes via WebSocket for lower latency"""
@@ -6491,6 +6866,7 @@ def handle_transport_cmd(data):
             return ack_ok()
         if cmd in ('undo', 'redo'):
             if (daw.undo() if cmd == 'undo' else daw.redo()):
+                _mixer_reconcile()
                 return ack_ok(revision=daw.last_revision)
             if daw.is_playing or daw.is_recording:
                 return ack_err('TRANSPORT_ACTIVE', f'{cmd} non disponibile durante Play/Record',
@@ -6798,6 +7174,7 @@ daw.audio_input = lambda: _audio_cfg['channels']
 daw.audio_latency_ms = lambda: _audio_cfg['latency_ms']
 daw.audio_peaks = lambda path: threading.Thread(target=_audio_take_peaks, args=(path,), daemon=True).start()
 daw.audio_engine = audio_tracks.AudioEngine(lambda: MATAPE_BIN, on_start=_matape_connect)
+daw.audio_engine.on_aux = lambda: _mixer_aux_ready()
 daw.audio_engine.on_level = lambda level: socketio.emit('audio_level', {'level': round(level, 3)}, namespace='/')
 
 
@@ -6891,7 +7268,10 @@ def api_audio_track_remove(track_id):
     rev, bad = _expected_revision(_studio_json())
     if bad:
         return _respond(bad)
-    return _studio_result(daw.audio_remove_track(track_id, expected_revision=rev), 'Traccia audio non tolta')
+    res = daw.audio_remove_track(track_id, expected_revision=rev)
+    if res:
+        _mixer_reconcile()
+    return _studio_result(res, 'Traccia audio non tolta')
 
 
 @app.route('/api/audio_tracks/<int:track_id>', methods=['PATCH'])

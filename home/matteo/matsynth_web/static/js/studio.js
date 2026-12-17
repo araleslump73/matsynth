@@ -1187,6 +1187,7 @@
             setText(el.inspVolText, el.inspVol.value);
             MS.studioAudio.paintRange(el.inspVol);
             if (audioSel) inspEq().update(model.audioTrack(d, s.track), false);
+            inspMix(s.track);
             el.inspVol.disabled = !audioSel && !volumeAllowed(s.track);      // come il cursore di Suona
             el.inspLoad.setAttribute('data-st-load', String(s.track));
             el.inspLoad.disabled = isActive();
@@ -1206,6 +1207,15 @@
             el.inspEq.appendChild(ui.eqCard.el);
         }
         return ui.eqCard;
+    }
+
+    // Send e effetti in serie della traccia selezionata (MIDI o audio): la riga compatta del Mixer, creata al primo uso.
+    function inspMix(t) {
+        if (!MS.mixStrip || !el.inspMix) return;
+        if (!ui.mixBlock) {
+            ui.mixBlock = MS.mixStrip.sendsBlock({ index: t, api: api, say: showReason });
+            el.inspMix.appendChild(ui.mixBlock.el);
+        } else ui.mixBlock.setIndex(t);
     }
 
     function volumeAllowed(t) {
@@ -3178,7 +3188,7 @@
         ['rows', 'scroll', 'content', 'playhead', 'cursor', 'density', 'ruler', 'bpm', 'meter', 'snap', 'play',
             'record', 'undo', 'redo', 'click', 'loop', 'bbt', 'time', 'reason', 'swatches', 'cutline', 'quant', 'selbar', 'multi', 'inspector', 'empty', 'tempo', 'more', 'clickpop', 'looppop'].forEach(function (k) { el[k] = $('st-' + k); });
         el.multiText = $('st-multi-text');
-        el.inspector = $('st-inspector'); el.clipOps = $('st-clip-ops'); el.inspVol = $('st-insp-vol'); el.inspVolText = $('st-insp-voltext'); el.inspEq = $('st-insp-eq'); el.inspLoad = $('st-insp-load');
+        el.inspector = $('st-inspector'); el.clipOps = $('st-clip-ops'); el.inspVol = $('st-insp-vol'); el.inspVolText = $('st-insp-voltext'); el.inspEq = $('st-insp-eq'); el.inspMix = $('st-insp-mix'); el.inspLoad = $('st-insp-load');
         el.soundAudio = $('st-sound-audio'); el.inputSel = $('st-au-input-insp'); el.inputNote = $('st-au-input-note');
         el.nav = $('st-nav'); el.navThumb = $('st-nav-thumb'); el.navCanvas = $('st-nav-canvas'); el.navPlayhead = $('st-nav-playhead');
         el.rulerCanvas = $('st-ruler-canvas');

@@ -55,6 +55,7 @@ FX_ALIVE = FX_CLIENT + ':alive'      # porta sempre presente: matfx e' in esecuz
 MAX_OUTPUTS = 64
 MAX_PAIRS_PER_SOURCE = 8
 _PAIR = re.compile(r'^(\d{1,2}),(\d{1,2})$')
+AUX_PORT = re.compile(r'^[^:]+:aux\d_[LR]$')       # matape:aux0_L ... (send per traccia audio)
 
 
 # ══════════════════ Parte pura ══════════════════
@@ -296,7 +297,11 @@ class Jack:
         """Prime due uscite audio del client (sinistra, destra), o None se il client non c'e'."""
         names = self._names(self.lib.jack_get_ports(self.c, ('^' + re.escape(client) + ':').encode(), _AUDIO,
                                                     _JackPortIsOutput))
+        names = [n for n in names if not AUX_PORT.match(n)]       # i bus aux di matape non sono l'uscita principale
         return (names[0], names[1]) if len(names) >= 2 else None
+
+    def port_exists(self, port):
+        return bool(self.lib.jack_port_by_name(self.c, port.encode()))
 
     def connections(self, port):
         """Porte nostre (uscite fisiche e porte di matfx) a cui e' collegata, per nome."""
@@ -480,6 +485,8 @@ def apply(routes, jack_factory=None, fx=None, with_params=False, fx_wait=1.5, se
                 else:
                     res['errors'].append(f'{SOURCES[k][0]}: collegamento rifiutato da JACK')
 
+            _link_aux(j, eff)
+
             for i in eff:                                    # uscita di ogni effetto: coppia fisica o niente (catena interna)
                 if not i['on']:
                     continue
@@ -501,6 +508,33 @@ def apply(routes, jack_factory=None, fx=None, with_params=False, fx_wait=1.5, se
     except JackUnavailable as e:
         res['reason'] = str(e)
     return res
+
+
+def aux_port(k, side):
+    """Porta del bus ausiliario k di matape (send per traccia audio), sinistra 0 / destra 1."""
+    return f"matape:aux{k}_{'LR'[side]}"
+
+
+def _link_aux(j, eff):
+    """Bus ausiliari di matape -> ingressi send dei ritorni che li usano (chiave virtuale `matape_aux<k>`, livello 1).
+    Collega solo ai ritorni accesi e solo le porte che ci sono (matape girando); toglie i collegamenti verso matfx
+    che non servono piu'. Un JACK senza `port_exists` (fake dei test) non ha bus."""
+    exists = getattr(j, 'port_exists', None)
+    if exists is None:
+        return
+    for k in range(fx_link.MAX_AUX):
+        key = fx_link.AUX_KEYS[k]
+        for side in (0, 1):
+            port = aux_port(k, side)
+            if not exists(port):
+                continue
+            want = {fx_link.send_port(i['id'], key, side) for i in eff
+                    if i['on'] and i['mode'] == 'send' and i['sends'].get(key, 0) > 0}
+            add, remove = plan({n for n in j.connections(port) if n.startswith(FX_CLIENT + ':')}, want)
+            for n in remove:
+                j.disconnect(port, n)
+            for n in add:
+                j.connect(port, n)
 
 
 def _main(argv):

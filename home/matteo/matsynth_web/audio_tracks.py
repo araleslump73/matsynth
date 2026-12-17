@@ -31,6 +31,7 @@ import threading
 import time
 
 import eq_link
+import mixer_link
 
 MAX_TRACKS = 8
 AUDIO_BASE = 16                 # numero di traccia di Studio = AUDIO_BASE + id
@@ -44,8 +45,8 @@ JOIN_S = 0.002                  # tolleranza di "contigui" (Unisci)
 UNITY_VOLUME = 100              # 0..127 come i volumi MIDI; 100 = il file com'e'
 TRACK_KEYS = ('id', 'name', 'volume', 'mute', 'solo', 'clips')
 CLIP_KEYS = ('id', 'file', 'name', 'channels', 'file_s', 'start_s', 'offset_s', 'dur_s')
-OPTIONAL_KEYS = ('eq',)         # {'low', 'mid', 'high'} in dB; manca se la traccia e' piatta
-EDITABLE = ('name', 'volume', 'mute', 'solo', 'eq')
+OPTIONAL_KEYS = ('eq', 'sends')  # eq: {'low', 'mid', 'high'} in dB, manca se la traccia e' piatta; sends: {fx_id: 0..1} verso i ritorni (mixer_link), manca se vuoto
+EDITABLE = ('name', 'volume', 'mute', 'solo', 'eq', 'sends')
 FLAT_EQ = (0, 0, 0)
 
 READY_TIMEOUT = 5.0
@@ -125,6 +126,8 @@ def invalid_field(track):
             return key
     if 'eq' in track and not _valid_eq(track['eq']):
         return 'eq'
+    if 'sends' in track and not mixer_link.valid_stored(track['sends']):
+        return 'sends'
     for i, clip in enumerate(track['clips']):
         bad = invalid_clip(clip)
         if bad:
@@ -345,6 +348,11 @@ class AudioEngine:
     click_wanted = False                            # il click deve uscire da matape: resta acceso
     click_cfg = (1.0, 0)                            # (volume, suono)
     has_click = False                               # il matape installato ha l'uscita "click"
+    # Send per traccia verso i ritorni di matfx (mixer_link): quanti bus ausiliari servono e il livello di ogni
+    # (traccia, bus), post-fader. Li imposta app.py; sopravvivono a un riavvio di matape (sync li rimanda).
+    aux_wanted = 0
+    sends_wanted = None                             # {(traccia, bus): 0..1}
+    on_aux = None                                   # chiamata (senza argomenti) quando i bus di matape sono registrati
 
     def __init__(self, binary, spawn=subprocess.Popen, on_start=None, clock=time.monotonic):
         self._binary, self._spawn, self._on_start, self._clock = binary, spawn, on_start, clock
@@ -363,6 +371,9 @@ class AudioEngine:
     def _forget(self):
         self._clips, self._gains, self._loop, self._armed = {}, {}, (0.0, 0.0), None
         self._eqs = {}
+        self._aux_sent = 0                          # matape parte senza bus ausiliari
+        self._aux_acked = 0
+        self._sends_sent = {}
         self._monitor = False
         self._click_sent = (1.0, 0)                 # matape parte cosi'
         with self._ack:
@@ -439,6 +450,10 @@ class AudioEngine:
                     with self._ack:
                         self._recorded = {'frames': int(parts[1]), 'latency': int(parts[2]), 'rate': int(parts[3]),
                                           'peak': float(parts[4]), 'dropped': int(parts[5])}
+                        self._ack.notify_all()
+                elif parts[0] == 'aux' and len(parts) >= 2:
+                    with self._ack:
+                        self._aux_acked = int(parts[1])
                         self._ack.notify_all()
                 elif parts[0] == 'level' and len(parts) >= 2:
                     self.level = float(parts[1])
@@ -548,9 +563,54 @@ class AudioEngine:
                 eq = rest[0] if rest else FLAT_EQ           # matape parte piatto
                 if self._eqs.get(slot, FLAT_EQ) != eq and self._send(f'eq {slot} {eq[0]} {eq[1]} {eq[2]}'):
                     self._eqs[slot] = eq
+            self._sync_sends()
             if not self.playing and self.alive():
                 self._set_loop(loop)
                 self._arm(position)
+
+    # ── send per traccia verso i ritorni (bus ausiliari di matape) ──
+
+    def _sync_sends(self):
+        """Sotto il lock, matape vivo: porta bus e livelli a quelli voluti. I bus prima (`aux n` registra le porte
+        e risponde `aux n`), poi i livelli dei soli bus che ci sono. Dopo un cambio di bus avvisa `on_aux` (fuori dal
+        lock, in un thread): i collegamenti JACK verso matfx vanno rifatti."""
+        if not self.alive():
+            return
+        wanted = self.aux_wanted
+        if wanted != self._aux_sent:
+            if not self._send(f'aux {wanted}'):
+                return
+            self._aux_sent = wanted
+            self._sends_sent = {k: v for k, v in self._sends_sent.items() if k[1] < wanted}    # i bus tolti spariscono
+            hook = self.on_aux
+            if hook is not None and wanted:
+                threading.Thread(target=self._after_aux, args=(hook, wanted), daemon=True).start()
+        want = {k: v for k, v in (self.sends_wanted or {}).items() if k[1] < self._aux_sent}
+        for key in sorted(set(self._sends_sent) | set(want)):
+            lv = round(want.get(key, 0.0), 4)
+            if self._sends_sent.get(key, 0.0) != lv:
+                if not self._send(f'send {key[0]} {key[1]} {lv:.4f}'):
+                    return
+                if lv:
+                    self._sends_sent[key] = lv
+                else:
+                    self._sends_sent.pop(key, None)
+
+    def _after_aux(self, hook, n):
+        """Aspetta (poco) la conferma `aux n` e avvisa: le porte matape:aux<k> esistono."""
+        with self._ack:
+            self._ack.wait_for(lambda: self._aux_acked == n or not self.alive(), 2.0)
+        try:
+            hook()
+        except Exception as e:
+            print(f'[audio_tracks] bus aux non collegati: {e}')
+
+    def set_sends(self, aux, levels):
+        """Bus voluti e livelli {(traccia, bus): 0..1}; li manda subito se matape gira (altrimenti alla partenza).
+        Durante un trascinamento cambiano solo i livelli: un comando `send` per ogni valore nuovo."""
+        with self._lock:
+            self.aux_wanted, self.sends_wanted = int(aux), dict(levels)
+            self._sync_sends()
 
     def prepare(self, position, loop=None):
         """Prima di suonare da `position`: aspetta che matape abbia il buffer pronto (conferma "armed", anche di
@@ -702,6 +762,14 @@ class AudioTracksMixin:
                     new['eq'] = eq
                 else:
                     del new['eq']                          # piatta: come una traccia senza EQ
+            if 'sends' in changes:
+                sends, bad_sends = mixer_link.check_sends(changes['sends'])
+                if bad_sends:
+                    return self._nope('BAD_REQUEST', bad_sends, {'field': 'sends'})
+                if sends:
+                    new['sends'] = sends
+                else:
+                    new.pop('sends', None)              # vuoto: come una traccia senza send
             if isinstance(new['name'], str):
                 new['name'] = new['name'].strip()[:MAX_NAME]
             bad = invalid_field(new)

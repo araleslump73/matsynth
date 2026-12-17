@@ -74,6 +74,18 @@ def commands(key, state):
     return [(argv, log, 0)]
 
 
+def _pid_ok(pid, name):
+    """Il processo `pid` e' ancora `name` e non e' uno zombie: due letture di /proc/<pid>, non una scansione."""
+    try:
+        with open('/proc/%d/comm' % pid) as f:
+            if f.read().strip() != name:
+                return False                      # pid riusato da un altro programma
+        with open('/proc/%d/stat' % pid) as f:
+            return f.read().rsplit(')', 1)[1].split()[0] != 'Z'
+    except (OSError, IndexError):
+        return False
+
+
 class EngineHub:
     """Tiene accesi i motori di `keys` che `wanted()` chiede.
 
@@ -84,7 +96,7 @@ class EngineHub:
 
     def __init__(self, keys, wanted, commands, ports_ready, on_ready, before_stop=None, on_change=None, busy=None,
                  linger=LINGER_S, popen=subprocess.Popen, pids=organ_link._pids, kill=os.kill, now=time.monotonic,
-                 sleep=time.sleep):
+                 sleep=time.sleep, pid_ok=_pid_ok):
         self.keys = frozenset(keys)
         self._wanted, self._commands, self._ports_ready, self._on_ready = wanted, commands, ports_ready, on_ready
         self._before_stop = before_stop or (lambda key: None)
@@ -92,6 +104,8 @@ class EngineHub:
         self._busy = busy or (lambda key: False)
         self._linger = linger
         self._popen, self._pids, self._kill, self._now, self._sleep = popen, pids, kill, now, sleep
+        self._pid_ok = pid_ok
+        self._known = {}                # (motore, processo) -> pid gia' visto: il controllo costa 2 letture, non /proc intero
         self._phase = {k: 'idle' for k in self.keys}
         self._used = {}                 # ultima volta che una traccia lo voleva
         self._retry_at = {}
@@ -160,7 +174,20 @@ class EngineHub:
     def _alive(self, key):
         for child in self._children[key]:
             child.poll()                # raccoglie un figlio gia' terminato
-        return all(self._pids(name) for name in PROCESSES[key])
+        return all(self._name_alive(key, name) for name in PROCESSES[key])
+
+    def _name_alive(self, key, name):
+        """Pid noto: si controlla solo quello. Scansione completa solo se non e' noto o e' appena morto (o riavviato
+        con un altro pid: la scansione lo ritrova)."""
+        pid = self._known.get((key, name))
+        if pid is not None and self._pid_ok(pid, name):
+            return True
+        found = self._pids(name)
+        if found:
+            self._known[(key, name)] = found[0]
+            return True
+        self._known.pop((key, name), None)
+        return False
 
     def _start(self, key):
         t0 = self._now()
@@ -208,6 +235,8 @@ class EngineHub:
         self._set(key, 'idle', 'stopped')
 
     def _terminate(self, key):
+        for name in PROCESSES[key]:
+            self._known.pop((key, name), None)
         for name in PROCESSES[key]:
             pids = self._pids(name)
             self._signal(pids, signal.SIGTERM)

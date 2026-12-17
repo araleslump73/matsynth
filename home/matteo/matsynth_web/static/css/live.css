@@ -936,12 +936,7 @@
  * Master sempre visibile a destra delle strip delle parti (sotto, sul telefono): tre fader con scala propria. */
 .lv-mixrow { display: flex; gap: 8px; align-items: stretch; }
 .lv-mixrow > .lv-strips { flex: 1 1 auto; min-width: 0; }
-/* Aspetto, maniglia e layout per larghezza: blocco "Master Pi" in fondo al file. */
-.lv-master-rows { flex: 1 1 auto; display: flex; gap: 4px; align-items: stretch; justify-content: space-around; }
-.lv-master-ch { display: flex; flex-direction: column; align-items: center; gap: 2px; }
-.lv-master-lbl { font-size: 0.72rem; font-weight: 700; color: var(--ms-text-dim); }
-.lv-fader-master { width: 48px; height: auto; flex: 1 1 auto; min-height: 104px; }
-.lv-fader-master .lv-fader-fill { background: #e0c46a; }
+/* Aspetto del blocco "Master Pi": in fondo al file. */
 /* Stato del master: sopra il fondo della strip, cosi' non la allarga. */
 .lv-master { position: relative; }
 .lv-master-status {
@@ -951,8 +946,6 @@
 .lv-master-status:empty { display: none; }
 @media (max-width: 767px) {
     .lv-mixrow { flex-direction: column; }
-    .lv-master-rows { justify-content: space-around; }
-    .lv-fader-master { flex: none; height: 88px; min-height: 0; }
 }
 
 /* Pannello parte: Volume e Pan in testata, controlli del suono in griglia compatta quando c'e' spazio. */
@@ -970,7 +963,6 @@
     .lv-strip.is-selected { padding: 3px; }
     .lv-strip-sel { min-height: 46px; padding: 2px 4px; }
     .lv-fader { height: 76px; }
-    .lv-fader-master { min-height: 76px; }
     .lv-mixer-head { margin-bottom: 4px; }
     .lv-scenebar { padding: 6px 8px; }
 }
@@ -1093,8 +1085,6 @@
 @media (min-width: 768px) and (max-height: 900px) { .lv-strip .kb-dial { --ksize: 42px; } }
 
 /* EQ del main nella strip master: il riquadro EQ delle tracce (audio.css) in versione compatta, nei colori del master */
-.lv-master-eq { padding-top: 6px; border-top: 1px dashed #5a4a20; }
-.lv-master-rev { margin-top: 4px; }
 .lv-rev .lv-rev-toggle { display: flex; align-items: center; gap: 6px; width: 100%; min-height: var(--ms-touch); padding: 0 4px; background: none; border: 0; color: inherit; cursor: pointer; }
 .lv-rev .lv-rev-toggle .au-eq-badge { margin-left: auto; }
 .lv-rev.is-on .au-eq-badge { color: #0b0b12; background: var(--ms-ok); }
@@ -1731,15 +1721,13 @@
 }
 .og-console .og-learn-title { color: #e8c99a; }
 
-/* ── Master Pi: strip a destra delle parti, allargabile dal bordo sinistro ──────────────────────────────
- * Oro = identita' del master. --lvm-w (live.js, ricordata) e' la larghezza; i livelli dentro li decidono le container
- * query su "lvm": stretta (pastiglie in colonna, scheda compatta), >= 330 (pastiglie a due colonne, scheda grande con
- * preset a chip), >= 480 (FluidSynth di fianco agli effetti). Ogni effetto ha il suo colore (--fc: EQ ambra, riverbero viola). */
+/* ── Master Pi: strip a destra delle parti ──────────────────────────────────────────────────
+ * Oro = identita' del master: volume generale e porta al Mixer (effetti e motore FluidSynth stanno nel Mixer). */
 .lv-master {
     --lvm-gold: #e0c46a;
-    position: relative; flex: 0 0 var(--lvm-w, 188px); width: var(--lvm-w, 188px); min-width: 0; box-sizing: border-box;
+    position: relative; flex: 0 0 200px; width: 200px; min-width: 0; box-sizing: border-box;
     container: lvm / inline-size;
-    display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px 14px; margin-bottom: 6px;
+    display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; margin-bottom: 6px;
     border-radius: 16px; border: 1px solid rgba(224, 196, 106, 0.34);
     background:
         radial-gradient(130% 50% at 50% 0%, rgba(224, 196, 106, 0.16), transparent 62%),
@@ -1748,8 +1736,6 @@
     box-shadow: inset 0 1px 0 rgba(255, 236, 180, 0.10), inset 0 0 0 1px rgba(0, 0, 0, 0.45), 0 14px 34px -18px rgba(224, 196, 106, 0.45);
     transition: box-shadow 0.25s, border-color 0.25s;
 }
-.lv-master.is-resizing { border-color: rgba(255, 220, 130, 0.75); box-shadow: inset 0 1px 0 rgba(255, 236, 180, 0.16), 0 0 0 1px rgba(224, 196, 106, 0.35), 0 0 34px -4px rgba(224, 196, 106, 0.45); }
-.lv-master.is-resizing * { cursor: ew-resize !important; user-select: none; }
 
 /* titolo: oro inciso, con un riflesso che passa */
 .lv-master-title { margin: 0; display: flex; align-items: center; gap: 8px; justify-content: center; font-size: 0.78rem; font-weight: 900; letter-spacing: 2.4px; text-transform: uppercase; }
@@ -1762,133 +1748,19 @@
 }
 @keyframes lvm-sheen { 0% { background-position: 120% 0; } 100% { background-position: -120% 0; } }
 
-/* maniglia: tutta l'altezza del bordo sinistro, una barretta d'oro che si accende al passaggio */
-.lv-master-grip {
-    position: absolute; z-index: 4; left: -7px; top: 10px; bottom: 10px; width: 18px; display: flex; align-items: center; justify-content: center;
-    cursor: ew-resize; touch-action: none; border-radius: 9px; outline: none;
-}
-.lv-master-grip-bar {
-    position: relative; width: 6px; height: 56px; border-radius: 4px;
-    background: repeating-linear-gradient(180deg, rgba(11, 11, 18, 0.55) 0 2px, transparent 2px 6px), linear-gradient(180deg, #8a6a1c, #f1d27e 50%, #8a6a1c);
-    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55), 0 0 8px rgba(224, 196, 106, 0.25); opacity: 0.75;
-    transition: height 0.22s cubic-bezier(.2, .9, .3, 1.3), opacity 0.2s, box-shadow 0.2s;
-}
-.lv-master-grip-bar::before, .lv-master-grip-bar::after {    /* freccette ‹ › che appaiono al passaggio */
-    content: ''; position: absolute; top: 50%; width: 6px; height: 6px; border: solid #f1d27e; border-width: 0 0 2px 2px; opacity: 0;
-    transition: opacity 0.2s, transform 0.2s;
-}
-.lv-master-grip-bar::before { right: 11px; transform: translate(4px, -50%) rotate(45deg); }
-.lv-master-grip-bar::after { left: 11px; transform: translate(-4px, -50%) rotate(-135deg); }
-.lv-master-grip:hover .lv-master-grip-bar, .lv-master-grip:focus-visible .lv-master-grip-bar, .lv-master.is-resizing .lv-master-grip-bar {
-    height: 96px; opacity: 1; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55), 0 0 14px rgba(241, 210, 126, 0.75), 0 0 28px rgba(224, 196, 106, 0.35);
-}
-.lv-master-grip:hover .lv-master-grip-bar::before, .lv-master-grip:focus-visible .lv-master-grip-bar::before, .lv-master.is-resizing .lv-master-grip-bar::before { opacity: 1; transform: translate(0, -50%) rotate(45deg); }
-.lv-master-grip:hover .lv-master-grip-bar::after, .lv-master-grip:focus-visible .lv-master-grip-bar::after, .lv-master.is-resizing .lv-master-grip-bar::after { opacity: 1; transform: translate(0, -50%) rotate(-135deg); }
-.lv-master-grip:focus-visible { box-shadow: var(--ms-focus); }
-.lv-master-wbadge {
-    position: absolute; z-index: 6; top: 30px; left: 50%; padding: 3px 10px; border-radius: 999px; pointer-events: none;
-    font-size: 0.72rem; font-weight: 900; font-variant-numeric: tabular-nums; color: #1a1406;
-    background: linear-gradient(180deg, #fff0bf, #e0c46a); box-shadow: 0 0 18px rgba(224, 196, 106, 0.6);
-    opacity: 0; transform: translate(-50%, -4px) scale(0.92); transition: opacity 0.18s, transform 0.18s;
-}
-.lv-master.is-sizing .lv-master-wbadge { opacity: 1; transform: translate(-50%, 0) scale(1); }
+
 
 .lv-master-body { flex: 1 1 auto; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
 
-/* blocco Effetti */
-.lv-fx { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
-.lv-master-isolato { padding: 8px; border: 1px solid rgba(255, 255, 255, 0.06); border-radius: 13px; background: rgba(6, 6, 12, 0.38); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03); }
-.lv-fx-title, .lv-master-fs-title {
-    margin: 0; display: flex; align-items: center; gap: 6px; font-size: 0.66rem; font-weight: 900; letter-spacing: 1.6px; text-transform: uppercase; color: #cfc7b0;
-}
-.lv-fx-title::before, .lv-master-fs-title::before { content: ''; width: 14px; height: 3px; border-radius: 2px; flex: none; }
-.lv-fx-title::before { background: linear-gradient(90deg, #ffb347, #b794ff); box-shadow: 0 0 8px rgba(183, 148, 255, 0.6); }
-.lv-master-fs-title::before { background: var(--lvm-gold); box-shadow: 0 0 8px rgba(224, 196, 106, 0.7); }
-.lv-fx-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
-
-/* una "unita'" per effetto: pastiglia (apre la scheda) + interruttore */
-.lv-fx-unit {
-    position: relative; display: flex; align-items: stretch; min-width: 0; border-radius: 12px; overflow: hidden;
-    border: 1px solid color-mix(in srgb, var(--fc) 24%, #262638);
-    background: linear-gradient(135deg, color-mix(in srgb, var(--fc) 9%, #1b1b29), #12121c 70%);
-    transition: border-color 0.18s, box-shadow 0.22s, transform 0.12s;
-}
-.lv-fx-unit::before {    /* filo di colore a sinistra: pieno e luminoso quando l'effetto e' acceso */
-    content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--fc); opacity: 0.25; transition: opacity 0.2s, box-shadow 0.2s;
-}
-.lv-fx-unit.is-on::before { opacity: 1; box-shadow: 0 0 10px var(--fc); }
-.lv-fx-unit:hover { border-color: color-mix(in srgb, var(--fc) 55%, #262638); }
-.lv-fx-unit.is-open {
-    border-color: var(--fc);
-    background: linear-gradient(135deg, color-mix(in srgb, var(--fc) 22%, #1b1b29), #14141f 75%);
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--fc) 35%, transparent), 0 8px 22px -10px var(--fc);
-}
-.lv-fx-unit.is-off-line { opacity: 0.6; }
-.lv-fx-pill {
-    flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 6px 4px 6px 10px;
-    border: 0; background: transparent; color: var(--ms-text); font: inherit; text-align: left; cursor: pointer; touch-action: manipulation;
-}
-.lv-fx-pill:active { transform: scale(0.98); }
-.lv-fx-pill:focus-visible, .lv-fx-pwr:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--fc); }
-.lv-fx-ico {
-    display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: none; border-radius: 9px; font-size: 0.78rem;
-    color: var(--fc); background: color-mix(in srgb, var(--fc) 14%, transparent); border: 1px solid color-mix(in srgb, var(--fc) 30%, transparent);
-    transition: background 0.2s, color 0.2s, box-shadow 0.2s;
-}
-.lv-fx-unit.is-on .lv-fx-ico { color: #0b0b12; background: linear-gradient(145deg, color-mix(in srgb, var(--fc) 55%, #fff), var(--fc)); border-color: transparent; box-shadow: 0 0 12px color-mix(in srgb, var(--fc) 70%, transparent); }
-.lv-fx-txt { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; }
-.lv-fx-name { font-size: 0.8rem; font-weight: 800; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.lv-fx-sum { font-size: 0.63rem; color: var(--ms-text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.lv-fx-chev { flex: none; font-size: 0.62rem; color: color-mix(in srgb, var(--fc) 60%, #777); transition: transform 0.25s cubic-bezier(.2, .9, .3, 1.2); }
-.lv-fx-unit.is-open .lv-fx-chev { transform: rotate(180deg); color: var(--fc); }
-.lv-fx-pwr {
-    flex: none; width: 46px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
-    border: 0; border-left: 1px solid rgba(255, 255, 255, 0.06); background: rgba(0, 0, 0, 0.22); color: #55556e; font-size: 0.9rem;
-    cursor: pointer; touch-action: manipulation; transition: color 0.18s, background 0.18s;
-}
-.lv-fx-pwr:hover { color: #9a9ab6; }
-.lv-fx-pwr:active i { transform: scale(0.86); }
-.lv-fx-pwr .lv-fx-led { width: 7px; height: 7px; border-radius: 50%; background: #2c2c40; box-shadow: inset 0 0 0 1px #0008; }
-.lv-fx-pwr[aria-pressed="true"] { color: #4cd99a; background: linear-gradient(180deg, rgba(76, 217, 154, 0.12), rgba(0, 0, 0, 0.2)); }
-.lv-fx-pwr[aria-pressed="true"] i { filter: drop-shadow(0 0 6px rgba(76, 217, 154, 0.8)); }
-.lv-fx-pwr[aria-pressed="true"] .lv-fx-led { background: #7dffc4; box-shadow: 0 0 6px #4cd99a, 0 0 12px rgba(76, 217, 154, 0.6); animation: lvfx-breathe 2.4s ease-in-out infinite; }
 @keyframes lvfx-breathe { 50% { box-shadow: 0 0 3px #4cd99a, 0 0 5px rgba(76, 217, 154, 0.3); } }
-.lv-fx-link {
-    grid-column: 1 / -1; min-height: 38px; border-radius: 11px; border: 1px dashed #3a3a58; background: transparent; color: var(--ms-text-dim);
-    font: inherit; font-size: 0.74rem; font-weight: 700; cursor: pointer; transition: color 0.15s, border-color 0.15s, background 0.15s;
-}
-.lv-fx-link:hover { color: #fff; border-color: #b794ff; background: rgba(183, 148, 255, 0.07); }
-.lv-fx-link:focus-visible { outline: none; box-shadow: var(--ms-focus); }
-
-/* scheda dell'effetto aperto: bordo e alone nel colore dell'effetto, entra scivolando */
-.lv-fx-card:empty { display: none; }
-.lv-fx-card > .au-eq {
-    position: relative; width: 100%; box-sizing: border-box; animation: lvfx-in 0.24s cubic-bezier(.2, .9, .3, 1.1);
-    border-color: color-mix(in srgb, var(--fc) 50%, #2a2a3e);
-    background: radial-gradient(120% 60% at 50% 0%, color-mix(in srgb, var(--fc) 13%, transparent), transparent 65%), linear-gradient(180deg, #17171f, #111118);
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--fc) 16%, transparent), 0 14px 30px -16px var(--fc);
-}
-.lv-fx-card .au-eq-head { cursor: default; }
-.lv-fx-card .au-eq-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: color-mix(in srgb, var(--fc) 55%, #fff); }
-.lv-fx-card .au-eq-compact .au-eq-badge { display: none; }       /* stretta: lo stato lo dicono interruttore e filo colorato */
-.lv-fx-card .au-eq-band { background: rgba(255, 255, 255, 0.025); }
-.lv-fx-card .au-eq-compact .au-eq-band { background: transparent; }
-.lv-fx-card .au-eq-graphbox { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05), inset 0 0 18px rgba(0, 0, 0, 0.6); }
-.lv-fx-card .fx-preset-sel { min-height: 40px; border-color: color-mix(in srgb, var(--fc) 35%, #33334a); }
-.lv-fx-card .fx-send input { accent-color: var(--fc); }
-.lv-fx-card .fx-send.is-zero .fx-send-l, .lv-fx-card .fx-send.is-zero .fx-send-v { opacity: 0.45; }
-.lv-fx-card .fx-send:not(.is-zero) .fx-send-v { color: color-mix(in srgb, var(--fc) 60%, #fff); text-shadow: 0 0 8px color-mix(in srgb, var(--fc) 70%, transparent); }
 /* Insert / Send del riverbero */
 .fx-mode { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px; margin-bottom: 6px; border-radius: 11px; background: rgba(0, 0, 0, 0.35); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06); }
 .fx-mode-b { min-height: 36px; border: 0; border-radius: 8px; background: transparent; color: var(--ms-text-dim); font-size: 0.72rem; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; cursor: pointer; transition: background 0.18s, color 0.18s, box-shadow 0.18s; }
 .fx-mode-b:hover:not(:disabled) { color: #fff; }
 .fx-mode-b[aria-pressed="true"] { color: #fff; background: linear-gradient(180deg, color-mix(in srgb, var(--fc, #b794ff) 45%, #1c1c28), color-mix(in srgb, var(--fc, #b794ff) 22%, #15151d)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--fc, #b794ff) 55%, transparent), 0 0 14px -2px color-mix(in srgb, var(--fc, #b794ff) 70%, transparent); }
 .fx-mode-b:disabled { opacity: 0.5; cursor: not-allowed; }
-@keyframes lvfx-in { from { opacity: 0; transform: translateY(-6px) scale(0.98); } to { opacity: 1; transform: none; } }
 
 /* blocco FluidSynth */
-.lv-master-fs { display: flex; flex-direction: column; gap: 8px; padding: 8px 6px 4px; border-radius: 13px; border: 1px solid rgba(224, 196, 106, 0.22); background: linear-gradient(180deg, rgba(224, 196, 106, 0.07), rgba(0, 0, 0, 0.25)); }
-.lv-fader-master .lv-fader-fill { background: linear-gradient(0deg, #9a7a24, #f1d27e); box-shadow: 0 0 10px rgba(224, 196, 106, 0.55); }
 
 /* blocco Volume generale (stadio Master di matfx): meter L/R + fader in dB, interruttore e limitatore */
 .lv-out {
@@ -1982,53 +1854,16 @@
     .lv-out-val { font-size: 0.85rem; }
     .lv-out-lim { padding: 0 7px; }
     .lv-out-lim.is-working .lv-out-lim-txt { display: none; }      /* stretta: mentre lavora basta il numero */
-    .lv-fx-ico, .lv-fx-chev { display: none; }
-    .lv-fx-pill { padding-left: 10px; }
-    .lv-fx-pwr { width: 40px; }
-    .lv-master-fs-title { font-size: 0.6rem; letter-spacing: 1.1px; }
 }
-/* >= 330: pastiglie a due colonne, scheda grande */
-@container lvm (min-width: 330px) {
-    .lv-fx-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .lv-fx-card .lv-rev .au-eq-band .kb-dial { --ksize: 50px; }
-    .lv-fx-card .lv-rev .au-eq-band .kb-val { font-size: 0.82rem; }
-    .lv-fx-card .lv-rev .au-eq-band .kb-lbl { font-size: 0.68rem; }
-    .lv-fx-card .fx-wide .fx-send { grid-template-columns: minmax(0, 1fr) auto; }
-    .lv-fx-card .fx-wide .fx-send input { grid-column: 1 / -1; grid-row: 2; }
-    .lv-master-fs .lv-master-title-txt { font-size: 0.8rem; }
-}
-@container lvm (min-width: 420px) {
-    .lv-fx-card .lv-rev-knobs { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-    .lv-fx-card .fx-wide .fx-send { grid-template-columns: 7.5em minmax(0, 1fr) 3.4em; }
-    .lv-fx-card .fx-wide .fx-send input { grid-column: auto; grid-row: auto; }
-}
-/* >= 480: FluidSynth di fianco agli effetti, fader alti quanto la strip */
-@container lvm (min-width: 480px) {
-    .lv-master-body { flex-direction: row; align-items: stretch; flex-wrap: wrap; }
-    .lv-master-body > .lv-out { flex: 1 1 100%; }                 /* volume generale sopra effetti e FluidSynth ... */
-    .lv-master-body > .lv-fx { flex: 1 1 0; overflow-y: auto; }
-    .lv-master-body > .lv-master-fs { flex: 0 0 172px; }
-    .lv-fx-list { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
-}
-@container lvm (min-width: 700px) {                               /* ... e di fianco quando c'e' posto */
-    .lv-master-body { flex-wrap: nowrap; }
-    .lv-master-body > .lv-out { flex: 0 0 190px; }
-    .lv-out-main { flex: 1 1 auto; height: auto; min-height: 128px; }
-}
-
 @media (max-width: 767px) {
     .lv-master { flex: none; width: auto; padding-left: 10px; margin-bottom: 0; }
-    .lv-master-grip, .lv-master-wbadge { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-    .lv-master-title-txt, .lv-fx-pwr[aria-pressed="true"] .lv-fx-led, .lv-fx-card > .au-eq, .lv-out[data-on="true"]::before,
+    .lv-master-title-txt, .lv-out[data-on="true"]::before,
     .lv-out-pwr[aria-pressed="true"] .lv-out-led { animation: none; }
     .lv-out, .lv-out-bar, .lv-out-hold, .lv-out-lim, .lv-out-pwr { transition: none; }
-    .lv-master, .lv-master-grip-bar, .lv-master-grip-bar::before, .lv-master-grip-bar::after, .lv-master-wbadge,
-    .lv-fx-unit, .lv-fx-unit::before, .lv-fx-ico, .lv-fx-chev, .lv-fx-pwr, .lv-fx-link { transition: none; }
+    .lv-master { transition: none; }
 }
-.lv-fx-card .fx-save-b { flex: none; white-space: nowrap; }
-.lv-fx-card .fx-save input { width: 0; }        /* niente larghezza propria: il campo si stringe, Salva resta nella scheda */
 
 /* ── MIDI learn nei pannelli degli strumenti (cc_learn.js) ──
    --ccl: colore d'identita' dello strumento; acceso, i comandi assegnabili hanno il contorno e il CC in un bollino. */
@@ -2126,3 +1961,9 @@
     .ccl-btn[aria-pressed="true"] .ccl-dot, .ccl-on .ccl-bound.ccl-waiting, .ccl-chip[data-kind="wait"] .ccl-chip-state,
     .ccl-bound.ccl-flash, .ccl-chip.ccl-flash, .ccl-chip.is-open, .ccl-on .ccl-hint, .ccl-on .ccl-reset, .ccl-on .ccl-mapped > .ccl-badge { animation: none; }
 }
+
+/* Porta al Mixer: stesso pulsante della Console, colore oro del master */
+.lv-mixer-go { --tc: var(--lvm-gold); display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 44px; font-size: 0.82rem; }
+.lv-mixer-go span { flex: 0 1 auto; }
+.lv-mixer-go:hover { filter: brightness(1.1); }
+.lv-mixer-go:focus-visible { outline: none; box-shadow: var(--ms-focus); }

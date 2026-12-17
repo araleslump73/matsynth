@@ -341,8 +341,16 @@
         var fxUp = !(running && fx.present === false);
         var on = isObj(inp.on) ? inp.on : {};
         var nodes = [], wires = [];
+        // FluidSynth e tracce audio ci sono sempre, ma in patchbay compaiono solo se una traccia li usa (`used`) o se un
+        // effetto li ha collegati: un progetto nuovo non mostra collegamenti.
+        var used = isObj(inp.used) ? inp.used : null;
+        function wired(id) {
+            return list.some(function (i) { return (i.sources || []).indexOf(id) >= 0 || ((i.sends || {})[id] || 0) > 0; });
+        }
         var srcs = (Array.isArray(inp.sources) ? inp.sources : []).filter(function (s) {
-            return s && (s.id === 'fluidsynth' || s.id === 'matape' || on[s.id] === true);
+            if (!s) return false;
+            if (s.id === 'fluidsynth' || s.id === 'matape') return !used || used[s.id] === true || wired(s.id);
+            return on[s.id] === true;
         });
         srcs.forEach(function (s) {
             var r = Array.isArray(routes[s.id]) ? routes[s.id] : [];
@@ -532,12 +540,13 @@
         var TAB_KEY = 'matsynth.routing.tab', POS_KEY = 'matsynth.patchbay.pos', ZOOM_KEY = 'matsynth.patchbay.zoom';
         var ZMIN = 0.4, ZMAX = 2;
         var focus = null, focusPos = {}, focusAnim = false;          // filtro "solo collegati" (non si salva)
-        var tab = 'chains', sel = null, armedPort = null, posSaved = {}, patchEls = null, inspSig = null, card = null, zoom = 1;
+        var tab = 'patch', sel = null, armedPort = null, posSaved = {}, patchEls = null, inspSig = null, card = null, zoom = 1;
+        var inspMin = false;                                    // dettaglio ridotto alla riga del titolo (foglio in verticale)
         // Vista della patchbay (scorrimento del grafo e del riquadro di dettaglio) tenuta fra un disegno e l'altro:
         // scegliere un nodo o girare una manopola non sposta piu' quello che si sta guardando.
         var view = null, revealSel = false;
         try {
-            tab = { map: 'map', patch: 'patch' }[root.localStorage.getItem(TAB_KEY)] || 'chains';
+            tab = root.localStorage.getItem(TAB_KEY) === 'map' ? 'map' : 'patch';   // Catene: ora sono gli slot della Console del Mixer
             posSaved = JSON.parse(root.localStorage.getItem(POS_KEY) || '{}') || {};
             zoom = clampZoom(+root.localStorage.getItem(ZOOM_KEY) || 1);
         } catch (e) { /* storage bloccato */ }
@@ -651,7 +660,11 @@
         function patchInput() {
             var on = {};                                        // in patchbay solo i motori accesi (engines.py)
             data.running.forEach(function (k) { on[k] = true; });
-            return { routes: data.routes, fx: data.fx, sources: data.sources, jack: data.jack, on: on };
+            var ps = state.get('parts') || {}, daw = state.get('daw') || {}, used = { fluidsynth: false, matape: !!(daw.audio && daw.audio.tracks && daw.audio.tracks.length) };
+            (ps.items || []).forEach(function (p) {
+                if (p && p.destination && p.destination.kind === 'internal' && trackActive(daw, p.part_id)) used.fluidsynth = true;
+            });
+            return { routes: data.routes, fx: data.fx, sources: data.sources, jack: data.jack, on: on, used: used };
         }
         function nodeName(id) {
             var m = patchEls && patchEls.byId[id.indexOf('out:') === 0 ? 'sys' : id];
@@ -664,7 +677,7 @@
         function header() {
             var bar = h('div', { class: 'pb-bar' });
             var tabs = h('div', { class: 'pb-tabs', role: 'tablist' });
-            [['chains', tx('chains.titolo'), 'fa-grip-lines'], ['patch', tx('patch.titolo'), 'fa-project-diagram'], ['map', tx('patch.mappa'), 'fa-route']].forEach(function (d) {
+            [['patch', tx('patch.titolo'), 'fa-project-diagram'], ['map', tx('patch.mappa'), 'fa-route']].forEach(function (d) {
                 var b = h('button', { type: 'button', role: 'tab', class: 'pb-tab', 'aria-selected': tab === d[0] ? 'true' : 'false' });
                 b.appendChild(h('i', { class: 'fas ' + d[2], 'aria-hidden': 'true' }));
                 b.appendChild(doc.createTextNode(' ' + d[1]));
@@ -1139,8 +1152,23 @@
             var close = h('button', { type: 'button', class: 'pb-insp-x', title: tx('patch.chiudi_dettaglio'), 'aria-label': tx('patch.chiudi_dettaglio') });
             close.appendChild(h('i', { class: 'fas fa-times', 'aria-hidden': 'true' }));
             close.addEventListener('click', function () { sel = null; note = null; draw(true); });
+            // Riduci / allarga: serve dove il dettaglio e' un foglio sopra il grafo (tablet in verticale, telefono, routing.css);
+            // ridotto resta la sola riga del titolo e il grafo torna tutto visibile. Altrove il pulsante non si vede.
+            if (inspMin) box.classList.add('is-min');
+            var minBtn = h('button', { type: 'button', class: 'pb-insp-min', 'aria-expanded': inspMin ? 'false' : 'true',
+                title: tx('patch.riduci_dettaglio'), 'aria-label': tx('patch.riduci_dettaglio') });
+            minBtn.appendChild(h('i', { class: 'fas fa-chevron-down', 'aria-hidden': 'true' }));
+            function toggleMin() {
+                inspMin = !inspMin;
+                box.classList.toggle('is-min', inspMin);
+                minBtn.setAttribute('aria-expanded', inspMin ? 'false' : 'true');
+            }
+            minBtn.addEventListener('click', toggleMin);
             var top = h('div', { class: 'pb-insp-top' });
-            top.appendChild(h('span', { class: 'pb-insp-k' }, tx(sel.kind === 'wire' ? 'patch.cavo' : 'patch.effetto')));
+            var kLabel = h('span', { class: 'pb-insp-k' }, tx(sel.kind === 'wire' ? 'patch.cavo' : 'patch.effetto'));
+            kLabel.addEventListener('click', function () { if (root.getComputedStyle && root.getComputedStyle(minBtn).display !== 'none') toggleMin(); });
+            top.appendChild(kLabel);
+            top.appendChild(minBtn);
             top.appendChild(close);
             box.appendChild(top);
             if (sel && sel.kind === 'wire') {

@@ -531,7 +531,7 @@ test('cambio vista: live.js non invia richieste dal gestore viewchange', () => {
 
 test('live.html: id unici attesi, script nell\'ordine giusto; /presets sonda library_scenes.js', () => {
     const html = read('templates/partials/live.html').replace(/\{#[\s\S]*?#\}/g, '');
-    ['lv-root', 'lv-scene-name', 'lv-scene-dirty', 'lv-save', 'lv-saveas', 'lv-prev', 'lv-next', 'lv-scene-search', 'lv-strips', 'lv-part-panel', 'lv-master-rows', 'lv-master-status', 'lv-scene-pick', 'lv-scenepop'].forEach(id => assert.ok(html.includes('id="' + id + '"'), id));
+    ['lv-root', 'lv-scene-name', 'lv-scene-dirty', 'lv-save', 'lv-saveas', 'lv-prev', 'lv-next', 'lv-scene-search', 'lv-strips', 'lv-part-panel', 'lv-out', 'lv-master-status', 'lv-scene-pick', 'lv-scenepop'].forEach(id => assert.ok(html.includes('id="' + id + '"'), id));
     assert.ok(html.indexOf('library_scenes.js') < html.indexOf('live.js'));
     assert.match(html, /library_scenes\.js" defer/);
     assert.ok(fs.existsSync(path.join(WEB, 'static/js/library_scenes.js')));
@@ -725,24 +725,6 @@ test('master (F5): frazione <-> valore sulla scala dell\'effetto, tasti a passo 
     assert.equal(live.faderFraction(150, { top: 100, height: 100 }), 0.5);
 });
 
-test('Master Pi allargabile: limiti, spazio lasciato alle parti, tasti e doppio tocco', () => {
-    const W = live.MASTER_W;
-    assert.equal(live.masterWidth(50, 2000), W.min);                     // mai piu' stretta della colonna di sempre
-    assert.equal(live.masterWidth(5000, 99999), W.max);
-    assert.equal(live.masterWidth(700, 800), 580);                       // lascia 220 px alle strip delle parti
-    assert.equal(live.masterWidth(700, 300), W.min);                     // finestra minuscola: resta la minima
-    assert.equal(live.masterWidth('x', 2000), W.min);
-    assert.equal(live.masterWidth(300.6, 2000), 301);
-    assert.equal(live.masterWidthKey(300, 'ArrowLeft', false), 320);     // a sinistra = piu' larga, come trascinando
-    assert.equal(live.masterWidthKey(300, 'ArrowRight', true), 220);
-    assert.equal(live.masterWidthKey(300, 'End', false), W.max);
-    assert.equal(live.masterWidthKey(300, 'a', false), null);
-    assert.equal(live.masterWidthToggle(W.min), W.wide);
-    assert.equal(live.masterWidthToggle(W.wide + 100), W.min);
-    const html = read('templates/partials/live.html');
-    assert.ok(html.includes('id="lv-master-grip"') && html.includes('role="separator"'));
-});
-
 test('pannello parte (F4): schede Suono | Avanzate, Volume e Pan in testata, tutto a manopole', () => {
     const js = code('static/js/part_panel.js');
     assert.match(js, /id: 'routing', label: tx\('part_panel\.avanzate'\)/);
@@ -752,7 +734,7 @@ test('pannello parte (F4): schede Suono | Avanzate, Volume e Pan in testata, tut
     assert.ok(!/type: 'range'/.test(js));                                        // nessuno slider nel pannello parte
     assert.deepEqual(JSON.parse(JSON.stringify(js.match(/ccs: \[[\d, ]+\]/g))), ['ccs: [7, 10]', 'ccs: [73, 75, 72]', 'ccs: [74, 71]', 'ccs: [91, 93]']);
     const html = read('templates/partials/live.html');
-    assert.ok(html.indexOf('id="lv-master-rows"') > html.indexOf('id="lv-strips"'));      // master nel mixer
+    assert.ok(html.indexOf('id="lv-out"') > html.indexOf('id="lv-strips"'));      // master nel mixer
 });
 
 test('scorciatoie (F6): parti, scene, suono, mute, ricerca; nessuna con Ctrl/Alt/Meta', () => {

@@ -177,12 +177,33 @@
 .pb-toast.pb-note-error { border-color: #5a2a36; background: rgba(36, 20, 27, 0.95); color: #ffb3bf; }
 .pb-toast.pb-note-warn { border-color: #5a4a2a; background: rgba(35, 29, 18, 0.95); color: #ffd591; }
 
-@media (max-width: 899px) {
-    .pb-work { flex-direction: column; }
-    .pb-work .pb-insp { flex: 0 1 auto; max-height: 52%; box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.35); }
-    @keyframes pb-insp-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+.pb-insp-min { display: none; }
+/* Telefono e tablet in verticale: niente divisione dello spazio. Il grafo resta a tutta altezza e il dettaglio e' un
+ * foglio che sale dal basso sopra di lui (maniglia, angoli tondi), riducibile alla riga del titolo con un tocco
+ * (pb-insp-min o il titolo stesso): cosi' si vede il cavo o l'effetto scelto e si regola senza perdere il grafo. */
+@media (max-width: 899px), (orientation: portrait) and (max-width: 1100px) {
+    .pb-work { position: relative; flex-direction: column; }
+    .pb-work .pb-insp { position: absolute; left: 6px; right: 6px; bottom: 0; z-index: 6; flex: none; max-height: 64%;
+        padding-top: 16px; border-radius: 22px 22px 16px 16px; border-color: #34345a;
+        box-shadow: 0 -22px 48px rgba(0, 0, 0, 0.62), 0 -1px 0 rgba(183, 148, 255, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+        transition: max-height 0.22s ease-out; }
+    .pb-work .pb-insp::before { content: ''; position: absolute; left: 50%; top: 6px; width: 44px; height: 4px; margin-left: -22px; border-radius: 2px; background: #45456a; }
+    .pb-work .pb-insp.is-min { max-height: 64px; overflow: hidden; }
+    .pb-work .pb-insp .pb-insp-k { flex: 1 1 auto; min-height: 40px; display: flex; align-items: center; cursor: pointer; }
+    .pb-insp-min { display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: 11px; border: 1px solid #30304a;
+        background: #171726; color: var(--ms-text-dim); cursor: pointer; font-size: 0.95rem; }
+    .pb-insp-min i { transition: transform 0.2s ease-out; }
+    .pb-insp.is-min .pb-insp-min i { transform: rotate(180deg); }
+    .pb-insp-min:hover { color: #fff; border-color: #4a4a70; }
+    .pb-insp-min:focus-visible { outline: none; box-shadow: var(--ms-focus); }
+    .pb-insp-top { gap: 8px; }
+    @keyframes pb-insp-in { from { opacity: 0; transform: translateY(24px); } to { opacity: 1; transform: none; } }
     .pb-toast { right: 12px; bottom: 70px; }
+    /* con il foglio aperto lo zoom sale in alto a destra, fuori dal foglio */
+    .pb-work.has-sel .pb-zoom { bottom: auto; top: 12px; }
+    .pb-work.has-sel .pb-toast { display: none; }
 }
+@media (prefers-reduced-motion: reduce) { .pb-work .pb-insp { transition: none; } .pb-insp-min i { transition: none; } }
 @media (prefers-reduced-motion: reduce) { .pb-work .pb-insp.is-new { animation: none; } }
 
 /* riquadro di dettaglio */

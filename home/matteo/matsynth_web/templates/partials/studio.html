@@ -342,6 +342,10 @@
                         <label class="au-volrow"><span class="au-vol-label">{{ t('audio.volume') }}</span><input type="range" class="au-range" id="st-insp-vol" min="0" max="127" step="1"><output class="au-vol-val" id="st-insp-voltext"></output></label>
                     </div>
                     <div class="st-audio-only" id="st-insp-eq"></div>
+                    <section class="st-sec st-mix-sec">
+                        <h3 class="st-sec-title"><i class="fas fa-sliders-h" aria-hidden="true"></i>{{ t('studio.mix') }}</h3>
+                        <div id="st-insp-mix"></div>
+                    </section>
                     <button type="button" class="ms-btn ms-btn-secondary st-audio-only" id="st-insp-load"><i class="fas fa-file-import" aria-hidden="true"></i> {{ t('audio.carica_file') }}</button>
                     <section class="st-sec st-midi-only">
                         <h3 class="st-sec-title"><i class="fas fa-palette" aria-hidden="true"></i>{{ t('studio.colore') }}</h3>

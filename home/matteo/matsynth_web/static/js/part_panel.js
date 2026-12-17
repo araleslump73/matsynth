@@ -934,7 +934,8 @@
         function buildSoundKnobs(host, allowed) {
             var wrap = el('div', { class: 'pp-kgroups' });
             var any = false;
-            ['env', 'filter', 'fx'].forEach(function (id) { if (buildGroup(wrap, groupById(id), allowed)) any = true; });
+            // Reverb/Chorus CC91/93 restano solo per lo strumento hardware: i suoni del Pi hanno i send del Mixer (sezione Send).
+            ['env', 'filter', 'fx'].forEach(function (id) { if (id === 'fx' && !hardwareFx(curPart())) return; if (buildGroup(wrap, groupById(id), allowed)) any = true; });
             if (any) host.appendChild(wrap);
             return any;
         }
@@ -958,7 +959,32 @@
             return el('div', { class: 'pp-field' }, [el('label', { for: id, text: label }), input, help ? el('small', { text: help }) : null]);
         }
 
+        function hardwareFx(part) {
+            var ms = root.MatSynth && root.MatSynth.mixStrip;
+            if (!ms) return true;
+            var eng = ms.engineOf(part);
+            return eng === 'keyboard' || eng === 'external';
+        }
+        function destroySends() { if (sendUi) { sendUi.destroy(); sendUi = null; } }
+        // Sezione Send: manopole Riverbero/Eco della traccia e effetti in serie (stesso componente della Console del Mixer).
+        function appendSends(host, part) {
+            var ms = root.MatSynth && root.MatSynth.mixStrip;
+            if (!part || !ms || hardwareFx(part)) return;
+            sendUi = ms.sendsBlock({ index: partId, api: api, say: say });
+            var wrap = host.querySelector('.pp-kgroups');             // accanto a inviluppo e filtro, se ci sono
+            if (!wrap) { wrap = el('div', { class: 'pp-kgroups' }); host.appendChild(wrap); }
+            wrap.appendChild(el('div', { class: 'pp-kg pp-kg-send' }, [
+                el('div', { class: 'pp-kg-head' }, [el('span', { class: 'pp-kg-title', text: tx('part_panel.send') }), el('small', { class: 'pp-kg-help', text: tx('part_panel.send_aiuto') })]),
+                sendUi.el]));
+        }
+        var sendUi = null;
         function buildSoundPane(part, allowed) {
+            destroySends();
+            buildSoundPane0(part, allowed);
+            appendSends(panes.sound, part);
+        }
+
+        function buildSoundPane0(part, allowed) {
             var host = panes.sound;
             if (organUi) { organUi.destroy(); organUi = null; }
             if (epUi) { epUi.destroy(); epUi = null; }
@@ -2029,6 +2055,7 @@
                 container.removeEventListener('keydown', onKey);
                 unsub(); unsubInst(); unsubDev(); unsubMug(); unsubOrgan(); unsubKit();
                 if (epUi) { epUi.destroy(); epUi = null; }
+                destroySends();
                 mountedCount = Math.max(0, mountedCount - 1);
                 clearTimeout(statusTimer);
                 container.textContent = '';

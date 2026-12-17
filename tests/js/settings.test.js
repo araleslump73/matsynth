@@ -179,67 +179,12 @@ test('latencyMs: periodo x periodi / frequenza', () => {
     assert.equal(S.latencyMs(0, 3, 48000), 0);
 });
 
-test('outputPairs: coppie consecutive, valore salvato sempre presente', () => {
-    assert.deepEqual(S.outputPairs(2), ['1,2']);
-    assert.deepEqual(S.outputPairs(0), ['1,2']);
-    assert.deepEqual(S.outputPairs(18).slice(0, 3), ['1,2', '3,4', '5,6']);
-    assert.equal(S.outputPairs(18).length, 9);
-    assert.deepEqual(S.outputPairs(2, '3,4'), ['1,2', '3,4']);
-});
-
 test('engineChanges: solo i campi cambiati', () => {
     const view = S.engineView({ engine: { available: true, mug73: true } });
     assert.deepEqual(S.engineChanges(view, { audio_rate: 48000, jack_period: 256, jack_periods: 3, mug73_outputs: '3,4' }),
         { jack_period: 256, mug73_outputs: '3,4' });
     assert.deepEqual(S.engineChanges(view, {}), {});
     assert.deepEqual(S.engineChanges(null, { jack_period: 64 }), {});
-});
-
-const ROUTES_BODY = {
-    routes: { fluidsynth: ['1,2'], mug73: ['5,6', '3,4', 'x'] }, mug73: true,
-    jack: { running: true, rate: 48000, buffer: 128, outputs: 18,
-            live: { fluidsynth: { present: true, pairs: ['1,2'], irregular: false }, mug73: { present: true, pairs: ['3,4'], irregular: false } } }
-};
-
-test('routesView: coppie valide e ordinate, stato JACK', () => {
-    const v = S.routesView(ROUTES_BODY);
-    assert.deepEqual(v.routes, { fluidsynth: ['1,2'], mug73: ['3,4', '5,6'], organ: [], epiano: [], solina: [], dx7: [], cguitar: [], matape: [] });
-    assert.equal(v.jack.outputs, 18);
-    assert.deepEqual(v.sources.map(s => s.label), ['FluidSynth', 'Mug-73', 'Organo', 'Piano elettrico', 'Solina', 'DX7', 'Chitarra classica', 'Tracce audio']);
-    const empty = S.routesView({});
-    assert.deepEqual(empty.routes, { fluidsynth: [], mug73: [], organ: [], epiano: [], solina: [], dx7: [], cguitar: [], matape: [] });
-    assert.equal(empty.jack.running, false);
-});
-
-test('pairRows: coppie della scheda piu\' quelle salvate che la scheda non ha', () => {
-    assert.deepEqual(S.pairRows(2, { mug73: ['3,4'] }), [{ pair: '1,2', extra: false }, { pair: '3,4', extra: true }]);
-    assert.equal(S.pairRows(18, { mug73: ['3,4'] }).length, 9);
-    assert.equal(S.pairRows(18, {}).filter(r => r.extra).length, 0);
-});
-
-test('toggleRoute e routesDiff: copia, ordine, solo le sorgenti cambiate', () => {
-    const saved = { fluidsynth: ['1,2'], mug73: ['3,4'] };
-    let e = S.toggleRoute(saved, 'mug73', '1,2');
-    assert.deepEqual(e.mug73, ['1,2', '3,4']);
-    assert.deepEqual(saved.mug73, ['3,4']);                       // l'originale non cambia
-    assert.deepEqual(S.routesDiff(saved, e), { mug73: ['1,2', '3,4'] });
-    e = S.toggleRoute(e, 'mug73', '1,2');
-    assert.deepEqual(S.routesDiff(saved, e), {});
-    e = S.toggleRoute(saved, 'fluidsynth', '1,2');
-    assert.deepEqual(S.routesDiff(saved, e), { fluidsynth: [] });
-});
-
-test('routesSummary: cosa esce da ogni coppia e sorgenti mute', () => {
-    const v = S.routesView(ROUTES_BODY);
-    const s = S.routesSummary({ fluidsynth: ['1,2'], mug73: ['1,2', '5,6'] }, v.sources);
-    assert.deepEqual(s.lines, [{ pair: '1,2', labels: ['FluidSynth', 'Mug-73'] }, { pair: '5,6', labels: ['Mug-73'] }]);
-    assert.deepEqual(S.routesSummary({ fluidsynth: [], mug73: ['3,4'], matape: ['1,2'] }, v.sources).silent, ['FluidSynth', 'Organo', 'Piano elettrico', 'Solina', 'DX7', 'Chitarra classica']);
-});
-
-test('liveMismatch: collegamenti reali diversi dai salvati', () => {
-    assert.deepEqual(S.liveMismatch(S.routesView(ROUTES_BODY)), ['mug73']);   // salvato 3-4 + 5-6, reale 3-4
-    const off = S.routesView(Object.assign({}, ROUTES_BODY, { jack: { running: false } }));
-    assert.deepEqual(S.liveMismatch(off), []);
 });
 
 test('engineView: ripiego su ALSA segnalato dal server', () => {
@@ -267,10 +212,3 @@ test('rete: password e nuova rete (stessi limiti del server), indirizzi dopo il 
         { home: 'http://matsynth.local:5000/', hotspot: 'http://10.42.0.1:5000/' });
 });
 
-test('matrice: uscite singole in mono', () => {
-    assert.ok(S.validDest('2') && S.validDest('3,4'));
-    assert.ok(!S.validDest('0') && !S.validDest('65') && !S.validDest('2,3'));
-    assert.deepEqual(S.routesView({ routes: { fluidsynth: ['2', '1,2'] } }).routes.fluidsynth, ['1,2', '2']);
-    assert.deepEqual(S.pairRows(4, {}, true).map((r) => r.pair), ['1,2', '3,4', '1', '2', '3', '4']);
-    assert.deepEqual(S.pairRows(2, { matape: ['2'] }).map((r) => r.pair), ['1,2', '2']);
-});

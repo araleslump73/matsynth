@@ -126,15 +126,6 @@
 .fx-pedal-compact .fx-seg-b { flex: 1 1 0; min-width: 0; padding: 0 4px; font-size: 0.68rem; }
 .fx-pedal-compact .fx-foot .fx-power { width: 50px; height: 50px; }
 
-/* In Suona la scheda aperta ha il suo stile colorato (live.css): il pedale tiene il suo */
-.lv-fx-card > .fx-pedal {
-    border-color: color-mix(in srgb, var(--pc) 28%, #2a2a3c);
-    background: radial-gradient(120% 70% at 50% -10%, color-mix(in srgb, var(--pc) 16%, transparent), transparent 60%), linear-gradient(165deg, #20202e 0%, #15151f 55%, #11111a 100%);
-    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-}
-.lv-fx-card > .fx-pedal.is-on { border-color: color-mix(in srgb, var(--pc) 60%, #2a2a3c); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), 0 0 26px color-mix(in srgb, var(--pc) 22%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.08); }
-.lv-fx-card .fx-pedal .au-eq-title { color: color-mix(in srgb, var(--pc) 55%, #fff); }
-
 /* Patchbay: pulsanti di aggiunta, carico del rack, menu "Catena chitarra" */
 .pb-btn[class*="pb-btn-"] i { color: var(--pc, inherit); }
 .pb-load { display: inline-flex; align-items: center; width: 74px; height: 8px; margin: 0 4px; border-radius: 99px; background: #1a1a26; border: 1px solid #2a2a3a; overflow: hidden; align-self: center; }

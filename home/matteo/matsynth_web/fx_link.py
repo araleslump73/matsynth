@@ -29,6 +29,12 @@ UDP_PORT = 7393
 MAX_INSTANCES = 8
 MAX_REV = fx_types.max_of('rev')  # il riverbero e' la parte pesante: al massimo quattro
 SOURCE_KEYS = ('fluidsynth', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'cguitar', 'matape')    # come jack_routes.SOURCES
+# Sorgenti "virtuali": i bus ausiliari di matape (porte matape:aux<k>_L/R, send per traccia audio). Nei send di un
+# ritorno stanno a livello 1: il livello vero e' quello della traccia dentro matape. Nome valido per matfx
+# (minuscole, cifre, '_'; fino a 15 caratteri).
+MAX_AUX = 4
+AUX_KEYS = tuple(f'matape_aux{k}' for k in range(MAX_AUX))
+SEND_KEYS = SOURCE_KEYS + AUX_KEYS      # chiavi ammesse in `sends` di un'istanza
 TYPES = fx_types.ORDER
 MODES = ('insert', 'send')
 _PAIR = re.compile(r'^(\d{1,2}),(\d{1,2})$')
@@ -104,7 +110,7 @@ def _clean(raw):
         out = DEFAULT_OUT
     sends = {}
     if isinstance(raw.get('sends'), dict):
-        for k in SOURCE_KEYS:
+        for k in SEND_KEYS:
             lv = _level(raw['sends'].get(k))
             if lv is not None:
                 sends[k] = lv
@@ -343,7 +349,7 @@ def update(instances_, id_, body):
                 return None, None, 'sources: lista di sorgenti note'
             new['sources'] = [s for s in SOURCE_KEYS if s in v]
         elif k == 'sends':
-            if not isinstance(v, dict) or any(s not in SOURCE_KEYS or _level(lv) is None for s, lv in v.items()):
+            if not isinstance(v, dict) or any(s not in SEND_KEYS or _level(lv) is None for s, lv in v.items()):
                 return None, None, 'sends: {sorgente: livello da 0 a 1}'
             new['sends'] = {s: _level(lv) for s, lv in v.items()}
         else:
