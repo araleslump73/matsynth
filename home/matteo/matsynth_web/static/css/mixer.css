@@ -132,6 +132,32 @@
 .mx-ret-glow { position: absolute; inset: auto 10% 40px; height: 40%; border-radius: 50%; pointer-events: none; opacity: 0;
     background: radial-gradient(closest-side, color-mix(in srgb, var(--tc) 30%, transparent), transparent); transition: opacity .3s; }
 .mx-return.is-on .mx-ret-glow { opacity: 1; }
+/* Foglio "+": prima gli effetti gia' esistenti e liberi, poi i tipi nuovi */
+.mx-addh { margin: 10px 0 6px; font-size: .64rem; font-weight: 900; letter-spacing: .16em; text-transform: uppercase; color: var(--ms-text-dim); }
+.mx-addh:first-child { margin-top: 0; }
+.mx-addgrid .mx-addfx-old { border: 1px dashed color-mix(in srgb, var(--fc) 45%, #34344a); }
+.mx-addfx-note { font-size: .58rem; color: var(--ms-text-dim); letter-spacing: .04em; }
+.mx-addfx-old:disabled { opacity: .6; }
+.mx-addfx-old span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+
+/* Effetti in send: i ritorni a destra sono in un gruppo a parte, con divisore luminoso, didascalia verticale e targhetta SEND */
+.lv-returns { position: relative; padding: 0 6px 6px 26px; margin-left: 6px; border-radius: 16px;
+    background: linear-gradient(90deg, color-mix(in srgb, var(--mx-rev, #00d4ff) 9%, transparent), transparent 70%);
+    box-shadow: inset 2px 0 0 color-mix(in srgb, var(--mx-rev, #00d4ff) 55%, transparent), -8px 0 22px -12px color-mix(in srgb, var(--mx-rev, #00d4ff) 55%, transparent); }
+.lv-returns::before { content: attr(data-tag); position: absolute; left: 4px; top: 0; bottom: 6px; width: 18px; display: flex; align-items: center; justify-content: center;
+    writing-mode: vertical-rl; transform: rotate(180deg); font-size: .6rem; font-weight: 900; letter-spacing: .28em; text-transform: uppercase;
+    color: color-mix(in srgb, var(--mx-rev, #00d4ff) 80%, #fff); text-shadow: 0 0 8px color-mix(in srgb, var(--mx-rev, #00d4ff) 70%, transparent); pointer-events: none; }
+.mx-ret-tag { position: absolute; top: -1px; right: 8px; z-index: 1; display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px 3px; border-radius: 0 0 8px 8px;
+    font-size: .56rem; font-weight: 900; letter-spacing: .14em; color: #0b0b12; pointer-events: none;
+    background: linear-gradient(180deg, color-mix(in srgb, var(--tc) 85%, #fff), var(--tc)); box-shadow: 0 0 12px color-mix(in srgb, var(--tc) 55%, transparent); }
+.mx-ret-tag i { font-size: .5rem; }
+.mx-return { border-style: dashed; border-color: color-mix(in srgb, var(--tc) 38%, #262636); }
+.mx-return.is-on { border-style: solid; }
+.mx-return.is-on .mx-ret-tag { animation: mx-tag 2.4s ease-in-out infinite; }
+@keyframes mx-tag { 50% { box-shadow: 0 0 20px var(--tc); } }
+@media (prefers-reduced-motion: reduce) { .mx-return.is-on .mx-ret-tag { animation: none; } }
+@media (max-width: 767px) { .lv-returns { margin-left: 0; padding-left: 6px; } .lv-returns::before { display: none; } }
+
 /* ── Motore FluidSynth: riquadro richiudibile in fondo al Master Pi, in oro come lui; si apre in un fumetto verso l'alto ── */
 .lv-fs-host { margin-top: auto; }
 .mx-fs { --fs: #e0c46a; position: relative; width: 100%; border-radius: 14px;

@@ -117,6 +117,7 @@
         var returns = Array.isArray(body.returns) ? body.returns : [];
         if (!out.instances) out.instances = (Array.isArray(ins.instances) ? ins.instances : []).concat(returns);
         if (!out.chains) out.chains = ins.chains || {};
+        if (!Array.isArray(out.drawer)) out.drawer = Array.isArray(ins.drawer) ? ins.drawer : [];
         if (isObj(body.available)) out.available = body.available.matfx !== false && body.available.jack !== false;
         return out;
     }

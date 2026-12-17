@@ -280,6 +280,7 @@
         function buildReturn(r, i) {
             var el = h('li', { class: 'mx-strip mx-return' + (r.on ? ' is-on' : '') + (r.exists ? '' : ' is-ghost'), 'data-ret': r.type });
             el.style.setProperty('--tc', r.color);
+            el.appendChild(h('span', { class: 'mx-ret-tag', 'aria-hidden': 'true' }, [h('i', { class: 'fas fa-share' }), ' ' + tx('mixer.tag_send')]));
             var head = h('button', { type: 'button', class: 'mx-head' }, [
                 h('span', { class: 'mx-head-ico', 'aria-hidden': 'true' }, [h('i', { class: 'fas ' + r.icon })]),
                 h('span', { class: 'mx-head-name', text: r.name }),
@@ -412,6 +413,7 @@
             if (rsig !== retsSig) {
                 retsSig = rsig;
                 rets.textContent = '';
+                rets.setAttribute('data-tag', tx('mixer.effetti_send'));
                 m.returns.forEach(function (r, i) { rets.appendChild(buildReturn(r, i)); });
                 var addRet = h('li', { class: 'mx-ret-add-li' }, [h('button', { type: 'button', class: 'mx-ret-add', 'aria-label': tx('mixer.nuovo_ritorno'), title: tx('mixer.nuovo_ritorno') }, [
                     h('i', { class: 'fas fa-plus', 'aria-hidden': 'true' }), h('span', { text: tx('mixer.nuovo_ritorno') })])]);
@@ -521,6 +523,23 @@
                     });
                     grid.appendChild(b);
                 });
+                // Effetti gia' esistenti, da riusare senza crearne uno nuovo: in Send i ritorni (alza la mandata di questa traccia),
+                // in Insert quelli liberi (nel "cassetto") o gia' usati da un'altra sorgente (diventano condivisi).
+                var existing = existingFx(o.strip, o.mode);
+                sheetBody.appendChild(h('h4', { class: 'mx-addh', text: tx('mixer.esistenti') }));
+                if (existing.length) {
+                    var old = h('div', { class: 'mx-addgrid mx-addold' });
+                    existing.forEach(function (e) {
+                        var eb = h('button', { type: 'button', class: 'mx-addfx mx-addfx-old' + (e.note ? ' has-note' : ''), disabled: !!e.here, title: e.title || '' }, [
+                            h('i', { class: 'fas ' + P.icon(e.type), 'aria-hidden': 'true' }), h('span', { text: e.name }),
+                            e.note ? h('small', { class: 'mx-addfx-note', text: e.note }) : null]);
+                        eb.style.setProperty('--fc', e.color);
+                        eb.addEventListener('click', e.pick);
+                        old.appendChild(eb);
+                    });
+                    sheetBody.appendChild(old);
+                } else sheetBody.appendChild(h('p', { class: 'mx-hint', text: tx(o.mode === 'send' ? 'mixer.nessun_ritorno' : 'mixer.nessun_esistente') }));
+                sheetBody.appendChild(h('h4', { class: 'mx-addh', text: tx('mixer.nuovo_effetto') }));
                 sheetBody.appendChild(grid);
                 sheetBody.appendChild(h('p', { class: 'mx-hint', text: tx(o.mode === 'send' ? 'mixer.aggiungi_aiuto_send' : 'mixer.aggiungi_aiuto') }));
             } else if (o.kind === 'eq' && force) {
@@ -538,6 +557,42 @@
                 sheetBody.textContent = '';
                 sheetBody.appendChild(outPicker(o.strip));
             }
+        }
+        // Effetti che esistono gia' e che questa traccia puo' usare: [{type, name, color, note, here, title, pick}].
+        function existingFx(strip, mode) {
+            var out = [];
+            if (mode === 'send') {
+                (m.returns || []).forEach(function (r, ri) {
+                    if (!r.exists || !r.id) return;
+                    var lv = strip.sends[ri] || 0;
+                    out.push({ type: r.type, name: r.name, color: r.color, here: lv > 0.001, note: lv > 0.001 ? tx('mixer.gia_attivo', { pct: pct(lv) }) : tx('mixer.alza_mandata'),
+                        pick: function () { setSend(strip, r, 0.5, true); closeSheet(); say(tx('mixer.mandata_attiva', { nome: r.name, traccia: strip.name }), 'info'); } });
+                });
+                return out;
+            }
+            var mine = {}, free = {};
+            strip.chain.forEach(function (c) { mine[c.id] = true; });
+            (mixer && Array.isArray(mixer.drawer) ? mixer.drawer : []).forEach(function (id) { free[id] = true; });
+            var all = mixer && Array.isArray(mixer.instances) ? mixer.instances : [];
+            var retIds = {};
+            (m.returns || []).forEach(function (r) { if (r.id) retIds[r.id] = true; });
+            all.forEach(function (inst) {
+                if (retIds[inst.id] || inst.mode === 'send' || mine[inst.id]) return;
+                var shared = !free[inst.id];
+                out.push({ type: inst.type, name: inst.name || fxBase(inst.type), color: P.color(inst.type), note: shared ? tx('mixer.in_uso_altrove') : '',
+                    title: tx(shared ? 'mixer.esistente_condiviso_aiuto' : 'mixer.esistente_aiuto'),
+                    pick: function () {
+                        if (!shared) { chainEdit(strip, chainIds(strip).concat([inst.id]), null, function () { openSheet({ kind: 'fx', id: inst.id, strip: strip }); }); return; }
+                        if (chainIds(strip).length) { say(tx('mixer.condividi_serve_vuota'), 'info'); return; }
+                        http.request('POST', '/api/audio_graph', { op: 'connect', from: 'src:' + strip.src, to: 'fx:' + inst.id }).then(function (r) {
+                            if (!r.ok) { say(errText(r), 'error'); return; }
+                            doc.dispatchEvent(new root.CustomEvent('matsynth:fxchange'));
+                            load();
+                            openSheet({ kind: 'fx', id: inst.id, strip: strip });
+                        });
+                    } });
+            });
+            return out;
         }
         function chainIds(s) { return s.chain.filter(function (c) { return !c.shared; }).map(function (c) { return c.id; }); }
         function moveBtn(s, id, dir) {

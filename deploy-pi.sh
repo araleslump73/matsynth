@@ -3,8 +3,29 @@
 #   ./deploy-pi.sh              copia tutto + riavvia
 #   ./deploy-pi.sh --no-restart copia soltanto (basta per i soli file statici: js/css/html)
 #   ./deploy-pi.sh --dry-run    mostra cosa verrebbe copiato
+#   ./deploy-pi.sh -h|--help    mostra questo aiuto
 # Variabili: PI_HOST (default matteo@matsynth), PI_KEY (default ~/.ssh/id_matsynth)
 set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Uso: deploy-pi.sh [--no-restart] [--dry-run] [-h|--help]
+
+Copia home/matteo/matsynth_web sul Pi, riavvia matsynth.service e attende HTTP 200.
+
+Opzioni:
+  --no-restart  copia soltanto, senza riavvio (basta per js/css/html/lang;
+                il riavvio cancella la sessione Studio non salvata)
+  --dry-run     elenca i file che verrebbero copiati, senza toccare il Pi
+  -h, --help    mostra questo aiuto
+
+Variabili:
+  PI_HOST       utente@host del Pi (default matteo@matsynth; usa il nome, non l'IP)
+  PI_KEY        chiave SSH (default ~/.ssh/id_matsynth)
+
+Non copia i binari C (matfx, matape...) ne' startfluid.sh: vedi docs.
+EOF
+}
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$HERE/home/matteo/matsynth_web"
@@ -18,7 +39,8 @@ for a in "$@"; do
   case "$a" in
     --no-restart) RESTART=0 ;;
     --dry-run) DRY=1 ;;
-    *) echo "Opzione sconosciuta: $a" >&2; exit 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "Opzione sconosciuta: $a" >&2; usage >&2; exit 2 ;;
   esac
 done
 
