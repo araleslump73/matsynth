@@ -715,7 +715,7 @@ body:not([data-view="studio"]) #st-score-btn { display: none; }
 .st-dr-card:focus-visible { outline: none; box-shadow: var(--ms-focus); }
 .st-dr-card:disabled { opacity: 0.5; cursor: not-allowed; }
 
-/* Pad: griglia a puntini su sfumatura (scuro in basso a sinistra, acceso in alto a destra), mirino che segue il cursore. */
+/* Pad: tre scatti per la complessita', forza continua; il mirino indica la posizione attiva. */
 .st-dr-padwrap { display: flex; flex-direction: column; gap: 8px; }
 .st-dr-pad {
     position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 190px; box-sizing: border-box; overflow: hidden;
@@ -734,6 +734,11 @@ body:not([data-view="studio"]) #st-score-btn { display: none; }
 .st-dr-guide { position: absolute; pointer-events: none; background: rgba(0, 212, 255, 0.28); }
 .st-dr-guide-x { top: 0; bottom: 0; left: 50%; width: 1px; }
 .st-dr-guide-y { left: 0; right: 0; top: 50%; height: 1px; }
+.st-dr-stop {
+    position: absolute; top: 50%; width: 5px; height: 5px; border-radius: 50%; transform: translate(-50%, -50%);
+    background: rgba(0, 212, 255, 0.55); box-shadow: 0 0 8px rgba(0, 212, 255, 0.35); pointer-events: none;
+}
+.st-dr-stop.is-active { background: #fff; box-shadow: 0 0 10px rgba(0, 212, 255, 0.9); }
 .st-dr-axis {
     position: absolute; padding: 2px 6px; border-radius: 6px; background: rgba(12, 14, 24, 0.7);
     font-size: 0.62rem; font-weight: 800; letter-spacing: 0.8px; text-transform: uppercase; color: var(--ms-text-dim); pointer-events: none;

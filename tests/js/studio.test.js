@@ -542,11 +542,15 @@ test('menu batterista: nome, carattere e stili; prima chi ha lo stile scelto', (
     assert.equal(drums.baseDrummer('nessuno'), null);
 });
 
-test('pad del batterista: x = complessita, y = forza (alto = forte), dentro 0..1', () => {
+test('pad del batterista: complessita a tre scatti, forza continua (alto = forte)', () => {
     const drums = require('../../home/matteo/matsynth_web/static/js/studio_drums.js');
     assert.deepEqual(drums.padValue(0, 0, 200, 100), { complexity: 0, loudness: 1 });
     assert.deepEqual(drums.padValue(200, 100, 200, 100), { complexity: 1, loudness: 0 });
     assert.deepEqual(drums.padValue(100, 40, 200, 100), { complexity: 0.5, loudness: 0.6 });
+    assert.deepEqual(drums.padValue(40, 40, 200, 100), { complexity: 0, loudness: 0.6 });
+    assert.deepEqual(drums.padValue(150, 40, 200, 100), { complexity: 1, loudness: 0.6 });
+    assert.deepEqual(drums.padValue(65, 40, 200, 100), { complexity: 0, loudness: 0.6 });
+    assert.deepEqual(drums.padValue(135, 40, 200, 100), { complexity: 1, loudness: 0.6 });
     assert.deepEqual(drums.padValue(-30, 250, 200, 100), { complexity: 0, loudness: 0 });     // dito fuori dal pad
     assert.deepEqual(drums.padValue(1, 1, 0, 0), { complexity: 0.5, loudness: 0.5 });
     assert.equal(drums.swingAvailable('rock'), true);

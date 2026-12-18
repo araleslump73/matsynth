@@ -101,10 +101,15 @@
 
     function clamp01(v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
 
-    // Punto del pad (coordinate dentro un riquadro w x h) -> {complexity, loudness}, a passi di 0.01.
+    // La complessita' seleziona tre livelli di groove; la forza resta regolabile a passi di 0.01.
+    function snapComplexity(value) {
+        return Math.min(2, Math.floor(clamp01(value) * 3)) / 2;
+    }
+
+    // Punto del pad (coordinate dentro un riquadro w x h) -> {complexity, loudness}.
     function padValue(x, y, w, h) {
         var out = {};
-        out[PAD.x] = Math.round(clamp01(w > 0 ? x / w : 0.5) * 100) / 100;
+        out[PAD.x] = snapComplexity(w > 0 ? x / w : 0.5);
         out[PAD.y] = Math.round(clamp01(h > 0 ? 1 - y / h : 0.5) * 100) / 100;
         return out;
     }
@@ -264,6 +269,12 @@
         var gx = el('span', { class: 'st-dr-guide st-dr-guide-x', 'aria-hidden': 'true' });
         var gy = el('span', { class: 'st-dr-guide st-dr-guide-y', 'aria-hidden': 'true' });
         var puck = el('span', { class: 'st-dr-puck', 'aria-hidden': 'true' });
+        var stops = [0, 1, 2].map(function (i) {
+            var stop = el('span', { class: 'st-dr-stop', 'aria-hidden': 'true' });
+            stop.style.left = (100 / 6 + i * (100 / 3)) + '%';
+            pad.appendChild(stop);
+            return stop;
+        });
         pad.appendChild(gx);
         pad.appendChild(gy);
         pad.appendChild(puck);
@@ -293,7 +304,7 @@
         follow.appendChild(ui.follow);
         wrap.appendChild(follow);
         parent.appendChild(wrap);
-        ui.pad = { el: pad, puck: puck, gx: gx, gy: gy, read: read, nums: nums, drag: null, value: null };
+        ui.pad = { el: pad, puck: puck, gx: gx, gy: gy, stops: stops, read: read, nums: nums, drag: null, value: null };
 
         function at(e) {
             var r = pad.getBoundingClientRect();
@@ -330,15 +341,15 @@
             ui.pad.drag = null;
             if (ui.clip) showPad(ui.clip.drums);                // gesto annullato: si torna dov'era, nessuna modifica
         });
-        // Tastiera: frecce a passi del 5%, una modifica per tasto. Le frecce non vanno alla timeline.
+        // Tastiera: complessita' a scatti, forza a passi del 5%. Le frecce non vanno alla timeline.
         pad.addEventListener('keydown', function (e) {
-            var dx = { ArrowLeft: -0.05, ArrowRight: 0.05 }[e.key] || 0, dy = { ArrowDown: -0.05, ArrowUp: 0.05 }[e.key] || 0;
+            var dx = { ArrowLeft: -0.5, ArrowRight: 0.5 }[e.key] || 0, dy = { ArrowDown: -0.05, ArrowUp: 0.05 }[e.key] || 0;
             if (!dx && !dy) return;
             e.preventDefault();
             e.stopPropagation();
             if (ui.pad.disabled || !ui.pad.value) return;
             var v = {};
-            v[PAD.x] = Math.round(clamp01(ui.pad.value[PAD.x] + dx) * 100) / 100;
+            v[PAD.x] = snapComplexity(ui.pad.value[PAD.x] + dx);
             v[PAD.y] = Math.round(clamp01(ui.pad.value[PAD.y] + dy) * 100) / 100;
             showPad(v);
             commit(v);
@@ -352,14 +363,17 @@
     }
 
     function showPad(v) {
-        var p = ui.pad, x = percent(v[PAD.x]), y = percent(v[PAD.y]);
+        var p = ui.pad, complexity = snapComplexity(Number(v[PAD.x]) || 0), x = percent(complexity), y = percent(v[PAD.y]);
         p.value = {};
-        p.value[PAD.x] = v[PAD.x];
+        p.value[PAD.x] = complexity;
         p.value[PAD.y] = v[PAD.y];
-        p.puck.style.left = x + '%';
+        var stop = Math.round(complexity * 2);
+        var left = 100 / 6 + stop * (100 / 3);
+        p.puck.style.left = left + '%';
         p.puck.style.top = (100 - y) + '%';
-        p.gx.style.left = x + '%';
+        p.gx.style.left = left + '%';
         p.gy.style.top = (100 - y) + '%';
+        p.stops.forEach(function (item, i) { item.classList.toggle('is-active', i === stop); });
         p.nums.x.textContent = x + '%';
         p.nums.y.textContent = y + '%';
         var text = tx('drummer.pad_valori', { complessita: x, forza: y });
