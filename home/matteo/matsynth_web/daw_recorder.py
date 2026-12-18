@@ -1227,6 +1227,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
         # Invia "All Notes Off" a tutti i canali
         self._send_all_notes_off()
         self._restore_controllers()
+        self._restore_sounds()
 
         print("[DAW] Playback fermato")
         self._emit_state_change()  # Notifica via WebSocket
@@ -4698,7 +4699,27 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
         if not todo:
             return
         send_track = self.router.send_track
+        saved = self.__dict__.setdefault('_saved_sounds', {})
         for (channel, kind, ctrl), value in todo.items():
+            if kind == 'pc' or kind == 'pc0':
+                # cambi di suono (sound_marks.py): il suono di prima si ricorda per la fine del playback
+                if channel not in saved and hasattr(self.router, 'save_sound'):
+                    try:
+                        saved[channel] = self.router.save_sound(channel)
+                    except Exception as e:
+                        print(f"[DAW] Suono della traccia {channel} non salvato: {e}")
+                if kind == 'pc0':                    # nessun cambio prima della partenza: il suono della traccia
+                    if channel in saved:
+                        self.router.restore_sound(channel, saved[channel])
+                    continue
+                msb, lsb, pc = value
+                for c, v in ((0, msb), (32, lsb)):
+                    if v is not None:
+                        send_track(channel, mido.Message('control_change', channel=channel, control=c, value=v),
+                                   mutable=True, gate=gate)
+                send_track(channel, mido.Message('program_change', channel=channel, program=pc),
+                           mutable=True, gate=gate)
+                continue
             if kind == 'M':
                 if (channel, ('M', ctrl)) not in self._rec_touched:
                     self._send_mug73(channel, ctrl, value, gate)
@@ -4712,7 +4733,22 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
     @staticmethod
     def _compute_chase(events, start_s):
         last, first = {}, {}                         # chiave (traccia, 'cc'|'M', controller) -> valore
+        bank, pcs = {}, {}                           # cambi di suono: banco corrente e ultimo PC prima della partenza
         for ts, channel, data in events:
+            if data.__class__ is not MugEvent and len(data) >= 2:
+                kind = data[0] & 0xF0
+                if kind == 0xC0:
+                    if ts < start_s:
+                        b = bank.get(channel, (None, None))
+                        pcs[channel] = (b[0], b[1], data[1])
+                    else:
+                        pcs.setdefault(channel, None)
+                    continue
+                if kind == 0xB0 and len(data) >= 3 and (data[1] == 0 or data[1] == 32):
+                    if ts < start_s:
+                        b = bank.get(channel, (None, None))
+                        bank[channel] = (data[2], b[1]) if data[1] == 0 else (b[0], data[2])
+                    continue
             if data.__class__ is MugEvent:
                 key, value = (channel, 'M', data.index), data.v14
             else:
@@ -4728,6 +4764,9 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
         for key, (ts, value) in first.items():
             if key not in last and ts > start_s + 0.002:     # un punto proprio sulla partenza suona subito
                 todo[key] = value
+        for channel, v in pcs.items():
+            # prima del primo cambio vale il suono della traccia (non si anticipa quello dopo)
+            todo[(channel, 'pc', 0) if v is not None else (channel, 'pc0', 0)] = v
         return todo
 
     def _send_part_value(self, channel, cc, gate=None):
@@ -4747,6 +4786,16 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
         self._played_cc.clear()
         for channel, cc in played:
             self._send_part_value(channel, cc)
+
+    def _restore_sounds(self):
+        """Fine del playback: le tracce con cambi di suono tornano al suono che avevano prima del Play."""
+        saved = self.__dict__.get('_saved_sounds') or {}
+        self._saved_sounds = {}
+        for channel, snap in saved.items():
+            try:
+                self.router.restore_sound(channel, snap)
+            except Exception as e:
+                print(f"[DAW] Suono della traccia {channel} non ripristinato: {e}")
 
     def _send_all_notes_off(self):
         """Rilascio note/sustain su tutte le destinazioni, solo sui canali

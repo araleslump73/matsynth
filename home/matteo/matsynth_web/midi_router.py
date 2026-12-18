@@ -60,6 +60,7 @@ import time
 import mido
 
 import drum_kits
+import sound_marks
 import strings
 import strum
 
@@ -838,6 +839,8 @@ class MidiRouter:
     nessun thread di polling).
     """
 
+    _pc_handler = None          # cambi di suono dei motori a preset (set_preset_pc_handler)
+
     def __init__(self, backend=None, parts=None, registry=None,
                  devices_file=None, emit=None, console=None, sf_id=None, drum_sf_id=None, internal_sounds=None):
         self.backend = backend or MidoBackend()
@@ -1489,6 +1492,12 @@ class MidiRouter:
         Parti interne: lo strum delle chitarre del SoundFont trattiene e sfalsa le note, il sustain (CC85) diventa la
         NRPN di FluidSynth, i comandi dello strum (CC86/87) non arrivano a FluidSynth. `_raw`: invio gia' preparato.
         """
+        if self._pc_handler is not None and (msg.type == 'program_change' or (
+                msg.type == 'control_change' and (msg.control == 0 or msg.control == 32))):
+            d = self._parts[t]['destination']
+            if d['kind'] == 'external' and d['device_alias'] in sound_marks.PRESET_ENGINES:
+                self._preset_pc(t, d['device_alias'], msg)
+                return self._routes[t][0]
         if msg.type == 'control_change' and msg.control == 74 and strum.is_classical_part(self._parts[t]):
             msg = strum.guitard_msg(msg)                # guitard non pennata da se': lo strum e' del router
             mutable = False
@@ -2215,6 +2224,55 @@ class MidiRouter:
         off = mido.Message('note_off', channel=on.channel, note=note, velocity=0)
         self._deferred.call_later(length_ms / 1000.0, lambda: self._send_out(op, off))
         return True
+
+    # ── cambi di suono dei motori a preset (sound_marks.py) ─────────────
+
+    def set_preset_pc_handler(self, handler):
+        """handler: oggetto con apply(t, alias, msb, lsb, pc), save(t, alias) -> stato, restore(t, alias, stato).
+        Banco e Program Change verso organo, piano elettrico, Solina, Amsynth, Classica, DX7 non arrivano al
+        motore: si traducono qui, dal playback e dalla tastiera."""
+        self._pc_bank = {}
+        self._pc_pending = {}
+        self._pc_lock = threading.Lock()
+        self._pc_handler = handler
+
+    def _preset_pc(self, t, alias, msg):
+        with self._pc_lock:
+            bank = self._pc_bank.setdefault(t, [None, None])
+            if msg.type == 'control_change':
+                bank[0 if msg.control == 0 else 1] = msg.value
+                return
+            self._pc_pending[t] = (alias, bank[0], bank[1], msg.program)   # vince l'ultimo
+        self._deferred.call_later(0, self._flush_preset_pc, key='preset_pc')
+
+    def _flush_preset_pc(self):
+        with self._pc_lock:
+            pending, self._pc_pending = self._pc_pending, {}
+        for t, (alias, msb, lsb, pc) in pending.items():
+            try:
+                self._pc_handler.apply(t, alias, msb, lsb, pc)
+            except Exception as e:
+                print(f"[ROUTER] Cambio di suono non applicato (traccia {t}, {alias}): {e}")
+
+    def save_sound(self, t):
+        """Stato del suono della parte `t`, da rimettere con restore_sound (fine playback)."""
+        with self._cfg_lock:
+            part = copy.deepcopy(self._parts[t])
+        d = part['destination']
+        if self._pc_handler is not None and d['kind'] == 'external' and d['device_alias'] in sound_marks.PRESET_ENGINES:
+            return ('preset', d['device_alias'], self._pc_handler.save(t, d['device_alias']))
+        return ('part', None, part['sound'])
+
+    def restore_sound(self, t, saved):
+        kind, alias, value = saved
+        if kind == 'preset':
+            d = self.get_part(t)['destination']
+            if d.get('device_alias') == alias and value is not None:
+                self._pc_handler.restore(t, alias, value)
+            return
+        part = self.get_part(t)
+        part['sound'] = value
+        self.apply_part(part, send='diff', force_sound=True)
 
     def call_later(self, delay, fn, key=None):
         """Esecuzione differita sul thread unico (usata da app.py per coalescere eventi)."""
