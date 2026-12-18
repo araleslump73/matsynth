@@ -492,6 +492,8 @@
         var panel = doc.getElementById('ms-panel-routing');
         var body = doc.getElementById('rt-body');
         if (!panel || !body) return;
+        var goSuona = doc.getElementById('rt-go-suona');
+        if (goSuona) goSuona.addEventListener('click', function () { if (MS.shell && MS.shell.showPage) MS.shell.showPage('suona'); });   // la pagina Collegamenti si lascia passando a Suona
 
         // Il parser HTML da' a <svg> il suo spazio dei nomi: lo si legge da li' (niente URL scritto a mano).
         var probe = doc.createElement('div');
@@ -565,7 +567,7 @@
         // scegliere un nodo o girare una manopola non sposta piu' quello che si sta guardando.
         var view = null, revealSel = false;
         try {
-            tab = root.localStorage.getItem(TAB_KEY) === 'map' ? 'map' : 'patch';   // Catene: ora sono gli slot della Console del Mixer
+            tab = root.localStorage.getItem(TAB_KEY) === 'map' ? 'map' : 'patch';   // una scheda 'chains' salvata vecchia ricade su Patchbay
             posSaved = JSON.parse(root.localStorage.getItem(POS_KEY) || '{}') || {};
             zoom = clampZoom(+root.localStorage.getItem(ZOOM_KEY) || 1);
         } catch (e) { /* storage bloccato */ }
@@ -709,8 +711,7 @@
                     if (tab === d[0]) return;
                     tab = d[0];
                     focus = null;                            // le viste hanno nodi diversi
-                    chainsUi.menu = null;
-                    if (sel && sel.kind !== 'fx') sel = null;      // un effetto scelto resta scelto fra Catene e Patchbay
+                    if (sel && sel.kind !== 'fx') sel = null;      // un effetto scelto resta scelto fra le schede
                     try { root.localStorage.setItem(TAB_KEY, tab); } catch (e) { /* niente */ }
                     draw(true);
                 });
@@ -1322,157 +1323,8 @@
             return box;
         }
 
-        /* ── Catene: una fila di pedali per sorgente (fx_chains.js) ── */
-        var chainsUi = { menu: null }, chainBusy = false, chainsLoading = false, chainScroll = 0, chainInspSel = null;
-        function srcLabel(id) { var x = (data.sources || []).filter(function (q) { return q.id === id; })[0]; return x ? x.label : id; }
-        function canAdd(type) {
-            var list = fxList(), max = data.fx.max || 8, types = data.fx.types || {}, info = types[type] || {};
-            var budget = data.fx.budget || 0, load = list.reduce(function (a, i) { return a + ((types[i.type] || {}).cost || 0); }, 0);
-            var n = list.filter(function (i) { return i.type === type; }).length;
-            if (budget && load + (info.cost || 0) > budget) return { ok: false, title: tx('fxp.rack_pieno') };
-            if (list.length >= max || n >= (info.max || max)) return { ok: false, title: tx('chains.troppi') };
-            return { ok: true };
-        }
-        function chainModel() { return MS.fxChains.chainRows(patchInput()); }
-        function chainRow(src) { return chainModel().rows.filter(function (r) { return r.src === src; })[0] || null; }
-        function chainEdit(src, body) {
-            chainBusy = true;
-            draw(true);
-            return http.request('POST', '/api/fx/chain/' + encodeURIComponent(src), body).then(function (r) {
-                chainBusy = false;
-                if (!r.ok) { fail(r); return r; }
-                note = r.body && r.body.message ? { text: r.body.message, kind: 'info' } : null;
-                absorb(r.body);
-                if (r.body && r.body.added) sel = { kind: 'fx', id: r.body.added };
-                draw(true);
-                changed();
-                return r;
-            });
-        }
-        function chainPlace(id, from, to, at) {
-            var FC = MS.fxChains;
-            if (from === to) {
-                if (!from) return;
-                var row = chainRow(from);
-                if (!row) return;
-                var order = FC.moveIn(row.private, id, at);
-                if (order.join() !== row.private.join()) chainEdit(from, { order: order });
-                return;
-            }
-            var first = from ? chainEdit(from, { order: FC.without((chainRow(from) || { private: [] }).private, id) }) : Promise.resolve({ ok: true });
-            first.then(function (r) {
-                if (!r.ok || !to) return;
-                var dest = chainRow(to);
-                if (dest) chainEdit(to, { order: FC.insertAt(dest.private, id, at) });
-            });
-        }
-        // Livello di un send dalla fila: mentre si trascina va a matfx senza salvare (solo se resta acceso: accendere
-        // o spegnere un send rifa' i collegamenti, quindi si fa al rilascio).
-        var sendBusy = false, sendPending = null;
-        function chainSend(fxId, src, level, final) {
-            var inst = fxInst(fxId);
-            if (!inst) return;
-            var before = +((inst.sends || {})[src]) || 0;
-            var sends = Object.assign({}, inst.sends);
-            if (level > 0) sends[src] = level; else delete sends[src];
-            if (!final) {
-                if (!(level > 0 && before > 0)) return;
-                inst.sends = sends;
-                if (sendBusy) { sendPending = [fxId, src, level]; return; }
-                sendBusy = true;
-                fxPost(fxId, { sends: sends, save: false }, true).then(function () {
-                    sendBusy = false;
-                    if (sendPending) { var p = sendPending; sendPending = null; chainSend(p[0], p[1], p[2], false); }
-                });
-                return;
-            }
-            sendPending = null;
-            inst.sends = sends;
-            fxPost(fxId, { sends: sends });
-        }
-        function needChains() {
-            if (data.chains || chainsLoading) return;
-            chainsLoading = true;
-            http.request('GET', '/api/fx/chains').then(function (r) {
-                chainsLoading = false;
-                if (r.ok && r.body && Array.isArray(r.body.chains)) { data.chains = r.body.chains; draw(true); }
-            });
-        }
-        function loadChain(src, cid) {
-            chainBusy = true;
-            draw(true);
-            http.request('POST', '/api/fx/chain', { chain: cid, src: src }).then(function (r) {
-                chainBusy = false;
-                if (!r.ok) { fail(r); return; }
-                absorb(r.body);
-                note = { text: tx('chains.caricata', { nome: srcLabel(src), n: (r.body.added || []).length }), kind: 'info' };
-                draw(true);
-                changed();
-            });
-        }
-        function saveChain(src, name) {
-            http.request('POST', '/api/fx/chains', { src: src, name: name }).then(function (r) {
-                if (!r.ok) { fail(r); return; }
-                data.chains = r.body.chains;
-                note = { text: tx('chains.salvata', { nome: name }), kind: 'info' };
-                draw(true);
-            });
-        }
-        function deleteChain(cid) {
-            http.request('DELETE', '/api/fx/chains/' + encodeURIComponent(cid)).then(function (r) {
-                if (!r.ok) { fail(r); return; }
-                data.chains = r.body.chains;
-                draw(true);
-            });
-        }
-
-        function drawChains(force) {
-            var csig = 'c|' + JSON.stringify([data.routes, data.fx, data.jack, data.sources, sel, note, data.running, chainsUi.menu, data.chains, chainBusy]);
-            if (!force && csig === lastSig) return;
-            lastSig = csig;
-            var oldMain = body.querySelector('.fc-main'), oldInsp = body.querySelector('.fc-work > .pb-insp');
-            if (oldMain) chainScroll = oldMain.scrollTop;
-            var inspTop = oldInsp ? oldInsp.scrollTop : 0;
-            body.textContent = '';
-            body.appendChild(header());
-            if (!data.routes || !data.fx || !MS.fxChains) { body.appendChild(h('p', { class: 'ms-note' }, tx('patch.caricamento'))); return; }
-            if (sel && sel.kind === 'fx' && !fxInst(sel.id)) sel = null;
-            if (sel && sel.kind !== 'fx') sel = null;
-            var work = h('div', { class: 'pb-work fc-work' });
-            var main = h('div', { class: 'fc-main' });
-            main.appendChild(MS.fxChains.render({
-                doc: doc, h: h, tx: tx, P: P, ui: chainsUi, list: fxList(), model: chainModel(), busy: chainBusy,
-                sel: sel && sel.kind === 'fx' ? sel.id : null, chains: data.chains || null,
-                srcColor: function (id) { return SRC_COLORS[id] || SYS_COLOR; },
-                fxLabel: function (inst) { return fxLabel(inst, fxList()); },
-                sourceLabel: srcLabel, canAdd: canAdd,
-                on: {
-                    redraw: function () { draw(true); },
-                    select: function (id) { sel = id ? { kind: 'fx', id: id } : null; note = null; draw(true); },
-                    edit: chainEdit, place: chainPlace, send: chainSend,
-                    toggle: function (id, on) { fxPost(id, { on: on }); },
-                    loadChain: loadChain, saveChain: saveChain, deleteChain: deleteChain, needChains: needChains
-                }
-            }));
-            if (note) main.insertBefore(h('p', { class: 'fc-note pb-note-' + note.kind, role: note.kind === 'error' ? 'alert' : 'status' }, note.text), main.firstChild);
-            main.appendChild(h('p', { class: 'fc-hint' }, tx('chains.aiuto')));
-            work.appendChild(main);
-            var insp = inspector(null);
-            var selKey = JSON.stringify(sel);
-            if (insp) {
-                if (chainInspSel !== selKey) { insp.classList.add('is-new'); inspTop = 0; }
-                work.appendChild(insp);
-            }
-            chainInspSel = insp ? selKey : null;
-            body.appendChild(work);
-            main.scrollTop = chainScroll;
-            if (insp) insp.scrollTop = inspTop;
-        }
-
         function draw(force) {
-            panel.classList.toggle('is-patch', tab === 'patch' || tab === 'chains');
-            panel.classList.toggle('is-chains', tab === 'chains');
-            if (tab === 'chains') { drawChains(force); return; }
+            panel.classList.toggle('is-patch', tab === 'patch');
             if (tab === 'patch') {
                 // patchInput(): quali sorgenti compaiono (tracce audio, FluidSynth in uso) dipende da daw/parts, non solo dai dati del server.
                 var pin = patchInput();
@@ -1612,7 +1464,7 @@
         function pageTab(pg) {
             var want = pg === 'map' ? 'map' : pg === 'patch' ? 'patch' : null;
             if (!want || want === tab) return;
-            tab = want; focus = null; chainsUi.menu = null;
+            tab = want; focus = null;
             if (sel && sel.kind !== 'fx') sel = null;
             try { root.localStorage.setItem(TAB_KEY, tab); } catch (e) { /* niente */ }
             if (!panel.hidden) draw(true);
@@ -1627,14 +1479,6 @@
         doc.addEventListener('keydown', function (e) {
             if (panel.hidden) return;
             if (focus && e.key === 'Escape' && !(sel || armedPort)) { e.preventDefault(); e.stopPropagation(); setFocus(null); return; }
-            if (tab === 'chains' && e.key === 'Escape' && (chainsUi.menu || sel)) {
-                if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) && !chainsUi.menu) return;
-                e.preventDefault();
-                e.stopPropagation();
-                if (chainsUi.menu) chainsUi.menu = null; else { sel = null; note = null; }
-                draw(true);
-                return;
-            }
             if (tab !== 'patch' || !(sel || armedPort)) return;
             var t = e.target;
             if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;

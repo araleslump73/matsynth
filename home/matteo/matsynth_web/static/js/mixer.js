@@ -111,8 +111,39 @@
         return JSON.stringify([s.name, s.sound, s.color, s.engine, s.mute, s.solo, s.sendMode, s.shared, s.chain, s.eq, s.external]);
     }
 
+    // Lista Effetti: `id` in posizione `to` della fila (gli altri scorrono).
+    function moveId(order, id, to) {
+        var out = order.filter(function (x) { return x !== id; });
+        if (out.length === order.length) return order.slice();
+        to = Math.max(0, Math.min(out.length, to | 0));
+        out.splice(to, 0, id);
+        return out;
+    }
+    // Trascinamento: posto d'arrivo della riga `from` = quante altre righe hanno il centro sopra `y`.
+    function dropIndex(mids, from, y) {
+        var n = 0;
+        for (var i = 0; i < mids.length; i++) if (i !== from && mids[i] < y) n++;
+        return n;
+    }
+    /* Annulla: dall'istantanea presa prima della modifica {order, on: {id: bool}, added: [id]} e dallo stato di adesso
+     * (instances: [{id, on}]) -> {order, remove, toggles}. Si rimette la fila (gli effetti tolti stanno nel cassetto con le
+     * loro manopole), si eliminano quelli creati dalla modifica e si riaccendono/spengono quelli cambiati. */
+    function undoPlan(entry, instances) {
+        var by = {};
+        (instances || []).forEach(function (i) { if (i && i.id) by[i.id] = i; });
+        var added = entry.added || [];
+        var order = (entry.order || []).filter(function (id) { return by[id] && added.indexOf(id) < 0; });
+        var remove = added.filter(function (id) { return !!by[id]; });
+        var toggles = [];
+        Object.keys(entry.on || {}).forEach(function (id) {
+            if (by[id] && added.indexOf(id) < 0 && (by[id].on !== false) !== !!entry.on[id]) toggles.push({ id: id, on: !!entry.on[id] });
+        });
+        return { order: order, remove: remove, toggles: toggles };
+    }
+
     var api = { model: model, normalize: normalize, mergeDelta: mergeDelta, returnsOf: returnsOf, chainOf: chainOf, engineOf: engineOf, sourceKey: sourceKey, ccDb: ccDb,
-        dbText: dbText, panText: panText, pct: pct, stripSig: stripSig, RETURNS: RETURNS, AUDIO_BASE: AUDIO_BASE };
+        dbText: dbText, panText: panText, pct: pct, stripSig: stripSig, moveId: moveId, dropIndex: dropIndex, undoPlan: undoPlan,
+        RETURNS: RETURNS, AUDIO_BASE: AUDIO_BASE };
 
     /* ══════════════════ Parte DOM ══════════════════ */
 
@@ -217,6 +248,16 @@
             b.addEventListener('click', function () { openSheet({ kind: 'fx', id: c.id, strip: s }); });
             return b;
         }
+        // In fondo alle pastiglie: "Effetti" (la lista della traccia) e "+" (aggiungi, un tocco).
+        function slotTools(s) {
+            var list = h('button', { type: 'button', class: 'mx-slot-add mx-slot-list', 'aria-label': tx('mixer.gestisci'), title: tx('mixer.gestisci') },
+                [h('i', { class: 'fas fa-list-ul', 'aria-hidden': 'true' })]);
+            list.addEventListener('click', function () { openSheet({ kind: 'chain', strip: s }); });
+            var add = h('button', { type: 'button', class: 'mx-slot-add', 'aria-label': tx('mixer.aggiungi_effetto'), title: tx('mixer.aggiungi_effetto') },
+                [h('i', { class: 'fas fa-plus', 'aria-hidden': 'true' })]);
+            add.addEventListener('click', function () { openSheet({ kind: 'add', strip: s, back: 'chain' }); });
+            return h('div', { class: 'mx-slot-tools' }, [list, add]);
+        }
         function liOf(s) {
             return stripsHost.querySelector(s.audio ? 'li[data-au="' + s.audioId + '"]' : 'li[data-part="' + s.index + '"]');
         }
@@ -233,19 +274,13 @@
                 slots.appendChild(eqb);
                 // Gli effetti di una traccia audio sono solo suoi: matape la fa uscire da una porta sua (matape:t<n>).
                 s.chain.forEach(function (c) { slots.appendChild(slotPill(s, c)); });
-                var addA = h('button', { type: 'button', class: 'mx-slot-add', 'aria-label': tx('mixer.aggiungi_effetto'), title: tx('mixer.aggiungi_effetto') },
-                    [h('i', { class: 'fas fa-plus', 'aria-hidden': 'true' })]);
-                addA.addEventListener('click', function () { openSheet({ kind: 'add', strip: s }); });
-                slots.appendChild(addA);
             } else if (s.external) {
                 slots.appendChild(h('span', { class: 'mx-slot-note', text: tx('mixer.esterno') }));
             } else {
                 s.chain.forEach(function (c) { slots.appendChild(slotPill(s, c)); });
-                var add = h('button', { type: 'button', class: 'mx-slot-add', 'aria-label': tx('mixer.aggiungi_effetto'), title: tx('mixer.aggiungi_effetto') },
-                    [h('i', { class: 'fas fa-plus', 'aria-hidden': 'true' })]);
-                add.addEventListener('click', function () { openSheet({ kind: 'add', strip: s }); });
-                slots.appendChild(add);
             }
+            // Tocco sul fondo del riquadro (fuori dalle pastiglie) = lista Effetti
+            if (!s.external) slots.addEventListener('click', function (e) { if (e.target === slots) openSheet({ kind: 'chain', strip: s }); });
             if (s.shared.length) {
                 slots.appendChild(h('span', { class: 'mx-link', title: tx('mixer.condiviso_aiuto') }, [h('i', { class: 'fas fa-link', 'aria-hidden': 'true' }),
                     ' ' + s.shared.map(function (i) { return i >= AUDIO_BASE ? 'A' + (i - AUDIO_BASE + 1) : String(i + 1); }).join(', ')]));
@@ -276,7 +311,8 @@
                 sends.insertBefore(choKnob.el, intKnob.el.nextSibling);
                 sends.title = tx('mixer.send_fluid_aiuto');
             }
-            var ext = h('div', { class: 'mx-ext' }, [slots, sends]);
+            // ≡ e + fuori dal riquadro che scorre: sempre in vista anche con molti effetti
+            var ext = h('div', { class: 'mx-ext' }, [slots, s.external ? null : slotTools(s), sends]);
             ext.style.setProperty('--tc', s.color);
             var out = h('button', { type: 'button', class: 'mx-out', title: tx('mixer.uscita') }, [h('i', { class: 'fas fa-sign-out-alt', 'aria-hidden': 'true' }), h('span', { text: outText(s) })]);
             out.addEventListener('click', function () { openSheet({ kind: 'out', strip: s }); });
@@ -503,63 +539,102 @@
             sheet.card = null;
             refreshSheet(true);
         }
+        function stripByKey(k) {
+            if (!m) return null;
+            for (var i = 0; i < m.strips.length; i++) if (m.strips[i].key === k) return m.strips[i];
+            return null;
+        }
+        function stripBySrc(src) {
+            if (!m) return null;
+            for (var i = 0; i < m.strips.length; i++) if ((m.strips[i].csrc || m.strips[i].src) === src) return m.strips[i];
+            return null;
+        }
+        function allInstances() {
+            return mixer && Array.isArray(mixer.instances) ? mixer.instances : (mixer && isObj(mixer.fx) && Array.isArray(mixer.fx.instances) ? mixer.fx.instances : []);
+        }
+        function fxLabel(c) { return c.name || fxBase(c.type); }
+        // "Indietro" alla lista Effetti della traccia (dal dettaglio, dall'aggiunta, dall'EQ).
+        function backRow(o) {
+            if (!o.strip || o.ret || o.strip.external) return null;
+            var b = h('button', { type: 'button', class: 'mx-back' }, [h('i', { class: 'fas fa-chevron-left', 'aria-hidden': 'true' }), h('span', { text: tx('mixer.indietro') })]);
+            b.addEventListener('click', function () { openSheet({ kind: 'chain', strip: o.strip }); });
+            return b;
+        }
         function refreshSheet(force) {
             if (!sheet || !sheetBody) return;
             var o = sheet;
-            if (o.kind === 'fx') {
+            if (o.strip) { var cur = stripByKey(o.strip.key); if (cur) o.strip = cur; }
+            if (o.kind === 'chain') {
+                if (dragging) return;
+                var csig = JSON.stringify([stripSig(o.strip), history.length, o.menu, chainsList, mixer && mixer.drawer, armed]);
+                if (!force && csig === o.sig) return;
+                o.sig = csig;
+                var keepScroll = sheetBody.scrollTop;
+                chainSheet(o);
+                sheetBody.scrollTop = keepScroll;
+            } else if (o.kind === 'fx') {
                 var inst = instOf(o.id);
-                if (!inst) { closeSheet(); return; }
+                if (!inst) { if (o.strip && !o.ret) openSheet({ kind: 'chain', strip: o.strip }); else closeSheet(); return; }
                 var title = inst.name || (o.ret ? o.ret.name : fxBase(inst.type));
                 sheetTitle.textContent = title;
                 sheetEl.style.setProperty('--fc', o.ret ? o.ret.color : P.color(inst.type));
                 if (o.card && !force) { o.card.update(inst, m.available); return; }
                 sheetBody.textContent = '';
+                var back = backRow(o);
+                if (back) sheetBody.appendChild(back);
                 o.card = MS.fxCard.create({ inst: inst, title: title, api: http, say: say, errorText: errText, compact: false, presets: true,
                     sourceLabel: function (src) { return src; },
                     onToggle: function () { load(); } });
                 o.card.update(inst, m.available);
-                sheetBody.appendChild(modeToggle(inst, o));
+                var mine = o.strip && !o.ret && chainIds(o.strip).indexOf(inst.id) >= 0;
+                if (o.ret || inst.mode === 'send') sheetBody.appendChild(modeToggle(inst, o));
                 sheetBody.appendChild(o.card.el);
-                if (o.strip && !o.ret) {
+                if (mine) {
                     var rm = h('button', { type: 'button', class: 'mx-btn mx-btn-quiet' }, [h('i', { class: 'fas fa-trash-alt', 'aria-hidden': 'true' }), ' ' + tx('mixer.togli_dalla_catena')]);
-                    rm.addEventListener('click', function () { chainEdit(o.strip, chainIds(o.strip).filter(function (x) { return x !== inst.id; })); closeSheet(); });
-                    sheetBody.appendChild(h('div', { class: 'mx-sheet-actions' }, [moveBtn(o.strip, inst.id, -1), moveBtn(o.strip, inst.id, 1), rm]));
+                    rm.addEventListener('click', function () {
+                        var s = o.strip;
+                        chainOp(s, chainIds(s).filter(function (x) { return x !== inst.id; }), null, tx('mixer.fatto_tolto', { nome: title, traccia: s.name }));
+                        openSheet({ kind: 'chain', strip: s });
+                    });
+                    sheetBody.appendChild(h('div', { class: 'mx-sheet-actions' }, [rm]));
+                }
+                // Insert <-> Send: scelta rara, sotto "Avanzate" (solo per riverbero, eco, chorus)
+                if (!o.ret && inst.mode !== 'send' && SEND_TYPES.indexOf(inst.type) >= 0) {
+                    var adv = h('details', { class: 'mx-adv' }, [h('summary', { text: tx('mixer.avanzate') })]);
+                    adv.appendChild(modeToggle(inst, o));
+                    sheetBody.appendChild(adv);
                 }
             } else if (o.kind === 'add' && force) {
                 var sendOnly = !o.strip;
-                if (sendOnly) o.mode = 'send'; else if (!o.mode) o.mode = 'insert';
                 sheetTitle.textContent = sendOnly ? tx('mixer.nuovo_ritorno') : tx('mixer.aggiungi_a', { nome: o.strip.name });
                 sheetEl.style.setProperty('--fc', o.strip ? o.strip.color : '#b794ff');
                 sheetBody.textContent = '';
-                if (!sendOnly) {
-                    var seg = h('div', { class: 'fx-mode mx-addmode', role: 'group', 'aria-label': tx('patch.modo') });
-                    [['insert', 'mixer.modo_insert', 'mixer.modo_insert_aiuto'], ['send', 'mixer.modo_send', 'mixer.modo_send_aiuto']].forEach(function (md) {
-                        var sb = h('button', { type: 'button', class: 'fx-mode-b', 'aria-pressed': String(o.mode === md[0]), title: tx(md[2]) }, [
-                            h('strong', { text: tx(md[1]) }), h('small', { text: tx(md[2]) })]);
-                        sb.addEventListener('click', function () { o.mode = md[0]; refreshSheet(true); });
-                        seg.appendChild(sb);
-                    });
-                    sheetBody.appendChild(seg);
-                }
+                var backA = backRow(o);
+                if (backA) sheetBody.appendChild(backA);
+                // Un tocco: l'effetto entra in fondo alla catena della traccia (in serie). Riverbero/Eco condivisi = manopole
+                // di mandata sulla striscia; il nuovo ritorno si crea dal "+" dei Ritorni (sendOnly).
                 var grid = h('div', { class: 'mx-addgrid' });
                 P.ORDER.forEach(function (t) {
-                    var okHere = o.mode !== 'send' || SEND_TYPES.indexOf(t) >= 0;
-                    var b = h('button', { type: 'button', class: 'mx-addfx' + (okHere ? '' : ' is-off'), disabled: !okHere, title: okHere ? '' : tx('mixer.solo_in_serie') }, [
+                    var okHere = !sendOnly || SEND_TYPES.indexOf(t) >= 0;
+                    if (!okHere) return;
+                    var b = h('button', { type: 'button', class: 'mx-addfx' }, [
                         h('i', { class: 'fas ' + P.icon(t), 'aria-hidden': 'true' }), h('span', { text: fxBase(t) })]);
                     b.style.setProperty('--fc', P.color(t));
                     b.addEventListener('click', function () {
-                        if (!okHere) return;
-                        if (o.mode === 'send') { addReturn(t); return; }
-                        var ids = chainIds(o.strip);
-                        chainEdit(o.strip, ids, { type: t, at: ids.length }, function (added) { if (added) openSheet({ kind: 'fx', id: added, strip: o.strip }); else closeSheet(); });
+                        if (sendOnly) { addReturn(t); return; }
+                        var s = o.strip, ids = chainIds(s);
+                        b.disabled = true;
+                        chainOp(s, ids, { type: t, at: ids.length }, tx('mixer.fatto_aggiunto', { nome: fxBase(t), traccia: s.name }), function (added) {
+                            if (added) openSheet({ kind: 'fx', id: added, strip: s }); else b.disabled = false;
+                        });
                     });
                     grid.appendChild(b);
                 });
-                // Effetti gia' esistenti, da riusare senza crearne uno nuovo: in Send i ritorni (alza la mandata di questa traccia),
-                // in Insert quelli liberi (nel "cassetto") o gia' usati da un'altra sorgente (diventano condivisi).
-                var existing = existingFx(o.strip, o.mode);
-                sheetBody.appendChild(h('h4', { class: 'mx-addh', text: tx('mixer.esistenti') }));
+                sheetBody.appendChild(grid);
+                sheetBody.appendChild(h('p', { class: 'mx-hint', text: tx(sendOnly ? 'mixer.aggiungi_aiuto_send' : o.strip.audio ? 'mixer.aggiungi_aiuto_audio' : 'mixer.aggiungi_aiuto') }));
+                var existing = sendOnly ? existingFx(o.strip, 'send') : existingFx(o.strip, 'insert').concat(existingFx(o.strip, 'send'));
                 if (existing.length) {
+                    var more = h('details', { class: 'mx-adv' }, [h('summary', { text: tx(sendOnly ? 'mixer.esistenti' : 'mixer.usa_esistente') })]);
                     var old = h('div', { class: 'mx-addgrid mx-addold' });
                     existing.forEach(function (e) {
                         var eb = h('button', { type: 'button', class: 'mx-addfx mx-addfx-old' + (e.note ? ' has-note' : ''), disabled: !!e.here, title: e.title || '' }, [
@@ -569,15 +644,15 @@
                         eb.addEventListener('click', e.pick);
                         old.appendChild(eb);
                     });
-                    sheetBody.appendChild(old);
-                } else sheetBody.appendChild(h('p', { class: 'mx-hint', text: tx(o.mode === 'send' ? 'mixer.nessun_ritorno' : 'mixer.nessun_esistente') }));
-                sheetBody.appendChild(h('h4', { class: 'mx-addh', text: tx('mixer.nuovo_effetto') }));
-                sheetBody.appendChild(grid);
-                sheetBody.appendChild(h('p', { class: 'mx-hint', text: tx(o.mode === 'send' ? 'mixer.aggiungi_aiuto_send' : o.strip && o.strip.audio ? 'mixer.aggiungi_aiuto_audio' : 'mixer.aggiungi_aiuto') }));
+                    more.appendChild(old);
+                    sheetBody.appendChild(more);
+                }
             } else if (o.kind === 'eq' && force) {
                 sheetTitle.textContent = 'EQ · ' + o.strip.name;
                 sheetEl.style.setProperty('--fc', P.color('eq'));
                 sheetBody.textContent = '';
+                var backE = backRow(o);
+                if (backE) sheetBody.appendChild(backE);
                 if (MS.studioAudio && MS.studioAudio.eqCard) {
                     var card = MS.studioAudio.eqCard({ send: function (slot, body) { return http.request('PATCH', '/api/audio_tracks/' + slot, body).then(function (r) { if (!r.ok) say(errText(r), 'error'); return r; }); } });
                     card.update({ id: o.strip.audioId, eq: o.strip.eq }, false);
@@ -590,6 +665,338 @@
                 sheetBody.appendChild(outPicker(o.strip));
             }
         }
+
+        /* ── Lista Effetti della traccia (stile GarageBand): una riga per effetto con maniglia, interruttore, cestino;
+         * "+ Aggiungi" in fondo; menu ⋯ (catene pronte/tue, salva, copia su un'altra traccia, svuota, cassetto); Annulla.
+         * Trascinando si muove solo la riga (transform, un rAF), una richiesta sola al rilascio. ── */
+        var CHAIN_NAMES = { clean: 'fxp.chain_clean', crunch: 'fxp.chain_crunch', lead: 'fxp.chain_lead', ambient: 'fxp.chain_ambient' };
+        var history = [], HISTORY_MAX = 10, chainsList = null, chainsLoading = false, dragging = false, armed = null, armTimer = 0;
+        function fxChanged() { doc.dispatchEvent(new root.CustomEvent('matsynth:fxchange')); load(); }
+        function snapshot(s) {
+            var on = {};
+            s.chain.forEach(function (c) { if (!c.shared) on[c.id] = c.on; });
+            return { src: s.csrc || s.src, order: chainIds(s), on: on, added: [] };
+        }
+        // Ogni modifica finisce nella pila (ultime 10); l'avviso ha "Annulla" per 6 s (quiet: solo pila, es. interruttore).
+        function remember(entry, msg, quiet) {
+            entry.msg = msg;
+            history.push(entry);
+            if (history.length > HISTORY_MAX) history.shift();
+            if (!quiet && MS.shell && MS.shell.toast) {
+                MS.shell.toast(msg, 'info', 6000, { action: { label: tx('mixer.annulla'), fn: function () { undo(entry); } } });
+            }
+            if (sheet && sheet.kind === 'chain') refreshSheet(true);
+        }
+        function undo(entry) {
+            if (!entry) entry = history[history.length - 1];
+            var i = history.indexOf(entry);
+            if (i < 0) return;                            // gia' annullato
+            history.splice(i, 1);
+            var plan = undoPlan(entry, allInstances());
+            http.request('POST', '/api/fx/chain/' + encodeURIComponent(entry.src), { order: plan.order }).then(function (r) {
+                if (!r.ok) { say(errText(r), 'error'); fxChanged(); return; }
+                var jobs = plan.remove.map(function (id) { return http.request('DELETE', '/api/fx/' + encodeURIComponent(id)); })
+                    .concat(plan.toggles.map(function (t) { return http.request('POST', '/api/fx/' + encodeURIComponent(t.id), { on: t.on }); }));
+                Promise.all(jobs).then(function () {
+                    fxChanged();
+                    say(tx('mixer.annullato', { cosa: entry.msg }), 'info');
+                    if (sheet && sheet.kind === 'chain') refreshSheet(true);
+                });
+            });
+        }
+        // Modifica della fila con istantanea per Annulla.
+        function chainOp(s, order, insert, msg, then) {
+            var e = snapshot(s);
+            chainEdit(s, order, insert, function (added, ok) {
+                if (ok) { if (added) e.added = [added]; remember(e, msg); }
+                if (then) then(added, ok);
+            });
+        }
+        function toggleFx(s, c, li, sw) {
+            var e = snapshot(s), next = !c.on, nm = fxLabel(c);
+            c.on = next;                                   // subito a vista; lo stato vero arriva con load()
+            li.classList.toggle('is-on', next);
+            sw.setAttribute('aria-checked', String(next));
+            http.request('POST', '/api/fx/' + encodeURIComponent(c.id), { on: next }).then(function (r) {
+                if (!r.ok) { say(errText(r), 'error'); fxChanged(); return; }
+                fxChanged();
+                remember(e, tx(next ? 'mixer.fatto_acceso' : 'mixer.fatto_spento', { nome: nm }), true);
+            });
+        }
+        function needChains() {
+            if (chainsList || chainsLoading) return;
+            chainsLoading = true;
+            http.request('GET', '/api/fx/chains').then(function (r) {
+                chainsLoading = false;
+                if (r.ok && r.body && Array.isArray(r.body.chains)) { chainsList = r.body.chains; refreshSheet(); }
+            });
+        }
+        function chainName(c) {
+            if (c.user) return c.name;
+            return CHAIN_NAMES[c.id] ? tx(CHAIN_NAMES[c.id]) : c.id;
+        }
+        // Carica una catena pronta/tua ({chain}) o copia quella di un'altra traccia ({copy_from}) su `s`; si annulla.
+        function chainLoad(s, body, msg) {
+            var e = snapshot(s);
+            body.src = s.csrc || s.src;
+            http.request('POST', '/api/fx/chain', body).then(function (r) {
+                if (!r.ok) { say(errText(r), 'error'); return; }
+                e.added = r.body && Array.isArray(r.body.added) ? r.body.added : [];
+                fxChanged();
+                remember(e, msg);
+            });
+        }
+        // Pulsante "pericoloso": il primo tocco lo arma (3 s), il secondo esegue.
+        function twoTap(key, b, fn) {
+            if (armed === key) b.classList.add('is-armed');
+            b.addEventListener('click', function () {
+                if (armed === key) { armed = null; root.clearTimeout(armTimer); fn(); return; }
+                armed = key;
+                root.clearTimeout(armTimer);
+                armTimer = root.setTimeout(function () { armed = null; refreshSheet(); }, 3000);
+                refreshSheet(true);
+                say(tx('mixer.conferma_tocca'), 'info');
+            });
+            return b;
+        }
+        function icon(cls) { return h('i', { class: 'fas ' + cls, 'aria-hidden': 'true' }); }
+        function fxRow(s, c, movable) {
+            var nm = fxLabel(c);
+            var li = h('li', { class: 'mx-crow' + (c.on ? ' is-on' : '') + (movable ? '' : ' is-shared'), 'data-id': c.id });
+            li.style.setProperty('--fc', P.color(c.type));
+            if (movable) li.appendChild(h('button', { type: 'button', class: 'mx-grip', 'aria-label': tx('mixer.trascina', { nome: nm }), title: tx('mixer.trascina', { nome: nm }) }, [icon('fa-grip-lines')]));
+            else li.appendChild(h('span', { class: 'mx-grip is-fixed', title: tx('mixer.condiviso_aiuto') }, [icon('fa-link')]));
+            var open = h('button', { type: 'button', class: 'mx-crow-open', 'aria-label': tx('mixer.apri', { nome: nm }) }, [
+                h('span', { class: 'mx-crow-ico' }, [icon(P.icon(c.type))]),
+                h('span', { class: 'mx-crow-name', text: nm }),
+                c.shared ? h('small', { class: 'mx-crow-tag', text: tx('mixer.condiviso_breve') }) : null,
+                h('i', { class: 'fas fa-chevron-right mx-crow-chev', 'aria-hidden': 'true' })]);
+            open.addEventListener('click', function () { openSheet({ kind: 'fx', id: c.id, strip: s }); });
+            var sw = h('button', { type: 'button', class: 'mx-switch', role: 'switch', 'aria-checked': String(!!c.on), 'aria-label': tx('mixer.accendi', { nome: nm }) },
+                [h('span', { class: 'mx-switch-knob', 'aria-hidden': 'true' })]);
+            sw.addEventListener('click', function () { toggleFx(s, c, li, sw); });
+            li.appendChild(open);
+            li.appendChild(sw);
+            if (movable) {
+                var rm = h('button', { type: 'button', class: 'mx-crow-rm', 'aria-label': tx('mixer.togli_nome', { nome: nm }), title: tx('mixer.togli_nome', { nome: nm }) }, [icon('fa-trash-alt')]);
+                rm.addEventListener('click', function () {
+                    li.classList.add('is-leaving');
+                    chainOp(s, chainIds(s).filter(function (x) { return x !== c.id; }), null, tx('mixer.fatto_tolto', { nome: nm, traccia: s.name }));
+                });
+                li.appendChild(rm);
+            } else li.appendChild(h('span', { class: 'mx-crow-rm is-empty', 'aria-hidden': 'true' }));
+            return li;
+        }
+        function eqRow(s) {
+            var flat = !s.eq || (!s.eq.low && !s.eq.mid && !s.eq.high);
+            var li = h('li', { class: 'mx-crow is-fixed' + (flat ? '' : ' is-on') });
+            li.style.setProperty('--fc', P.color('eq'));
+            li.appendChild(h('span', { class: 'mx-grip is-fixed', 'aria-hidden': 'true' }, [icon('fa-thumbtack')]));
+            var open = h('button', { type: 'button', class: 'mx-crow-open', 'aria-label': tx('mixer.apri', { nome: 'EQ' }) }, [
+                h('span', { class: 'mx-crow-ico' }, [icon('fa-sliders-h')]), h('span', { class: 'mx-crow-name', text: 'EQ' }),
+                h('small', { class: 'mx-crow-tag', text: tx(flat ? 'mixer.eq_piatto' : 'mixer.eq_attivo') }),
+                h('i', { class: 'fas fa-chevron-right mx-crow-chev', 'aria-hidden': 'true' })]);
+            open.addEventListener('click', function () { openSheet({ kind: 'eq', strip: s }); });
+            li.appendChild(open);
+            return li;
+        }
+        function chainSheet(o) {
+            var s = o.strip, priv = s.chain.filter(function (c) { return !c.shared; }), shr = s.chain.filter(function (c) { return c.shared; });
+            sheetTitle.textContent = tx('mixer.effetti_di', { nome: s.name });
+            sheetEl.style.setProperty('--fc', s.color);
+            sheetBody.textContent = '';
+            var last = history[history.length - 1];
+            var undoB = h('button', { type: 'button', class: 'mx-tool', disabled: !last, title: last ? tx('mixer.annulla_cosa', { cosa: last.msg }) : tx('mixer.niente_da_annullare') },
+                [icon('fa-undo'), h('span', { text: tx('mixer.annulla') })]);
+            undoB.addEventListener('click', function () { undo(); });
+            var menuB = h('button', { type: 'button', class: 'mx-tool' + (o.menu ? ' is-open' : ''), 'aria-expanded': String(!!o.menu) },
+                [icon('fa-ellipsis-h'), h('span', { text: tx('mixer.menu_catena') })]);
+            menuB.addEventListener('click', function () { o.menu = !o.menu; if (o.menu) needChains(); refreshSheet(true); });
+            sheetBody.appendChild(h('div', { class: 'mx-chain-bar' }, [undoB, menuB]));
+            if (o.menu) sheetBody.appendChild(chainMenu(s, o, priv));
+            var list = h('ol', { class: 'mx-chain', 'aria-label': tx('mixer.effetti') });
+            list.appendChild(h('li', { class: 'mx-chain-io', 'aria-hidden': 'true' }, [icon(s.icon), h('span', { text: s.sound || s.name })]));
+            if (s.audio) list.appendChild(eqRow(s));
+            priv.forEach(function (c) { list.appendChild(fxRow(s, c, true)); });
+            shr.forEach(function (c) { list.appendChild(fxRow(s, c, false)); });
+            if (!s.chain.length) list.appendChild(h('li', { class: 'mx-chain-empty', text: tx('mixer.catena_vuota') }));
+            var add = h('button', { type: 'button', class: 'mx-chain-add' }, [icon('fa-plus'), h('span', { text: tx('mixer.aggiungi_effetto') })]);
+            add.addEventListener('click', function () { openSheet({ kind: 'add', strip: s, back: 'chain' }); });
+            list.appendChild(h('li', { class: 'mx-chain-addli' }, [add]));
+            list.appendChild(h('li', { class: 'mx-chain-io is-out', 'aria-hidden': 'true' }, [icon('fa-sign-out-alt'), h('span', { text: tx('mixer.uscita') + ' ' + outText(s) })]));
+            sheetBody.appendChild(list);
+            if (priv.length > 1) sheetBody.appendChild(h('p', { class: 'mx-hint', text: tx('mixer.trascina_aiuto') }));
+            wireDrag(list, s, o);
+            if (o.focusId) {
+                var g = list.querySelector('.mx-crow[data-id="' + o.focusId + '"] .mx-grip');
+                o.focusId = null;
+                if (g) g.focus();
+            }
+        }
+        function chainMenu(s, o, priv) {
+            var box = h('div', { class: 'mx-cmenu' });
+            function chips(arr) {
+                var row = h('div', { class: 'mx-cchips' });
+                arr.forEach(function (c) {
+                    var nm = chainName(c);
+                    var dots = h('span', { class: 'mx-cdots', 'aria-hidden': 'true' });
+                    (c.types || []).forEach(function (t) {
+                        var d = h('span', { class: 'mx-cdot' + ((c.on || []).indexOf(t) >= 0 ? ' is-on' : '') });
+                        d.style.setProperty('--fc', P.color(t));
+                        dots.appendChild(d);
+                    });
+                    var b = h('button', { type: 'button', class: 'mx-cchip' }, [h('span', { text: nm }), dots]);
+                    b.addEventListener('click', function () { o.menu = false; chainLoad(s, { chain: c.id }, tx('mixer.fatto_caricata', { nome: nm, traccia: s.name })); });
+                    var wrap = h('span', { class: 'mx-cchip-w' }, [b]);
+                    if (c.user) {
+                        wrap.appendChild(twoTap('delc:' + c.id, h('button', { type: 'button', class: 'mx-cchip-x', 'aria-label': tx('mixer.elimina_catena', { nome: nm }), title: tx('mixer.elimina_catena', { nome: nm }) }, [icon('fa-times')]), function () {
+                            http.request('DELETE', '/api/fx/chains/' + encodeURIComponent(c.id)).then(function (r) {
+                                if (!r.ok) { say(errText(r), 'error'); return; }
+                                chainsList = r.body.chains;
+                                refreshSheet(true);
+                            });
+                        }));
+                    }
+                    row.appendChild(wrap);
+                });
+                return row;
+            }
+            box.appendChild(h('h4', { class: 'mx-addh', text: tx('mixer.catene_pronte') }));
+            if (!chainsList) box.appendChild(h('p', { class: 'mx-hint', text: tx('mixer.caricamento') }));
+            else {
+                box.appendChild(chips(chainsList.filter(function (c) { return !c.user; })));
+                var mine = chainsList.filter(function (c) { return c.user; });
+                if (mine.length) {
+                    box.appendChild(h('h4', { class: 'mx-addh', text: tx('mixer.catene_mie') }));
+                    box.appendChild(chips(mine));
+                }
+                box.appendChild(h('p', { class: 'mx-hint', text: tx('mixer.carica_aiuto') }));
+            }
+            // Salva
+            box.appendChild(h('h4', { class: 'mx-addh', text: tx('mixer.salva_catena') }));
+            var inp = h('input', { type: 'text', class: 'mx-cname', maxlength: '40', placeholder: tx('mixer.nome_catena'), 'aria-label': tx('mixer.nome_catena'), disabled: !priv.length });
+            var sv = h('button', { type: 'button', class: 'mx-btn', disabled: !priv.length }, [icon('fa-save'), ' ' + tx('mixer.salva')]);
+            function save() {
+                var v = (inp.value || '').trim();
+                if (!v) { inp.focus(); return; }
+                http.request('POST', '/api/fx/chains', { src: s.csrc || s.src, name: v }).then(function (r) {
+                    if (!r.ok) { say(errText(r), 'error'); return; }
+                    chainsList = r.body.chains;
+                    say(tx('mixer.catena_salvata', { nome: v }), 'ok');
+                    refreshSheet(true);
+                });
+            }
+            sv.addEventListener('click', save);
+            inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') save(); });
+            box.appendChild(h('div', { class: 'mx-csave' }, [inp, sv]));
+            if (!priv.length) box.appendChild(h('p', { class: 'mx-hint', text: tx('mixer.niente_da_salvare') }));
+            // Copia su un'altra traccia
+            box.appendChild(h('h4', { class: 'mx-addh', text: tx('mixer.copia_su') }));
+            var others = (m ? m.strips : []).filter(function (d) { return d.key !== s.key && !d.external; });
+            if (!priv.length || !others.length) box.appendChild(h('p', { class: 'mx-hint', text: tx(!priv.length ? 'mixer.niente_da_copiare' : 'mixer.nessuna_traccia') }));
+            else {
+                var row = h('div', { class: 'mx-cchips' });
+                others.forEach(function (d) {
+                    var b = h('button', { type: 'button', class: 'mx-cchip mx-ctrack' }, [icon(d.icon), h('span', { text: d.name })]);
+                    b.style.setProperty('--fc', d.color);
+                    b.addEventListener('click', function () {
+                        o.menu = false;
+                        chainLoad(d, { copy_from: s.csrc || s.src }, tx('mixer.fatto_copiata', { da: s.name, traccia: d.name }));
+                    });
+                    row.appendChild(b);
+                });
+                box.appendChild(row);
+                box.appendChild(h('p', { class: 'mx-hint', text: tx('mixer.copia_aiuto') }));
+            }
+            // Svuota
+            if (priv.length) {
+                box.appendChild(h('div', { class: 'mx-sheet-actions' }, [twoTap('clear:' + s.key, h('button', { type: 'button', class: 'mx-btn mx-btn-quiet mx-btn-danger' }, [icon('fa-eraser'), ' ' + tx('mixer.svuota')]), function () {
+                    o.menu = false;
+                    chainOp(s, [], null, tx('mixer.fatto_svuotata', { traccia: s.name }));
+                })]));
+            }
+            // Cassetto: effetti tolti (con le loro manopole); da qui si eliminano per sempre
+            var drawer = (mixer && Array.isArray(mixer.drawer) ? mixer.drawer : []).map(instOf).filter(Boolean);
+            if (drawer.length) {
+                box.appendChild(h('h4', { class: 'mx-addh', text: tx('mixer.cassetto') }));
+                var dl = h('div', { class: 'mx-cdrawer' });
+                drawer.forEach(function (inst) {
+                    var nm = inst.name || fxBase(inst.type);
+                    var it = h('div', { class: 'mx-cdrawer-it' }, [icon(P.icon(inst.type)), h('span', { text: nm })]);
+                    it.style.setProperty('--fc', P.color(inst.type));
+                    it.appendChild(twoTap('del:' + inst.id, h('button', { type: 'button', class: 'mx-cchip-x', 'aria-label': tx('mixer.elimina_def', { nome: nm }), title: tx('mixer.elimina_def', { nome: nm }) }, [icon('fa-trash-alt')]), function () {
+                        http.request('DELETE', '/api/fx/' + encodeURIComponent(inst.id)).then(function (r) {
+                            if (!r.ok) { say(errText(r), 'error'); return; }
+                            say(tx('mixer.eliminato', { nome: nm }), 'info');
+                            fxChanged();
+                        });
+                    }));
+                    dl.appendChild(it);
+                });
+                box.appendChild(dl);
+                box.appendChild(h('p', { class: 'mx-hint', text: tx('mixer.cassetto_aiuto') }));
+            }
+            return box;
+        }
+        // Trascinamento dalla maniglia (dito e mouse insieme: la maniglia ha touch-action none, quindi parte subito);
+        // frecce su/giu' dalla tastiera.
+        function wireDrag(list, s, o) {
+            function rows() { return Array.prototype.slice.call(list.querySelectorAll('.mx-crow[data-id]:not(.is-shared)')); }
+            list.addEventListener('pointerdown', function (e) {
+                var grip = e.target.closest ? e.target.closest('.mx-grip') : null;
+                if (!grip || grip.classList.contains('is-fixed') || (e.pointerType === 'mouse' && e.button !== 0)) return;
+                var li = grip.parentNode, all = rows(), from = all.indexOf(li);
+                if (from < 0 || all.length < 2) return;
+                e.preventDefault();
+                var rects = all.map(function (r) { return r.getBoundingClientRect(); });
+                var mids = rects.map(function (r) { return r.top + r.height / 2; });
+                var step = rects[1].top - rects[0].top;
+                var y0 = e.clientY, lastY = y0, to = from, raf = 0;
+                var lo = rects[0].top - rects[from].top, hi = rects[all.length - 1].top - rects[from].top;
+                dragging = true;
+                try { grip.setPointerCapture(e.pointerId); } catch (err) { /* niente */ }
+                list.classList.add('is-dragging');
+                li.classList.add('is-drag');
+                function paint() {
+                    raf = 0;
+                    var dy = clamp(lastY - y0, lo, hi);
+                    li.style.transform = 'translateY(' + dy + 'px)';
+                    to = dropIndex(mids, from, mids[from] + dy);
+                    all.forEach(function (r, i) {
+                        if (i === from) return;
+                        var sh = from < to && i > from && i <= to ? -step : from > to && i >= to && i < from ? step : 0;
+                        r.style.transform = sh ? 'translateY(' + sh + 'px)' : '';
+                    });
+                }
+                function move(ev) { lastY = ev.clientY; if (!raf) raf = root.requestAnimationFrame(paint); }
+                function up() {
+                    grip.removeEventListener('pointermove', move);
+                    grip.removeEventListener('pointerup', up);
+                    grip.removeEventListener('pointercancel', up);
+                    if (raf) { root.cancelAnimationFrame(raf); paint(); }
+                    list.classList.remove('is-dragging');
+                    li.classList.remove('is-drag');
+                    all.forEach(function (r) { r.style.transform = ''; });
+                    dragging = false;
+                    if (to === from) return;
+                    list.insertBefore(li, from < to ? all[to].nextSibling : all[to]);   // gia' al suo posto: niente salto
+                    chainOp(s, moveId(chainIds(s), li.getAttribute('data-id'), to), null, tx('mixer.fatto_spostato', { nome: li.querySelector('.mx-crow-name').textContent, traccia: s.name }));
+                }
+                grip.addEventListener('pointermove', move);
+                grip.addEventListener('pointerup', up);
+                grip.addEventListener('pointercancel', up);
+            });
+            list.addEventListener('keydown', function (e) {
+                var grip = e.target.closest ? e.target.closest('.mx-grip') : null;
+                if (!grip || grip.classList.contains('is-fixed') || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+                e.preventDefault();
+                var id = grip.parentNode.getAttribute('data-id'), ids = chainIds(s), i = ids.indexOf(id), j = i + (e.key === 'ArrowUp' ? -1 : 1);
+                if (i < 0 || j < 0 || j >= ids.length) return;
+                o.focusId = id;
+                chainOp(s, moveId(ids, id, j), null, tx('mixer.fatto_spostato', { nome: grip.parentNode.querySelector('.mx-crow-name').textContent, traccia: s.name }));
+            });
+        }
+
         // Effetti che esistono gia' e che questa traccia puo' usare: [{type, name, color, note, here, title, pick}].
         function existingFx(strip, mode) {
             var out = [];
@@ -615,21 +1022,25 @@
             var mine = {}, free = {};
             strip.chain.forEach(function (c) { mine[c.id] = true; });
             (mixer && Array.isArray(mixer.drawer) ? mixer.drawer : []).forEach(function (id) { free[id] = true; });
-            var all = mixer && Array.isArray(mixer.instances) ? mixer.instances : [];
+            var all = allInstances();
             var retIds = {};
             (m.returns || []).forEach(function (r) { if (r.id) retIds[r.id] = true; });
             all.forEach(function (inst) {
                 if (retIds[inst.id] || inst.mode === 'send' || mine[inst.id]) return;
-                var shared = !free[inst.id];
-                out.push({ type: inst.type, name: inst.name || fxBase(inst.type), color: P.color(inst.type), note: shared ? tx('mixer.in_uso_altrove') : '',
+                var shared = !free[inst.id], nm = inst.name || fxBase(inst.type);
+                out.push({ type: inst.type, name: nm, color: P.color(inst.type), note: shared ? tx('mixer.in_uso_altrove') : tx('mixer.nel_cassetto'),
                     title: tx(shared ? 'mixer.esistente_condiviso_aiuto' : 'mixer.esistente_aiuto'),
                     pick: function () {
-                        if (!shared) { chainEdit(strip, chainIds(strip).concat([inst.id]), null, function () { openSheet({ kind: 'fx', id: inst.id, strip: strip }); }); return; }
+                        if (!shared) {
+                            chainOp(strip, chainIds(strip).concat([inst.id]), null, tx('mixer.fatto_aggiunto', { nome: nm, traccia: strip.name }), function (x, ok) {
+                                if (ok) openSheet({ kind: 'fx', id: inst.id, strip: strip });
+                            });
+                            return;
+                        }
                         if (chainIds(strip).length) { say(tx('mixer.condividi_serve_vuota'), 'info'); return; }
                         http.request('POST', '/api/audio_graph', { op: 'connect', from: 'src:' + (strip.csrc || strip.src), to: 'fx:' + inst.id }).then(function (r) {
                             if (!r.ok) { say(errText(r), 'error'); return; }
-                            doc.dispatchEvent(new root.CustomEvent('matsynth:fxchange'));
-                            load();
+                            fxChanged();
                             openSheet({ kind: 'fx', id: inst.id, strip: strip });
                         });
                     } });
@@ -637,18 +1048,6 @@
             return out;
         }
         function chainIds(s) { return s.chain.filter(function (c) { return !c.shared; }).map(function (c) { return c.id; }); }
-        function moveBtn(s, id, dir) {
-            var ids = chainIds(s), i = ids.indexOf(id), j = i + dir;
-            var b = h('button', { type: 'button', class: 'mx-btn mx-btn-quiet', disabled: i < 0 || j < 0 || j >= ids.length, 'aria-label': tx(dir < 0 ? 'mixer.sposta_prima' : 'mixer.sposta_dopo') },
-                [h('i', { class: 'fas fa-chevron-' + (dir < 0 ? 'up' : 'down'), 'aria-hidden': 'true' })]);
-            b.addEventListener('click', function () {
-                var next = ids.slice();
-                next.splice(i, 1);
-                next.splice(j, 0, id);
-                chainEdit(s, next);
-            });
-            return b;
-        }
         var SEND_TYPES = ['rev', 'chorus', 'delay'];      // fx_types.FX_TYPES[..]['send']
         // Nuovo ritorno: istanza in modo send; ogni striscia ne ha la manopola e il foglio si apre sull'effetto.
         function addReturn(type) {
@@ -698,10 +1097,10 @@
             var body = { order: order };
             if (insert) body.insert = insert;
             http.request('POST', '/api/fx/chain/' + encodeURIComponent(s.csrc || s.src), body).then(function (r) {
-                if (!r.ok) { say(errText(r), 'error'); if (then) then(null); return; }
+                if (!r.ok) { say(errText(r), 'error'); if (then) then(null, false); return; }
                 doc.dispatchEvent(new root.CustomEvent('matsynth:fxchange'));
                 load();
-                if (then) then(r.body ? r.body.added : null);
+                if (then) then(r.body ? r.body.added : null, true);
             });
         }
         function outPicker(s) {

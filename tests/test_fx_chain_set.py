@@ -167,6 +167,24 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.client.delete('/api/fx/chains/c:1').get_json()['chains'][-1]['user'], False)
         self.assertEqual(self.client.delete('/api/fx/chains/c:1').status_code, 404)
 
+    def test_copy_chain_from_another_source(self):
+        r = self.client.post('/api/fx/chain', json={'copy_from': 'cguitar', 'src': 'dx7'})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        body = r.get_json()
+        self.assertEqual(body['added'], ['comp2', 'drive2'])
+        b = by(body['fx']['instances'])
+        self.assertEqual([b[i]['type'] for i in body['added']], ['comp', 'drive'])
+        self.assertEqual(b['comp2']['params'], b['comp1']['params'])
+        self.assertEqual(b['comp2']['sources'], ['dx7'])
+        self.assertEqual(b['comp2']['out'], 'fx:drive2')
+        # la sorgente copiata resta com'era
+        self.assertEqual((b['comp1']['sources'], b['comp1']['out'], b['drive1']['out']), (['cguitar'], 'fx:drive1', '1,2'))
+        self.assertEqual(len(self.applied), 1)
+
+    def test_copy_chain_refusals(self):
+        self.assertEqual(self.client.post('/api/fx/chain', json={'copy_from': 'dx7', 'src': 'cguitar'}).status_code, 400)
+        self.assertEqual(self.client.post('/api/fx/chain', json={'copy_from': 'zzz', 'src': 'cguitar'}).status_code, 400)
+
 
 class TrackChainTest(unittest.TestCase):
     """Catena di una sola traccia audio: sorgente virtuale `matape_t<id>` (uscita diretta di matape)."""

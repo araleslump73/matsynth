@@ -373,11 +373,28 @@
         runAction(e.shiftKey ? 'scene-save' : 'song-save');
     }
 
-    function toast(message, kind, ms) {
+    // opts.action = {label, fn}: bottone dentro l'avviso; il tocco chiama fn una volta e chiude l'avviso.
+    function toast(message, kind, ms, opts) {
         var el = $('ms-toast');
         if (!el) return;
+        var action = opts && opts.action;
         el.textContent = message;
         el.setAttribute('data-kind', kind || 'info');
+        el.classList.toggle('has-action', !!action);
+        if (action && typeof action.fn === 'function') {
+            var btn = doc.createElement('button');
+            btn.type = 'button';
+            btn.className = 'ms-toast-action';
+            btn.textContent = action.label || '';
+            btn.addEventListener('click', function () {
+                if (btn.disabled) return;
+                btn.disabled = true;
+                clearTimeout(toastTimer);
+                el.hidden = true;
+                action.fn();
+            });
+            el.appendChild(btn);
+        }
         el.hidden = false;
         clearTimeout(toastTimer);
         toastTimer = setTimeout(function () { el.hidden = true; }, ms || 4000);

@@ -220,6 +220,11 @@ body.ms-panel-open { overflow: hidden; }
 .ms-toast[hidden] { display: none; }
 .ms-toast[data-kind="error"] { border-color: var(--ms-danger); background: #3a1417; }
 .ms-toast[data-kind="ok"] { border-color: rgba(0, 230, 118, 0.6); }
+.ms-toast.has-action { pointer-events: auto; display: flex; align-items: center; gap: 12px; }
+.ms-toast-action {
+    min-height: var(--ms-touch); padding: 0 14px; border-radius: var(--ms-radius); cursor: pointer; touch-action: manipulation;
+    background: transparent; border: 1px solid var(--ms-accent); color: var(--ms-accent); font-weight: 700; font-size: 0.9rem;
+}
 
 /* ── Pannello sonoro moderno (part_panel.js, modalita' non legacy) ── */
 .pp-tabs { display: flex; gap: 6px; margin-bottom: 10px; }

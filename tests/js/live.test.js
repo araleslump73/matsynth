@@ -999,3 +999,11 @@ test('volume generale: testo in dB, meter e riduzione del limitatore', () => {
     assert.equal(live.masterKey(d, 0, 'ArrowUp', false), 0.5);
     assert.equal(live.masterKey(d, 0, 'ArrowDown', true), -5);
 });
+
+test('shell: toast con bottone azione (type=button, una volta, poi chiude)', () => {
+    const sh = code('static/js/shell.js');
+    assert.match(sh, /function toast\(message, kind, ms, opts\)/);
+    assert.match(sh, /btn\.type = 'button'/);
+    assert.match(sh, /ms-toast-action/);
+    assert.match(code('static/css/style.css'), /\.ms-toast-action\b/);
+});

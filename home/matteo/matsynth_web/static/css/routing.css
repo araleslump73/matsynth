@@ -301,3 +301,8 @@
 @keyframes pb-focus-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
 @keyframes pb-focus-fade { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .pb-focus button, .pb-svg.is-focusing .pb-nodes, .pb-svg.is-focusing .pb-wires, .rt-scroll.is-focusing svg { animation: none; } }
+
+/* Riga di rimando in cima ai Collegamenti (avanzato): gli effetti si cambiano dalla striscia in Suona. */
+.rt-gohint { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 8px; padding: 6px 10px; border-radius: 10px; background: rgba(255, 255, 255, .04); border: 1px solid rgba(255, 255, 255, .08); }
+.rt-gohint .ms-note { margin: 0; flex: 1 1 14em; }
+.rt-gohint-btn { min-height: 40px; white-space: nowrap; }

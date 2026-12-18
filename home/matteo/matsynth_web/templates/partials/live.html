@@ -103,8 +103,12 @@
             <div id="ms-panel-routing" class="mx-patch" role="region" aria-labelledby="ms-panel-routing-title" hidden>
                 <div class="ms-panel-sheet">
                     <header class="ms-panel-head">
-                        <h2 id="ms-panel-routing-title">{{ t('mixer.patchbay') }}</h2>
+                        <h2 id="ms-panel-routing-title">{{ t('routing.titolo_avanzato') }}</h2>
                     </header>
+                    <div class="rt-gohint">
+                        <p class="ms-note">{{ t('routing.effetti_in_suona') }}</p>
+                        <button type="button" class="ms-btn rt-gohint-btn" id="rt-go-suona"><i class="fas fa-music" aria-hidden="true"></i> {{ t('routing.vai_a_suona') }}</button>
+                    </div>
                     <div id="rt-body" class="ms-panel-body rt-body"></div>
                 </div>
             </div>
