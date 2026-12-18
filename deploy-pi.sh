@@ -47,7 +47,7 @@ done
 [ -d "$SRC" ] || { echo "Cartella non trovata: $SRC" >&2; exit 1; }
 ssh "${SSH_OPTS[@]}" "$HOST" true || { echo "SSH verso $HOST non riuscito (chiave: $KEY)" >&2; exit 1; }
 
-EXCLUDES=(--exclude=__pycache__ --exclude='*.pyc' --exclude=.git)
+EXCLUDES=(--exclude=__pycache__ --exclude='*.pyc' --exclude=.git --exclude=last_state.json)
 if [ "$DRY" = 1 ]; then
   tar -C "$SRC" "${EXCLUDES[@]}" -cvf /dev/null . | head -200
   exit 0

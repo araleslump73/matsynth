@@ -242,7 +242,7 @@ class AppGlueTest(unittest.TestCase):
 
     def test_wanted_follows_the_active_tracks(self):
         with mock.patch.object(self.a.daw, 'active_tracks', lambda: [0, 2]):
-            self.assertEqual(self.a._engines_wanted(), {'dx7'})
+            self.assertEqual(self.a._engines_wanted(), {'amsynth', 'cguitar', 'dx7'})
 
     def test_ready_connects_then_sends_parts_and_controls(self):
         for key in ('epiano', 'solina', 'dx7', 'amsynth', 'cguitar'):

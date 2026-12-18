@@ -988,6 +988,7 @@ class AppTest(_AppCase):
             self.assertEqual(saved.status_code, 201, saved.get_json())
             pid = saved.get_json()['project_state']['id']
             self.assertEqual(self.client.post('/api/projects/new', json={'discard_changes': True}).status_code, 200)
+            app._mixer['pending_audio'][tid] = {}
             opened = self.client.post('/api/projects/open', json={
                 'id': pid, 'discard_changes': True, 'allow_partial': True, 'soundfont': 'keep_current'})
             self.assertEqual(opened.status_code, 200, opened.get_json())

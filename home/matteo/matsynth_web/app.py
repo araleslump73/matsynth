@@ -6752,6 +6752,13 @@ def api_project_new():
         daw.load_session(daw.empty_session(first_track=False))     # nuovo progetto: nessuna traccia
     except DawError as e:
         return _respond(_store_error(e))
+    _mixer['pending_audio'].clear()
+    _mixer['buses'] = {}
+    _mixer['signature'] = None
+    for t in daw.audio_tracks:
+        sends = dict(t.get('sends') or {})
+        if sends:
+            _mixer['pending_audio'][t['id']] = sends
     for ch in range(16):                       # nuovo progetto: nessuna traccia resta armata
         if daw.armed.get(ch):
             daw.arm_track(ch, False)
@@ -6824,11 +6831,18 @@ def api_project_open():
         rev = daw.load_session(content)
     except DawError as e:
         return _respond(_store_error(e))
+    _mixer['pending_audio'].clear()
+    _mixer['buses'] = {}
+    _mixer['signature'] = None
+    for t in daw.audio_tracks:
+        sends = dict(t.get('sends') or {})
+        if sends:
+            _mixer['pending_audio'][t['id']] = sends
     del content
     # 5. Applicazione del suono (fuori dal lock DAW).
+    _apply_fx(doc['sound'].get('fx'))
     results, globals_ok, disk, applied_warnings = _apply_sound(
         doc['sound'], pre, scene={'scene_id': None, 'name': None, 'dirty': False}, reset_controllers=True)
-    _apply_fx(doc['sound'].get('fx'))
     _mixer_reconcile()                       # send delle tracce -> livelli dei ritorni appena caricati
     warnings += applied_warnings
     partial = _partial_error(results, globals_ok, 'Suono del progetto') or disk
@@ -7950,8 +7964,16 @@ def audio_file_delete(filename):
 # ── Motori a richiesta (engines.py) ─────────────────────────────────────
 def _engines_wanted():
     parts = router.get_parts()
-    return {parts[t]['destination']['device_alias'] for t in daw.active_tracks()
-            if parts[t]['destination']['kind'] == 'external'}
+    active = set(daw.active_tracks())
+    wanted = set()
+    for t, part in enumerate(parts):
+        destination = part.get('destination') or {}
+        if destination.get('kind') != 'external':
+            continue
+        alias = destination.get('device_alias')
+        if alias and (t in active or part.get('monitor') is True):
+            wanted.add(alias)
+    return wanted
 
 
 def _engine_part_ids(key):
