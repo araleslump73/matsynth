@@ -269,7 +269,7 @@
     // Organo: il preset in uso (`organ` = {id, name, modified}; assente = quello dell'archivio di organ_panel.js).
     // ── Batterie MatSynth (drum_kits): kit acustici AVL che suonano al posto del SoundFont sul canale 10 ──
     var DRUM_CHANNEL = 9;
-    var KIT_DESC = { pearl: 'part_panel.kit_desc_pearl', zeppelin: 'part_panel.kit_desc_zeppelin' };
+    var KIT_DESC = { pearl: 'part_panel.kit_desc_pearl', zeppelin: 'part_panel.kit_desc_zeppelin', drs: 'part_panel.kit_desc_drs' };
     function kitDesc(id) { return KIT_DESC[id] ? tx(KIT_DESC[id]) : ''; }
     function drumKitState() {
         var ms = root.MatSynth || {};

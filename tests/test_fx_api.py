@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -232,6 +233,31 @@ class FxApiTest(unittest.TestCase):
             self.assertEqual(r.status_code, 400)
             self.assertEqual(len(self.applied), 1)                         # errore: niente scritto, niente applicato
             self.assertEqual(self.client.post('/api/audio_graph', data='x').status_code, 400)
+
+    def test_audio_graph_track_output_connects_and_disconnects_its_own_output(self):
+        track = self.client.post('/api/audio_tracks', json={}).get_json()
+        tid = track['id']
+        done = threading.Event()
+        calls = []
+
+        def reapply():
+            calls.append(True)
+            if len(calls) == 3:
+                done.set()
+
+        status = lambda **kw: {'running': True, 'outputs': 8, 'fx': {'present': True}, 'live': {}}
+        with mock.patch.object(self.app, '_mixer_aux_ready', reapply), mock.patch.object(self.app.jack_routes, 'status', status):
+            r = self.client.post('/api/audio_graph', json={
+                'op': 'connect', 'from': f'src:matape_t{tid}', 'to': 'out:3,4'})
+            self.assertEqual(r.status_code, 200, r.get_json())
+            self.assertEqual(self.app.daw.audio_tracks[tid]['output'], '3,4')
+            self.assertEqual(self.client.post('/api/audio_graph', json={
+                'op': 'connect', 'from': f'src:matape_t{tid}', 'to': 'out:5,6'}).status_code, 200)
+            self.assertEqual(self.app.daw.audio_tracks[tid]['output'], '5,6')
+            self.assertEqual(self.client.post('/api/audio_graph', json={
+                'op': 'disconnect', 'from': f'src:matape_t{tid}', 'to': 'out:5,6'}).status_code, 200)
+            self.assertNotIn('output', self.app.daw.audio_tracks[tid])
+            self.assertTrue(done.wait(2))
 
     def test_project_roundtrip_v2_and_legacy(self):
         self._write({'mug73': False})

@@ -4563,11 +4563,11 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
                                        bisect.bisect_right(all_events, done_until, key=lambda x: x[0]))
                         drum_gen = gen
                     if event_index >= len(all_events):
-                        # finite le note: senza audio si chiude il giro; con l'audio si aspetta la sua fine
-                        # (o quella del loop)
+                        # finite le note: si aspetta la fine del loop (o dell'audio); senza loop,
+                        # il MIDI finito chiude il playback.
                         if cycle:
                             pass                        # in loop si aspetta la fine del giro
-                        elif not audio or (not loop_on and current_time >= audio_end):
+                        elif not loop_on and (not audio or current_time >= audio_end):
                             break
                     self.timeline_position = max(initial_position, current_time)
 

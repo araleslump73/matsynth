@@ -280,18 +280,29 @@ class RoutingDawTests(unittest.TestCase):
 
     def test_loop_restart_releases(self):
         router, be = make_router()
-        daw = MultiTrackDAW(bpm=600, router=router)     # beat = 0.1 s
+        daw = MultiTrackDAW(bpm=300, router=router)     # beat = 0.2 s
         daw.tracks[0] = [(0.0, [0x90, 60, 100]), (0.5, [0x90, 62, 100]), (3.0, [0x80, 60, 0])]
         daw.has_data[0] = True
         daw.set_loop_points(0.0, 1.0)
         daw.toggle_loop()
         out = be.outputs[FLUID_NAME]
+        loop_starts = []
+        send_track = router.send_track
+
+        def capture(track, msg, **kwargs):
+            if track == 0 and msg.type == 'note_on' and msg.note == 60 and msg.velocity:
+                loop_starts.append(time.monotonic())
+            return send_track(track, msg, **kwargs)
+
+        router.send_track = capture
         self.assertTrue(daw.start_playback())
         try:
             # Entrambe le condizioni PRIMA dello stop: il note-off della nota a
             # cavallo del loop deve venire dalla ripartenza, non da stop_all().
             self.assertTrue(wait_until(lambda: (0, 123, 0) in _ccs(out) and ('note_off', 0, 60) in
                                        [(m.type, m.channel, m.note) for m in out.notes()], timeout=2))
+            self.assertTrue(wait_until(lambda: len(loop_starts) >= 3, timeout=2))
+            self.assertTrue(all(b - a >= 0.15 for a, b in zip(loop_starts, loop_starts[1:])))
             self.assertTrue(daw.is_playing)
         finally:
             daw.stop_all()

@@ -3,10 +3,13 @@ in stato, scene e progetti, ritorno al suono della parte."""
 
 import json
 import os
+import random
 import shlex
 import shutil
 import tempfile
 import unittest
+
+import mido
 
 import helpers
 from helpers import FANTOM_NAME, FLUID_NAME, wait_until
@@ -57,7 +60,8 @@ class FontsTest(unittest.TestCase):
         open(drum_kits.kit_path(tmp, 'zeppelin'), 'wb').close()
         self.assertEqual(drum_kits.catalog(tmp), [
             {'id': 'pearl', 'name': 'Black Pearl', 'available': False},
-            {'id': 'zeppelin', 'name': 'Red Zeppelin', 'available': True}])
+            {'id': 'zeppelin', 'name': 'Red Zeppelin', 'available': True},
+            {'id': 'drs', 'name': 'DRS Studio', 'available': False}])
 
     def test_scene_and_project_validation(self):
         scene = ps.make_scene('s-1', 'Uno', midi_router.default_parts(), 'A.sf2',
@@ -69,6 +73,120 @@ class FontsTest(unittest.TestCase):
         for bad in (3, '', 'Pearl Kit', '../x'):
             with self.assertRaises(ps.ContractError):
                 ps.validate_scene(dict(scene, drum_kit=bad))
+
+
+class RoundRobinTest(unittest.TestCase):
+    """Giri di registrazioni vere: alias dei tasti GM scelti dal router."""
+
+    POOLS = {36: (36, 26, 25), 35: (36, 26, 25), 38: (38, 24)}
+
+    def test_kits_without_pools_keep_notes(self):
+        self.assertIsNone(drum_kits.rr_pools(None))
+        self.assertIsNone(drum_kits.rr_pools('pearl'))
+        self.assertIsNone(drum_kits.rr_pools('zeppelin'))
+        self.assertIsNotNone(drum_kits.rr_pools('drs'))
+
+    def test_pools_are_consistent(self):
+        pools = drum_kits.rr_pools('drs')
+        seen = {}
+        for note, pool in pools.items():
+            self.assertEqual(len(set(pool)), len(pool), pool)
+            for alias in pool[1:]:
+                self.assertLess(alias, 27, 'gli alias stanno sotto la percussione GM')
+                self.assertEqual(seen.setdefault(alias, pool), pool, 'un alias, un solo giro')
+        self.assertNotIn(None, [pools.get(n) for n in (35, 36, 38, 40, 37, 42, 44, 46)])
+
+    def test_never_repeats_and_uses_every_take(self):
+        rr = drum_kits.RoundRobin(self.POOLS, random.Random(7))
+        sent = []
+        for _ in range(300):
+            sent.append(rr.note_on(0, 36))
+            rr.note_off(0, 36)
+        self.assertEqual(set(sent), {36, 26, 25})
+        self.assertTrue(all(a != b for a, b in zip(sent, sent[1:])))
+
+    def test_notes_without_pool_pass_through(self):
+        rr = drum_kits.RoundRobin(self.POOLS, random.Random(1))
+        for note in (39, 56, 60):
+            self.assertEqual(rr.note_on(0, note), note)
+            self.assertEqual(rr.note_off(0, note), note)
+
+    def test_aliased_notes_share_the_pool(self):
+        rr = drum_kits.RoundRobin(self.POOLS, random.Random(3))
+        sent = [rr.note_on(0, 36 if i % 2 else 35) for i in range(200)]
+        self.assertTrue(all(a != b for a, b in zip(sent, sent[1:])))
+
+    def test_note_off_closes_the_note_that_was_opened(self):
+        rr = drum_kits.RoundRobin(self.POOLS, random.Random(5))
+        a, b = rr.note_on(0, 38), rr.note_on(1, 38)          # due parti tengono la stessa nota
+        self.assertEqual(rr.note_off(1, 38), b)
+        self.assertEqual(rr.note_off(0, 38), a)
+        self.assertEqual(rr.note_off(0, 38), 38)             # gia' chiusa: nota originale
+
+
+class RouterRoundRobinTest(unittest.TestCase):
+    """send_track: giri solo sul canale 10 interno con un kit che li ha."""
+
+    def setUp(self):
+        self.pools = {36: (36, 26), 38: (38, 24)}
+        self.active = self.pools
+        self.backend = helpers.FakeBackend(inputs=(FANTOM_NAME,), outputs=(FLUID_NAME,))
+        self.router = midi_router.MidiRouter(backend=self.backend, sf_id=lambda: 1,
+                                             drum_rr=lambda: self.active)
+        self.router.start(poll=False, check_alsa=False)
+        self.addCleanup(self.router.close)
+
+    def sent(self):
+        return [(m.type, m.channel, m.note) for m in self.backend.outputs[FLUID_NAME].notes()]
+
+    def hit(self, part, note, vel=90, ch=9):
+        self.router.send_track(part, mido.Message('note_on', channel=ch, note=note, velocity=vel))
+
+    def release(self, part, note, ch=9):
+        self.router.send_track(part, mido.Message('note_off', channel=ch, note=note, velocity=0))
+
+    def test_alternates_on_the_drum_channel(self):
+        for _ in range(20):
+            self.hit(9, 36)
+            self.release(9, 36)
+        notes = self.sent()
+        ons = [n for t, c, n in notes if t == 'note_on']
+        offs = [n for t, c, n in notes if t == 'note_off']
+        self.assertEqual(set(ons), {36, 26})
+        self.assertEqual(ons, offs)                          # ogni note-off chiude il suo tasto
+        self.assertTrue(all(a != b for a, b in zip(ons, ons[1:])))
+        self.assertEqual({c for _t, c, _n in notes}, {9})
+
+    def test_velocity_zero_closes_the_note(self):
+        self.hit(9, 38)
+        opened = self.sent()[0][2]
+        self.hit(9, 38, vel=0)
+        self.assertEqual(self.sent()[1][2], opened)
+
+    def test_other_channels_and_notes_untouched(self):
+        for _ in range(10):
+            self.hit(0, 36, ch=0)
+            self.hit(9, 56)
+        self.assertEqual({n for _t, c, n in self.sent() if c == 0}, {36})
+        self.assertEqual({n for _t, c, n in self.sent() if c == 9}, {56})
+
+    def test_no_kit_pools_means_plain_notes(self):
+        self.active = None
+        for _ in range(10):
+            self.hit(9, 36)
+        self.assertEqual({n for _t, _c, n in self.sent()}, {36})
+
+    def test_external_destination_is_not_remapped(self):
+        part = midi_router.default_part(9)
+        part['destination'] = {'kind': 'external', 'device_alias': 'fantom', 'channel': 9}
+        part['sound'] = midi_router.default_external_sound()
+        part['cc'] = {}
+        parts = [midi_router.default_part(i) for i in range(16)]
+        parts[9] = part
+        router = midi_router.MidiRouter(backend=self.backend, parts=parts, sf_id=lambda: 1,
+                                        drum_rr=lambda: self.pools)
+        self.assertIsNone(router._round_robin(9))
+        self.assertIsNotNone(self.router._round_robin(9))
 
 
 class MultiFluid:
@@ -157,7 +275,24 @@ class DrumKitAppTest(unittest.TestCase):
         os.remove(drum_kits.kit_path(self.app.SF2_DIR, 'pearl'))
         body = self.client.get('/api/drumkit').get_json()['drum_kit']
         self.assertIsNone(body['kit'])
-        self.assertEqual([(k['id'], k['available']) for k in body['kits']], [('pearl', False), ('zeppelin', True)])
+        self.assertEqual([(k['id'], k['available']) for k in body['kits']], [('pearl', False), ('zeppelin', True), ('drs', True)])
+
+    def test_router_alternates_only_with_a_kit_that_has_pools(self):
+        out = self.app.router.backend.outputs[FLUID_NAME]
+
+        def hits():
+            del out.sent[:]
+            for _ in range(20):
+                self.app.router.send_track(9, mido.Message('note_on', channel=9, note=38, velocity=100))
+            return {m.note for m in out.notes()}
+
+        self.assertEqual(hits(), {38})                          # batteria del SoundFont
+        self.assertEqual(self.set_kit('zeppelin').status_code, 200)
+        self.assertEqual(hits(), {38})                          # kit senza giri
+        self.assertEqual(self.set_kit('drs').status_code, 200)
+        self.assertEqual(hits(), set(drum_kits.rr_pools('drs')[38]))
+        self.assertEqual(self.set_kit(None).status_code, 200)
+        self.assertEqual(hits(), {38})                          # di nuovo SoundFont
 
     def test_choose_kit_then_back_to_soundfont(self):
         self.app.scene_state.set(None, None, False)

@@ -122,6 +122,8 @@
 .pb-wire-line { fill: none; stroke: var(--wc); stroke-width: 2.6; stroke-linecap: round; opacity: 0.9; transition: stroke-width 0.12s, opacity 0.12s; }
 .pb-wire-hit { fill: none; stroke: transparent; stroke-width: 18; }
 .pb-wire.pb-send .pb-wire-line { stroke-dasharray: 2 6; stroke-width: 3; }
+.pb-wire.pb-mix, .pb-wire.pb-fallback { pointer-events: none; }
+.pb-wire.pb-mix .pb-wire-line { stroke-dasharray: 8 5; opacity: 0.6; }
 .pb-wire:hover .pb-wire-line { stroke-width: 3.6; opacity: 1; }
 .pb-wire:hover .pb-wire-glow { opacity: 0.22; }
 .pb-wire.is-sel .pb-wire-line { stroke: #fff; stroke-width: 3.6; opacity: 1; }

@@ -842,13 +842,15 @@ class MidiRouter:
     _pc_handler = None          # cambi di suono dei motori a preset (set_preset_pc_handler)
 
     def __init__(self, backend=None, parts=None, registry=None,
-                 devices_file=None, emit=None, console=None, sf_id=None, drum_sf_id=None, internal_sounds=None):
+                 devices_file=None, emit=None, console=None, sf_id=None, drum_sf_id=None, internal_sounds=None, drum_rr=None):
         self.backend = backend or MidoBackend()
         self.devices_file = devices_file
         self._emit_fn = emit
         self._console = console            # callable(cmd) -> str ("" = errore socket)
         self._sf_id = sf_id                # callable() -> id SoundFont attivo
         self._drum_sf_id = drum_sf_id      # callable() -> id del kit di batteria caricato o None
+        self._drum_rr = drum_rr            # callable() -> giri round-robin del kit caricato (drum_kits.rr_pools) o None
+        self._rr = None                    # drum_kits.RoundRobin dei giri correnti
         self._internal_sounds = internal_sounds  # lettura differita dei preset effettivi per canale
         self._sound_revision = [0] * 16
         self._internal_pending = {}
@@ -1531,6 +1533,13 @@ class MidiRouter:
                 sent = self._strings.note_off(t, msg.note)             # anche a interruttore spento: la nota piegata si chiude
                 if sent != msg.note:
                     msg = msg.copy(note=sent)
+        if not _cut and (msg.type == 'note_on' or msg.type == 'note_off') and self._drum_rr is not None:
+            rr = self._round_robin(t)
+            if rr is not None:
+                sent = rr.note_on(t, msg.note) if msg.type == 'note_on' and msg.velocity else rr.note_off(t, msg.note)
+                if sent != msg.note:
+                    msg = msg.copy(note=sent)
+                    mutable = True
         for _ in range(3):
             route = self._routes[t]
             op, ch = route
@@ -1565,6 +1574,19 @@ class MidiRouter:
                 self._guitar_note(t, msg.note, msg.velocity if msg.type == 'note_on' else 0)
             return op if res is not False else None
         return None
+
+    def _round_robin(self, t):
+        """RoundRobin del kit di batteria se la parte `t` suona il canale 10 interno e il kit ha dei giri."""
+        d = self._parts[t]['destination']
+        if d['kind'] != 'internal' or d['channel'] != drum_kits.DRUM_CHANNEL:
+            return None
+        pools = self._drum_rr()
+        if not pools:
+            return None
+        rr = self._rr
+        if rr is None or rr.pools is not pools:
+            rr = self._rr = drum_kits.RoundRobin(pools)
+        return rr
 
     # ── dita sul manico (guitar_panel.js): note vere delle chitarre ──
 

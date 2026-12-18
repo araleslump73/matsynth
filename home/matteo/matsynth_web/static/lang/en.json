@@ -2012,6 +2012,7 @@
  "part_panel.kit_in_uso": "In use",
  "part_panel.kit_desc_pearl": "Jazz · 22\" kick, tight snare",
  "part_panel.kit_desc_zeppelin": "Rock · 26\" kick, bright snare",
+ "part_panel.kit_desc_drs": "Studio · real recordings, hits alternate",
  "part_panel.kit_non_installata": "Not installed on the Pi",
  "part_panel.kit_dal_soundfont": "Kits in the loaded SoundFont",
  "part_panel.kit_dettaglio": "MatSynth acoustic drums · channel 10",

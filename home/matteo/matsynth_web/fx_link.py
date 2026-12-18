@@ -245,7 +245,7 @@ def add(instances_, type_, mode='insert'):
     return (None, None, bad) if bad else (new, inst, None)
 
 
-def add_chain(instances_, routes, chain_id, src='cguitar', links=None):
+def add_chain(instances_, routes, chain_id, src='cguitar', links=None, track_output=None):
     """Catena pronta (fx_presets.CHAINS: gate -> comp -> drive -> cab -> chorus -> delay) o, con `links` = [{type, on, params}],
     una catena salvata dall'utente: la sorgente `src` entra nel primo e l'ultimo esce dove usciva la sorgente (la prima
     coppia dei suoi collegamenti, o 1-2). -> (istanze, routes, [id], None) oppure (None, None, None, messaggio).
@@ -262,6 +262,10 @@ def add_chain(instances_, routes, chain_id, src='cguitar', links=None):
     if src not in ALL_SOURCES:
         return None, None, None, f'sorgente sconosciuta: {src}'
     routes, track = _with_track(routes, src)
+    if track and track_output is not None:
+        if not valid_pair(track_output):
+            return None, None, None, 'track_output: una coppia ("1,2")'
+        routes[src] = [track_output]
     mine = routes.get(src) if isinstance(routes.get(src), list) else []
     pair = next((p for p in mine if valid_pair(p)), DEFAULT_OUT)
     new = [dict(i, params=dict(i['params']), sources=list(i['sources']), sends=dict(i['sends'])) for i in instances_]
@@ -287,7 +291,7 @@ def add_chain(instances_, routes, chain_id, src='cguitar', links=None):
                 after = i['id']
     if after:
         made[-1]['out'] = 'fx:' + after
-    bad = check(new, before=instances_)
+    bad = check(new, before=instances_) or _new_track_sharing(instances_, new)
     if bad:
         return None, None, None, bad
     direct, inserts = _wires(src, mine, new)
@@ -376,6 +380,8 @@ def update(instances_, id_, body):
         return None, None, 'niente da cambiare'
     result = [new if i['id'] == id_ else i for i in instances_]
     bad = check(result, before=instances_)
+    if not bad and {'sources', 'out', 'mode'} & set(body):
+        bad = _new_track_sharing(instances_, result)
     return (None, None, bad) if bad else (result, new, None)
 
 
@@ -704,6 +710,10 @@ def graph_edit(routes, instances_, op, frm, to, level=None):
     if track:
         routes, _ = _with_track(routes, track)
     new_routes, insts, note, bad = _graph_edit(routes, instances_, op, frm, to, level)
+    if not bad and op == 'connect':
+        bad = _new_track_sharing(instances_, insts)
+        if bad:
+            return None, None, None, bad
     if new_routes is not None and track:
         new_routes.pop(track, None)
     return new_routes, insts, note, bad
@@ -830,6 +840,17 @@ def _reached(instances_, by, src):
     return seen
 
 
+def _new_track_sharing(before, after):
+    def shared(insts):
+        by = _by_id(insts)
+        reached = {s: _reached(insts, by, s) for s in ALL_SOURCES}
+        return {(track, source, iid) for track in TRACK_KEYS for source in ALL_SOURCES if source != track
+                for iid in reached[track] & reached[source]}
+    if shared(after) - shared(before):
+        return "Un insert di una traccia audio non puo' essere condiviso: usa un effetto separato o un send"
+    return None
+
+
 def chain_view(instances_, src):
     """-> {'entry': id|None, 'private': [id], 'shared': [id], 'extra': [id], 'pair': coppia in fondo|None}.
     `extra` = altri ingressi della sorgente (catene in parallelo: si cambiano solo in Patchbay)."""
@@ -856,7 +877,7 @@ def drawer(instances_):
     return [i['id'] for i in instances_ if i['mode'] == 'insert' and i['id'] not in used]
 
 
-def edit_chain(instances_, routes, src, order, out=None, insert=None):
+def edit_chain(instances_, routes, src, order, out=None, insert=None, track_output=None):
     """Riscrive in un colpo la parte privata della catena di `src`: `order` = id degli insert nell'ordine voluto
     (presi dalla sua parte privata o dal cassetto); quelli tolti finiscono nel cassetto. `out` = coppia in fondo (solo
     senza coda condivisa: li' decide l'effetto condiviso). `insert` = {'type', 'at'}: crea un effetto nuovo e lo mette
@@ -867,6 +888,10 @@ def edit_chain(instances_, routes, src, order, out=None, insert=None):
     if src not in ALL_SOURCES:
         return no(f'sorgente sconosciuta: {src}')
     routes, track = _with_track(routes, src)
+    if track and track_output is not None:
+        if not valid_pair(track_output):
+            return no('track_output: una coppia ("1,2")')
+        routes[src] = [track_output]
     if not isinstance(order, list) or any(not isinstance(x, str) for x in order) or len(set(order)) != len(order):
         return no('order: lista di effetti senza doppioni')
     if out is not None and not valid_pair(out):

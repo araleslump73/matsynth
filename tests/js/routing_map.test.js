@@ -205,21 +205,73 @@ test('patchModel: FluidSynth e tracce audio compaiono solo se usati (progetto nu
 test('patchModel: una traccia audio con effetti solo suoi ha il suo nodo e il suo cavo', () => {
     const fx = { present: true, instances: [{ id: 'comp1', type: 'comp', mode: 'insert', on: true, sources: ['matape_t1'], sends: {}, out: '1,2', params: {} }] };
     const m = R.patchModel(patchIn({ fx, on: {}, used: { fluidsynth: false, matape: false },
+        audioIds: [1],
         sources: [{ id: 'fluidsynth', label: 'FluidSynth' }, { id: 'matape', label: 'Tracce audio' }] }));
     const n = m.nodes.find(x => x.id === 'src:matape_t1');
     assert.ok(n && n.kind === 'src' && n.outs[0] === 'src:matape_t1');
     assert.ok(m.wires.some(w => w.from === 'src:matape_t1' && w.to === 'fx:comp1'));
 });
 
-test('patchModel: una traccia audio senza uscita diretta segue i cavi di matape, insert compresi', () => {
+test('patchModel: riferimenti a tracce audio assenti non creano nodi o cavi fantasma', () => {
+    const fx = { present: true, instances: [FX({ sources: ['matape_t0', 'matape_t1'] })] };
+    const m = R.patchModel(patchIn({ fx, audioIds: [1], on: {}, used: { matape: true },
+        sources: [{ id: 'matape', label: 'Tracce audio' }] }));
+    assert.ok(!m.nodes.some(n => n.id === 'src:matape_t0'));
+    assert.ok(!m.wires.some(w => w.from === 'src:matape_t0'));
+    assert.ok(m.nodes.some(n => n.id === 'src:matape_t1'));
+    assert.ok(m.wires.some(w => w.from === 'src:matape_t1' && w.to === 'fx:eq1'));
+    const empty = R.patchModel(patchIn({ fx, audioIds: [], on: {}, used: { matape: false },
+        sources: [{ id: 'matape', label: 'Tracce audio' }] }));
+    assert.ok(!empty.nodes.some(n => n.id.startsWith('src:matape_t')));
+    assert.ok(!empty.wires.some(w => w.from.startsWith('src:matape_t')));
+});
+
+test('patchModel: una traccia nel mix mostra il passaggio interno anziche cavi duplicati', () => {
     const ins = (id, sources, out) => ({ id, type: 'comp', mode: 'insert', on: true, sources, sends: {}, out, params: {} });
     const src = [{ id: 'fluidsynth', label: 'FluidSynth' }, { id: 'matape', label: 'Tracce audio' }];
     const m = R.patchModel(patchIn({ routes: { matape: ['1,2', '3,4'] }, on: {}, used: { matape: true }, sources: src, audioIds: [0, 1],
         fx: { present: true, instances: [ins('comp1', ['matape'], '1,2'), ins('comp2', ['matape_t1'], '3,4')] } }));
     const w = m.wires.map(x => x.from + '>' + x.to);
-    assert.ok(w.includes('src:matape_t0>fx:comp1') && w.includes('src:matape_t0>out:3,4'));
+    assert.ok(m.wires.some(x => x.from === 'src:matape_t0' && x.to === 'src:matape' && x.kind === 'mix'));
+    assert.ok(w.includes('src:matape>fx:comp1') && w.includes('src:matape>out:3,4'));
+    assert.ok(!w.includes('src:matape_t0>fx:comp1') && !w.includes('src:matape_t0>out:3,4'));
     assert.ok(!w.includes('src:matape_t0>out:1,2') && !w.includes('src:matape_t0>fx:comp2'));
     assert.ok(w.includes('src:matape_t1>fx:comp2') && !w.includes('src:matape_t1>fx:comp1'));       // ha l'uscita sua: non e' nel mix
+});
+
+test('patchModel: uscita propria di una traccia non cambia le altre tracce del mix', () => {
+    const src = [{ id: 'fluidsynth', label: 'FluidSynth' }, { id: 'matape', label: 'Tracce audio' }];
+    const m = R.patchModel(patchIn({ routes: { matape: ['1,2'] }, on: {}, used: { matape: true }, sources: src,
+        audioIds: [0, 1], trackOutputs: { matape_t1: '3,4' },
+        fx: { present: true, instances: [] } }));
+    const w = m.wires.map(x => x.from + '>' + x.to);
+    assert.ok(w.includes('src:matape_t0>src:matape'));
+    assert.ok(w.includes('src:matape_t1>out:3,4'));
+    assert.ok(w.includes('src:matape>out:1,2'));
+    assert.ok(!w.includes('src:matape_t1>out:1,2'));
+});
+
+test('patchModel: nomi e send appartengono alle singole tracce', () => {
+    const fx = { present: true, instances: [FX({ id: 'rev1', type: 'rev', mode: 'send', sends: { matape_aux0: 1 } })] };
+    const m = R.patchModel(patchIn({ routes: { matape: ['1,2'] }, fx, on: {}, used: { matape: true },
+        sources: [{ id: 'matape', label: 'Tracce audio' }], audioIds: [0, 1],
+        audioTracks: [{ id: 0, name: 'Voce', sends: { rev1: 0.3 } }, { id: 1, name: 'Basso', sends: {} }] }));
+    assert.equal(m.nodes.find(n => n.id === 'src:matape_t0').label, 'Voce');
+    assert.equal(m.nodes.find(n => n.id === 'src:matape_t1').label, 'Basso');
+    assert.ok(m.wires.some(w => w.from === 'src:matape_t0' && w.to === 'fx:rev1' && w.kind === 'send' && w.level === 0.3));
+    assert.ok(!m.wires.some(w => w.from === 'src:matape_t1' && w.to === 'fx:rev1'));
+});
+
+test('patchModel: insert disattivato ripristina la propria uscita senza rientrare nel mix', () => {
+    const m = R.patchModel(patchIn({ routes: { matape: ['1,2'] }, on: {}, used: { matape: true },
+        sources: [{ id: 'matape', label: 'Tracce audio' }], audioIds: [0], trackOutputs: { matape_t0: '3,4' },
+        fx: { present: true, instances: [FX({ sources: ['matape_t0'], on: false })] } }));
+    assert.ok(m.wires.some(w => w.from === 'src:matape_t0' && w.to === 'out:3,4'));
+    assert.ok(!m.wires.some(w => w.from === 'src:matape_t0' && w.to === 'out:1,2'));
+    const shared = R.patchModel(patchIn({ routes: { matape: ['1,2'] }, on: {}, used: { matape: true },
+        sources: [{ id: 'matape', label: 'Tracce audio' }], audioIds: [0],
+        fx: { present: true, instances: [FX({ sources: ['matape_t0'], on: false })] } }));
+    assert.ok(shared.wires.some(w => w.from === 'src:matape_t0' && w.to === 'out:1,2' && w.kind === 'fallback'));
 });
 
 test('patchModel: sorgente muta in avviso, uscite usate ma assenti dalla scheda in avviso, matfx assente = tutto in bypass', () => {

@@ -152,6 +152,34 @@ class PureTest(unittest.TestCase):
         self.assertEqual(j.conn['matape:t2_R'], {P(6)})
         self.assertEqual(j.conn['matape:out_L'], {P(1)})
 
+    def test_two_track_inserts_remain_independent_through_edits_and_bypass(self):
+        routes = {'matape': ['1,2']}
+        rack = [
+            fx_link.make('comp1', 'comp', sources=['matape_t0'], out='fx:delay1'),
+            fx_link.make('delay1', 'delay', out='3,4'),
+            fx_link.make('eq1', 'eq', sources=['matape_t1'], out='5,6'),
+        ]
+        j = FakeJack(matfx=True, clients={'matape': ['matape:out_L', 'matape:out_R']})
+        j.conn.update({f'matape:t{n}_{ch}': set() for n in (0, 1) for ch in ('L', 'R')})
+        with mock.patch.object(jr, 'track_outputs', lambda: {0: '3,4', 1: '5,6'}), \
+                mock.patch.object(jr, 'on_direct', None):
+            apply(routes, j, fx=rack)
+            self.assertEqual(j.conn['matape:t0_L'], {'matfx:comp1_in_L'})
+            self.assertEqual(j.conn['matape:t1_L'], {'matfx:eq1_in_L'})
+            rack, _, _, bad = fx_link.edit_chain(rack, routes, 'matape_t0', ['delay1', 'comp1'])
+            self.assertIsNone(bad)
+            apply(routes, j, fx=rack)
+            self.assertEqual(j.conn['matape:t0_L'], {'matfx:delay1_in_L'})
+            self.assertEqual(j.conn['matape:t1_L'], {'matfx:eq1_in_L'})
+            rack, _, _, bad = fx_link.edit_chain(rack, routes, 'matape_t0', ['comp1'])
+            self.assertIsNone(bad)
+            rack, _, bad = fx_link.update(rack, 'comp1', {'on': False})
+            self.assertIsNone(bad)
+            apply(routes, j, fx=rack)
+            self.assertEqual(j.conn['matape:t0_L'], {P(3)})
+            self.assertEqual(j.conn['matape:t1_L'], {'matfx:eq1_in_L'})
+            self.assertEqual(j.conn['matape:out_L'], {P(1)})
+
     def test_direct_hook_gets_the_tracks_that_have_effects(self):
         got = []
         old, jr.on_direct = jr.on_direct, got.append

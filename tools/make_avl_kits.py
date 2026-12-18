@@ -583,18 +583,22 @@ def layer_probes(b):
     return out
 
 
-def calibrate(b, kit, workdir, fluidsynth, donor_path, log=print, rounds=5, g_start=0.0):
+def calibrate(b, kit, workdir, fluidsynth, donor_path, log=print, rounds=5, g_start=0.0, alias=None, label='AVL'):
     """Attenuazioni misurate col rendering, strato per strato; scrive la tabella dei livelli.
 
     I campioni AVL vengono prima portati al massimo livello pulito; poi ogni strato di
     velocity di ogni pezzo e' abbassato fino al livello del pezzo Jazz alla velocity
-    centrale dello strato. Cosi' la dinamica (ghost note comprese) segue quella del Jazz."""
+    centrale dello strato. Cosi' la dinamica (ghost note comprese) segue quella del Jazz.
+    `alias`: {nota del kit: nota del Jazz da usare come riferimento} per i tasti che il Jazz non ha;
+    `label`: come si chiamano i pezzi calibrati nel log."""
     b.normalize_avl_samples()
     trim = TRIM.get(kit, {})
     layers = layer_probes(b)
     keys = sorted({z.key_range()[0] for z in b.preset_zones})
     probes = sorted(set(layers) | {(k, REF_VELOCITY) for k in keys if k not in b.avl_layers})
-    ref = render_levels(donor_path, DONOR_PROGRAM, probes, workdir, fluidsynth)
+    alias = alias or {}
+    ref_raw = render_levels(donor_path, DONOR_PROGRAM, sorted({(alias.get(k, k), v) for k, v in probes}), workdir, fluidsynth)
+    ref = {p: ref_raw.get((alias.get(p[0], p[0]), p[1])) for p in probes}
     path = os.path.join(workdir, 'kit.sf2')
     att, g = {p: (0.0 if p in layers else g_start) for p in probes}, g_start
     trims = {p: trim.get(p[0], 0.0) for p in layers}
@@ -621,7 +625,7 @@ def calibrate(b, kit, workdir, fluidsynth, donor_path, log=print, rounds=5, g_st
     for p in probes:
         r, f = ref.get(p), got.get(p)
         diff = f'{f - r:+5.1f}' if r is not None and f is not None else '    ?'
-        log(f'  {p[0]:3} {p[1]:3} {"AVL" if p in layers else "   "} {_fmt(r)} {_fmt(f)} {diff} dB {att.get(p, 0.0):5.1f} dB')
+        log(f'  {p[0]:3} {p[1]:3} {label if p in layers else "   "} {_fmt(r)} {_fmt(f)} {diff} dB {att.get(p, 0.0):5.1f} dB')
     for p in layers:
         if ref.get(p) is None:
             log(f'  attenzione: nota {p[0]} velocity {p[1]} muta nel riferimento, strato non calibrato')

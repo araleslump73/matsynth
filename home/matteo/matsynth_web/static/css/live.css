@@ -233,6 +233,7 @@
 }
 .pp-kit[data-kit="pearl"] { --kit-a: #141d42; --kit-b: #3a5296; --kit-glow: rgba(220, 232, 255, 0.38); --kit-accent: #d6e4ff; }
 .pp-kit[data-kit="zeppelin"] { --kit-a: #320b0b; --kit-b: #8e2c12; --kit-glow: rgba(255, 168, 76, 0.38); --kit-accent: #ffc27a; }
+.pp-kit[data-kit="drs"] { --kit-a: #0e2523; --kit-b: #2f6b66; --kit-glow: rgba(176, 240, 226, 0.38); --kit-accent: #b8f0e4; }
 .pp-kit:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45), inset 0 0 0 1px var(--kit-accent); }
 .pp-kit:focus-visible { outline: 2px solid var(--kit-accent); outline-offset: 2px; }
 .pp-kit.is-on { border-color: var(--kit-accent); box-shadow: 0 0 0 2px var(--kit-accent), 0 0 20px var(--kit-glow); }
@@ -261,6 +262,7 @@
 .pp-soundbtn[data-kit] .pp-soundname::before { content: "\f569"; font-family: "Font Awesome 6 Free"; font-weight: 900; margin-right: 6px; font-size: 0.9em; }
 .pp-soundbtn[data-kit="pearl"] .pp-soundname { color: #d6e4ff; }
 .pp-soundbtn[data-kit="zeppelin"] .pp-soundname { color: #ffc27a; }
+.pp-soundbtn[data-kit="drs"] .pp-soundname { color: #b8f0e4; }
 @media (prefers-reduced-motion: reduce) {
     .pp-kit { transition: none; }
     .pp-kit.is-busy .pp-kit-art i { animation: none; }
@@ -1290,11 +1292,13 @@
 /* ── Batteria MatSynth (drum_kits) nel mixer: la striscia della traccia prende il colore del kit ── */
 .lv-strip[data-kit] { border-color: #0b1224; }
 .lv-strip[data-kit="pearl"] { background: radial-gradient(120% 60% at 100% 0%, rgba(220, 232, 255, 0.16), transparent 70%), linear-gradient(180deg, #3a5296 0%, #141d42 100%); }
+.lv-strip[data-kit="drs"] { background: radial-gradient(120% 60% at 100% 0%, rgba(176, 240, 226, 0.16), transparent 70%), linear-gradient(180deg, #2f6b66 0%, #0e2523 100%); }
 .lv-strip[data-kit="zeppelin"] { border-color: #2a0808; background: radial-gradient(120% 60% at 100% 0%, rgba(255, 168, 76, 0.18), transparent 70%), linear-gradient(180deg, #8e2c12 0%, #320b0b 100%); }
 .lv-strip[data-kit] .lv-strip-name { color: #f3f6ff; text-shadow: 0 1px 0 #000; }
 .lv-strip[data-kit] .lv-strip-name::before { content: "\f569"; font-family: "Font Awesome 6 Free"; font-weight: 900; margin-right: 5px; color: var(--kit-accent, #d6e4ff); }
 .lv-strip[data-kit="zeppelin"] .lv-strip-name::before { color: #ffc27a; }
 .lv-strip[data-kit="pearl"] .lv-strip-name::before { color: #d6e4ff; }
+.lv-strip[data-kit="drs"] .lv-strip-name::before { color: #b8f0e4; }
 .lv-strip[data-kit] .lv-strip-n { border-color: #c9d6f2; color: #f3f6ff; }
 .lv-strip[data-kit] .lv-strip-sel:hover { background: rgba(255, 255, 255, 0.06); }
 .lv-strip.is-selected[data-kit] { border-color: var(--ms-accent); }

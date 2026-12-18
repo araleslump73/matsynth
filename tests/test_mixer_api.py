@@ -77,6 +77,74 @@ class MixerApiTest(unittest.TestCase):
         self.assertEqual(self.inst('comp1')['sources'], [])
         self.assertNotIn('matape_t0', sum(fx_sources(self.state()), []))
 
+    def test_graph_audio_send_uses_track_level_and_aux_bus(self):
+        self.app.daw.audio_add_track('Basso')
+        self.client.post('/api/fx', json={'type': 'rev', 'mode': 'send'})
+        r = self.client.post('/api/audio_graph', json={
+            'op': 'connect', 'from': 'src:matape_t0', 'to': 'fx:rev2', 'level': 0.4})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertEqual(self.app.daw.audio_tracks[0]['sends'], {'rev2': 0.4})
+        self.assertNotIn('sends', self.app.daw.audio_tracks[1])
+        self.assertTrue(any(k.startswith('matape_aux') for k in self.inst('rev2')['sends']))
+        r = self.client.post('/api/audio_graph', json={
+            'op': 'disconnect', 'from': 'src:matape_t0', 'to': 'fx:rev2'})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertNotIn('sends', self.app.daw.audio_tracks[0])
+
+    def test_new_audio_track_does_not_inherit_an_orphaned_insert(self):
+        insts = self.app._fx_current_list() + [
+            self.app.fx_link.make('comp1', 'comp', sources=['matape_t1'], params={'threshold': 0.6})]
+        self.app._fx_save_and_route(insts)
+        params = dict(self.inst('comp1')['params'])
+        r = self.client.post('/api/audio_tracks', json={'name': 'Nuova'})
+        self.assertEqual(r.status_code, 201, r.get_json())
+        self.assertEqual(r.get_json()['id'], 1)
+        self.assertEqual(self.inst('comp1')['sources'], [])
+        self.assertEqual(self.inst('comp1')['params'], params)
+
+    def test_new_track_is_not_emitted_before_orphan_is_disconnected(self):
+        insts = self.app._fx_current_list() + [
+            self.app.fx_link.make('comp1', 'comp', sources=['matape_t1'])]
+        self.app._fx_save_and_route(insts)
+        seen = []
+        def emit(event, data=None, *args, **kwargs):
+            if event == 'daw_state_update':
+                seen.append(list(self.inst('comp1')['sources']))
+        with mock.patch.object(self.app.socketio, 'emit', emit):
+            r = self.client.post('/api/audio_tracks', json={'name': 'Nuova'})
+        self.assertEqual(r.status_code, 201, r.get_json())
+        self.assertTrue(seen)
+        self.assertEqual(seen[-1], [])
+
+    def test_audio_insert_starts_at_its_own_output(self):
+        self.app.daw.audio_update_track(0, {'output': '3,4'})
+        r = self.client.post('/api/fx/chain/matape_t0', json={'order': [], 'insert': {'type': 'comp', 'at': 0}})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertEqual(self.inst('comp1')['out'], '3,4')
+        self.assertEqual(self.state()['audio_routes']['matape'], ['1,2'])
+
+    def test_preset_chain_uses_track_output_and_rejects_missing_track(self):
+        self.app.daw.audio_update_track(0, {'output': '3,4'})
+        r = self.client.post('/api/fx/chain', json={'src': 'matape_t0', 'chain': 'clean'})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertEqual(self.inst(r.get_json()['added'][-1])['out'], '3,4')
+        self.assertEqual(self.client.post('/api/fx/chain', json={
+            'src': 'matape_t1', 'chain': 'clean'}).status_code, 404)
+
+    def test_effect_update_does_not_create_new_orphan_track_source(self):
+        self.client.post('/api/fx', json={'type': 'comp'})
+        r = self.client.post('/api/fx/comp1', json={'sources': ['matape_t1']})
+        self.assertEqual(r.status_code, 404, r.get_json())
+        self.assertNotIn('matape_t1', self.inst('comp1')['sources'])
+
+    def test_patchbay_refuses_to_share_an_insert_between_audio_tracks(self):
+        self.app.daw.audio_add_track('Basso')
+        self.client.post('/api/fx/chain/matape_t0', json={'order': [], 'insert': {'type': 'comp', 'at': 0}})
+        r = self.client.post('/api/audio_graph', json={
+            'op': 'connect', 'from': 'src:matape_t1', 'to': 'fx:comp1'})
+        self.assertEqual(r.status_code, 400, r.get_json())
+        self.assertEqual(self.inst('comp1')['sources'], ['matape_t0'])
+
     def test_get_has_everything_the_console_needs(self):
         b = self.client.get('/api/mixer').get_json()
         self.assertEqual([t['n'] for t in b['tracks']], [0, 1, 2, 16])

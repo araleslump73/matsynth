@@ -363,6 +363,7 @@ router = midi_router.MidiRouter(
     console=_console,
     sf_id=lambda: sf_id,
     drum_sf_id=lambda: drum_sf_id,
+    drum_rr=lambda: drum_kits.rr_pools(drum_kit_current) if drum_sf_id is not None else None,
     internal_sounds=_read_internal_sounds,
 )
 router.start(poll=True)
@@ -1707,6 +1708,10 @@ def api_fx_chain():
     links = None
     cid = data.get('chain')
     copy_from = data.get('copy_from')
+    src = data.get('src') or 'cguitar'
+    track = next((t for t in daw.audio_tracks if fx_link.track_key(t['id']) == src), None)
+    if isinstance(src, str) and src in fx_link.TRACK_KEYS and track is None:
+        return _respond(err('NOT_FOUND', 'Traccia audio inesistente', {'field': 'src'}, http=404))
     if cid is None and copy_from is not None:
         # Copia la parte privata della catena di un'altra sorgente (la sua resta com'e'); i pedali sono nuovi (id nuovi)
         if copy_from not in fx_link.ALL_SOURCES:
@@ -1726,8 +1731,8 @@ def api_fx_chain():
     base = _fx_current_list()                  # prima del lock: lo prende anche lui (non rientrante)
     with STATE_LOCK:
         state = get_last_state()
-        new, routes, ids, bad = fx_link.add_chain(base, jack_routes.routes_view(state), cid,
-                                                  data.get('src') or 'cguitar', links)
+        new, routes, ids, bad = fx_link.add_chain(base, jack_routes.routes_view(state), cid, src, links,
+                                                  track_output=track.get('output') if track else None)
         if not bad:
             routes, bad = jack_routes.routes_update(routes)
         if bad:
@@ -1743,11 +1748,15 @@ def api_fx_chain_edit(src):
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return _respond(err('BAD_REQUEST', 'atteso un oggetto {order}', {'field': 'order'}, http=400))
+    track = next((t for t in daw.audio_tracks if fx_link.track_key(t['id']) == src), None)
+    if src in fx_link.TRACK_KEYS and track is None:
+        return _respond(err('NOT_FOUND', 'Traccia audio inesistente', {'field': 'src'}, http=404))
     base = _fx_current_list()
     with STATE_LOCK:
         state = get_last_state()
         insts, routes, added, bad = fx_link.edit_chain(base, jack_routes.routes_view(state), src, data.get('order'),
-                                                       data.get('out'), data.get('insert'))
+                                                       data.get('out'), data.get('insert'),
+                                                       track_output=track.get('output') if track else None)
         if not bad:
             routes, bad = jack_routes.routes_update(routes)
         if bad:
@@ -1905,6 +1914,53 @@ def api_audio_graph():
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return _respond(err('BAD_REQUEST', 'atteso un oggetto {op, from, to}', {'field': 'graph'}, http=400))
+    src = data.get('from')
+    dst = data.get('to')
+    op = data.get('op')
+    track_key = src[4:] if isinstance(src, str) and src.startswith('src:') else None
+    track_id = fx_link.TRACK_KEYS.index(track_key) if track_key in fx_link.TRACK_KEYS else None
+    track = next((t for t in daw.audio_tracks if t['id'] == track_id), None) if track_id is not None else None
+    if track_id is not None and track is None:
+        return _respond(err('NOT_FOUND', 'Traccia audio inesistente', {'kind': 'audio_track', 'id': track_id}, http=404))
+    if track_id is not None and isinstance(dst, str) and dst.startswith('fx:') and op in ('connect', 'disconnect'):
+        inst = next((i for i in _fx_current_list() if i['id'] == dst[3:]), None)
+        if inst and inst['mode'] == 'send':
+            current = (track.get('sends') or {}).get(inst['id'], 0)
+            if op == 'disconnect' and not current:
+                return _respond(err('BAD_REQUEST', 'cavo inesistente', {'field': 'graph'}, http=400))
+            level = data.get('level', current or 0.5) if op == 'connect' else 0
+            response = app.make_response(_mixer_track_patch(audio_tracks.AUDIO_BASE + track_id,
+                                                           {'sends': {inst['id']: level}}))
+            if response.status_code >= 400:
+                return response
+            with STATE_LOCK:
+                state = get_last_state()
+            with JACK_LOCK:
+                jack = jack_routes.status(**_fx_kwargs(state))
+            return jsonify(ok(**_routes_body(state, jack)))
+    if isinstance(src, str) and src.startswith('src:') and src[4:] in fx_link.TRACK_KEYS \
+            and isinstance(dst, str) and dst.startswith('out:') and op in ('connect', 'disconnect'):
+        output = dst[4:]
+        if not jack_routes.valid_pair(output):
+            return _respond(err('BAD_REQUEST', 'Una traccia audio va collegata a una coppia stereo', {'field': 'graph'}, http=400))
+        if op == 'connect' and any(i['mode'] == 'insert' and src[4:] in i['sources'] for i in _fx_current_list()):
+            return _respond(err('BAD_REQUEST', "La traccia passa gia' da un effetto: cambia l'uscita dall'effetto",
+                                {'field': 'graph'}, http=400))
+        current = track.get('output')
+        if op == 'connect' and current == output:
+            return _respond(err('BAD_REQUEST', "gia' collegato", {'field': 'graph'}, http=400))
+        if op == 'disconnect' and current != output:
+            return _respond(err('BAD_REQUEST', 'cavo inesistente', {'field': 'graph'}, http=400))
+        updated = daw.audio_update_track(track_id, {'output': output if op == 'connect' else None})
+        if updated is None:
+            return _studio_result(None, 'Traccia audio non aggiornata')
+        threading.Thread(target=_mixer_aux_ready, daemon=True).start()
+        with STATE_LOCK:
+            state = get_last_state()
+        with JACK_LOCK:
+            jack = jack_routes.status(**_fx_kwargs(state))
+        socketio.emit('fx_changed', {})
+        return jsonify(ok(**_routes_body(state, jack)))
     base = _fx_current_list()                 # con i valori delle manopole non ancora salvati
     with STATE_LOCK:
         state = get_last_state()
@@ -1941,6 +1997,9 @@ def api_fx_set(fx_id):
     if bad:
         return _respond(err('BAD_REQUEST', bad, {'field': 'fx'}, http=400))
     old = next(i for i in before if i['id'] == fx_id)
+    live_tracks = {fx_link.track_key(t['id']) for t in daw.audio_tracks}
+    if (set(inst['sources']) - set(old['sources'])) & (set(fx_link.TRACK_KEYS) - live_tracks):
+        return _respond(err('NOT_FOUND', 'Traccia audio inesistente', {'field': 'sources'}, http=404))
     save = data.get('save', True) is not False
     structural = (set(data) - {'params', 'sends', 'save', 'name', 'sync'}) or (
         'sends' in data and _send_set(old) != _send_set(inst) and inst['mode'] == 'send')
@@ -2273,6 +2332,10 @@ def api_mixer_track(n):
     """`{sends: {fx_id: livello}}` (anche parziale; 0 toglie) e/o `{return_type: 'rev'|'delay', level}` (manda al
     ritorno predefinito, creandolo se manca). `save: false` durante il trascinamento: niente disco."""
     data = request.get_json(silent=True)
+    return _mixer_track_patch(n, data)
+
+
+def _mixer_track_patch(n, data):
     if not isinstance(data, dict) or not ({'sends', 'return_type', 'fluid_rev', 'fluid_cho'} & set(data)):
         return _respond(err('BAD_REQUEST', 'atteso {sends: {fx_id: livello}} e/o {return_type, level}', {'field': 'sends'}, http=400))
     save = data.get('save', True) is not False
@@ -7511,8 +7574,15 @@ def api_audio_track_add():
     rev, bad = _expected_revision(data)
     if bad:
         return _respond(bad)
-    return _studio_result(daw.audio_add_track(data.get('name'), expected_revision=rev),
-                          'Traccia audio non aggiunta', http_ok=201)
+    with _mixer_lock, daw._edit():
+        existing = [t['id'] for t in daw.audio_tracks]
+        res = daw.audio_add_track(data.get('name'), expected_revision=rev)
+        if res is not None:
+            insts = _fx_current_list()
+            cleaned = fx_link.prune_tracks(insts, existing)
+            if cleaned is not insts:
+                _fx_save_and_route(cleaned)
+    return _studio_result(res, 'Traccia audio non aggiunta', http_ok=201)
 
 
 @app.route('/api/audio_tracks/<int:track_id>', methods=['DELETE'])

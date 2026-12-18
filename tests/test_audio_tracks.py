@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 import wave
+from unittest import mock
 
 import helpers
 import audio_tracks
@@ -967,6 +968,33 @@ class AppTest(_AppCase):
         self.client.post('/api/projects/new', json={'discard_changes': True})
         self.client.delete(f'/api/projects/{pid}')
         self.assertEqual(os.listdir(self.dir), [])
+
+    def test_project_restores_audio_output_send_and_insert(self):
+        app = self.app
+        app._fx_live['list'] = None
+        status = {'running': True, 'outputs': 8, 'fx': {'present': True}, 'live': {}}
+        with mock.patch.object(app.jack_routes, 'status', return_value=status), \
+                mock.patch.object(app.jack_routes, 'apply', return_value={}):
+            tid = self.client.post('/api/audio_tracks', json={'name': 'Voce'}).get_json()['id']
+            self.assertEqual(self.client.patch(f'/api/audio_tracks/{tid}', json={'output': '3,4'}).status_code, 200)
+            r = self.client.post(f'/api/fx/chain/matape_t{tid}', json={
+                'order': [], 'insert': {'type': 'comp', 'at': 0}})
+            self.assertEqual(r.status_code, 200, r.get_json())
+            created = self.client.post('/api/fx', json={'type': 'delay', 'mode': 'send'}).get_json()['added']
+            r = self.client.post('/api/audio_graph', json={
+                'op': 'connect', 'from': f'src:matape_t{tid}', 'to': f'fx:{created}', 'level': 0.3})
+            self.assertEqual(r.status_code, 200, r.get_json())
+            saved = self.client.post('/api/projects/save_as', json={'name': 'Audio routing'})
+            self.assertEqual(saved.status_code, 201, saved.get_json())
+            pid = saved.get_json()['project_state']['id']
+            self.assertEqual(self.client.post('/api/projects/new', json={'discard_changes': True}).status_code, 200)
+            opened = self.client.post('/api/projects/open', json={
+                'id': pid, 'discard_changes': True, 'allow_partial': True, 'soundfont': 'keep_current'})
+            self.assertEqual(opened.status_code, 200, opened.get_json())
+            track = next(t for t in app.daw.audio_tracks if t['id'] == tid)
+            self.assertEqual((track['name'], track['output'], track['sends'][created]), ('Voce', '3,4', 0.3))
+            comp = next(i for i in app._fx_current_list() if i['id'] == 'comp1')
+            self.assertEqual((comp['sources'], comp['out']), ([f'matape_t{tid}'], '3,4'))
 
     def test_no_project_replacement_while_converting(self):
         self.app.importer._status['state'] = 'converting'

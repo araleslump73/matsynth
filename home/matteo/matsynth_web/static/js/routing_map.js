@@ -332,7 +332,7 @@
         return x - y || (a.indexOf(',') < 0) - (b.indexOf(',') < 0);
     }
 
-    // inp: { routes, fx: {instances, present}, sources: [{id, label}], on: {mug73, organ, epiano, solina, dx7, cguitar}, jack: {running, outputs} }
+    // inp: { routes, fx: {instances, present}, sources: [{id, label}], trackOutputs: {matape_t0: '1,2'}, on: {mug73, organ, epiano, solina, dx7, cguitar}, jack: {running, outputs} }
     // -> { nodes: [{id, kind, label, sub, color, ins: [porta], outs: [porta], portLabels, off, warn, fxId, type}], wires: [{from, to, kind, level, dim, color}] }
     function patchModel(inp) {
         var routes = isObj(inp.routes) ? inp.routes : {};
@@ -361,12 +361,12 @@
             nodes.push({ id: 'src:' + s.id, kind: 'src', key: s.id, label: s.label, color: SRC_COLORS[s.id] || SYS_COLOR,
                 sub: (r.length ? tx('patch.sorgente') : sent ? tx('patch.solo_send') : tx('patch.muta')) + (inner ? ' · ' + tx('patch.rev_interno', { pct: Math.round(inp.fluidRev * 100) }) : ''),
                 warn: !r.length && !sent,
-                ins: [], outs: ['src:' + s.id] });
+                ins: s.id === 'matape' ? ['src:matape'] : [], outs: ['src:' + s.id] });
         });
-        // Tracce audio con effetti solo loro (matape:t<n>): una sorgente a parte per traccia, col suo cavo verso l'effetto.
-        var trackKeys = [];
-        list.forEach(function (i) {
-            if (i.mode === 'insert') (i.sources || []).forEach(function (k) { if (/^matape_t\d$/.test(k) && trackKeys.indexOf(k) < 0) trackKeys.push(k); });
+        // Solo le tracce esistenti: gli effetti possono conservare riferimenti a tracce non presenti nel progetto.
+        var trackKeys = [], audioByKey = {};
+        (Array.isArray(inp.audioTracks) ? inp.audioTracks : []).forEach(function (a) {
+            if (a) audioByKey['matape_t' + a.id] = a;
         });
         (Array.isArray(inp.audioIds) ? inp.audioIds : []).forEach(function (id) {   // ogni traccia audio ha il suo nodo, anche senza effetti
             var k = 'matape_t' + id;
@@ -374,7 +374,7 @@
         });
         trackKeys.sort();
         trackKeys.forEach(function (k) {
-            nodes.push({ id: 'src:' + k, kind: 'src', key: k, label: tx('mixer.audio_n', { n: +k.slice(8) + 1 }), color: SRC_COLORS.matape,
+            nodes.push({ id: 'src:' + k, kind: 'src', key: k, label: (audioByKey[k] || {}).name || tx('mixer.audio_n', { n: +k.slice(8) + 1 }), color: SRC_COLORS.matape,
                 sub: tx('patch.sorgente'), warn: false, ins: [], outs: ['src:' + k] });
         });
         var eff = list.map(function (i) { return Object.assign({}, i, { on: i.on === true && fxUp }); });
@@ -385,9 +385,11 @@
         });
         // Scheda audio: le coppie che ha davvero, piu' quelle usate (anche se mancano: si vedono in avviso).
         var n = running && jack.outputs ? +jack.outputs : 0, dests = [], seen = {};
+        var trackOutputs = isObj(inp.trackOutputs) ? inp.trackOutputs : {};
         function addDest(d) { if (typeof d === 'string' && d && !seen[d]) { seen[d] = true; dests.push(d); } }
         for (var a = 1; a < n; a += 2) addDest(a + ',' + (a + 1));
         Object.keys(routes).forEach(function (k) { (Array.isArray(routes[k]) ? routes[k] : []).forEach(addDest); });
+        Object.keys(trackOutputs).forEach(function (k) { addDest(trackOutputs[k]); });
         list.forEach(function (i) { if (i.out && i.out.indexOf('fx:') !== 0) addDest(i.out); });
         if (!dests.length) addDest('1,2');
         dests.sort(destSort);
@@ -409,18 +411,33 @@
         });
         var tapeOut = Array.isArray(routes.matape) ? routes.matape : [];
         trackKeys.forEach(function (k) {
-            var own = eff.some(function (i) { return i.mode === 'insert' && (i.sources || []).indexOf(k) >= 0; });
-            if (own) {
+            var output = trackOutputs[k];
+            var track = audioByKey[k] || {}, sends = isObj(track.sends) ? track.sends : {};
+            eff.forEach(function (i) {
+                if (i.mode === 'send' && +sends[i.id] > 0) wires.push({ from: 'src:' + k, to: 'fx:' + i.id,
+                    kind: 'send', level: +sends[i.id], color: SRC_COLORS.matape, dim: !i.on });
+            });
+            var ownInsert = eff.some(function (i) { return i.mode === 'insert' && (i.sources || []).indexOf(k) >= 0; });
+            if (ownInsert) {
+                var active = false;
                 eff.forEach(function (i) {
-                    if (i.mode === 'insert' && (i.sources || []).indexOf(k) >= 0) wires.push({ from: 'src:' + k, to: 'fx:' + i.id, kind: 'audio', color: SRC_COLORS.matape, dim: !i.on });
+                    if (i.mode === 'insert' && (i.sources || []).indexOf(k) >= 0) {
+                        wires.push({ from: 'src:' + k, to: 'fx:' + i.id, kind: 'audio', color: SRC_COLORS.matape, dim: !i.on });
+                        if (i.on || fxResolve(eff, i).kind === 'fx') active = true;
+                    }
+                });
+                if (!active) (output ? [output] : tapeOut).forEach(function (p) {
+                    wires.push({ from: 'src:' + k, to: 'out:' + p, kind: output ? 'audio' : 'fallback', color: SRC_COLORS.matape, dim: false });
                 });
                 return;
             }
-            // Senza uscita diretta propria la traccia e' nel mix di matape: i suoi cavi sono quelli di `matape` (uscite e insert).
-            sourcePlan('matape', tapeOut, eff).direct.forEach(function (p) { wires.push({ from: 'src:' + k, to: 'out:' + p, kind: 'audio', color: SRC_COLORS.matape, dim: false }); });
-            eff.forEach(function (i) {
-                if (i.mode === 'insert' && (i.sources || []).indexOf('matape') >= 0) wires.push({ from: 'src:' + k, to: 'fx:' + i.id, kind: 'audio', color: SRC_COLORS.matape, dim: !i.on });
-            });
+            if (typeof output === 'string' && output) {
+                wires.push({ from: 'src:' + k, to: 'out:' + output, kind: 'audio', color: SRC_COLORS.matape, dim: false });
+                return;
+            }
+            // Il mix e' interno a matape, non un collegamento JACK modificabile.
+            if (srcs.some(function (s) { return s.id === 'matape'; }))
+                wires.push({ from: 'src:' + k, to: 'src:matape', kind: 'mix', color: SRC_COLORS.matape, dim: false });
         });
         eff.forEach(function (i) {
             var to = typeof i.out === 'string' && i.out.indexOf('fx:') === 0 ? i.out : 'out:' + i.out;
@@ -453,7 +470,11 @@
         var maxD = 0;
         model.nodes.forEach(function (n) { if (n.kind === 'fx') maxD = Math.max(maxD, depth(n.id)); });
         var hasFx = model.nodes.some(function (n) { return n.kind === 'fx'; });
-        function col(n) { return n.kind === 'src' ? 0 : n.kind === 'fx' ? 1 + maxD - depth(n.id) : hasFx ? maxD + 2 : 1; }
+        var hasMix = model.nodes.some(function (n) { return n.id === 'src:matape'; });
+        function col(n) {
+            if (n.kind === 'src') return n.id === 'src:matape' ? 1 : 0;
+            return n.kind === 'fx' ? 1 + (hasMix ? 1 : 0) + maxD - depth(n.id) : hasFx ? maxD + 2 + (hasMix ? 1 : 0) : 1 + (hasMix ? 1 : 0);
+        }
         var cols = {};
         model.nodes.forEach(function (n) { var c = col(n); (cols[c] = cols[c] || []).push(n); });
         var heights = {}, tallest = 0;
@@ -704,8 +725,12 @@
                     if (cc > 0) fluidRev = Math.max(fluidRev, Math.min(1, cc / 127));
                 }
             });
+            var audio = ((daw.audio && daw.audio.tracks) || []).map(function (a) {
+                return { id: a.id, name: a.name, sends: a.sends, output: a.output };
+            }), trackOutputs = {};
+            audio.forEach(function (a) { if (a && typeof a.output === 'string') trackOutputs['matape_t' + a.id] = a.output; });
             return { routes: data.routes, fx: data.fx, sources: data.sources, jack: data.jack, on: on, used: used, fluidRev: fluidRev,
-                audioIds: ((daw.audio && daw.audio.tracks) || []).map(function (a) { return a.id; }) };
+                audioIds: audio.map(function (a) { return a.id; }), audioTracks: audio, trackOutputs: trackOutputs };
         }
         function nodeName(id) {
             var m = patchEls && patchEls.byId[id.indexOf('out:') === 0 ? 'sys' : id];
@@ -882,8 +907,10 @@
                     var d = wirePath(a.x, a.y, b.x, b.y);
                     var isSel = sel && sel.kind === 'wire' && sel.from === w.from && sel.to === w.to;
                     var rel = selId() && (w.from === selId() || w.to === selId());
-                    var g = s('g', { class: 'pb-wire pb-' + w.kind + (w.dim ? ' is-dim' : '') + (isSel ? ' is-sel' : '') + (rel ? ' is-rel' : ''),
-                        'data-wire': k, style: '--wc:' + w.color });
+                    var attrs = { class: 'pb-wire pb-' + w.kind + (w.dim ? ' is-dim' : '') + (isSel ? ' is-sel' : '') + (rel ? ' is-rel' : ''),
+                        style: '--wc:' + w.color };
+                    if (w.kind !== 'mix' && w.kind !== 'fallback') attrs['data-wire'] = k;
+                    var g = s('g', attrs);
                     g.appendChild(s('path', { d: d, class: 'pb-wire-glow' }));
                     g.appendChild(s('path', { d: d, class: 'pb-wire-line' }));
                     g.appendChild(s('path', { d: d, class: 'pb-wire-hit' }));
@@ -900,8 +927,13 @@
                 var p = portXY(n, dir, idx);
                 var picked = sel && sel.kind === 'out' && sel.id === id;
                 var connected = model.wires.some(function (w) { return dir === 'in' ? w.to === id : w.from === id; });
-                var pg = s('g', { class: 'pb-port pb-port-' + dir + (connected ? ' is-linked' : '') + (warn ? ' is-warn' : '') + (armedPort === id && dir === 'out' ? ' is-armed' : '') + (picked ? ' is-picked' : ''),
-                    'data-port': id, 'data-dir': dir, role: 'button', tabindex: '-1', 'aria-label': (dir === 'in' ? tx('patch.ingresso') : tx('patch.uscita')) + ' ' + nodeName(id) });
+                var attrs = { class: 'pb-port pb-port-' + dir + (connected ? ' is-linked' : '') + (warn ? ' is-warn' : '') + (armedPort === id && dir === 'out' ? ' is-armed' : '') + (picked ? ' is-picked' : '') };
+                if (id === 'src:matape' && dir === 'in') attrs['aria-hidden'] = 'true';
+                else {
+                    attrs['data-port'] = id; attrs['data-dir'] = dir; attrs.role = 'button'; attrs.tabindex = '-1';
+                    attrs['aria-label'] = (dir === 'in' ? tx('patch.ingresso') : tx('patch.uscita')) + ' ' + nodeName(id);
+                }
+                var pg = s('g', attrs);
                 pg.appendChild(s('circle', { cx: p.x, cy: p.y, r: 16, class: 'pb-port-hit' }));
                 pg.appendChild(s('circle', { cx: p.x, cy: p.y, r: 7, class: 'pb-port-ring' }));
                 pg.appendChild(s('circle', { cx: p.x, cy: p.y, r: 3, class: 'pb-port-core' }));
@@ -1290,15 +1322,24 @@
                     var push = function (v, final) {
                         var inst = fxInst(fxId);
                         if (!inst) return;
-                        var sends = Object.assign({}, inst.sends);
-                        sends[src] = v / 100;
-                        inst.sends = sends;
-                        if (busy && !final) { pending = v; return; }
+                        if (busy) { pending = { value: v, final: final }; return; }
                         busy = true;
-                        fxPost(fxId, { sends: sends, save: !!final }, true).then(function () {
+                        var track = /^matape_t(\d+)$/.exec(src), req;
+                        if (track) {
+                            var levels = {}; levels[fxId] = v / 100;
+                            req = http.request('PATCH', '/api/mixer/track/' + (16 + Number(track[1])), { sends: levels, save: !!final });
+                        } else {
+                            var sends = Object.assign({}, inst.sends);
+                            sends[src] = v / 100;
+                            inst.sends = sends;
+                            req = fxPost(fxId, { sends: sends, save: !!final }, true);
+                        }
+                        req.then(function (r) {
+                            if (track && !r.ok) fail(r);
                             busy = false;
-                            if (pending !== null) { var q = pending; pending = null; push(q, false); }
-                            if (final) draw(true);
+                            if (pending !== null) {
+                                var q = pending; pending = null; push(q.value, q.final);
+                            } else if (final) { if (track) refreshStatus(); draw(true); }
                         });
                     };
                     sl.addEventListener('input', function () { out.textContent = sl.value + '%'; push(+sl.value, false); });
@@ -1379,7 +1420,8 @@
             if (tab === 'patch') {
                 // patchInput(): quali sorgenti compaiono (tracce audio, FluidSynth in uso) dipende da daw/parts, non solo dai dati del server.
                 var pin = patchInput();
-                var psig = 'p|' + JSON.stringify([data.routes, data.fx, data.jack, data.sources, sel, armedPort, note, data.running, focus, [pin.used, pin.fluidRev]]);
+                var psig = 'p|' + JSON.stringify([data.routes, data.fx, data.jack, data.sources, sel, armedPort, note, data.running, focus,
+                    [pin.used, pin.fluidRev, pin.audioTracks, pin.trackOutputs]]);
                 if (!force && psig === lastSig) return;
                 lastSig = psig;
                 keepView();
