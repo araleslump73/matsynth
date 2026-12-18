@@ -168,5 +168,53 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.client.delete('/api/fx/chains/c:1').status_code, 404)
 
 
+class TrackChainTest(unittest.TestCase):
+    """Catena di una sola traccia audio: sorgente virtuale `matape_t<id>` (uscita diretta di matape)."""
+    ROUTES = {'matape': ['3,4'], 'cguitar': ['1,2']}
+
+    def test_chain_view_and_drawer_see_track_sources(self):
+        rack = [ins('comp1', ['matape_t1'], 'fx:eq1'), ins('eq1', ['matape_t2'], '3,4'), ins('delay1')]
+        v = fx_link.chain_view(rack, 'matape_t1')
+        self.assertEqual((v['private'], v['shared'], v['pair']), (['comp1'], ['eq1'], '3,4'))     # eq1 e' anche della traccia 2
+        self.assertEqual(fx_link.drawer(rack), ['delay1'])
+        self.assertEqual(fx_link.separate_tracks(rack), [1, 2])
+
+    def test_edit_chain_of_a_track_never_saves_a_route_for_it(self):
+        insts, routes, added, bad = fx_link.edit_chain([], self.ROUTES, 'matape_t0', [], insert={'type': 'comp', 'at': 0})
+        self.assertIsNone(bad)
+        self.assertEqual((added, insts[0]['sources'], insts[0]['out']), ('comp1', ['matape_t0'], '3,4'))   # esce dove esce matape
+        self.assertEqual(sorted(routes), ['cguitar', 'matape'])
+        self.assertEqual(routes['matape'], ['3,4'])
+        insts, routes, _a, bad = fx_link.edit_chain(insts, self.ROUTES, 'matape_t0', [])                  # tolta: torna nel mix
+        self.assertIsNone(bad)
+        self.assertEqual(fx_link.separate_tracks(insts), [])
+        self.assertIsNotNone(fx_link.edit_chain([], self.ROUTES, 'matape_t9', [])[3])
+
+    def test_track_plan_goes_only_through_its_chain(self):
+        rack = [ins('comp1', ['matape_t0'], '3,4')]
+        self.assertEqual(fx_link.track_plan('matape_t0', ['3,4'], rack), {'direct': [], 'inserts': ['comp1'], 'sends': []})
+        self.assertEqual(fx_link.track_plan('matape_t0', ['3,4'], [ins('comp1', ['matape_t0'], '1,2')])['direct'], [])
+        off = [ins('comp1', ['matape_t0'], '1,2', on=False)]
+        self.assertEqual(fx_link.track_plan('matape_t0', ['3,4'], off), {'direct': ['3,4'], 'inserts': [], 'sends': []})  # spento: dritta
+        self.assertEqual(fx_link.track_plan('matape_t5', ['3,4'], rack)['direct'], ['3,4'])
+
+    def test_sources_validation_and_prune(self):
+        self.assertEqual(fx_link.make('eq1', 'eq', sources=['matape_t3', 'matape', 'matape_t9'])['sources'], ['matape', 'matape_t3'])
+        rack = [ins('comp1', ['matape_t0', 'matape_t4'], '1,2')]
+        self.assertIs(fx_link.prune_tracks(rack, [0, 4]), rack)
+        self.assertEqual(fx_link.prune_tracks(rack, [4])[0]['sources'], ['matape_t4'])
+        new, _i, bad = fx_link.update(rack, 'comp1', {'sources': ['matape_t2']})
+        self.assertIsNone(bad)
+        self.assertEqual(new[0]['sources'], ['matape_t2'])
+        self.assertIsNotNone(fx_link.update(rack, 'comp1', {'sources': ['matape_t8']})[2])
+
+    def test_graph_edit_connect_track_to_effect(self):
+        rack = [ins('eq1', [], '3,4')]
+        routes, insts, note, bad = fx_link.graph_edit(self.ROUTES, rack, 'connect', 'src:matape_t2', 'fx:eq1')
+        self.assertIsNone(bad)
+        self.assertEqual(insts[0]['sources'], ['matape_t2'])
+        self.assertNotIn('matape_t2', routes)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1,0 +1,17 @@
+amSynth
+<preset> <name> Bass Test
+<parameter> amp_attack 0.1
+<parameter> amp_sustain 0.5
+<parameter> osc1_waveform 2
+<parameter> osc2_range -1
+<parameter> filter_cutoff 0
+<parameter> filter_resonance 0.5
+<parameter> filter_type 0
+<parameter> master_vol 0.9
+<parameter> reverb_wet 0.8
+<preset> <name> Lead Test
+<parameter> osc1_waveform 1
+<parameter> osc_mix -0.5
+<parameter> keyboard_mode 2
+<parameter> lfo_waveform 6
+<parameter> mystery_param 3

@@ -76,8 +76,8 @@ class FakeTape:
                 threading.Timer(self.ack_delay, self.stdout.queue.put, (reply,)).start()
             else:
                 self.stdout.queue.put(reply)
-        elif line.startswith('aux '):
-            self.stdout.queue.put(line + '\n')          # matape risponde `aux <n>` a bus registrati
+        elif line.startswith('aux ') or line.startswith('direct '):
+            self.stdout.queue.put(line + '\n')          # matape risponde `aux <n>` / `direct <maschera>` a porte registrate
         elif line.startswith('rec '):
             self.rec = line.split(' ', 2)[2]
         elif line == 'stop' and self.rec:
@@ -155,6 +155,22 @@ class EngineTest(unittest.TestCase, _Engine):
         self.engine.sync(self.one(), 0.0)                              # matape riparte: i bus tornano
         again = [l for l in self.procs[1].lines if l.split()[0] in ('aux', 'send')]
         self.assertEqual(again, ['aux 1', 'send 0 0 0.7500'])
+
+    def test_direct_outputs_go_to_matape_and_survive_a_restart(self):
+        woke = threading.Event()
+        self.engine.on_direct = woke.set
+        self.engine.set_direct(0b101)                                  # matape non gira: niente comandi, si manda alla partenza
+        self.assertEqual(self.procs, [])
+        self.engine.sync(self.one(), 0.0)
+        self.assertEqual([l for l in self.procs[0].lines if l.startswith('direct')], ['direct 5'])
+        self.assertTrue(woke.wait(3))                                  # porte registrate: i collegamenti JACK si rifanno
+        self.assertFalse(self.engine.set_direct(0b101))                # niente di nuovo: niente comando
+        self.assertTrue(self.engine.set_direct(0))
+        self.assertEqual(self.procs[0].lines[-1], 'direct 0')
+        self.engine.set_direct(0b10)
+        self.engine._kill()
+        self.engine.sync(self.one(), 0.0)
+        self.assertEqual([l for l in self.procs[1].lines if l.startswith('direct')], ['direct 2'])
 
     def one(self, start=0.0, gain=1.0, path=None):
         return {0: (((path or self.path, start, 0.0, 1.0),), gain)}
@@ -594,6 +610,22 @@ class TransportTest(_DawCase):
         self.assertTrue(self.daw.start_recording(), self.daw.last_error)
         time.sleep(seconds)
         self.assertTrue(self.daw.stop_recording())
+
+    def test_arming_lets_you_hear_the_input_through_the_track(self):
+        # Armata, la traccia (anche vuota) fa sentire subito l'ingresso con volume ed EQ suoi: gli effetti collegati
+        # a matape (insert e send) si sentono gia' prima del Record.
+        tid = self.track()
+        self.daw.audio_update_track(tid, {'volume': 50, 'eq': {'low': 3, 'mid': 0, 'high': -2}})
+        self.assertTrue(self.daw.audio_arm(tid))
+        lines = self.tape().lines
+        self.assertIn(f'monitor 1 {tid} 1', lines)
+        self.assertTrue(any(l.startswith(f'gain {tid} ') for l in lines))
+        self.assertIn(f'eq {tid} 3 0 -2', lines)
+        self.daw.audio_input = lambda: 2                                # ingresso stereo
+        self.daw.audio_update_track(tid, {'mute': True})
+        self.assertEqual(lines[-2:], [f'monitor 1 {tid} 2', f'gain {tid} 0.0000'])
+        self.assertTrue(self.daw.audio_arm(tid, False))
+        self.assertEqual(lines[-1], 'quit')                             # niente altro da fare: matape si chiude
 
     def test_arm_needs_an_input(self):
         tid = self.track()

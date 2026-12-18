@@ -27,7 +27,7 @@
 
     /* ══════════════════ Parte pura ══════════════════ */
 
-    var MUG73_ALIAS = 'mug73', ORGAN_ALIAS = 'organ', EPIANO_ALIAS = 'epiano', SOLINA_ALIAS = 'solina', DX7_ALIAS = 'dx7';
+    var MUG73_ALIAS = 'mug73', ORGAN_ALIAS = 'organ', EPIANO_ALIAS = 'epiano', SOLINA_ALIAS = 'solina', DX7_ALIAS = 'dx7', AMSYNTH_ALIAS = 'amsynth';
     var NODE_W = 170, NODE_H = 46, STEP = 58, HEAD = 34, PAD = 20, GAP_MIN = 70;
     var COLS = ['input', 'track', 'dest', 'fx', 'out'];
 
@@ -139,6 +139,8 @@
                 dn = node('d:solina', 2, 'solina', 'Solina', { off: inp.solinaOn === false, open: { type: 'settings', section: 'audio' } });
             } else if (d.kind === 'external' && d.device_alias === DX7_ALIAS) {
                 dn = node('d:dx7', 2, 'dx7', 'DX7', { off: inp.dx7On === false, open: { type: 'settings', section: 'audio' } });
+            } else if (d.kind === 'external' && d.device_alias === AMSYNTH_ALIAS) {
+                dn = node('d:amsynth', 2, 'amsynth', 'Amsynth', { off: inp.amsynthOn === false, open: { type: 'settings', section: 'audio' } });
             } else if (d.kind === 'external' && d.device_alias === 'cguitar') {
                 dn = node('d:cguitar', 2, 'cguitar', tx('guitar.classica'), { off: inp.cguitarOn === false, open: { type: 'settings', section: 'audio' } });
             } else if (d.kind === 'external' && d.device_alias === ORGAN_ALIAS) {
@@ -187,7 +189,7 @@
                     off: !live, fxId: i.id, fxType: i.type, open: { type: 'fx', id: i.id }
                 });
             });
-            [['d:pi', 'fluidsynth'], ['d:mug73', 'mug73'], ['d:organ', 'organ'], ['d:epiano', 'epiano'], ['d:solina', 'solina'], ['d:dx7', 'dx7'], ['d:cguitar', 'cguitar'], ['d:matape', 'matape']].forEach(function (pair) {
+            [['d:pi', 'fluidsynth'], ['d:mug73', 'mug73'], ['d:organ', 'organ'], ['d:epiano', 'epiano'], ['d:solina', 'solina'], ['d:dx7', 'dx7'], ['d:amsynth', 'amsynth'], ['d:cguitar', 'cguitar'], ['d:matape', 'matape']].forEach(function (pair) {
                 var src = byId[pair[0]];
                 if (!src || src.off) return;
                 var list = Array.isArray(routes[pair[1]]) ? routes[pair[1]] : [];
@@ -320,7 +322,7 @@
      * coppia). Un cavo va da un'uscita a un ingresso; il server (POST /api/audio_graph, fx_link.graph_edit) lo traduce
      * in collegamenti JACK ed effetti. Qui: modello dei nodi e dei cavi, disposizione e forma dei cavi. */
 
-    var SRC_COLORS = { fluidsynth: '#29b6f6', mug73: '#ff9f43', organ: '#e8c547', epiano: '#ff6b9d', solina: '#4cd99a', dx7: '#3fd0c0', cguitar: '#e0a95a', matape: '#9aa4b8' };
+    var SRC_COLORS = { fluidsynth: '#29b6f6', mug73: '#ff9f43', organ: '#e8c547', epiano: '#ff6b9d', solina: '#4cd99a', dx7: '#3fd0c0', amsynth: '#5b8cff', cguitar: '#e0a95a', matape: '#9aa4b8' };
     var FX_COLORS = P.COLORS;
     var SYS_COLOR = '#8892a6';
     var PB = { W: 200, HEAD: 38, ROW: 28, PAD: 40, GAPX: 120, GAPY: 28, VIZ: 40 };
@@ -355,9 +357,21 @@
         srcs.forEach(function (s) {
             var r = Array.isArray(routes[s.id]) ? routes[s.id] : [];
             var sent = list.some(function (i) { return i.mode === 'send' && ((i.sends || {})[s.id] || 0) > 0; });
+            var inner = s.id === 'fluidsynth' && inp.fluidRev > 0;      // riverbero interno: non e' un cavo, si legge sul nodo
             nodes.push({ id: 'src:' + s.id, kind: 'src', key: s.id, label: s.label, color: SRC_COLORS[s.id] || SYS_COLOR,
-                sub: r.length ? tx('patch.sorgente') : sent ? tx('patch.solo_send') : tx('patch.muta'), warn: !r.length && !sent,
+                sub: (r.length ? tx('patch.sorgente') : sent ? tx('patch.solo_send') : tx('patch.muta')) + (inner ? ' · ' + tx('patch.rev_interno', { pct: Math.round(inp.fluidRev * 100) }) : ''),
+                warn: !r.length && !sent,
                 ins: [], outs: ['src:' + s.id] });
+        });
+        // Tracce audio con effetti solo loro (matape:t<n>): una sorgente a parte per traccia, col suo cavo verso l'effetto.
+        var trackKeys = [];
+        list.forEach(function (i) {
+            if (i.mode === 'insert') (i.sources || []).forEach(function (k) { if (/^matape_t\d$/.test(k) && trackKeys.indexOf(k) < 0) trackKeys.push(k); });
+        });
+        trackKeys.sort();
+        trackKeys.forEach(function (k) {
+            nodes.push({ id: 'src:' + k, kind: 'src', key: k, label: tx('mixer.audio_n', { n: +k.slice(8) + 1 }), color: SRC_COLORS.matape,
+                sub: tx('patch.sorgente'), warn: false, ins: [], outs: ['src:' + k] });
         });
         var eff = list.map(function (i) { return Object.assign({}, i, { on: i.on === true && fxUp }); });
         list.forEach(function (i, k) {
@@ -387,6 +401,11 @@
             eff.forEach(function (i) {
                 if (i.mode === 'insert' && (i.sources || []).indexOf(s.id) >= 0) wires.push({ from: 'src:' + s.id, to: 'fx:' + i.id, kind: 'audio', color: color, dim: !i.on });
                 else if (i.mode === 'send' && ((i.sends || {})[s.id] || 0) > 0) wires.push({ from: 'src:' + s.id, to: 'fx:' + i.id, kind: 'send', level: i.sends[s.id], color: color, dim: !i.on });
+            });
+        });
+        trackKeys.forEach(function (k) {
+            eff.forEach(function (i) {
+                if (i.mode === 'insert' && (i.sources || []).indexOf(k) >= 0) wires.push({ from: 'src:' + k, to: 'fx:' + i.id, kind: 'audio', color: SRC_COLORS.matape, dim: !i.on });
             });
         });
         eff.forEach(function (i) {
@@ -504,7 +523,7 @@
         function graph() {
             var ps = state.get('parts') || {};
             return buildGraph({
-                parts: ps.items, daw: state.get('daw'), devices: data.devices, routes: data.routes, mug73On: data.mug73On, organOn: data.organOn, epianoOn: data.epianoOn, solinaOn: data.solinaOn, dx7On: data.dx7On,
+                parts: ps.items, daw: state.get('daw'), devices: data.devices, routes: data.routes, mug73On: data.mug73On, organOn: data.organOn, epianoOn: data.epianoOn, solinaOn: data.solinaOn, dx7On: data.dx7On, amsynthOn: data.amsynthOn,
                 cguitarOn: data.cguitarOn, fx: data.fx,
                 jack: data.jack, conflicts: ps.conflicts, nameOf: nameOf
             });
@@ -571,7 +590,7 @@
             if (Array.isArray(b.sources)) data.sources = b.sources;
             if (Array.isArray(b.running)) data.running = b.running;
             if (isObj(b.jack)) data.jack = { running: b.jack.running === true, outputs: +b.jack.outputs || 0 };
-            ['mug73', 'organ', 'epiano', 'solina', 'dx7', 'cguitar'].forEach(function (k) { if (typeof b[k] === 'boolean') data[k + 'On'] = b[k]; });
+            ['mug73', 'organ', 'epiano', 'solina', 'dx7', 'amsynth', 'cguitar'].forEach(function (k) { if (typeof b[k] === 'boolean') data[k + 'On'] = b[k]; });
         }
         function refreshStatus() {
             var my = gen;
@@ -661,10 +680,15 @@
             var on = {};                                        // in patchbay solo i motori accesi (engines.py)
             data.running.forEach(function (k) { on[k] = true; });
             var ps = state.get('parts') || {}, daw = state.get('daw') || {}, used = { fluidsynth: false, matape: !!(daw.audio && daw.audio.tracks && daw.audio.tracks.length) };
+            var fluidRev = 0;                                   // riverbero interno di FluidSynth: CC91 piu' alto fra le parti in uso
             (ps.items || []).forEach(function (p) {
-                if (p && p.destination && p.destination.kind === 'internal' && trackActive(daw, p.part_id)) used.fluidsynth = true;
+                if (p && p.destination && p.destination.kind === 'internal' && trackActive(daw, p.part_id)) {
+                    used.fluidsynth = true;
+                    var cc = +(p.cc && (p.cc[91] !== undefined ? p.cc[91] : p.cc['91']));
+                    if (cc > 0) fluidRev = Math.max(fluidRev, Math.min(1, cc / 127));
+                }
             });
-            return { routes: data.routes, fx: data.fx, sources: data.sources, jack: data.jack, on: on, used: used };
+            return { routes: data.routes, fx: data.fx, sources: data.sources, jack: data.jack, on: on, used: used, fluidRev: fluidRev };
         }
         function nodeName(id) {
             var m = patchEls && patchEls.byId[id.indexOf('out:') === 0 ? 'sys' : id];
@@ -699,22 +723,44 @@
                 var full = false;
                 var tools = h('div', { class: 'pb-tools' });
                 // Chiavi scritte per esteso: i testi non si compongono a pezzi (cosi' si trovano e si traducono).
+                var addWrap = h('span', { class: 'pb-chain pb-add' });
+                var addBtn = h('button', { type: 'button', class: 'pb-btn pb-btn-add', 'aria-haspopup': 'true', 'aria-expanded': 'false' });
+                addBtn.appendChild(h('i', { class: 'fas fa-plus', 'aria-hidden': 'true' }));
+                addBtn.appendChild(doc.createTextNode(' ' + tx('routing.fx_aggiungi') + ' '));
+                addBtn.appendChild(h('i', { class: 'fas fa-caret-down', 'aria-hidden': 'true' }));
+                var addMenu = h('div', { class: 'pb-chain-menu pb-add-menu', role: 'menu', hidden: 'hidden' });
+                // Chiavi scritte per esteso: i testi non si compongono a pezzi (cosi' si trovano e si traducono).
                 [['eq', tx('routing.fx_aggiungi_eq')], ['rev', tx('routing.fx_aggiungi_rev')], ['comp', tx('fxp.aggiungi_comp')], ['drive', tx('fxp.aggiungi_drive')],
                     ['cab', tx('fxp.aggiungi_cab')], ['chorus', tx('fxp.aggiungi_chorus')], ['phaser', tx('fxp.aggiungi_phaser')],
                     ['trem', tx('fxp.aggiungi_trem')], ['delay', tx('fxp.aggiungi_delay')]].forEach(function (d) {
                     var info = types[d[0]] || {}, n = list.filter(function (i) { return i.type === d[0]; }).length;
                     var heavy = budget && load + (info.cost || 0) > budget;
                     if (heavy) full = true;
-                    var b = h('button', { type: 'button', class: 'pb-btn pb-btn-' + d[0], style: '--pc:' + P.color(d[0]) });
-                    b.appendChild(h('i', { class: 'fas ' + P.icon(d[0]), 'aria-hidden': 'true' }));
-                    b.appendChild(doc.createTextNode(' ' + d[1]));
+                    var it = h('button', { type: 'button', class: 'pb-chain-it pb-add-it', role: 'menuitem', style: '--pc:' + P.color(d[0]) });
+                    it.appendChild(h('i', { class: 'fas ' + P.icon(d[0]), 'aria-hidden': 'true', style: 'color:' + P.color(d[0]) }));
+                    it.appendChild(doc.createTextNode(' ' + String(d[1]).replace(/^\+\s*/, '')));
                     if (list.length >= max || n >= (info.max || (d[0] === 'rev' ? data.fx.max_rev || 4 : max)) || heavy) {
-                        b.disabled = true;
-                        if (heavy) b.title = tx('fxp.rack_pieno');
+                        it.disabled = true;
+                        if (heavy) it.title = tx('fxp.rack_pieno');
                     }
-                    b.addEventListener('click', function () { addFx(d[0]); });
-                    tools.appendChild(b);
+                    it.addEventListener('click', function () {
+                        addMenu.hidden = true;
+                        addBtn.setAttribute('aria-expanded', 'false');
+                        addFx(d[0]);
+                    });
+                    addMenu.appendChild(it);
                 });
+                addBtn.addEventListener('click', function () {
+                    addMenu.hidden = !addMenu.hidden;
+                    addBtn.setAttribute('aria-expanded', addMenu.hidden ? 'false' : 'true');
+                });
+                doc.addEventListener('pointerdown', function away(e) {      // tocco fuori: chiude (e si stacca da solo)
+                    if (!addWrap.isConnected) { doc.removeEventListener('pointerdown', away); return; }
+                    if (!addWrap.contains(e.target)) { addMenu.hidden = true; addBtn.setAttribute('aria-expanded', 'false'); }
+                });
+                addWrap.appendChild(addBtn);
+                addWrap.appendChild(addMenu);
+                tools.appendChild(addWrap);
                 if (budget) {
                     var pct = Math.min(100, Math.round(load / budget * 100));
                     var meter = h('span', { class: 'pb-load' + (pct >= 85 ? ' is-high' : ''), title: tx('fxp.carico', { pct: pct }), role: 'img', 'aria-label': tx('fxp.carico', { pct: pct }) });
@@ -1543,6 +1589,7 @@
                 data.epianoOn = r.body.epiano === true;
                 data.solinaOn = r.body.solina === true;
                 data.dx7On = r.body.dx7 === true;
+                data.amsynthOn = r.body.amsynth === true;
                 data.cguitarOn = r.body.cguitar === true;
                 data.fx = isObj(r.body.fx) && Array.isArray(r.body.fx.instances) ? r.body.fx : null;
                 data.sources = Array.isArray(r.body.sources) ? r.body.sources : [];
@@ -1559,6 +1606,17 @@
             redrawTimer = setTimeout(function () { if (!panel.hidden) draw(false); }, 120);
         }
         ['parts', 'daw'].forEach(function (d) { state.subscribe(d, soon); });
+        // Pagine Patchbay | Mappa della navigazione in alto: scelgono la scheda (le schede interne restano nascoste).
+        function pageTab(pg) {
+            var want = pg === 'map' ? 'map' : pg === 'patch' ? 'patch' : null;
+            if (!want || want === tab) return;
+            tab = want; focus = null; chainsUi.menu = null;
+            if (sel && sel.kind !== 'fx') sel = null;
+            try { root.localStorage.setItem(TAB_KEY, tab); } catch (e) { /* niente */ }
+            if (!panel.hidden) draw(true);
+        }
+        doc.addEventListener('matsynth:pagechange', function (e) { pageTab(e.detail && e.detail.page); });
+        pageTab(doc.body.getAttribute('data-page'));
         // Effetti cambiati da un altro tablet o da Suona (manopola rilasciata, accensione, collegamenti): si rilegge.
         if (http.on) http.on('fx_changed', function () { if (!panel.hidden) refreshStatus(); });
         // Un motore che si accende o si spegne a pannello aperto entra o esce dal grafo.

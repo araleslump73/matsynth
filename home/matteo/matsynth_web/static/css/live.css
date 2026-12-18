@@ -455,6 +455,139 @@
 .ep.sl .ep-face { background: linear-gradient(180deg, #2a1d14, #1a120c); }
 .ep.sl .ep-group > .pp-kg-title { background: #231810; }
 .ep.sl .ep-felt { height: 8px; background: linear-gradient(180deg, #6b4a2c, #3d2814); }
+/* Amsynth (amsynth_panel.js): stesso scheletro del piano elettrico (.ep), ma alluminio anodizzato scuro, oscilloscopio e LED blu */
+.ep.am { --am: #5b8cff; --am-hi: #a9c3ff; --am-dim: rgba(91, 140, 255, 0.16); }
+.ep.am .ep-rail {
+    background: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.035) 0 1px, transparent 1px 3px), linear-gradient(180deg, #2c313d 0%, #1a1e27 55%, #12151c 100%);
+    border-bottom: 2px solid #05070b; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 0 var(--am), 0 3px 14px rgba(91, 140, 255, 0.35); color: #cdd8f5; position: relative; z-index: 1;
+}
+.ep.am .ep-logo { font-family: "Trebuchet MS", "Segoe UI", system-ui, sans-serif; font-style: normal; font-weight: 800; font-size: 1.35rem; letter-spacing: 1.5px; color: #eaf0ff; text-shadow: 0 0 10px rgba(91, 140, 255, 0.8), 0 1px 0 #000; }
+.ep.am .ep-model { color: #7d8bb3; letter-spacing: 3.4px; font-size: 0.64rem; }
+.ep.am .ep-lamp { background: radial-gradient(circle at 35% 35%, #e3edff, var(--am) 45%, #14307a 100%); box-shadow: 0 0 10px 2px rgba(91, 140, 255, 0.65), inset 0 0 0 1px #07122e; animation: am-breathe 3.4s ease-in-out infinite; }
+@keyframes am-breathe { 50% { box-shadow: 0 0 4px 1px rgba(91, 140, 255, 0.35), inset 0 0 0 1px #07122e; opacity: 0.85; } }
+.ep.am .ep-face {
+    gap: 14px; background: radial-gradient(120% 60% at 50% 0%, rgba(91, 140, 255, 0.09), transparent 70%),
+        repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.015) 0 1px, transparent 1px 4px), linear-gradient(180deg, #171b24, #0c0e13);
+}
+.ep.am .ep-felt { height: 6px; background: linear-gradient(90deg, #14307a, var(--am) 50%, #14307a); box-shadow: 0 0 12px rgba(91, 140, 255, 0.5); }
+/* in alto: display del preset e oscilloscopio */
+.am-top { display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch; }
+.am-bar { flex: 1 1 260px; display: flex; gap: 8px; align-items: stretch; min-width: 0; }
+.am-step {
+    flex: 0 0 auto; min-width: 48px; min-height: 48px; border-radius: 6px; cursor: pointer; font: inherit; font-size: 0.8rem; color: var(--am-hi);
+    background: linear-gradient(180deg, #333a49, #1c212c); border: 1px solid #05070b; box-shadow: 0 3px 0 #05070b, inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    transition: transform 0.06s, box-shadow 0.06s;
+}
+.am-step:active { transform: translateY(2px); box-shadow: 0 1px 0 #05070b, inset 0 1px 0 rgba(255, 255, 255, 0.12); }
+.am-step:focus-visible, .am-lcd:focus-visible, .am-opt:focus-visible { outline: 2px solid var(--am-hi); outline-offset: 2px; }
+.am-lcd {
+    position: relative; flex: 1 1 auto; min-width: 0; min-height: 48px; padding: 6px 14px; display: flex; flex-direction: column; justify-content: center; gap: 2px;
+    text-align: left; cursor: pointer; font-family: "Courier New", ui-monospace, monospace; color: #a9c3ff; border-radius: 4px; border: 2px solid #03050a;
+    background: radial-gradient(ellipse at 50% 0%, rgba(120, 160, 255, 0.22), transparent 70%), linear-gradient(180deg, #0c1428, #060a16);
+    box-shadow: inset 0 0 16px rgba(0, 0, 0, 0.8), 0 0 18px rgba(91, 140, 255, 0.22), 0 0 0 2px #2a303d;
+}
+.am-lcd::after {                                           /* righe del display */
+    content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: 2px;
+    background: repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.18) 0 1px, transparent 1px 3px);
+}
+.am-lcd-name { font-weight: 800; font-size: 1.12rem; letter-spacing: 1.5px; text-transform: uppercase; text-shadow: 0 0 8px rgba(120, 160, 255, 0.8); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.am-lcd-sub { font-size: 0.62rem; letter-spacing: 2.4px; text-transform: uppercase; opacity: 0.6; }
+.am-lcd.is-edited .am-lcd-name { color: #ffd38a; text-shadow: 0 0 8px rgba(255, 190, 90, 0.75); }
+.am-scope {
+    position: relative; flex: 1 1 220px; min-width: 180px; height: 64px; overflow: hidden; border-radius: 4px; border: 2px solid #03050a;
+    background: radial-gradient(ellipse at 50% 50%, #0d1a38, #050912 75%); box-shadow: inset 0 0 18px rgba(0, 0, 0, 0.85), 0 0 0 2px #2a303d, 0 0 16px rgba(91, 140, 255, 0.18);
+}
+.am-scope-svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.am-grid { fill: none; stroke: rgba(91, 140, 255, 0.16); stroke-width: 0.6; vector-effect: non-scaling-stroke; }
+.am-trace { fill: none; stroke: #bcd0ff; stroke-width: 1.6; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.am-trace-glow { stroke: var(--am); stroke-width: 6; opacity: 0.45; }
+.am-sweep {                                                /* fascio che scorre: solo transform */
+    position: absolute; top: 0; bottom: 0; left: 0; width: 38%; pointer-events: none;
+    background: linear-gradient(90deg, transparent, rgba(140, 180, 255, 0.14), transparent); animation: am-sweep 4.6s linear infinite;
+}
+@keyframes am-sweep { from { transform: translateX(-100%); } to { transform: translateX(270%); } }
+/* tasti dei preset e interruttori: scuri, con la spia blu */
+.ep.am .ep-preset {
+    min-height: 44px; padding: 15px 12px 5px; color: #cdd8f5; background: linear-gradient(180deg, #2d3342, #1b1f29); border-color: #05070b;
+    box-shadow: 0 4px 0 #0a0c12, 0 5px 0 #000, inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+.ep.am .ep-preset::before { background: #14203f; }
+.ep.am .ep-preset[aria-pressed="true"] { background: linear-gradient(180deg, #232938, #161a23); color: #fff; box-shadow: 0 1px 0 #0a0c12, 0 2px 0 #000, inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 12px rgba(91, 140, 255, 0.35); }
+.ep.am .ep-preset[aria-pressed="true"]::before { background: var(--am); box-shadow: 0 0 8px 2px rgba(91, 140, 255, 0.85); }
+.ep.am .ep-preset:focus-visible { outline-color: var(--am-hi); }
+.ep.am .ep-pdel { color: #cdd8f5; background: #1b1f29; }
+.ep.am .ep-save-name { color: #dbe6ff; background: #0a0d14; border-color: #2a303d; }
+.ep.am .ep-save-btn { color: #cdd8f5; background: linear-gradient(180deg, #2d3342, #1b1f29); border-color: #05070b; }
+.am-drawer { padding: 10px; border-radius: 4px; background: rgba(0, 0, 0, 0.35); box-shadow: inset 0 0 12px rgba(0, 0, 0, 0.7); max-height: 230px; overflow-y: auto; }
+.am-drawer[hidden] { display: none; }
+/* sezioni */
+/* le sezioni seguono il segnale (osc -> mix -> filtro -> buste -> lfo -> voce) in aree fisse, della stessa altezza per riga:
+   niente vuoti sotto le sezioni corte; le righe che avanzano le prende il disegno delle buste (.am-env) o si distribuiscono */
+.ep.am .ep-face { container: amface / inline-size; }
+.am-groups {
+    display: grid; gap: 20px 14px; align-items: stretch; grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "osc1" "osc2" "mix" "filter" "fenv" "aenv" "lfo" "voice";
+}
+.am-sec-osc1 { grid-area: osc1; } .am-sec-osc2 { grid-area: osc2; } .am-sec-mix { grid-area: mix; } .am-sec-filter { grid-area: filter; }
+.am-sec-fenv { grid-area: fenv; } .am-sec-aenv { grid-area: aenv; } .am-sec-lfo { grid-area: lfo; } .am-sec-voice { grid-area: voice; }
+@container amface (min-width: 560px) {
+    .am-groups { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-areas: "osc1 osc2" "mix osc2" "filter filter" "fenv aenv" "lfo lfo" "voice voice"; }
+}
+@container amface (min-width: 1000px) {
+    .am-groups { grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-areas: "osc1 osc2 filter filter" "mix osc2 filter filter" "fenv aenv lfo lfo" "voice voice voice voice"; }
+}
+.ep.am .am-sec { display: flex; flex-direction: column; justify-content: space-evenly; }
+.ep.am .am-sec .am-row { justify-content: space-evenly; align-content: space-evenly; }
+/* filtro (largo due colonne): tipo a tutta riga, poi pendenza + le due manopole grandi, poi le altre tre */
+@container amface (min-width: 560px) {
+    .am-sec-filter .am-row { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 14px 8px; align-items: center; justify-items: center; flex: 1 1 auto; }
+    .am-sec-filter .am-row > * { grid-column: span 2; }
+    .am-sec-filter .am-row > :first-child { grid-column: 1 / -1; justify-self: stretch; }
+    .am-sec-filter .am-sw { width: 100%; max-width: 150px; }
+}
+/* voce: una fascia sola (modo, glide, legato glide, crunch) */
+@container amface (min-width: 560px) {
+    .am-sec-voice .am-row { flex-wrap: nowrap; align-items: center; gap: 10px 22px; }
+    .am-sec-voice .am-choice { flex: 2 1 0; }
+    .am-sec-voice .am-sw { flex: 1 1 0; max-width: 200px; }
+    .am-sec-voice .kb { flex: 0 0 auto; }
+}
+.ep.am .am-big .kb-dial { --ksize: 84px; }
+.ep.am .am-big .kb-lbl { font-size: 0.68rem; }
+/* LFO: le quattro manopole in fila, "A" (dove va il vibrato) in fondo */
+.am-sec-lfo .am-row > .am-choice:nth-child(4) { order: 9; }
+.ep.am .ep-group { border-color: rgba(120, 160, 255, 0.3); background: linear-gradient(180deg, rgba(91, 140, 255, 0.05), transparent 40%); }
+.ep.am .ep-group > .pp-kg-title { background: #12151c; color: var(--am-hi); }
+.ep.am .am-row { flex-wrap: wrap; align-items: flex-start; gap: 12px 8px; }
+.ep.am .kb { min-width: 62px; padding-bottom: 24px; }
+.ep.am .kb-lbl { color: #b9c7ee; font-size: 0.6rem; }
+.ep.am .kb-dial { --ksize: 58px; }
+.ep.am .kb-val { color: #a9c3ff; }
+.am-sec-fenv .am-row, .am-sec-aenv .am-row { justify-content: space-between; }
+.am-choice { display: flex; flex-direction: column; gap: 4px; flex: 1 1 100%; min-width: 0; }
+.am-clbl { font-size: 0.6rem; letter-spacing: 1.6px; text-transform: uppercase; color: #b9c7ee; }
+.am-seg { display: flex; flex-wrap: nowrap; gap: 4px; }
+.am-opt {
+    flex: 1 1 0; min-width: 0; min-height: 36px; padding: 4px 2px; border-radius: 4px; cursor: pointer; font: inherit; font-size: 0.66rem; font-weight: 800;
+    letter-spacing: 0.6px; color: #9fb0d9; background: linear-gradient(180deg, #2a2f3c, #181c25); border: 1px solid #05070b;
+    box-shadow: 0 2px 0 #05070b, inset 0 1px 0 rgba(255, 255, 255, 0.08); display: inline-flex; align-items: center; justify-content: center;
+    transition: transform 0.06s, box-shadow 0.12s, color 0.12s;
+}
+.am-opt.is-on { color: #fff; background: linear-gradient(180deg, #4a74e8, #2a49a8); transform: translateY(1px); box-shadow: 0 1px 0 #05070b, 0 0 12px rgba(91, 140, 255, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.25); }
+.am-wico { width: 26px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
+.am-env { display: block; width: 100%; height: 44px; flex: 1 1 44px; min-height: 44px; margin: 2px 0 6px; border-radius: 3px; background: linear-gradient(180deg, #060a14, #0b1220); box-shadow: inset 0 0 8px rgba(0, 0, 0, 0.8); }
+.am-env-fill { fill: rgba(91, 140, 255, 0.22); stroke: none; }
+.am-env-line { fill: none; stroke: #a9c3ff; stroke-width: 1.8; stroke-linejoin: round; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 3px rgba(91, 140, 255, 0.9)); }
+.ep.am .am-sw { flex: 1 1 40%; }
+.ep.am.ccl-host { --ccl: #8fb0ff; }
+@media (pointer: coarse) { .am-opt { min-height: 44px; } .am-seg { gap: 6px; } }
+@media (max-width: 640px) {
+    .am-top { flex-direction: column; }
+    .am-bar { flex: 0 0 auto; }
+    .am-scope { flex: 0 0 64px; width: 100%; }
+    .ep.am .kb { min-width: 60px; }
+}
+@media (prefers-reduced-motion: reduce) { .am-sweep, .ep.am .ep-lamp { animation: none; } .am-sweep { display: none; } }
 /* DX7 (dx7_panel.js): pannello scuro, LCD verde retroilluminato, numero a LED, tasti a membrana colorati, cartucce */
 .dx {
     --dx-teal: #3fd0c0; --dx-wine: #a3344a;

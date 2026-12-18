@@ -64,6 +64,10 @@ import fx_types
 import solina_link
 import solina_params
 import solina_presets
+import amsynth_bank
+import amsynth_link
+import amsynth_params
+import amsynth_presets
 import guitar_link
 import guitar_params
 import guitar_presets
@@ -117,7 +121,20 @@ drum_sf_id = None   # ID FluidSynth del kit di batteria caricato (drum_kits), No
 drum_kit_current = None   # kit caricato davvero ('pearl', 'zeppelin') o None
 _FONTS_LOCK = threading.Lock()   # load/unload dei font (banco e kit) uno alla volta; mai preso sotto STATE_LOCK
 STATE_LOCK = threading.Lock()
-ALLOWED_EFFECT_TYPES = {'reverb.level', 'chorus.level', 'gain'}  # whitelist /set_effect e effect_update
+# Parametri fini del riverbero e del chorus interni di FluidSynth (`set synth.<chiave>`, valgono a runtime): chiave -> (min, max, predefinito)
+FLUID_FX_PARAMS = {'reverb.room-size': (0.0, 1.2, 0.2), 'reverb.damp': (0.0, 1.0, 0.0), 'reverb.width': (0.0, 100.0, 0.5),
+                   'chorus.nr': (0, 99, 3), 'chorus.speed': (0.1, 5.0, 0.3), 'chorus.depth': (0.0, 21.0, 8.0)}
+ALLOWED_EFFECT_TYPES = {'reverb.level', 'chorus.level', 'gain'} | set(FLUID_FX_PARAMS)  # whitelist /set_effect e effect_update
+
+
+def _fluid_fx_value(etype, val):
+    """Valore di un parametro FluidSynth portato nei suoi limiti (chorus.nr intero); gli altri effetti passano come sono."""
+    if etype in FLUID_FX_PARAMS:
+        lo, hi, _ = FLUID_FX_PARAMS[etype]
+        val = max(lo, min(hi, val))
+        if etype == 'chorus.nr':
+            val = int(round(val))
+    return val
 _INITIALIZED = False
 
 # Debounced state writer — batches rapid CC writes to reduce SD card I/O on Pi Zero
@@ -457,6 +474,28 @@ if solina_enabled:
     except Exception as e:
         print(f"[Solina] Registrazione dello strumento non riuscita: {e}")
 
+amsynth_enabled = 'amsynth' in ENGINES
+amsynth_params.set_factory(amsynth_bank.read())       # i 26 preset del banco di amsynth (se c'e')
+amsynth_state = amsynth_link.AmsynthState(get_last_state().get('amsynth_settings'))
+
+def _amsynth_send_all():
+    """Comandi di un amsynth appena avviato (non conserva nulla)."""
+    for cc, val in amsynth_params.all_messages(amsynth_state.values()):
+        if not router.send_device(amsynth_link.AMSYNTH_ALIAS, mido.Message('control_change', channel=0, control=cc, value=val)):
+            return False
+    return True
+
+def _amsynth_changed(changes, origin=''):
+    router.call_later(1.0, lambda: save_state('amsynth_settings', amsynth_state.values()), key='amsynth_save')
+    socketio.emit('amsynth_changed', {'values': changes, 'origin': origin})
+
+if amsynth_enabled:
+    try:
+        if amsynth_link.ensure_device(router):
+            print("[Amsynth] Strumento 'amsynth' aggiunto ai dispositivi MIDI")
+    except Exception as e:
+        print(f"[Amsynth] Registrazione dello strumento non riuscita: {e}")
+
 # ── Chitarra classica (guitard, guitar_link.py): `cguitar`, il modello Classica dello strumento Chitarra ──
 # Chiave = alias MIDI = sorgente JACK = blocco di scene e brani. Comandi tenuti da MatSynth in `<chiave>_settings`.
 guitar_enabled = {k: k in ENGINES for k in guitar_params.KEYS}
@@ -702,6 +741,12 @@ def restore_settings():
     send_fluid(f"set synth.gain {gain}")
     send_fluid(f"set synth.reverb.level {rev}")
     send_fluid(f"set synth.chorus.level {cho}")
+    for key in FLUID_FX_PARAMS:                       # parametri fini: solo quelli che hai toccato
+        if key in state:
+            try:
+                send_fluid(f"set synth.{key} {_fluid_fx_value(key, float(state[key]))}")
+            except (TypeError, ValueError):
+                pass
 
     # Se abbiamo un font salvato, prova a caricarlo. Lo stato SoundFont (4.6)
     # diventa `loaded` solo dopo la verifica con `fonts`.
@@ -911,7 +956,7 @@ def set_effect(type, val):
     if type not in ALLOWED_EFFECT_TYPES:
         return "Error", 400
     try:
-        f_val = float(val)
+        f_val = _fluid_fx_value(type, float(val))
         send_fluid(f"set synth.{type} {f_val}")
         save_state(type, f_val)
         _sound_changed()
@@ -1982,6 +2027,10 @@ def _mixer_reconcile(touch=(), prune=True):
     try:
         with _mixer_lock:
             insts = _fx_current_list()
+            gone = fx_link.prune_tracks(insts, [t['id'] for t in daw.audio_tracks])
+            if gone is not insts:                    # una traccia audio e' sparita: i suoi effetti non la aspettano piu'
+                _fx_save_and_route(gone)
+                insts = gone
             tracks = _mixer_tracks()
             if prune:
                 for t in tracks:
@@ -2001,10 +2050,10 @@ def _mixer_reconcile(touch=(), prune=True):
         return False
 
 
-def _mixer_set_cc91(ch, level, save):
+def _mixer_set_cc91(ch, level, save, cc=None):
     """Send di una parte FluidSynth al riverbero interno = CC91 della parte: messaggio MIDI subito (come ogni CC delle
     parti: router.apply_part 'diff'), salvataggio nella parte solo con `save`."""
-    router.send_part_cc(ch, int(mixer_link.REV_CC), mixer_link.cc91(level))    # lo stesso percorso veloce degli slider
+    router.send_part_cc(ch, int(cc or mixer_link.REV_CC), mixer_link.cc91(level))    # lo stesso percorso veloce degli slider
     if save:
         save_part(router.get_part(ch))
         notify_parts_changed([ch])
@@ -2016,7 +2065,7 @@ def _mixer_fast(n, data):
     (lo manda il PATCH di rilascio, `save: true`, sul percorso completo): un datagramma a matfx, un comando a matape o
     un CC. -> corpo della risposta, o None se serve il percorso completo (0 -> >0, ritorno nuovo o spento, traccia o
     motore che la cache non conosce...)."""
-    if set(data) - {'sends', 'fluid_rev', 'save'} or _fx_live['list'] is None:
+    if set(data) - {'sends', 'fluid_rev', 'fluid_cho', 'save'} or _fx_live['list'] is None:
         return None
     raw = data.get('sends')
     changes = {}
@@ -2036,9 +2085,11 @@ def _mixer_fast(n, data):
                 fluid_rev = mixer_link._level(data['fluid_rev'])
                 if fluid_rev is None or src != 'fluidsynth':
                     return None
-            if src == 'fluidsynth':
-                for k in [k for k in changes if k in sendi and insts[sendi[k]]['type'] == 'rev']:
-                    fluid_rev = changes.pop(k)
+            fluid_cho = None
+            if 'fluid_cho' in data:
+                fluid_cho = mixer_link._level(data['fluid_cho'])
+                if fluid_cho is None or src != 'fluidsynth':
+                    return None
             steps = []
             for iid, lv in changes.items():
                 if iid not in sendi or src not in mixer_link.SHARED_KEYS or lv <= 0:
@@ -2047,12 +2098,15 @@ def _mixer_fast(n, data):
                 if not inst['on'] or inst['sends'].get(src, 0) <= 0:
                     return None
                 steps.append((sendi[iid], iid, lv))
-            if not steps and fluid_rev is None:
+            if not steps and fluid_rev is None and fluid_cho is None:
                 return None
             body = {}
             if fluid_rev is not None:
                 router.send_part_cc(n, int(mixer_link.REV_CC), mixer_link.cc91(fluid_rev))
                 body['fluid_rev'] = mixer_link.from_cc91(mixer_link.cc91(fluid_rev))
+            if fluid_cho is not None:
+                router.send_part_cc(n, int(mixer_link.CHO_CC), mixer_link.cc91(fluid_cho))
+                body['fluid_cho'] = mixer_link.from_cc91(mixer_link.cc91(fluid_cho))
             group = [ch for ch, s in _mixer['src'].items() if s == src and daw.track_active.get(ch)]
             for k, iid, lv in steps:
                 insts[k] = dict(insts[k], sends=dict(insts[k]['sends'], **{src: lv}))
@@ -2065,7 +2119,7 @@ def _mixer_fast(n, data):
         tid = n - audio_tracks.AUDIO_BASE
         eng = daw.audio_engine
         track = next((t for t in daw.audio_tracks if t['id'] == tid), None)
-        if track is None or eng is None or 'fluid_rev' in data or not changes:
+        if track is None or eng is None or 'fluid_rev' in data or 'fluid_cho' in data or not changes:
             return None
         cur = _mixer['pending_audio'].get(tid, track.get('sends') or {})
         buses = _mixer['buses']
@@ -2096,13 +2150,28 @@ def _mixer_sources_changed():
 
 
 def _mixer_aux_ready():
-    """matape ha registrato i bus ausiliari: li si collega agli ingressi send dei ritorni (fuori dal lock di matape)."""
+    """matape ha registrato i bus ausiliari o le uscite dirette: li si collega agli ingressi send dei ritorni e agli
+    effetti delle singole tracce (fuori dal lock di matape)."""
     with _mixer_lock:
         insts = _fx_current_list()
     with STATE_LOCK:
         state = get_last_state()
     with JACK_LOCK:
-        jack_routes.apply({}, fx=insts, with_params=False, master=master_link.view(state))
+        jack_routes.apply({'matape': jack_routes.routes_view(state)['matape']}, fx=insts, with_params=False,
+                          master=master_link.view(state))
+
+
+def _matape_direct(ids):
+    """Tracce audio con effetti solo loro (fx_link.separate_tracks): matape le fa uscire dalle porte t<i>, fuori dal mix.
+    Solo quelle che esistono; il comando parte subito se matape gira, altrimenti alla sua partenza."""
+    eng = daw.audio_engine
+    if eng is None:
+        return
+    have = {t['id'] for t in daw.audio_tracks}
+    eng.set_direct(sum(1 << i for i in ids if i in have))
+
+
+jack_routes.on_direct = _matape_direct
 
 
 @app.route('/api/mixer', methods=['GET'])
@@ -2122,6 +2191,7 @@ def api_mixer():
                 'shared_with': mixer_link.shared_with(tracks, t) if t['source'] in mixer_link.SHARED_KEYS else []}
         if mode == mixer_link.MODE_FLUID:        # send al riverbero interno: CC91 della parte, 0..1 (None = mai impostato)
             item['fluid_rev'] = mixer_link.from_cc91(parts[t['n']]['cc'].get(mixer_link.REV_CC))
+            item['fluid_cho'] = mixer_link.from_cc91(parts[t['n']]['cc'].get(mixer_link.CHO_CC))
         if t['kind'] == 'midi':
             ch, part = t['n'], parts[t['n']]
             item.update(name=daw.track_names[ch], color=daw.track_colors[ch], volume=part['cc'].get('7'),
@@ -2136,6 +2206,10 @@ def api_mixer():
         jack = jack_routes.status(**_fx_kwargs(state))
     n_out = jack.get('outputs', 0) if jack.get('running') else 0
     chains = {k: fx_link.chain_view(insts, k) for k in jack_routes.SOURCES}
+    for t in daw.audio_tracks:                       # una catena per traccia audio (uscita diretta di matape)
+        k = fx_link.track_key(t['id'])
+        if k:
+            chains[k] = fx_link.chain_view(insts, k)
     return jsonify(ok(
         tracks=out_tracks,
         returns=[_mixer_view_return(i) for i in insts if i['mode'] == 'send'],
@@ -2160,7 +2234,7 @@ def api_mixer_track(n):
     """`{sends: {fx_id: livello}}` (anche parziale; 0 toglie) e/o `{return_type: 'rev'|'delay', level}` (manda al
     ritorno predefinito, creandolo se manca). `save: false` durante il trascinamento: niente disco."""
     data = request.get_json(silent=True)
-    if not isinstance(data, dict) or not ({'sends', 'return_type', 'fluid_rev'} & set(data)):
+    if not isinstance(data, dict) or not ({'sends', 'return_type', 'fluid_rev', 'fluid_cho'} & set(data)):
         return _respond(err('BAD_REQUEST', 'atteso {sends: {fx_id: livello}} e/o {return_type, level}', {'field': 'sends'}, http=400))
     save = data.get('save', True) is not False
     if not save:
@@ -2184,10 +2258,11 @@ def api_mixer_track(n):
             fluid_rev = mixer_link._level(data['fluid_rev'])
             if fluid_rev is None or track['source'] != 'fluidsynth':
                 return _respond(err('BAD_REQUEST', 'fluid_rev: da 0 a 1, solo per una traccia FluidSynth', {'field': 'fluid_rev'}, http=400))
-        if track['source'] == 'fluidsynth':
-            kinds = {i['id']: i['type'] for i in before}
-            for k in [k for k in changes if kinds.get(k) == 'rev']:
-                fluid_rev = changes.pop(k)
+        fluid_cho = None                       # idem per il chorus: CC93 della parte
+        if 'fluid_cho' in data:
+            fluid_cho = mixer_link._level(data['fluid_cho'])
+            if fluid_cho is None or track['source'] != 'fluidsynth':
+                return _respond(err('BAD_REQUEST', 'fluid_cho: da 0 a 1, solo per una traccia FluidSynth', {'field': 'fluid_cho'}, http=400))
         if 'return_type' in data and track['source'] == 'fluidsynth' and data['return_type'] == 'rev':
             fluid_rev = mixer_link._level(data.get('level'))
             if fluid_rev is None:
@@ -2218,6 +2293,11 @@ def api_mixer_track(n):
                 _mixer_set_cc91(track['n'], fluid_rev, save)
             except midi_router.RouterError as e:
                 return _respond(from_router_error(e))
+        if fluid_cho is not None:
+            try:
+                _mixer_set_cc91(track['n'], fluid_cho, save, mixer_link.CHO_CC)
+            except midi_router.RouterError as e:
+                return _respond(from_router_error(e))
         _mixer_store(new_tracks, save)
         rebuilt = _mixer_commit(res['insts'], new_tracks, res, save)
         delta = {str(t['n']): {'sends': mixer_link.effective(new_tracks, t)} for t in new_tracks if t['key'] in updates}
@@ -2225,6 +2305,9 @@ def api_mixer_track(n):
         if fluid_rev is not None:
             delta.setdefault(str(track['n']), {'sends': mixer_link.effective(new_tracks, track)})['fluid_rev'] = \
                 mixer_link.from_cc91(mixer_link.cc91(fluid_rev))
+        if fluid_cho is not None:
+            delta.setdefault(str(track['n']), {'sends': mixer_link.effective(new_tracks, track)})['fluid_cho'] = \
+                mixer_link.from_cc91(mixer_link.cc91(fluid_cho))
         returns = [_mixer_view_return(i) for i in res['insts'] if i['mode'] == 'send']
         body = {'delta': True, 'tracks': delta, 'save': save, 'structural': rebuilt}
         if rebuilt or insts is not before:
@@ -2454,6 +2537,8 @@ for _inst, _enabled, _alias, _native, _state, _changed in (
          epiano_state, _epiano_changed),
         ('solina', solina_enabled, solina_link.SOLINA_ALIAS, {k: v[0] for k, v in solina_params.CONTROLS.items()},
          solina_state, _solina_changed),
+        ('amsynth', amsynth_enabled, amsynth_link.AMSYNTH_ALIAS, {k: v[0] for k, v in amsynth_params.CONTROLS.items()},
+         amsynth_state, _amsynth_changed),
         *((k, guitar_enabled[k], k, {n: v[0] for n, v in guitar_params.MODELS[k].CONTROLS.items()}, guitar_state[k],
            functools.partial(_guitar_changed, k)) for k in guitar_params.KEYS)):
     cc_learns[_inst] = cc_learn.cc_instrument(
@@ -2475,7 +2560,7 @@ if mug73 is not None:
     router.set_input_transform(mug73_link.MUG73_ALIAS, cc_learns['mug73'].translate, per_channel=False)
 
 
-@app.route('/api/<any(dx7,epiano,solina,mug73,cguitar):inst>/midi', methods=['GET', 'POST'])
+@app.route('/api/<any(dx7,epiano,solina,amsynth,mug73,cguitar):inst>/midi', methods=['GET', 'POST'])
 def api_instrument_midi(inst):
     """GET: assegnazioni. POST: {learn: funzione | null} | {target, cc: n | null, mode} | {reset: true}."""
     learn = cc_learns[inst]
@@ -3596,7 +3681,7 @@ def _copy_part_config(src, dest):
 def _own_synths():
     """Alias degli strumenti che stanno nel Pi: si scelgono traccia per traccia, non sono cablaggio."""
     return (organ_link.ORGAN_ALIAS, mug73_link.MUG73_ALIAS, epiano_link.EPIANO_ALIAS,
-            solina_link.SOLINA_ALIAS, dx7_link.DX7_ALIAS) + guitar_params.KEYS
+            solina_link.SOLINA_ALIAS, dx7_link.DX7_ALIAS, amsynth_link.AMSYNTH_ALIAS) + guitar_params.KEYS
 
 
 @app.route('/api/daw/track/add', methods=['POST'])
@@ -4349,6 +4434,90 @@ def api_solina_preset_delete(pid):
     return jsonify(ok(**body))
 
 
+AMSYNTH_PRESETS_FILE = '/home/matteo/matsynth_web/amsynth_presets.json'   # i tuoi preset della Amsynth
+_amsynth_presets_lock = threading.Lock()
+
+
+def _amsynth_presets_body(user=None):
+    """Elenco (di fabbrica e tuoi) e preset in uso."""
+    if user is None:
+        user, _n = amsynth_presets.read_user(AMSYNTH_PRESETS_FILE)
+    return dict(presets=amsynth_presets.listing(user), preset=amsynth_presets.current(amsynth_state.values(), user))
+
+
+@app.route('/api/amsynth')
+def api_amsynth():
+    return jsonify(ok(enabled=amsynth_enabled, values=amsynth_state.values(), defaults=amsynth_params.defaults(),
+                      **_amsynth_presets_body()))
+
+
+@app.route('/api/amsynth', methods=['POST'])
+def api_amsynth_set():
+    """{changes: {comando: 0..127}} oppure {preset: id}; origin facoltativo (il pannello che ha mosso)."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _respond(err('BAD_REQUEST', 'corpo JSON atteso', {'field': ''}))
+    if 'preset' in data:
+        user, _n = amsynth_presets.read_user(AMSYNTH_PRESETS_FILE)
+        p = amsynth_presets.resolve(data['preset'], user)
+        if p is None:
+            return _respond(err('BAD_REQUEST', 'preset sconosciuto', {'field': 'preset'}))
+        changes = dict(p['values'])
+    else:
+        changes = data.get('changes')
+        bad = amsynth_params.check_changes(changes)
+        if bad:
+            return _respond(err('BAD_REQUEST', bad, {'field': 'changes'}))
+    for name, value in changes.items():
+        cc, val = amsynth_params.message(name, value)
+        if not router.send_device(amsynth_link.AMSYNTH_ALIAS, mido.Message('control_change', channel=0, control=cc, value=val)):
+            return _respond(err('SYNTH_UNAVAILABLE', 'Amsynth non raggiungibile'))
+    changed = amsynth_state.update(changes)
+    if changed:
+        daw.record_device_cc(amsynth_link.AMSYNTH_ALIAS, [(amsynth_params.message(k, v)) for k, v in changed.items()])
+        _sound_changed()                       # le manopole si salvano con scene e brani
+        origin = data.get('origin')
+        _amsynth_changed(changed, origin[:40] if isinstance(origin, str) else '')
+    return jsonify(ok(values=amsynth_state.values(), **_amsynth_presets_body()))
+
+
+@app.route('/api/amsynth/presets', methods=['POST'])
+def api_amsynth_preset_save():
+    """{name}: salva le manopole della Amsynth come preset tuo. Un nome gia' usato (maiuscole a parte)
+    sostituisce quel preset."""
+    data = request.get_json(silent=True)
+    name = data.get('name') if isinstance(data, dict) else None
+    with _amsynth_presets_lock:
+        user, nxt = amsynth_presets.read_user(AMSYNTH_PRESETS_FILE)
+        user, nxt, entry, bad = amsynth_presets.save_user(user, nxt, name, amsynth_state.values())
+        if bad:
+            return _respond(err('BAD_REQUEST', bad, {'field': 'name'}))
+        try:
+            amsynth_presets.write_user(AMSYNTH_PRESETS_FILE, user, nxt)
+        except OSError as e:
+            return _respond(err('DISK_ERROR', 'preset non salvato: %s' % e))
+    body = _amsynth_presets_body(user)
+    socketio.emit('amsynth_presets', body)
+    return jsonify(ok(id='u:%d' % entry['id'], **body))
+
+
+@app.route('/api/amsynth/presets/<pid>', methods=['DELETE'])
+def api_amsynth_preset_delete(pid):
+    """Cancella uno dei tuoi ("u:<n>"); il numero non torna in uso."""
+    with _amsynth_presets_lock:
+        user, nxt = amsynth_presets.read_user(AMSYNTH_PRESETS_FILE)
+        keep = amsynth_presets.delete_user(user, pid)
+        if keep is None:
+            return _respond(err('NOT_FOUND', 'preset sconosciuto', {'field': 'id'}))
+        try:
+            amsynth_presets.write_user(AMSYNTH_PRESETS_FILE, keep, nxt)
+        except OSError as e:
+            return _respond(err('DISK_ERROR', 'preset non cancellato: %s' % e))
+    body = _amsynth_presets_body(keep)
+    socketio.emit('amsynth_presets', body)
+    return jsonify(ok(**body))
+
+
 # ── Chitarra classica: comandi e preset (come la Solina: /api/cguitar) ──
 GUITAR_PRESETS_FILE = '/home/matteo/matsynth_web/{}_presets.json'   # i tuoi preset, un file per chitarra
 _guitar_presets_lock = threading.Lock()
@@ -4857,6 +5026,34 @@ def api_part_get(t):
     return jsonify(ok(part=part, runtime=router.part_runtime(t, part)))
 
 
+def _parts_capture(ids):
+    return {t: router.get_part(t) for t in ids}
+
+
+def _parts_restore(parts):
+    """Annulla/Ripristina di un cambio di strumento: la parte torna com'era, come un PATCH ma senza reset dei controlli."""
+    done = []
+    for t, saved in parts.items():
+        current = router.get_part(t)
+        if saved == current:
+            continue
+        if _guitar_busy_track(t, current, saved) is not None:
+            continue                     # la Classica suona gia' su un'altra traccia
+        try:
+            router.apply_part(saved, send='diff', force_sound=saved['destination']['kind'] == 'internal')
+            save_part(saved)
+            done.append(t)
+        except (midi_router.RouterError, OSError) as e:
+            print(f"[Parti] ripristino della traccia {t + 1} fallito: {e}")
+    if done:
+        _refresh_drums_for_sound()
+        notify_parts_changed(done)
+
+
+daw.parts_capture = _parts_capture
+daw.on_parts_restore = _parts_restore
+
+
 def _guitar_busy_track(t, current, new):
     """La Classica (guitard) ha sei corde sole: una traccia alla volta. -> traccia attiva che la usa gia', o None.
     Le chitarre del SoundFont non hanno limiti."""
@@ -4904,6 +5101,9 @@ def api_part_patch(t):
             applied['warnings'] = [warning]
     except midi_router.RouterError as e:
         return _respond(from_router_error(e))
+    if new['destination'] != current['destination']:
+        # Annulla/Ripristina rimettono lo strumento com'era (la parte di PRIMA, prima del reset dei controlli)
+        daw.push_parts_undo({t: current}, f'Strumento traccia {t + 1}')
     try:
         save_part(new)
     except OSError as e:
@@ -5594,6 +5794,11 @@ def _apply_solina(block):
                                    _solina_send_all, 'SOLINA_NOT_APPLIED', 'Solina')
 
 
+def _apply_amsynth(block):
+    return _apply_instrument_block('amsynth', block, amsynth_enabled, amsynth_state, amsynth_params, _amsynth_changed,
+                                   _amsynth_send_all, 'AMSYNTH_NOT_APPLIED', 'Amsynth')
+
+
 def _apply_guitar(key, block):
     return _apply_instrument_block(key, block, guitar_enabled[key], guitar_state[key], guitar_params.MODELS[key],
                                    functools.partial(_guitar_changed, key), functools.partial(_guitar_send_all, key),
@@ -5642,7 +5847,7 @@ def _capture_scene(scene_id, name, created=None, previous=None):
     elif (previous or {}).get('organ'):
         extras['organ'] = previous['organ']       # salvando a organo spento il suo suono resta
     for key, enabled, state in (('epiano', epiano_enabled, epiano_state), ('solina', solina_enabled, solina_state),
-                                ('dx7', dx7_enabled, dx7_state),
+                                ('dx7', dx7_enabled, dx7_state), ('amsynth', amsynth_enabled, amsynth_state),
                                 *((k, guitar_enabled[k], guitar_state[k]) for k in guitar_params.KEYS)):
         if enabled:
             extras[key] = state.values()
@@ -6148,6 +6353,7 @@ def _apply_sound(sound, preflight, scene=None, reset_controllers=False):
     warnings = [w for w in (kit_warning, _apply_mug73(sound.get('mug73'), sound['parts']),
                             _apply_organ(sound.get('organ')), _apply_epiano(sound.get('epiano')),
                             _apply_solina(sound.get('solina')), _apply_dx7(sound.get('dx7')),
+                            _apply_amsynth(sound.get('amsynth')),
                             *(_apply_guitar(k, sound.get(k)) for k in guitar_params.KEYS)) if w]
     disk = None
     try:
@@ -6278,7 +6484,8 @@ def _stored_sound_block(pid, key):
         if key in guitar_params.KEYS:
             ps.validate_guitar(key, block)
         else:
-            {'epiano': ps.validate_epiano, 'solina': ps.validate_solina, 'dx7': ps.validate_dx7}[key](block)
+            {'epiano': ps.validate_epiano, 'solina': ps.validate_solina, 'dx7': ps.validate_dx7,
+             'amsynth': ps.validate_amsynth}[key](block)
         return block
     except (ps.ContractError, ps.StoreError, KeyError, TypeError, AttributeError):
         return None
@@ -6385,7 +6592,7 @@ def _build_current_project_doc(pid, name, created, source_scene, previous_pid=No
     if organ:
         sound['organ'] = organ
     for key, enabled, state in (('epiano', epiano_enabled, epiano_state), ('solina', solina_enabled, solina_state),
-                                ('dx7', dx7_enabled, dx7_state),
+                                ('dx7', dx7_enabled, dx7_state), ('amsynth', amsynth_enabled, amsynth_state),
                                 *((k, guitar_enabled[k], guitar_state[k]) for k in guitar_params.KEYS)):
         block = state.values() if enabled else _stored_sound_block(previous_pid, key)
         if block:
@@ -6802,7 +7009,7 @@ def handle_mixer_send(data):
     try:
         if not isinstance(data, dict) or isinstance(data.get('n'), bool) or not isinstance(data.get('n'), int):
             return
-        _mixer_fast(data['n'], {k: v for k, v in data.items() if k in ('sends', 'fluid_rev')})
+        _mixer_fast(data['n'], {k: v for k, v in data.items() if k in ('sends', 'fluid_rev', 'fluid_cho')})
     except Exception as e:
         print(f"[WS] mixer_send error: {e}")
 
@@ -6814,7 +7021,7 @@ def handle_effect_update(data):
         etype = str(data['type'])
         if etype not in ALLOWED_EFFECT_TYPES:
             return ack_err('BAD_REQUEST', f'Invalid effect type: {etype}', {'field': 'type'})
-        val = float(data['val'])
+        val = _fluid_fx_value(etype, float(data['val']))
         send_fluid(f"set synth.{etype} {val}")
         save_state(etype, val)
         _sound_changed()
@@ -7175,6 +7382,7 @@ daw.audio_latency_ms = lambda: _audio_cfg['latency_ms']
 daw.audio_peaks = lambda path: threading.Thread(target=_audio_take_peaks, args=(path,), daemon=True).start()
 daw.audio_engine = audio_tracks.AudioEngine(lambda: MATAPE_BIN, on_start=_matape_connect)
 daw.audio_engine.on_aux = lambda: _mixer_aux_ready()
+daw.audio_engine.on_direct = lambda: _mixer_aux_ready()
 daw.audio_engine.on_level = lambda level: socketio.emit('audio_level', {'level': round(level, 3)}, namespace='/')
 
 
@@ -7670,7 +7878,7 @@ def _engine_ready(key):
         socketio.emit('mug73_changed', {'reason': 'sound'})
         return
     _engine_parts(key)
-    send_all = {'epiano': _epiano_send_all, 'solina': _solina_send_all, 'dx7': _dx7_send_all,
+    send_all = {'epiano': _epiano_send_all, 'solina': _solina_send_all, 'dx7': _dx7_send_all, 'amsynth': _amsynth_send_all,
                 'cguitar': functools.partial(_guitar_send_all, 'cguitar')}[key]
     if not send_all():
         print(f'[Motori] Comandi di {key} non tutti inviati')

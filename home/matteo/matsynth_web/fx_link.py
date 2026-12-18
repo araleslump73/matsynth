@@ -28,13 +28,20 @@ UDP_HOST = '127.0.0.1'
 UDP_PORT = 7393
 MAX_INSTANCES = 8
 MAX_REV = fx_types.max_of('rev')  # il riverbero e' la parte pesante: al massimo quattro
-SOURCE_KEYS = ('fluidsynth', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'cguitar', 'matape')    # come jack_routes.SOURCES
+SOURCE_KEYS = ('fluidsynth', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'amsynth', 'cguitar', 'matape')    # come jack_routes.SOURCES
 # Sorgenti "virtuali": i bus ausiliari di matape (porte matape:aux<k>_L/R, send per traccia audio). Nei send di un
 # ritorno stanno a livello 1: il livello vero e' quello della traccia dentro matape. Nome valido per matfx
 # (minuscole, cifre, '_'; fino a 15 caratteri).
 MAX_AUX = 4
 AUX_KEYS = tuple(f'matape_aux{k}' for k in range(MAX_AUX))
 SEND_KEYS = SOURCE_KEYS + AUX_KEYS      # chiavi ammesse in `sends` di un'istanza
+# Sorgenti "virtuali" per traccia audio: `matape_t<id>` = la traccia con quell'id su una porta tutta sua (matape:t<id>_L/R,
+# comando `direct`), cosi' un insert puo' prendere una traccia sola. Stanno solo in `sources` (mai in `routes`: l'uscita e'
+# quella della matrice di `matape`, vedi track_plan). Una traccia che non e' in nessun insert resta nel mix di matape.
+MAX_TRACKS = 8
+TRACK_KEYS = tuple(f'matape_t{k}' for k in range(MAX_TRACKS))
+ALL_SOURCES = SOURCE_KEYS + TRACK_KEYS  # chiavi ammesse in `sources`
+TRACK_DRY = '0,0'                       # "coppia" che non esiste: tiene non vuoto `pairs` di source_plan senza dirette vere
 TYPES = fx_types.ORDER
 MODES = ('insert', 'send')
 _PAIR = re.compile(r'^(\d{1,2}),(\d{1,2})$')
@@ -87,7 +94,7 @@ def clean_name(v):
 
 def make(id_, type_, mode='insert', on=True, params=None, sources=(), sends=None, out=DEFAULT_OUT, name=''):
     return {'id': id_, 'type': type_, 'mode': mode, 'on': on, 'params': _params(type_, params),
-            'sources': [s for s in SOURCE_KEYS if s in sources], 'sends': dict(sends or {}), 'out': out,
+            'sources': [s for s in ALL_SOURCES if s in sources], 'sends': dict(sends or {}), 'out': out,
             'name': clean_name(name)}
 
 
@@ -248,8 +255,9 @@ def add_chain(instances_, routes, chain_id, src='cguitar', links=None):
                  for t in fx_presets.CHAIN_ORDER]
     if not links:
         return None, None, None, 'catena vuota'
-    if src not in SOURCE_KEYS:
+    if src not in ALL_SOURCES:
         return None, None, None, f'sorgente sconosciuta: {src}'
+    routes, track = _with_track(routes, src)
     mine = routes.get(src) if isinstance(routes.get(src), list) else []
     pair = next((p for p in mine if valid_pair(p)), DEFAULT_OUT)
     new = [dict(i, params=dict(i['params']), sources=list(i['sources']), sends=dict(i['sends'])) for i in instances_]
@@ -281,6 +289,8 @@ def add_chain(instances_, routes, chain_id, src='cguitar', links=None):
     direct, inserts = _wires(src, mine, new)
     new_routes = {s: list(routes[s]) for s in SOURCE_KEYS if isinstance(routes.get(s), list)}
     new_routes[src] = _compile(direct, inserts, new)
+    if track:
+        new_routes.pop(src)
     return new, new_routes, [i['id'] for i in made], None
 
 
@@ -298,7 +308,7 @@ def remove(instances_, id_):
             if j['out'] == f'fx:{id_}':
                 j['out'] = gone['out'] if gone['out'] != f"fx:{j['id']}" else DEFAULT_OUT
             if j['id'] == heir and j['mode'] == 'insert':
-                j['sources'] = [s for s in SOURCE_KEYS if s in j['sources'] or s in gone['sources']]
+                j['sources'] = [s for s in ALL_SOURCES if s in j['sources'] or s in gone['sources']]
             rest.append(j)
     return rest, None
 
@@ -345,9 +355,9 @@ def update(instances_, id_, body):
                 return None, None, 'out: una coppia ("1,2") o fx:<id> di un altro effetto'
             new['out'] = v
         elif k == 'sources':
-            if not isinstance(v, list) or any(s not in SOURCE_KEYS for s in v):
+            if not isinstance(v, list) or any(s not in ALL_SOURCES for s in v):
                 return None, None, 'sources: lista di sorgenti note'
-            new['sources'] = [s for s in SOURCE_KEYS if s in v]
+            new['sources'] = [s for s in ALL_SOURCES if s in v]
         elif k == 'sends':
             if not isinstance(v, dict) or any(s not in SEND_KEYS or _level(lv) is None for s, lv in v.items()):
                 return None, None, 'sends: {sorgente: livello da 0 a 1}'
@@ -394,6 +404,42 @@ def final_pair(instances_, inst):
         if inst['id'] in seen:
             return DEFAULT_OUT
         seen.add(inst['id'])
+
+
+def _with_track(routes, src):
+    """Per una traccia audio i collegamenti sono quelli di `matape` (stessa matrice d'uscita): -> (routes con la chiave
+    della traccia, e' una traccia). Chi chiama toglie la chiave dai collegamenti da salvare."""
+    if src in TRACK_KEYS:
+        return dict(routes, **{src: list(routes.get('matape') or [])}), True
+    return routes, False
+
+
+def track_key(track_id):
+    return f'matape_t{track_id}' if isinstance(track_id, int) and 0 <= track_id < MAX_TRACKS else None
+
+
+def separate_tracks(instances_):
+    """Id delle tracce audio che stanno in qualche insert (acceso o spento): escono dalla loro porta, non dal mix."""
+    return sorted({TRACK_KEYS.index(s) for i in instances_ if i['mode'] == 'insert' for s in i['sources'] if s in TRACK_KEYS})
+
+
+def prune_tracks(instances_, track_ids):
+    """Toglie dagli insert le tracce audio che non esistono piu' (`track_ids` = quelle che ci sono). -> istanze (le stesse
+    se non cambia nulla)."""
+    keep = {track_key(t) for t in track_ids}
+    if not any(s in TRACK_KEYS and s not in keep for i in instances_ for s in i['sources']):
+        return instances_
+    return [dict(i, sources=[s for s in i['sources'] if s not in TRACK_KEYS or s in keep]) for i in instances_]
+
+
+def track_plan(src, pairs, instances_):
+    """Come source_plan per una traccia audio con uscita diretta; `pairs` = collegamenti di matape. Se passa da un
+    insert acceso va solo li' (il suo segnale pulito non esce in parallelo), altrimenti va dritta come matape.
+    Niente send per sorgente: la traccia manda ai ritorni dai bus ausiliari di matape."""
+    plan = source_plan(src, [TRACK_DRY], instances_)
+    plan['direct'] = [] if plan['inserts'] else list(pairs)
+    plan['sends'] = []
+    return plan
 
 
 def source_plan(src, pairs, instances_):
@@ -585,7 +631,7 @@ def _endpoint(name, instances_):
     if not isinstance(name, str) or ':' not in name:
         return None
     kind, _, v = name.partition(':')
-    if kind == 'src' and v in SOURCE_KEYS:
+    if kind == 'src' and v in ALL_SOURCES:
         return kind, v
     if kind == 'fx' and v in _by_id(instances_):
         return kind, v
@@ -595,6 +641,17 @@ def _endpoint(name, instances_):
 
 
 def graph_edit(routes, instances_, op, frm, to, level=None):
+    """Come _graph_edit; una traccia audio (`src:matape_t<id>`) ha i collegamenti di matape."""
+    track = frm[4:] if isinstance(frm, str) and frm.startswith('src:') and frm[4:] in TRACK_KEYS else None
+    if track:
+        routes, _ = _with_track(routes, track)
+    new_routes, insts, note, bad = _graph_edit(routes, instances_, op, frm, to, level)
+    if new_routes is not None and track:
+        new_routes.pop(track, None)
+    return new_routes, insts, note, bad
+
+
+def _graph_edit(routes, instances_, op, frm, to, level=None):
     """Un cavo tirato (`op` = 'connect') o tolto ('disconnect') -> (routes, istanze, avviso, None) oppure
     (None, None, None, messaggio). `routes` = {sorgente: [destinazioni]} (jack_routes.routes_view); le liste di
     partenza non cambiano. `level` (0-1) = livello di un send nuovo o cambiato."""
@@ -607,7 +664,7 @@ def graph_edit(routes, instances_, op, frm, to, level=None):
         return None, None, None, f'ingresso sconosciuto: {to}'
     insts = [dict(i, params=dict(i['params']), sources=list(i['sources']), sends=dict(i['sends'])) for i in instances_]
     by = _by_id(insts)
-    keys = [s for s in SOURCE_KEYS if isinstance(routes.get(s), list)]
+    keys = [s for s in ALL_SOURCES if isinstance(routes.get(s), list)]
     wires = {s: _wires(s, routes[s], insts) for s in keys}
     new_routes = {s: list(routes[s]) for s in keys}
     note = None
@@ -646,7 +703,7 @@ def graph_edit(routes, instances_, op, frm, to, level=None):
             if op == 'connect':
                 if src in inst['sources']:
                     return None, None, None, 'gia\' collegato'
-                inst['sources'] = [s for s in SOURCE_KEYS if s in inst['sources'] or s == src]
+                inst['sources'] = [s for s in ALL_SOURCES if s in inst['sources'] or s == src]
                 fp = chain_pair(insts, inst)
                 if inst['on'] and fp in direct:
                     direct = [d for d in direct if d != fp]
@@ -724,7 +781,7 @@ def chain_view(instances_, src):
         return {'entry': None, 'private': [], 'shared': [], 'extra': [], 'pair': None}
     path = _walk(by, entries[0])
     others = set()
-    for s in SOURCE_KEYS:
+    for s in ALL_SOURCES:
         if s != src:
             others |= _reached(instances_, by, s)
     k = next((n for n, iid in enumerate(path) if iid in others), len(path))
@@ -736,7 +793,7 @@ def drawer(instances_):
     """Insert a cui non arriva nessuna sorgente (muti, pronti da mettere in una catena)."""
     by = _by_id(instances_)
     used = set()
-    for s in SOURCE_KEYS:
+    for s in ALL_SOURCES:
         used |= _reached(instances_, by, s)
     return [i['id'] for i in instances_ if i['mode'] == 'insert' and i['id'] not in used]
 
@@ -749,8 +806,9 @@ def edit_chain(instances_, routes, src, order, out=None, insert=None):
     -> (istanze, routes, id creato|None, None) oppure (None, None, None, messaggio)."""
     def no(msg):
         return None, None, None, msg
-    if src not in SOURCE_KEYS:
+    if src not in ALL_SOURCES:
         return no(f'sorgente sconosciuta: {src}')
+    routes, track = _with_track(routes, src)
     if not isinstance(order, list) or any(not isinstance(x, str) for x in order) or len(set(order)) != len(order):
         return no('order: lista di effetti senza doppioni')
     if out is not None and not valid_pair(out):
@@ -801,7 +859,7 @@ def edit_chain(instances_, routes, src, order, out=None, insert=None):
         by[iid]['out'] = 'fx:' + order[k + 1] if k + 1 < len(order) else end
     head = order[0] if order else (shared[0] if shared else None)
     if head:
-        by[head]['sources'] = [s for s in SOURCE_KEYS if s in by[head]['sources'] or s == src]
+        by[head]['sources'] = [s for s in ALL_SOURCES if s in by[head]['sources'] or s == src]
     elif end not in direct:
         direct.append(end)                            # niente pedali: la sorgente va dritta dove usciva la catena
     bad = check(insts)
@@ -812,4 +870,6 @@ def edit_chain(instances_, routes, src, order, out=None, insert=None):
     new_routes[src] = _compile(direct, inserts, insts)
     if len(new_routes[src]) > 8:
         return no('al massimo 8 uscite per sorgente')
+    if track:
+        new_routes.pop(src)
     return insts, new_routes, added, None

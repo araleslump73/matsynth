@@ -63,6 +63,10 @@ class FakeJack:
         p = self.clients.get(client)
         return (p[0], p[1]) if p else None
 
+    def track_ports(self, track):
+        left, right = f'matape:t{track}_L', f'matape:t{track}_R'
+        return (left, right) if left in self.conn and right in self.conn else None
+
     def connections(self, port):
         return set(self.conn.get(port, set()))
 
@@ -103,10 +107,10 @@ class PureTest(unittest.TestCase):
             self.assertFalse(jr.valid_pair(p), p)
 
     def test_view_migrates_old_key_and_keeps_saved(self):
-        self.assertEqual(jr.routes_view({}), {'fluidsynth': ['1,2'], 'mug73': ['1,2'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'dx7': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']})
-        self.assertEqual(jr.routes_view({'mug73_outputs': '3,4'}), {'fluidsynth': ['1,2'], 'mug73': ['3,4'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'dx7': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']})
+        self.assertEqual(jr.routes_view({}), {'fluidsynth': ['1,2'], 'mug73': ['1,2'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'dx7': ['1,2'], 'amsynth': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']})
+        self.assertEqual(jr.routes_view({'mug73_outputs': '3,4'}), {'fluidsynth': ['1,2'], 'mug73': ['3,4'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'dx7': ['1,2'], 'amsynth': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']})
         v = jr.routes_view({'mug73_outputs': '3,4', 'audio_routes': {'fluidsynth': ['5,6', '1,2', '1,2'], 'mug73': ['bad']}})
-        self.assertEqual(v, {'fluidsynth': ['1,2', '5,6'], 'mug73': ['3,4'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'dx7': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']})
+        self.assertEqual(v, {'fluidsynth': ['1,2', '5,6'], 'mug73': ['3,4'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'dx7': ['1,2'], 'amsynth': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']})
         self.assertEqual(jr.routes_view({'audio_routes': {'mug73': []}})['mug73'], [])
 
     def test_on_demand_source_absent_is_not_missing(self):
@@ -114,6 +118,33 @@ class PureTest(unittest.TestCase):
         j = FakeJack(clients={'fluidsynth': ['fluidsynth:left', 'fluidsynth:right']})
         res = jr.apply({'fluidsynth': ['1,2'], 'matape': ['1,2']}, jack_factory=j)
         self.assertEqual((res['missing'], res['errors']), ([], []))
+
+    def test_track_with_direct_output_goes_only_through_its_effects(self):
+        # traccia 1 di matape ha l'uscita diretta (matape:t1_L/R) e un compressore solo suo; il resto resta nel mix
+        j = FakeJack(matfx=True, clients={'matape': ['matape:out_L', 'matape:out_R']})
+        j.conn.update({'matape:t1_L': set(), 'matape:t1_R': set()})
+        comp = fx_link.make('comp1', 'comp', 'insert', True, sources=['matape_t1'], out='3,4')
+        res = apply({'matape': ['1,2']}, j, fx=[comp])
+        self.assertEqual(res['errors'], [])
+        self.assertEqual(j.conn['matape:t1_L'], {'matfx:comp1_in_L'})          # solo nell'effetto, mai dritta
+        self.assertEqual(j.conn['matape:t1_R'], {'matfx:comp1_in_R'})
+        self.assertEqual(j.conn['matape:out_L'], {P(1)})                       # il resto: la matrice di sempre
+        self.assertEqual(j.conn['matfx:comp1_out_L'], {P(3)})                  # e l'effetto esce dove dice lui
+        comp = dict(comp, on=False)                                            # effetto spento: la traccia va dritta come matape
+        apply({'matape': ['1,2']}, j, fx=[comp])
+        self.assertEqual(j.conn['matape:t1_L'], {P(1)})
+        res = apply({'matape': ['1,2']}, j, fx=[fx_link.make('comp1', 'comp', 'insert', True, sources=['matape_t1'])])
+        j2 = FakeJack(matfx=True, clients={'matape': ['matape:out_L', 'matape:out_R']})            # porte dirette non ancora nate
+        self.assertEqual(apply({'matape': ['1,2']}, j2, fx=[comp])['errors'], [])
+
+    def test_direct_hook_gets_the_tracks_that_have_effects(self):
+        got = []
+        old, jr.on_direct = jr.on_direct, got.append
+        self.addCleanup(setattr, jr, 'on_direct', old)
+        j = FakeJack(matfx=True)
+        apply({}, j, fx=[fx_link.make('eq1', 'eq', sources=['matape_t3', 'matape_t0'])])
+        apply({}, j, fx=None)                                                   # senza effetti non si tocca matape
+        self.assertEqual(got, [[0, 3]])
 
     def test_update_validation(self):
         self.assertEqual(jr.routes_update({'mug73': ['5,6', '3,4']}), ({'mug73': ['3,4', '5,6']}, None))

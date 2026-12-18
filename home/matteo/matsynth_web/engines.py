@@ -1,4 +1,4 @@
-"""Motori audio a richiesta: Mug-73, organo, piano elettrico, Solina, DX7 e chitarra classica.
+"""Motori audio a richiesta: Mug-73, organo, piano elettrico, Solina, DX7, Amsynth e chitarra classica.
 
 Un motore parte quando una traccia attiva lo usa come destinazione e si ferma LINGER_S secondi dopo che nessuna
 traccia lo usa piu'. JACK, FluidSynth e matfx restano di startfluid.sh. Cosa mandare a un motore appena partito
@@ -14,6 +14,7 @@ import subprocess
 import threading
 import time
 
+import amsynth_params
 import audio_cards
 import guitar_link
 import organ_link
@@ -29,19 +30,25 @@ BINARIES = {
     'epiano': '/home/matteo/epiano/epianod',
     'solina': '/home/matteo/solina/solinad',
     'dx7': '/home/matteo/dx7/dx7d',
+    'amsynth': '/home/matteo/amsynth/amsynth',
     'cguitar': guitar_link.GUITAR_BIN,
 }
 # nomi dei processi (/proc/<pid>/comm), nell'ordine in cui si fermano
 PROCESSES = {
-    'mug73': ('mug73d',), 'epiano': ('epianod',), 'solina': ('solinad',), 'dx7': ('dx7d',),
+    'mug73': ('mug73d',), 'epiano': ('epianod',), 'solina': ('solinad',), 'dx7': ('dx7d',), 'amsynth': ('amsynth',),
     'cguitar': ('guitard',), 'organ': ('setBfree', 'a2jmidid'),
 }
 LOGS = {
     'mug73': '/tmp/mug73d.log', 'epiano': '/tmp/epianod.log', 'solina': '/tmp/solinad.log',
-    'dx7': '/tmp/dx7d.log', 'cguitar': '/tmp/guitard-classical.log', 'organ': organ_link.LOG_PATH,
+    'dx7': '/tmp/dx7d.log', 'amsynth': '/tmp/amsynth.log', 'cguitar': '/tmp/guitard-classical.log', 'organ': organ_link.LOG_PATH,
 }
 KEYS = tuple(PROCESSES)
 _OUT_1_2 = 'system:playback_1,system:playback_2'
+AMSYNTH_HOME = '/home/matteo/amsynth/home'        # HOME di amsynth: config, controllers e banco stanno qui, non in ~
+AMSYNTH_POLYPHONY = 8
+# un solo preset "vuoto": amsynth carica il preset 0 all'avvio, e quello di fabbrica avrebbe riverbero e volume suoi
+_AMSYNTH_BANK = 'amSynth\n<preset> <name> MatSynth\n'
+_AMSYNTH_CONFIG = 'midi_driver alsa\naudio_driver jack\nmidi_channel 0\npolyphony %d\n' % AMSYNTH_POLYPHONY
 
 
 def installed(jack_ok, which=shutil.which, executable=lambda p: os.access(p, os.X_OK)):
@@ -52,6 +59,33 @@ def installed(jack_ok, which=shutil.which, executable=lambda p: os.access(p, os.
     if which('setBfree') and which('a2jmidid'):
         keys.add('organ')
     return frozenset(keys)
+
+
+def _write_if_changed(path, text):
+    try:
+        with open(path, encoding='utf-8') as f:
+            if f.read() == text:
+                return
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def _amsynth_argv(home=AMSYNTH_HOME):
+    """Scrive i file di amsynth (controllers dalla tabella dei comandi, config, banco di un preset) e ritorna la riga
+    di comando: senza interfaccia (-x), MIDI ALSA, audio JACK, nessun collegamento automatico (li fa jack_routes)."""
+    cfg = home + '/.config/amsynth'
+    _write_if_changed(cfg + '/controllers', amsynth_params.controllers_file())
+    _write_if_changed(cfg + '/config', _AMSYNTH_CONFIG)
+    bank = home + '/.local/share/amsynth/banks/matsynth'
+    _write_if_changed(bank, _AMSYNTH_BANK)
+    _write_if_changed(home + '/.local/share/amsynth/banks/default', _AMSYNTH_BANK)     # evita il messaggio d'errore
+    return ['env', 'HOME=' + home, BINARIES['amsynth'], '-x', '-m', 'alsa', '-a', 'jack', '-n', 'Amsynth', '-c', '0',
+            '-p', str(AMSYNTH_POLYPHONY), '-b', bank, '--jack_autoconnect=false']
 
 
 def commands(key, state):
@@ -68,6 +102,8 @@ def commands(key, state):
         # setBfree ha solo JACK MIDI: a2jmidid (-e: anche le porte del kernel) gli porta "Midi Through"
         return [(['a2jmidid', '-e'], '/tmp/a2jmidid.log', 2.0),
                 ([organ_link.binary()] + organ_link.DEFAULT_ARGV[1:], log, 0)]
+    if key == 'amsynth':
+        return [(_amsynth_argv(), log, 0)]
     argv = [BINARIES[key], '--jack-connect', _OUT_1_2]
     if key == 'cguitar':
         argv[1:1] = ['--model', 'classical']

@@ -139,7 +139,7 @@ class RouterTwoInstrumentsTest(_AppCase):
 
 class InstrumentMidiRouteTest(_AppCase):
     def test_learn_assign_reset(self):
-        for inst in ('dx7', 'epiano', 'solina', 'mug73'):
+        for inst in ('dx7', 'epiano', 'solina', 'amsynth', 'mug73'):
             self.addCleanup(self.app.cc_learns[inst].reset)
         r = self.client.post('/api/dx7/midi', json={'learn': 'resonance'})
         self.assertEqual(r.get_json()['learning'], 'resonance')

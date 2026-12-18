@@ -5,15 +5,19 @@ from unittest import mock
 
 import helpers  # noqa: F401  (sys.path verso home/matteo/matsynth_web)
 
+import amsynth_link
+import amsynth_params
 import epiano_link
 import epiano_params
+import midi_router
 import project_store as ps
 import solina_link
 import solina_params
 from test_persistence_app import _AppCase, _external_part
 
 KINDS = (('epiano', epiano_link.EPIANO_ALIAS, epiano_params, epiano_link.EpianoState, 'EPIANO_NOT_APPLIED'),
-         ('solina', solina_link.SOLINA_ALIAS, solina_params, solina_link.SolinaState, 'SOLINA_NOT_APPLIED'))
+         ('solina', solina_link.SOLINA_ALIAS, solina_params, solina_link.SolinaState, 'SOLINA_NOT_APPLIED'),
+         ('amsynth', amsynth_link.AMSYNTH_ALIAS, amsynth_params, amsynth_link.AmsynthState, 'AMSYNTH_NOT_APPLIED'))
 
 
 class ValidateTest(unittest.TestCase):
@@ -151,6 +155,37 @@ class RecordTest(_AppCase):
             finally:
                 daw._rec_tracks = None
             a.router.apply_part(_external_part(2, 0, alias='mug73'), send='none')
+
+
+class InstrumentUndoTest(_AppCase):
+    """Il cambio di strumento di una traccia e' un passo di Annulla/Ripristina."""
+
+    def _dest(self, t):
+        return self.app.router.get_part(t)['destination']
+
+    def test_undo_and_redo_put_the_instrument_back(self):
+        a = self.app
+        a.router.apply_part(dict(midi_router.default_part(9), sound={'bank': 128, 'program': 0, 'name': None}), send='none')
+        before = self._dest(9)
+        r = self.client.patch('/api/parts/9', json={'destination': {'kind': 'external', 'device_alias': 'amsynth', 'channel': 9}})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertEqual(self._dest(9)['device_alias'], 'amsynth')
+        state = self.client.get('/api/daw/state').get_json()['data']
+        self.assertTrue(state['can_undo'])
+        self.assertEqual(state['undo_label'], 'Strumento traccia 10')
+        self.assertEqual(self.client.post('/api/daw/undo').status_code, 200)
+        self.assertEqual(self._dest(9), before)
+        self.assertEqual(a.router.get_part(9)['sound']['bank'], 128)
+        self.assertEqual(self.client.post('/api/daw/redo').status_code, 200)
+        self.assertEqual(self._dest(9)['device_alias'], 'amsynth')
+
+    def test_volume_change_is_not_an_undo_step_and_clip_undo_keeps_instrument(self):
+        self.client.patch('/api/parts/3', json={'cc': {'7': 90}})
+        self.assertFalse(self.client.get('/api/daw/state').get_json()['data']['can_undo'])
+        self.client.patch('/api/parts/3', json={'destination': {'kind': 'external', 'device_alias': 'amsynth', 'channel': 3}})
+        self.app.daw.push_parts_undo({}, 'x')       # un passo senza parti (come una modifica di clip)
+        self.client.post('/api/daw/undo')
+        self.assertEqual(self._dest(3)['device_alias'], 'amsynth')
 
 
 if __name__ == '__main__':

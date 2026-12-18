@@ -66,7 +66,17 @@ typedef struct {
     _Atomic float send[TAPE_SLOTS][TAPE_AUX];       /* livello verso il bus (0..1), dopo volume ed EQ; 0 = niente */
     float send_now[TAPE_SLOTS][TAPE_AUX];           /* livello applicato (lato audio), per le rampe */
     eq_t eq[TAPE_SLOTS];                            /* si imposta con eq_set */
-    uint32_t deficit;                               /* (lato audio) fotogrammi mancati da scartare per restare a tempo */
+    float *dir[TAPE_SLOTS * 2];                     /* (lato audio) uscita diretta L/R della traccia in questo periodo: la
+                                                     * imposta chi chiama prima di mixare; NULL = nel mix l/r */
+    /* Ascolto dell'ingresso (traccia armata): passa per volume, EQ e send della traccia `in_slot`. EQ a parte (stessi
+     * valori di eq[]): la traccia puo' suonare anche le sue clip nello stesso momento. */
+    atomic_int in_slot;                             /* traccia che ascolta l'ingresso, -1 = nessuna */
+    atomic_int in_stereo;                           /* 0 = mono: in_L su entrambi i lati */
+    int in_cur;                                     /* (lato audio) traccia in ascolto al periodo prima */
+    float in_now;                                   /* (lato audio) volume applicato all'ingresso, per le rampe */
+    float in_send_now[TAPE_AUX];
+    eq_t in_eq[TAPE_SLOTS];
+    uint32_t deficit;                              /* (lato audio) fotogrammi mancati da scartare per restare a tempo */
     atomic_ulong underruns;                         /* fotogrammi suonati come silenzio perche' il disco era in ritardo */
     int16_t io[TAPE_CHUNK * 2];                     /* appoggio della lettura (lato disco) */
 } tape_t;
@@ -78,7 +88,10 @@ static inline int tape_init(tape_t *t) {
         atomic_store(&t->gain[i], 1.0f);
         t->now[i] = 1.0f;
         eq_init(&t->eq[i]);
+        eq_init(&t->in_eq[i]);
     }
+    atomic_store(&t->in_slot, -1);
+    t->in_cur = -1;
     return t->ring ? 0 : -1;
 }
 
@@ -308,12 +321,13 @@ static inline void tape_mix_aux(tape_t *t, float *l, float *r, uint32_t n, float
             continue;
         }
         float step = (target - g) / (float)n, m = master0, mstep = (master1 - master0) / (float)n;
+        float *ol = t->dir[2 * i] ? t->dir[2 * i] : l, *or_ = t->dir[2 * i] ? t->dir[2 * i + 1] : r;   /* uscita diretta o mix */
         if (!sending && eq_idle(&t->eq[i])) {                           /* EQ piatto, niente send: somma diretta */
             for (uint32_t j = 0; j < k; j++) {
                 const int16_t *f = t->ring + (size_t)((tail + j) & (TAPE_RING_FRAMES - 1)) * TAPE_WIDTH;
                 float v = g * m * (1.0f / 32768.0f);
-                l[j] += v * f[2 * i];
-                r[j] += v * f[2 * i + 1];
+                ol[j] += v * f[2 * i];
+                or_[j] += v * f[2 * i + 1];
                 g += step;
                 m += mstep;
             }
@@ -331,8 +345,8 @@ static inline void tape_mix_aux(tape_t *t, float *l, float *r, uint32_t n, float
             if (!flat) eq_process(&t->eq[i], el, er, el, er, c);
             for (uint32_t j = 0; j < c; j++) {
                 float v = g * m;
-                l[done + j] += v * el[j];
-                r[done + j] += v * er[j];
+                ol[done + j] += v * el[j];
+                or_[done + j] += v * er[j];
                 g += step;
                 m += mstep;
             }
@@ -359,6 +373,73 @@ static inline void tape_mix_aux(tape_t *t, float *l, float *r, uint32_t n, float
     if (k < n) {
         t->deficit += n - k;
         atomic_fetch_add(&t->underruns, n - k);
+    }
+}
+
+/* Ascolto dell'ingresso: SOMMA in l/r (e nei bus aux come tape_mix_aux) l'ingresso il/ir per volume, EQ e send della
+ * traccia in_slot, a trasporto fermo o in moto. Rampe su volume e send: armare o disarmare non fa scatti (si parte e si
+ * finisce da zero). il/ir non devono coincidere con l/r. */
+static inline void tape_input(tape_t *t, const float *il, const float *ir, float *l, float *r, uint32_t n,
+                              float *const *aux, int n_aux) {
+    int slot = atomic_load(&t->in_slot);
+    if (slot < -1 || slot >= TAPE_SLOTS) slot = -1;
+    if (n_aux > TAPE_AUX) n_aux = TAPE_AUX;
+    int cur = t->in_cur;
+    if (cur >= 0 && slot != cur && t->in_now == 0.0f) {             /* la vecchia traccia e' sfumata: si cambia */
+        eq_clear_state(&t->in_eq[cur]);
+        for (int b = 0; b < TAPE_AUX; b++) t->in_send_now[b] = 0.0f;
+        t->in_cur = cur = -1;
+    }
+    if (cur < 0) {
+        if (slot < 0) return;                                       /* niente in ascolto: zero cicli */
+        t->in_cur = cur = slot;
+        t->in_now = 0.0f;
+        eq_snap(&t->in_eq[cur]);
+    }
+    /* finche' la traccia e' quella giusta si va al suo volume; altrimenti si sfuma a zero (poi si cambia) */
+    int live = slot == cur;
+    float g = t->in_now, target = live ? atomic_load(&t->gain[cur]) : 0.0f;
+    float step = (target - g) / (float)n;
+    t->in_now = target;
+    float s0[TAPE_AUX], sstep[TAPE_AUX];
+    int sending = 0;
+    for (int b = 0; b < TAPE_AUX; b++) {
+        float st = live ? atomic_load(&t->send[cur][b]) : 0.0f;
+        s0[b] = t->in_send_now[b];
+        sstep[b] = (st - s0[b]) / (float)n;
+        t->in_send_now[b] = st;
+        if (b < n_aux && (st > 0.0f || s0[b] > 0.0f)) sending = 1;
+    }
+    if (g == 0.0f && target == 0.0f && !sending) {
+        eq_clear_state(&t->in_eq[cur]);
+        return;
+    }
+    const float *src_r = atomic_load(&t->in_stereo) ? ir : il;
+    float *ol = t->dir[2 * cur] ? t->dir[2 * cur] : l, *or_ = t->dir[2 * cur] ? t->dir[2 * cur + 1] : r;
+    float el[TAPE_EQ_BLOCK], er[TAPE_EQ_BLOCK];
+    for (uint32_t done = 0; done < n;) {
+        uint32_t c = n - done < TAPE_EQ_BLOCK ? n - done : TAPE_EQ_BLOCK;
+        memcpy(el, il + done, c * sizeof *el);
+        memcpy(er, src_r + done, c * sizeof *er);
+        if (!eq_idle(&t->in_eq[cur])) eq_process(&t->in_eq[cur], el, er, el, er, c);
+        float gg = g;
+        for (uint32_t j = 0; j < c; j++) {
+            ol[done + j] += g * el[j];
+            or_[done + j] += g * er[j];
+            g += step;
+        }
+        if (sending)
+            for (int b = 0; b < n_aux; b++) {
+                if (s0[b] <= 0.0f && s0[b] + sstep[b] * (float)n <= 0.0f) continue;
+                float *al = aux[2 * b] + done, *ar = aux[2 * b + 1] + done, gb = gg;
+                for (uint32_t j = 0; j < c; j++) {
+                    float v = gb * (s0[b] + sstep[b] * (float)(done + j));
+                    al[j] += v * el[j];
+                    ar[j] += v * er[j];
+                    gb += step;
+                }
+            }
+        done += c;
     }
 }
 

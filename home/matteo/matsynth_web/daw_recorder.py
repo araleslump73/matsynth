@@ -19,6 +19,7 @@ import midi_router
 import epiano_link
 import mug73_link
 import solina_link
+import amsynth_link
 import guitar_params
 import dx7_link
 import mug73_params
@@ -114,6 +115,8 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
         # Hook "contenuto del progetto cambiato" (sez. 5.6), collegato da app.py
         # a project_store.ProjectState.mark_dirty. Chiamato fuori dal lock.
         self.on_content_change = None
+        self.parts_capture = None           # app.py: ids -> {id: parte di adesso}
+        self.on_parts_restore = None        # app.py: {id: parte} -> rimette lo strumento
 
         # Tempo del brano (tempo_map.py): una map a gradini; senza traccia Tempo ha un solo punto. Il BPM "del brano"
         # (`bpm`, proprieta') e' il tempo a beat 0. Battiti <-> secondi SEMPRE con self.tempo.b2s / s2b.
@@ -814,7 +817,8 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
             self._rec_mug73_last = {}
             self._rec_mug73_part = self._first_mug73_part(recording_channels)
             self._rec_device_part = {a: self._first_device_part(recording_channels, a)
-                                     for a in (epiano_link.EPIANO_ALIAS, solina_link.SOLINA_ALIAS, dx7_link.DX7_ALIAS)
+                                     for a in (epiano_link.EPIANO_ALIAS, solina_link.SOLINA_ALIAS, dx7_link.DX7_ALIAS,
+                                               amsynth_link.AMSYNTH_ALIAS)
                                      + guitar_params.KEYS}
             self.is_recording = True
             self.stop_event.clear()
@@ -1571,7 +1575,15 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
         'import_midi': 'Importa MIDI',
     }
 
-    def _push_undo(self, transport=False, label=None):
+    def push_parts_undo(self, parts, label):
+        """Un cambio di strumento (parte del router) diventa un passo di Annulla. `parts` = {traccia: parte com'era
+        PRIMA}: undo() la rimette (via `on_parts_restore`) e prepara il Ripristina con quella di adesso
+        (`parts_capture`). Solo gli snapshot che portano `parts` toccano le parti: Annulla di una clip non cambia
+        lo strumento."""
+        with self._edit():
+            self._push_undo(label=label, parts=parts)
+
+    def _push_undo(self, transport=False, label=None, parts=None):
         """Salva snapshot nello stack undo. Chiamare PRIMA dell'operazione
         distruttiva e DOPO la validazione (A21), sotto _edit(). Incrementa la
         revisione (sez. 6.6) e marca il progetto modificato (5.6)."""
@@ -1588,6 +1600,8 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
             label = self._UNDO_LABELS.get(sys._getframe(1).f_code.co_name, 'Modifica')
         snap = self._take_snapshot(transport)
         snap['label'] = label
+        if parts is not None:
+            snap['parts'] = parts
         self._undo_stack.append(snap)
         if len(self._undo_stack) > self._MAX_UNDO:
             self._undo_stack.pop(0)
@@ -1630,6 +1644,24 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
         self._density_dirty = True
         self._emit_state_change()
 
+    def _parts_step(self, snap, other):
+        """Se il passo e' un cambio di strumento, lo snapshot opposto (Ripristina/Annulla) porta le stesse parti
+        com'erano ORA. -> le parti da rimettere (None se il passo non ne ha)."""
+        parts = snap.get('parts')
+        if parts is None:
+            return None
+        cap = self.parts_capture
+        other['parts'] = cap(list(parts)) if cap else {}
+        return parts
+
+    def _restore_parts(self, parts):
+        """Fuori dal lock DAW: il router prende i suoi lock e parla con i motori."""
+        if parts and self.on_parts_restore:
+            try:
+                self.on_parts_restore(parts)
+            except Exception as e:
+                print(f"[DAW] ripristino strumento fallito: {e}")
+
     def undo(self):
         """Annulla l'ultima operazione distruttiva."""
         before = self._audible_snapshot()
@@ -1641,9 +1673,11 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
             snap = self._undo_stack.pop()
             redo_snap = self._take_snapshot('transport' in snap)
             redo_snap['label'] = snap.get('label', 'Modifica')
+            parts = self._parts_step(snap, redo_snap)
             self._redo_stack.append(redo_snap)
             self._restore_snapshot(snap)
         self._release_silenced(before)
+        self._restore_parts(parts)
         return True
 
     def redo(self):
@@ -1657,9 +1691,11 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
             snap = self._redo_stack.pop()
             undo_snap = self._take_snapshot('transport' in snap)
             undo_snap['label'] = snap.get('label', 'Modifica')
+            parts = self._parts_step(snap, undo_snap)
             self._undo_stack.append(undo_snap)
             self._restore_snapshot(snap)
         self._release_silenced(before)
+        self._restore_parts(parts)
         return True
 
     # ──────────────────────────────────────────────────────────────────

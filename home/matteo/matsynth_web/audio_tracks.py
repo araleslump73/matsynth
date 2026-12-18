@@ -353,6 +353,10 @@ class AudioEngine:
     aux_wanted = 0
     sends_wanted = None                             # {(traccia, bus): 0..1}
     on_aux = None                                   # chiamata (senza argomenti) quando i bus di matape sono registrati
+    # Uscite dirette: tracce (bit i = traccia i) che escono dalle porte matape:t<i>_L/R invece che nel mix, per passare
+    # da effetti solo loro (fx_link.separate_tracks). Le imposta app.py.
+    direct_wanted = 0
+    on_direct = None                                # chiamata quando le porte dirette sono registrate
 
     def __init__(self, binary, spawn=subprocess.Popen, on_start=None, clock=time.monotonic):
         self._binary, self._spawn, self._on_start, self._clock = binary, spawn, on_start, clock
@@ -373,6 +377,8 @@ class AudioEngine:
         self._eqs = {}
         self._aux_sent = 0                          # matape parte senza bus ausiliari
         self._aux_acked = 0
+        self._direct_sent = 0                       # matape parte senza uscite dirette
+        self._direct_acked = 0
         self._sends_sent = {}
         self._monitor = False
         self._click_sent = (1.0, 0)                 # matape parte cosi'
@@ -455,6 +461,10 @@ class AudioEngine:
                     with self._ack:
                         self._aux_acked = int(parts[1])
                         self._ack.notify_all()
+                elif parts[0] == 'direct' and len(parts) >= 2:
+                    with self._ack:
+                        self._direct_acked = int(parts[1])
+                        self._ack.notify_all()
                 elif parts[0] == 'level' and len(parts) >= 2:
                     self.level = float(parts[1])
                     if self.on_level:
@@ -528,7 +538,9 @@ class AudioEngine:
 
     def sync(self, wanted, position, loop=None, monitor=False):
         """`wanted` come da `desired()`; `monitor`: una traccia e' armata (matape deve girare e misurare
-        l'ingresso). Senza niente da fare matape si chiude (la sua memoria torna libera)."""
+        l'ingresso). Come `monitor_of()` -> (traccia, guadagno, eq, canali) matape fa anche SENTIRE l'ingresso,
+        con volume, EQ e send di quella traccia (e quindi con i suoi effetti). Senza niente da fare matape si chiude
+        (la sua memoria torna libera)."""
         with self._lock:
             if not wanted and not monitor and not self.recording and not self.click_wanted:
                 if self._proc is not None:
@@ -538,9 +550,11 @@ class AudioEngine:
             if not self._start():
                 return
             self._sync_click()
-            if monitor != self._monitor and self._send(f'monitor {int(monitor)}'):
-                self._monitor = monitor
-                if not monitor:
+            mon = (monitor[0], monitor[3]) if isinstance(monitor, tuple) else bool(monitor)
+            line = f'monitor 1 {mon[0]} {mon[1]}' if isinstance(mon, tuple) else f'monitor {int(mon)}'
+            if mon != self._monitor and self._send(line):
+                self._monitor = mon
+                if not mon:
                     self.level = 0.0
             if not self.playing:
                 for slot in sorted(set(self._clips) - set(wanted)):
@@ -557,10 +571,13 @@ class AudioEngine:
                             return
                     self._clips[slot] = clips
                     self._armed = None
-            for slot, (_clips, g, *rest) in sorted(wanted.items()):
+            levels = {slot: (g, rest[0] if rest else FLAT_EQ) for slot, (_clips, g, *rest) in wanted.items()}
+            if isinstance(monitor, tuple):                  # la traccia armata, anche senza clip
+                levels[monitor[0]] = (monitor[1], monitor[2] or FLAT_EQ)
+            for slot, (g, eq) in sorted(levels.items()):
                 if self._gains.get(slot) != g and self._send(f'gain {slot} {g:.4f}'):
                     self._gains[slot] = g
-                eq = rest[0] if rest else FLAT_EQ           # matape parte piatto
+                # (matape parte con volume 1 ed EQ piatto)
                 if self._eqs.get(slot, FLAT_EQ) != eq and self._send(f'eq {slot} {eq[0]} {eq[1]} {eq[2]}'):
                     self._eqs[slot] = eq
             self._sync_sends()
@@ -576,6 +593,14 @@ class AudioEngine:
         lock, in un thread): i collegamenti JACK verso matfx vanno rifatti."""
         if not self.alive():
             return
+        if self.direct_wanted != self._direct_sent:
+            mask = self.direct_wanted
+            if not self._send(f'direct {mask}'):
+                return
+            self._direct_sent = mask
+            hook = self.on_direct
+            if hook is not None and mask:
+                threading.Thread(target=self._after_direct, args=(hook, mask), daemon=True).start()
         wanted = self.aux_wanted
         if wanted != self._aux_sent:
             if not self._send(f'aux {wanted}'):
@@ -604,6 +629,25 @@ class AudioEngine:
             hook()
         except Exception as e:
             print(f'[audio_tracks] bus aux non collegati: {e}')
+
+    def _after_direct(self, hook, mask):
+        """Aspetta (poco) la conferma `direct m` e avvisa: le porte matape:t<i> esistono."""
+        with self._ack:
+            self._ack.wait_for(lambda: self._direct_acked == mask or not self.alive(), 2.0)
+        try:
+            hook()
+        except Exception as e:
+            print(f'[audio_tracks] uscite dirette non collegate: {e}')
+
+    def set_direct(self, mask):
+        """Tracce con uscita propria (maschera di bit); matape le registra subito se gira (altrimenti alla partenza)."""
+        mask = int(mask) & 0xFF
+        with self._lock:
+            if mask == self.direct_wanted:
+                return False
+            self.direct_wanted = mask
+            self._sync_sends()
+            return True
 
     def set_sends(self, aux, levels):
         """Bus voluti e livelli {(traccia, bus): 0..1}; li manda subito se matape gira (altrimenti alla partenza).
@@ -1182,8 +1226,8 @@ class AudioTracksMixin:
             engine.click_wanted = self._click_wanted()
             engine.click_cfg = (round(float(self.click_cfg['volume']), 3), beat_click.SOUNDS.index(self.click_cfg['sound']))
             wanted = desired(self.audio_tracks, self._any_solo, self.audio_dir)
-            armed = self.audio_record_ready()
-            engine.sync(wanted, self.audio_start_position(self.timeline_position), self.audio_loop(), monitor=armed)
+            engine.sync(wanted, self.audio_start_position(self.timeline_position), self.audio_loop(),
+                        monitor=self._audio_monitor())
         except Exception as e:                       # l'audio non deve mai fermare il resto
             print(f'[audio_tracks] allineamento non riuscito: {e}')
 
@@ -1194,6 +1238,16 @@ class AudioTracksMixin:
         self._audio_sync()
         lead = self.audio_engine.prepare(self.audio_start_position(position), self.audio_loop())
         return time.monotonic() + lead
+
+    def _audio_monitor(self):
+        """Traccia armata -> (traccia, guadagno, eq, canali d'ingresso) per matape: l'ingresso si sente subito, con
+        volume, mute/solo, EQ e send della traccia. None se nessuna traccia e' armata."""
+        t = self._audio_find(self.audio_armed) if self.audio_armed is not None else None
+        if t is None:
+            return None
+        eq = t.get('eq')
+        return (t['id'], round(gain(t, self._any_solo), 4), tuple(eq[b] for b in eq_link.BANDS) if eq else None,
+                2 if self.audio_input() == 2 else 1)
 
     def audio_record_ready(self):
         """C'e' una traccia audio armata?"""

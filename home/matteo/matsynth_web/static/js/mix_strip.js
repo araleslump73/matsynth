@@ -62,7 +62,7 @@
     function engineOf(part) {
         var d = part && part.destination;
         if (!d || d.kind !== 'external') return 'pi';
-        var known = ['mug73', 'organ', 'epiano', 'solina', 'dx7', 'cguitar'];
+        var known = ['mug73', 'organ', 'epiano', 'solina', 'dx7', 'amsynth', 'cguitar'];
         if (known.indexOf(d.device_alias) >= 0) return d.device_alias;
         var inAlias = part.input ? part.input.device_alias : null;
         return inAlias && d.device_alias === inAlias ? 'keyboard' : 'external';
@@ -140,16 +140,17 @@
     }
 
     /* Livello di una traccia verso un ritorno. Parti FluidSynth (send_mode 'fluid'): il Riverbero e' il CC91 della parte
-     * (riverbero interno di FluidSynth, `fluid_rev`), l'Eco un livello comune a tutte le parti FluidSynth. */
+     * (riverbero interno di FluidSynth, `fluid_rev`: il ritorno "interno" qui sotto); i ritorni matfx (anche un Reverb)
+     * sono send veri, con un livello comune a tutte le parti FluidSynth. */
     function levelOf(info, r) {
-        if (info && info.send_mode === 'fluid' && r.type === 'rev') return clamp(info.fluid_rev === null || info.fluid_rev === undefined ? 0 : info.fluid_rev, 0, 1);
+        if (r.internal) { var iv = r.cho ? info.fluid_cho : info.fluid_rev; return clamp(iv === null || iv === undefined ? 0 : iv, 0, 1); }
         var s = info && isObj(info.sends) ? info.sends : {};
         return r.id ? clamp(at(s, r.id) || 0, 0, 1) : 0;
     }
     // Corpo del PATCH /api/mixer/track/<n> per un send.
     function sendBody(mode, r, val, fin) {
         var body;
-        if (mode === 'fluid' && r.type === 'rev') body = { fluid_rev: val };
+        if (r.internal) { body = {}; body[r.cho ? 'fluid_cho' : 'fluid_rev'] = val; }
         else if (r.id) { body = { sends: {} }; body.sends[r.id] = val; }
         else body = { return_type: r.type, level: val };
         body.save = !!fin;
@@ -164,28 +165,36 @@
             var msg = { n: n };
             if (body.fluid_rev !== undefined) msg.fluid_rev = body.fluid_rev;
             if (body.sends) msg.sends = body.sends;
-            if (msg.fluid_rev !== undefined || msg.sends) { if (http.push('mixer_send', msg)) return null; }
+            if (body.fluid_cho !== undefined) msg.fluid_cho = body.fluid_cho;
+            if (msg.fluid_rev !== undefined || msg.fluid_cho !== undefined || msg.sends) { if (http.push('mixer_send', msg)) return null; }
         }
         return http.request('PATCH', '/api/mixer/track/' + n, body);
     }
 
     // Il valore segue le altre tracce solo se il livello e' davvero condiviso (non il CC91 delle parti FluidSynth).
-    function sharedFor(mode, r) { return !(mode === 'fluid' && r.type === 'rev'); }
+    function sharedFor(mode, r) { return !r.internal; }
 
     // Vista di una traccia per la riga send: livelli per ritorno, modo, effetti in serie. Senza dati: tutto a zero.
+    // Riverbero interno di FluidSynth: un ritorno "finto" per parte (CC91), solo sulle parti FluidSynth.
+    var INTERNAL = { id: null, type: 'rev', internal: true, name: null, color: '#e0c46a', icon: 'fa-water', exists: true };
+    function internalReturn() { return Object.assign({}, INTERNAL, { name: tx('mixer.rev_interno') }); }
+    // Chorus interno di FluidSynth: lo stesso, sul CC93 della parte (`fluid_cho`).
+    function internalChorus() { return { id: null, type: 'chorus', internal: true, cho: true, name: tx('mixer.cho_interno'), color: '#7fd1c7', icon: 'fa-wave-square', exists: true }; }
     function sendsView(mixer, index) {
         var info = trackInfo(mixer, index), s = info && isObj(info.sends) ? info.sends : {};
         var returns = returnsOf(mixer).map(function (r) {
             return { id: r.id, type: r.type, name: r.name, color: r.color, exists: r.exists, level: levelOf(info, r) };
         });
         var mode = info && info.send_mode || 'engine';
+        if (mode === 'fluid') { var ir = internalReturn(); returns.unshift({ id: null, type: 'rev', internal: true, name: ir.name, color: ir.color, exists: true, level: levelOf(info, ir) });
+            var ic = internalChorus(); returns.splice(1, 0, { id: null, type: 'chorus', internal: true, cho: true, name: ic.name, color: ic.color, exists: true, level: levelOf(info, ic) }); }
         var src = info && info.source || (index >= 16 ? 'matape' : 'fluidsynth');
         return { returns: returns, mode: mode, source: src, shared: info && Array.isArray(info.shared_with) ? info.shared_with : [],
             chain: mode === 'none' || mode === 'audio' ? [] : chainOf(mixer, src), known: !!info };
     }
     // Firma della riga: cambia solo se serve ridisegnare le pastiglie (i livelli si aggiornano senza ricostruire).
     function viewSig(v) {
-        return JSON.stringify([v.mode, v.source, v.shared, v.chain, v.returns.map(function (r) { return [r.id, r.type, r.name, r.exists]; })]);
+        return JSON.stringify([v.mode, v.source, v.shared, v.chain, v.returns.map(function (r) { return [r.id, r.type, r.name, r.exists, !!r.internal, !!r.cho]; })]);
     }
 
     // Send trascinati: un invio ogni 80 ms (misurato sul Pi: ogni PATCH costa CPU all'app; l'orecchio non sente la differenza).
@@ -348,9 +357,9 @@
         var sent = {};                                   // ultimo livello inviato per ritorno durante il trascinamento
         function setSend(r, v, final) {
             var idx = index;
-            coal.push('send:' + idx + ':' + (r.id || r.type), v, { final: final, send: function (val, fin) {
-                var prev = sent[r.id || r.type] === undefined ? r.level : sent[r.id || r.type];
-                sent[r.id || r.type] = fin ? undefined : val;
+            coal.push('send:' + idx + ':' + (r.id || r.type + (r.cho ? '-int' : '')), v, { final: final, send: function (val, fin) {
+                var prev = sent[r.id || r.type + (r.cho ? '-int' : '')] === undefined ? r.level : sent[r.id || r.type + (r.cho ? '-int' : '')];
+                sent[r.id || r.type + (r.cho ? '-int' : '')] = fin ? undefined : val;
                 var req = sendStep(http, idx, view ? view.mode : 'engine', r, val, fin, prev);
                 if (req) req.then(function (res) {
                     if (!res.ok) { say(errText(res), 'error'); return; }
@@ -407,7 +416,7 @@
         };
     }
 
-    return { sendStep: sendStep, SEND_MS: SEND_MS, RETURNS: RETURNS, levelOf: levelOf, sendBody: sendBody, sharedFor: sharedFor, clamp: clamp, pct: pct, arcPath: arcPath, arcPoint: arcPoint, dragValue: dragValue, keyValue: keyValue,
+    return { internalReturn: internalReturn, internalChorus: internalChorus, sendStep: sendStep, SEND_MS: SEND_MS, RETURNS: RETURNS, levelOf: levelOf, sendBody: sendBody, sharedFor: sharedFor, clamp: clamp, pct: pct, arcPath: arcPath, arcPoint: arcPoint, dragValue: dragValue, keyValue: keyValue,
         dblValue: dblValue, engineOf: engineOf, sourceKey: sourceKey, returnsOf: returnsOf, chainOf: chainOf, trackInfo: trackInfo,
         normalize: normalize, mergeDelta: mergeDelta, sendsView: sendsView, viewSig: viewSig, knob: knob, sendsBlock: sendsBlock, _store: store };
 });

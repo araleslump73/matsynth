@@ -11,11 +11,15 @@
  *   eq <traccia> <bassi> <medi> <alti>       dB da -12 a 12; ha effetto subito
  *   aux <n>                                  n = 0..4 bus di send attivi: porte aux<k>_L / aux<k>_R per k < n (le altre
  *                                            non esistono); all'avvio 0. Risponde "aux <n>" a porte pronte
+ *   direct <maschera>                        tracce (bit i = traccia i) con uscita propria: porte t<i>_L / t<i>_R, e la
+ *                                            traccia non e' piu' nel mix out_L/R (volume, EQ, ascolto dell'ingresso e send
+ *                                            restano quelli della traccia). 0 = nessuna; all'avvio 0. Risponde "direct <m>"
  *   send <traccia> <k> <0..1>                livello della traccia verso il bus k (0..3), DOPO volume ed EQ (muta =
  *                                            niente send); ha effetto subito, senza scatti. Il click non va nei bus
  *   loop <inizio> <fine>                     "loop 0 0" = nessun loop
  *   arm <posizione>                          prepara il buffer: il play successivo da li' non aspetta la SD
- *   monitor <0|1>                            misura il livello dell'ingresso
+ *   monitor <0|1> [<traccia> <canali 1|2>]   misura il livello dell'ingresso; con la traccia lo fa anche sentire
+ *                                            (uscita e send con volume, EQ e send di quella traccia), sempre
  *   rec <canali 1|2> <percorso>              il play successivo registra l'ingresso (in_L, e in_R se stereo)
  *   play <istante> <posizione>               "all'istante <istante> di CLOCK_MONOTONIC suona <posizione>"
  *   stop
@@ -30,6 +34,7 @@
  * Standard output:
  *   ready <frequenza> <scarto_us> click      scarto_us = CLOCK_MONOTONIC - orologio di JACK
  *   aux <n>                                  bus di send attivi, dopo il comando aux
+ *   direct <maschera>                        tracce con uscita propria, dopo il comando direct
  *   armed <posizione>
  *   recorded <fotogrammi> <latenza> <frequenza> <picco> <persi>   dopo lo stop di una registrazione; la latenza e'
  *                                            uscita + ingresso in fotogrammi, secondo JACK
@@ -53,6 +58,8 @@ static jack_client_t *g_client;
 static jack_port_t *g_out[2], *g_in[2], *g_click_out;
 static jack_port_t *g_aux[TAPE_AUX][2];     /* bus di send: validi per k < g_aux_n; il comando le (de)registra */
 static atomic_int g_aux_n;                  /* bus attivi, letto dal lato audio */
+static jack_port_t *g_dir[TAPE_SLOTS][2];   /* uscite dirette per traccia: valide per i bit di g_dir_mask */
+static atomic_int g_dir_mask;               /* tracce con uscita diretta, letto dal lato audio */
 static click_t g_click;
 static tape_t g_tape;
 static rec_t g_rec;
@@ -75,6 +82,16 @@ static int process(jack_nframes_t n, void *arg) {
             ax[2 * b + c] = jack_port_get_buffer(g_aux[b][c], n);
             memset(ax[2 * b + c], 0, n * sizeof(float));
         }
+    int dmask = atomic_load(&g_dir_mask);
+    float *dr[TAPE_SLOTS * 2];                                       /* uscite dirette del periodo (NULL = nel mix) */
+    for (int i = 0; i < TAPE_SLOTS; i++) {
+        dr[2 * i] = dr[2 * i + 1] = NULL;
+        if (dmask >> i & 1)
+            for (int c = 0; c < 2; c++) {
+                dr[2 * i + c] = jack_port_get_buffer(g_dir[i][c], n);
+                memset(dr[2 * i + c], 0, n * sizeof(float));
+            }
+    }
     int recording = atomic_load(&g_recording);
     uint32_t from = 0;
     {
@@ -120,6 +137,7 @@ static int process(jack_nframes_t n, void *arg) {
         memset(l, 0, n * sizeof *l);
         memset(r, 0, n * sizeof *r);
     } else if (state == STOPPING) {
+        memcpy(g_tape.dir, dr, sizeof dr);
         tape_mix_aux(&g_tape, l, r, n, 1.0f, 0.0f, ax, n_aux);                     /* un periodo di dissolvenza */
         atomic_store(&g_state, STOPPED);
     } else {
@@ -128,9 +146,12 @@ static int process(jack_nframes_t n, void *arg) {
         if (recording) rec_push(&g_rec, il + from, ir + from, n - from);   /* prima di scrivere l'uscita */
         float *axf[TAPE_AUX * 2];
         for (int b = 0; b < n_aux * 2; b++) axf[b] = ax[b] + from;
+        for (int b = 0; b < TAPE_SLOTS * 2; b++) g_tape.dir[b] = dr[b] ? dr[b] + from : NULL;
         tape_mix_aux(&g_tape, l + from, r + from, n - from, 1.0f, 1.0f, axf, n_aux);
         atomic_fetch_add(&g_played, n - from);
     }
+    memcpy(g_tape.dir, dr, sizeof dr);
+    tape_input(&g_tape, il, ir, l, r, n, ax, n_aux);                 /* l'ingresso della traccia armata */
     atomic_fetch_add(&g_cycles, 1);
     return 0;
 }
@@ -244,6 +265,41 @@ static void set_aux(int n) {
     }
 }
 
+/* Porta le tracce con uscita propria a `mask`, dal thread dei comandi: prima si registrano le porte nuove e si
+ * pubblica la maschera; per quelle tolte si pubblica prima la maschera, si aspetta che l'audio giri due volte e si
+ * deregistrano. Se una porta non si registra la traccia resta nel mix. */
+static void set_direct(int mask) {
+    int cur = atomic_load(&g_dir_mask);
+    mask &= (1 << TAPE_SLOTS) - 1;
+    int add = mask & ~cur, drop = cur & ~mask;
+    for (int i = 0; i < TAPE_SLOTS; i++) {
+        if (!(add >> i & 1)) continue;
+        char name[24];
+        for (int c = 0; c < 2; c++) {
+            snprintf(name, sizeof name, "t%d_%c", i, c ? 'R' : 'L');
+            g_dir[i][c] = jack_port_register(g_client, name, JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
+        }
+        if (!g_dir[i][0] || !g_dir[i][1]) {
+            if (g_dir[i][0]) jack_port_unregister(g_client, g_dir[i][0]);
+            if (g_dir[i][1]) jack_port_unregister(g_client, g_dir[i][1]);
+            g_dir[i][0] = g_dir[i][1] = NULL;
+            printf("error direct: porte JACK non registrate\n");
+            mask &= ~(1 << i);
+        }
+    }
+    atomic_store(&g_dir_mask, mask);                                 /* = quelle che c'erano e restano + le nuove riuscite */
+    if (drop) {
+        unsigned long seen = atomic_load(&g_cycles);
+        for (int w = 0; w < 200 && !atomic_load(&g_shutdown) && atomic_load(&g_cycles) < seen + 2; w++) nap_ms(2);
+        for (int i = 0; i < TAPE_SLOTS; i++)
+            if (drop >> i & 1)
+                for (int c = 0; c < 2; c++) {
+                    jack_port_unregister(g_client, g_dir[i][c]);
+                    g_dir[i][c] = NULL;
+                }
+    }
+}
+
 static void command(char *line) {
     char verb[12] = { 0 };
     int used = 0, i = -1;
@@ -274,9 +330,14 @@ static void command(char *line) {
         if (sscanf(rest, "%d", &i) != 1 || i < 0 || i > TAPE_AUX) return;
         set_aux(i);
         printf("aux %d\n", atomic_load(&g_aux_n));
+    } else if (!strcmp(verb, "direct")) {
+        if (sscanf(rest, "%d", &i) != 1 || i < 0 || i >= 1 << TAPE_SLOTS) return;
+        set_direct(i);
+        printf("direct %d\n", atomic_load(&g_dir_mask));
     } else if (!strcmp(verb, "eq")) {
         if (sscanf(rest, "%d %lf %lf %lf", &i, &a, &b, &c) != 4 || i < 0 || i >= TAPE_SLOTS) return;
         eq_set(&g_tape.eq[i], (double)g_rate, a, b, c);
+        eq_set(&g_tape.in_eq[i], (double)g_rate, a, b, c);
     } else if (!strcmp(verb, "loop")) {
         if (sscanf(rest, "%lf %lf", &a, &b) != 2) return;
         int64_t s = frames_of(a), e = frames_of(b);
@@ -290,8 +351,13 @@ static void command(char *line) {
         arm(frames_of(a));
         printf("armed %.6f\n", a);
     } else if (!strcmp(verb, "monitor")) {
-        if (sscanf(rest, "%d", &i) != 1) return;
+        int slot = -1, ch = 1;
+        int got = sscanf(rest, "%d %d %d", &i, &slot, &ch);
+        if (got < 1) return;
+        if (got < 2 || i == 0 || slot < 0 || slot >= TAPE_SLOTS) slot = -1;
         atomic_store(&g_level, 0.0f);
+        atomic_store(&g_tape.in_stereo, ch == 2);
+        atomic_store(&g_tape.in_slot, slot);
         atomic_store(&g_monitor, i != 0);
     } else if (!strcmp(verb, "rec")) {
         int path_at = 0;

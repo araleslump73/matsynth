@@ -511,3 +511,36 @@ body[data-view="studio"] .ms-globalbar .ms-viewtools { display: flex; }
 @media (prefers-reduced-motion: reduce) {
     .ms-tbar .st-btn-rec.is-on, .ms-tbar .st-btn-rec.is-counting, .st-beat-led, .st-tempo-box .st-chip.is-bump strong { animation: none !important; }
 }
+
+/* ── Viste allo stesso livello: Suona | Console | Patchbay | Mappa | Studio ───────────────────────────────────────
+ * Larghi: pulsanti affiancati (toggle nascosto). Stretti (< 1100 px): tendina col nome della vista corrente. */
+.ms-viewnav { position: relative; align-items: center; }
+.ms-nav-list { display: flex; gap: 4px; }
+.ms-nav-current { display: none; }
+.ms-nav-list .ms-nav-btn small { display: none; }
+.ms-viewnav .ms-nav-btn { position: relative; transition: background .15s, box-shadow .2s, color .15s; }
+.ms-viewnav .ms-nav-btn.is-active i { color: var(--ms-accent); filter: drop-shadow(0 0 6px rgba(0, 212, 255, .65)); }
+.ms-viewnav .ms-nav-btn.is-active { box-shadow: inset 0 -3px 0 var(--ms-accent), 0 0 16px rgba(0, 212, 255, .22); }
+@media (max-width: 1099px) {
+    .ms-nav-current { display: inline-flex; min-width: 132px; justify-content: flex-start; border-color: rgba(0, 212, 255, .45);
+        background: linear-gradient(180deg, #1c2438, #12172a); color: #fff; box-shadow: 0 0 14px rgba(0, 212, 255, .16); }
+    .ms-nav-current i:first-child { color: var(--ms-accent); filter: drop-shadow(0 0 5px rgba(0, 212, 255, .6)); }
+    .ms-nav-caret { margin-left: auto; font-size: .75rem !important; opacity: .7; transition: transform .2s; }
+    .ms-viewnav.is-open .ms-nav-caret { transform: rotate(180deg); }
+    .ms-nav-list { display: none; position: absolute; top: calc(100% + 6px); left: 0; z-index: 60; flex-direction: column; gap: 4px;
+        min-width: 280px; padding: 8px; border-radius: 14px; border: 1px solid var(--ms-border);
+        background: linear-gradient(180deg, #1a2036, #0f1322); box-shadow: 0 18px 44px rgba(0, 0, 0, .65), 0 0 0 1px rgba(0, 212, 255, .12);
+        transform-origin: top left; }
+    .ms-viewnav.is-open .ms-nav-list { display: flex; animation: ms-nav-pop .16s ease-out; }
+    .ms-nav-list .ms-nav-btn { width: 100%; min-height: 56px; display: grid; grid-template-columns: 28px 1fr; grid-template-rows: auto auto;
+        column-gap: 12px; row-gap: 0; align-items: center; text-align: left; padding: 6px 14px; justify-items: start; }
+    .ms-nav-list .ms-nav-btn i { grid-row: 1 / span 2; justify-self: center; font-size: 1.15rem; }
+    .ms-nav-list .ms-nav-btn small { display: block; font-size: .72rem; font-weight: 500; color: var(--ms-text-dim); }
+}
+@keyframes ms-nav-pop { from { opacity: 0; transform: translateY(-6px) scale(.97); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .ms-viewnav.is-open .ms-nav-list { animation: none; } }
+
+/* Pagine della vista live: Suona = tutto, con la Console del mixer; Patchbay e Mappa = solo il mixer (selettori interni nascosti). */
+body[data-page="patch"] .lv-root > section:not(.lv-mixer),
+body[data-page="map"] .lv-root > section:not(.lv-mixer) { display: none !important; }
+.lv-mixer-head .mx-seg, .pb-bar .pb-tabs { display: none; }

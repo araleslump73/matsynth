@@ -60,17 +60,24 @@ test('mergeDelta: solo i send cambiati; viewSig cambia solo con la struttura', (
     assert.notEqual(S.viewSig(S.sendsView(m, 0)), S.viewSig(S.sendsView(m, 3)));
 });
 
-test('parti FluidSynth: Riverbero = CC91 della parte (fluid_rev), Eco = livello condiviso', () => {
-    const rev = { type: 'rev', id: 'rev1' }, eco = { type: 'delay', id: 'delay1' };
-    const info = { send_mode: 'fluid', fluid_rev: 0.5, sends: { delay1: 0.3 } };
-    assert.equal(S.levelOf(info, rev), 0.5);
+test('parti FluidSynth: riverbero interno = CC91 (fluid_rev), i ritorni matfx (anche Reverb) sono send veri e condivisi', () => {
+    const intr = S.internalReturn(), rev = { type: 'rev', id: 'rev1' }, eco = { type: 'delay', id: 'delay1' };
+    const info = { send_mode: 'fluid', fluid_rev: 0.5, sends: { delay1: 0.3, rev1: 0.7 } };
+    assert.equal(S.levelOf(info, intr), 0.5);
+    assert.equal(S.levelOf(info, rev), 0.7);
     assert.equal(S.levelOf(info, eco), 0.3);
-    assert.equal(S.levelOf({ send_mode: 'fluid', fluid_rev: null }, rev), 0);
-    assert.deepEqual(S.sendBody('fluid', rev, 0.4, true), { fluid_rev: 0.4, save: true });
+    assert.equal(S.levelOf({ send_mode: 'fluid', fluid_rev: null }, intr), 0);
+    assert.deepEqual(S.sendBody('fluid', intr, 0.4, true), { fluid_rev: 0.4, save: true });
+    assert.deepEqual(S.sendBody('fluid', rev, 0.4, true), { sends: { rev1: 0.4 }, save: true });
     assert.deepEqual(S.sendBody('fluid', eco, 0.2, false), { sends: { delay1: 0.2 }, save: false });
     assert.deepEqual(S.sendBody('engine', { type: 'delay', id: null }, 0.2, false), { return_type: 'delay', level: 0.2, save: false });
-    assert.equal(S.sharedFor('fluid', rev), false);
-    assert.equal(S.sharedFor('fluid', eco), true);
+    assert.equal(S.sharedFor('fluid', intr), false);
+    assert.equal(S.sharedFor('fluid', rev), true);
+    const v = S.sendsView(S.normalize({ tracks: [{ n: 0, source: 'fluidsynth', send_mode: 'fluid', fluid_rev: 0.5, fluid_cho: 0.25, sends: { rev1: 0.7 } }], returns: [{ id: 'rev1', type: 'rev', name: 'R' }] }), 0);
+    assert.deepEqual(v.returns.map(r => [r.internal || false, r.level]), [[true, 0.5], [true, 0.25], [false, 0.7]]);
+    const ch = S.internalChorus();
+    assert.equal(S.levelOf({ fluid_cho: 0.25 }, ch), 0.25);
+    assert.deepEqual(S.sendBody('fluid', ch, 0.4, true), { fluid_cho: 0.4, save: true });
 });
 
 test('sendStep: passi intermedi sul socket senza risposta, da/verso 0 e rilascio via PATCH', () => {
@@ -84,8 +91,10 @@ test('sendStep: passi intermedi sul socket senza risposta, da/verso 0 e rilascio
     assert.ok(S.sendStep(http, 3, 'engine', rev, 0, false, 0.4));            // a 0: PATCH
     assert.ok(S.sendStep(http, 3, 'engine', rev, 0.5, true, 0.4));           // rilascio: PATCH con save
     assert.deepEqual(calls.pop(), ['PATCH', '/api/mixer/track/3', { sends: { rev1: 0.5 }, save: true }]);
-    assert.equal(S.sendStep(http, 0, 'fluid', rev, 0.6, false, 0.5), null);
+    assert.equal(S.sendStep(http, 0, 'fluid', S.internalReturn(), 0.6, false, 0.5), null);
     assert.deepEqual(calls.pop(), ['push', 'mixer_send', { n: 0, fluid_rev: 0.6 }]);
+    assert.equal(S.sendStep(http, 0, 'fluid', S.internalChorus(), 0.6, false, 0.5), null);
+    assert.deepEqual(calls.pop(), ['push', 'mixer_send', { n: 0, fluid_cho: 0.6 }]);
     const off = { push: () => false, request: () => Promise.resolve({ ok: true }) };
     assert.ok(S.sendStep(off, 3, 'engine', rev, 0.4, false, 0.3));           // socket assente: HTTP
 });

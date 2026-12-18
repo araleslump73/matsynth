@@ -8,6 +8,10 @@ from unittest import mock
 import helpers
 
 
+def fx_sources(state):
+    return [i['sources'] for i in state['fx']['instances']]
+
+
 class MixerApiTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -58,6 +62,20 @@ class MixerApiTest(unittest.TestCase):
 
     def track(self, n):
         return next(t for t in self.client.get('/api/mixer').get_json()['tracks'] if t['n'] == n)
+
+    def test_audio_track_has_its_own_chain(self):
+        r = self.client.post('/api/fx/chain/matape_t0', json={'order': [], 'insert': {'type': 'comp', 'at': 0}})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertEqual(self.inst('comp1')['sources'], ['matape_t0'])
+        self.assertNotIn('matape_t0', self.state().get('audio_routes', {}))              # mai fra i collegamenti salvati
+        body = self.client.get('/api/mixer').get_json()
+        self.assertEqual(body['inserts']['chains']['matape_t0']['private'], ['comp1'])
+        self.assertNotIn('comp1', body['inserts']['chains']['matape']['private'])         # le altre tracce restano nel mix
+        self.assertEqual(self.applied[-1][0].get('matape'), ['1,2'])
+        # la traccia sparisce: i suoi effetti non la aspettano piu'
+        self.assertEqual(self.client.delete('/api/audio_tracks/0').status_code, 200)
+        self.assertEqual(self.inst('comp1')['sources'], [])
+        self.assertNotIn('matape_t0', sum(fx_sources(self.state()), []))
 
     def test_get_has_everything_the_console_needs(self):
         b = self.client.get('/api/mixer').get_json()
@@ -131,6 +149,21 @@ class MixerApiTest(unittest.TestCase):
         self.assertFalse(self.inst(rid)['on'])
         self.assertEqual(self.client.get('/api/mixer').get_json()['buses'], {'delay1': 1})
 
+    def test_fluidsynth_chorus_is_the_part_cc93(self):
+        app = self.app
+        sent = []
+        orig = app.router.send_part_cc
+        with mock.patch.object(app.router, 'send_part_cc', lambda t, cc, v: sent.append((cc, v)) or orig(t, cc, v)):
+            r = self.patch(2, {'fluid_cho': 0.5, 'save': False}).get_json()
+            self.assertEqual(r['tracks']['2']['fluid_cho'], 0.504)
+            self.assertEqual(sent, [(93, 64)])
+            self.assertEqual(app.router.get_part(2)['cc']['93'], 64)
+            self.assertEqual(self.track(2)['fluid_cho'], 0.504)
+            self.patch(2, {'fluid_cho': 1.0})
+            self.assertEqual(self.state()['parts'][2]['cc']['93'], 127)
+        self.assertEqual(self.patch(0, {'fluid_cho': 0.3}).status_code, 400)
+        self.assertNotIn('fluid_cho', self.track(0))
+
     def test_fluidsynth_reverb_is_the_part_cc91(self):
         app = self.app
         sent = []
@@ -153,15 +186,18 @@ class MixerApiTest(unittest.TestCase):
     def test_fluidsynth_reverb_by_return_id_and_eco_is_shared(self):
         self.sources[1] = 'fluidsynth'
         rid = self.patch(0, {'return_type': 'rev', 'level': 0.2}).get_json()['created']
-        self.patch(2, {'sends': {rid: 0.25}})                                    # id di un ritorno rev -> CC91
+        self.patch(2, {'fluid_rev': 0.25})                                       # riverbero interno = CC91 della parte
         self.assertEqual(self.app.router.get_part(2)['cc']['91'], 32)
         self.assertEqual(self.app.daw.track_sends.get(2), None)
         self.assertEqual(self.inst(rid)['sends'], {'mug73': 0.2})
+        self.patch(2, {'sends': {rid: 0.4}})                                     # un ritorno rev esterno e' un send matfx vero
+        self.assertEqual(self.inst(rid)['sends'], {'mug73': 0.2, 'fluidsynth': 0.4})
+        self.assertEqual(self.app.router.get_part(2)['cc']['91'], 32)           # il CC91 non si muove
         r = self.patch(2, {'return_type': 'delay', 'level': 0.6}).get_json()
         self.assertEqual(sorted(r['tracks']), ['1', '2'])                        # tutte le parti FluidSynth
         self.assertEqual(self.inst('delay1')['sends'], {'fluidsynth': 0.6})
         self.assertEqual(self.track(1)['shared_with'], [2])
-        self.assertEqual(self.track(1)['sends'], {'delay1': 0.6})
+        self.assertEqual(self.track(1)['sends'], {'delay1': 0.6, rid: 0.4})
         self.patch(1, {'sends': {'delay1': 0}})
         self.assertFalse(self.inst('delay1')['on'])
 

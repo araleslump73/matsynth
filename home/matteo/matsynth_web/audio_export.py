@@ -77,8 +77,10 @@ def tap_ports(jack, fx=None):
 
     m_on = any(jack_routes.playback_index(n) for n in jack.connections(master_link.OUT_PORTS[0]))
     left, right, taps = [], [], []
-    for _key, (_label, client) in jack_routes.SOURCES.items():
-        ports = jack.source_ports(client)
+    pairs = [jack.source_ports(client) for _key, (_label, client) in jack_routes.SOURCES.items()]
+    if hasattr(jack, 'track_ports'):               # tracce audio con uscita diretta (effetti solo loro)
+        pairs += [jack.track_ports(t) for t in range(fx_link.MAX_TRACKS)]
+    for ports in pairs:
         if not ports:
             continue
         conns = [jack.connections(p) for p in ports]

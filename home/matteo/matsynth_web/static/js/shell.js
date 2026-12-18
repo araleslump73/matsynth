@@ -18,6 +18,10 @@
     var VIEWS = ['live', 'studio', 'editor'];
     // Il Mixer e' dentro Suona dal 2026-12-15: i vecchi link (#mixer, prefs.lastView) aprono Suona sulla Console.
     var ALIAS = { mixer: 'live' };
+    // Pagine di navigazione (tutte allo stesso livello): tre stanno nella vista 'live' (Suona con la Console del mixer, Patchbay, Mappa),
+    // Studio e' la vista 'studio'. body[data-page] pilota cosa si vede (style.css) e 'matsynth:pagechange' avvisa mixer e patchbay.
+    var LIVE_PAGES = ['suona', 'patch', 'map'];
+    var currentPage = 'suona';
     // Vista predefinita: Suona (ui-live l'ha resa operativa). Una vista scelta in precedenza (prefs.lastView) o
     // l'hash dell'URL hanno la precedenza.
     var DEFAULT_VIEW = 'live';
@@ -45,13 +49,7 @@
         currentView = view;
         doc.body.setAttribute('data-view', view);
         // L'editor e' una sottovista di Studio: la voce di navigazione evidenziata resta Studio.
-        var navView = view === 'editor' ? 'studio' : view;
-        var buttons = doc.querySelectorAll('[data-view-target]');
-        for (var i = 0; i < buttons.length; i++) {
-            var on = buttons[i].getAttribute('data-view-target') === navView;
-            buttons[i].setAttribute('aria-current', on ? 'page' : 'false');
-            buttons[i].classList.toggle('is-active', on);
-        }
+        applyPage(view);
         if (view !== 'editor' && state) state.setPref('lastView', view);
         if (view !== prev) {
             doc.dispatchEvent(new root.CustomEvent('matsynth:viewchange', { detail: { view: view, previous: prev } }));
@@ -61,6 +59,34 @@
             }
         }
         return true;
+    }
+
+    var NAV_ICON = { suona: 'fa-music', patch: 'fa-project-diagram', map: 'fa-route', studio: 'fa-sliders-h' };
+    function applyPage(view) {
+        var page = view === 'live' ? currentPage : 'studio';   // l'editor e' una sottovista di Studio
+        var changed = doc.body.getAttribute('data-page') !== page;
+        doc.body.setAttribute('data-page', page);
+        var buttons = doc.querySelectorAll('[data-page-target]');
+        var label = '';
+        for (var i = 0; i < buttons.length; i++) {
+            var on = buttons[i].getAttribute('data-page-target') === page;
+            buttons[i].setAttribute('aria-current', on ? 'page' : 'false');
+            buttons[i].classList.toggle('is-active', on);
+            if (on) label = buttons[i].querySelector('.ms-nav-name').textContent;
+        }
+        var ico = $('ms-nav-cur-ico'), txt = $('ms-nav-cur-txt');
+        if (ico) ico.className = 'fas ' + NAV_ICON[page];
+        setText(txt, label);
+        if (changed) doc.dispatchEvent(new root.CustomEvent('matsynth:pagechange', { detail: { page: page } }));
+    }
+    // Apre una pagina: Suona, Console, Patchbay, Mappa (vista live) o Studio.
+    function showPage(page) {
+        if (page === 'studio') return showView('studio');
+        if (LIVE_PAGES.indexOf(page) < 0) return false;
+        currentPage = page;
+        if (state) state.setPref('lastPage', page);
+        if (currentView === 'live') { applyPage('live'); return true; }
+        return showView('live');
     }
 
     /* ── Pannelli (Libreria, Impostazioni) ─────────────────────────────── */
@@ -79,8 +105,7 @@
         // Vecchio pannello Collegamenti: ora e' la Patchbay del mixer di Suona.
         if (name === 'routing') {
             closePanel();
-            showView('live');
-            doc.dispatchEvent(new root.CustomEvent('matsynth:mixermode', { detail: { mode: 'patch' } }));
+            showPage(currentPage === 'map' ? 'map' : 'patch');
             return true;
         }
         if (PANELS.indexOf(name) < 0) return false;
@@ -328,12 +353,34 @@
         }
     }
 
+    // Tendina delle viste (schermi stretti): il toggle la apre, scegliere, toccare fuori o Esc la chiudono.
+    function setNavOpen(open) {
+        var nav = $('ms-viewnav'), tg = $('ms-nav-toggle');
+        if (!nav || !tg) return;
+        nav.classList.toggle('is-open', !!open);
+        tg.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+
     function wireUi() {
+        var navToggle = $('ms-nav-toggle');
+        if (navToggle) navToggle.addEventListener('click', function (e) {
+            e.stopPropagation();
+            var nav = $('ms-viewnav');
+            setNavOpen(!(nav && nav.classList.contains('is-open')));
+        });
+        doc.addEventListener('click', function (e) {
+            var nav = $('ms-viewnav');
+            if (nav && nav.classList.contains('is-open') && !(e.target.closest && e.target.closest('#ms-viewnav'))) setNavOpen(false);
+        });
+        doc.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape') { var nav = $('ms-viewnav'); if (nav && nav.classList.contains('is-open')) { setNavOpen(false); if ($('ms-nav-toggle')) $('ms-nav-toggle').focus(); } }
+        });
         // Un solo listener delegato per tutta la pagina: i pulsanti non ne registrano uno ciascuno.
         doc.addEventListener('click', function (e) {
-            var el = e.target.closest ? e.target.closest('[data-view-target],[data-open-panel],[data-close-panel]') : null;
+            var el = e.target.closest ? e.target.closest('[data-page-target],[data-view-target],[data-open-panel],[data-close-panel]') : null;
             if (el) {
-                if (el.hasAttribute('data-view-target')) { closePanel(); showView(el.getAttribute('data-view-target')); }
+                if (el.hasAttribute('data-page-target')) { closePanel(); setNavOpen(false); showPage(el.getAttribute('data-page-target')); }
+                else if (el.hasAttribute('data-view-target')) { closePanel(); showView(el.getAttribute('data-view-target')); }
                 else if (el.hasAttribute('data-open-panel')) { openPanel(el.getAttribute('data-open-panel'), el.getAttribute('data-section') || undefined); }
                 else closePanel();
                 return;
@@ -424,12 +471,16 @@
         var hash = (root.location && root.location.hash || '').replace('#', '');
         var start = ALIAS[hash] || (VIEWS.indexOf(hash) >= 0 ? hash : state.getPref('lastView', DEFAULT_VIEW));
         start = ALIAS[start] || start;
+        var lp = state.getPref('lastPage', 'suona');
+        currentPage = LIVE_PAGES.indexOf(lp) >= 0 ? lp : 'suona';
         showView(VIEWS.indexOf(start) >= 0 ? start : DEFAULT_VIEW);
         wireSocket();
     }
 
     MS.shell = {
         showView: showView,
+        showPage: showPage,
+        currentPage: function () { return doc.body.getAttribute('data-page') || currentPage; },
         openPanel: openPanel,
         closePanel: closePanel,
         currentView: function () { return currentView; },

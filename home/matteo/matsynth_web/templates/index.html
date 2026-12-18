@@ -39,13 +39,25 @@
            Studio usava nella sua barra: li pilota studio.js anche dalla vista Suona) | stato, menu, PANIC.
            Su schermi stretti va a capo su due righe. #}
         <div class="ms-gb-row">
-            <nav class="ms-viewnav" aria-label="{{ t('shell.vista') }}">
-                <button type="button" class="ms-nav-btn ms-nav-primary" data-view-target="live">
-                    <i class="fas fa-music" aria-hidden="true"></i><span>{{ t('shell.suona') }}</span>
+            <nav class="ms-viewnav" id="ms-viewnav" aria-label="{{ t('shell.vista') }}">
+                {# Viste allo stesso livello: su schermi larghi pulsanti affiancati, sotto i 1100 px una tendina (toggle + elenco). #}
+                <button type="button" class="ms-nav-btn ms-nav-current" id="ms-nav-toggle" aria-haspopup="true" aria-expanded="false" aria-controls="ms-nav-list">
+                    <i class="fas fa-music" id="ms-nav-cur-ico" aria-hidden="true"></i><span id="ms-nav-cur-txt">{{ t('shell.suona') }}</span><i class="fas fa-chevron-down ms-nav-caret" aria-hidden="true"></i>
                 </button>
-                <button type="button" class="ms-nav-btn ms-nav-primary" data-view-target="studio">
-                    <i class="fas fa-sliders-h" aria-hidden="true"></i><span>{{ t('shell.studio') }}</span>
-                </button>
+                <div class="ms-nav-list" id="ms-nav-list" role="group">
+                    <button type="button" class="ms-nav-btn ms-nav-primary" data-page-target="suona" data-view-target="live">
+                        <i class="fas fa-music" aria-hidden="true"></i><span class="ms-nav-name">{{ t('shell.suona') }}</span><small>{{ t('shell.suona_desc') }}</small>
+                    </button>
+                    <button type="button" class="ms-nav-btn ms-nav-primary" data-page-target="patch">
+                        <i class="fas fa-project-diagram" aria-hidden="true"></i><span class="ms-nav-name">{{ t('mixer.patchbay') }}</span><small>{{ t('shell.patchbay_desc') }}</small>
+                    </button>
+                    <button type="button" class="ms-nav-btn ms-nav-primary" data-page-target="map">
+                        <i class="fas fa-route" aria-hidden="true"></i><span class="ms-nav-name">{{ t('shell.mappa') }}</span><small>{{ t('shell.mappa_desc') }}</small>
+                    </button>
+                    <button type="button" class="ms-nav-btn ms-nav-primary" data-page-target="studio" data-view-target="studio">
+                        <i class="fas fa-sliders-h fa-rotate-90" aria-hidden="true"></i><span class="ms-nav-name">{{ t('shell.studio') }}</span><small>{{ t('shell.studio_desc') }}</small>
+                    </button>
+                </div>
             </nav>
             <div class="st-bar ms-tbar" id="ms-tbar" role="toolbar" aria-label="{{ t('shell.trasporto') }}">
                 <div class="st-group st-group-transport">
@@ -260,6 +272,7 @@
     <script src="/static/js/organ_setup.js"></script>
     <script src="/static/js/epiano_panel.js"></script>
     <script src="/static/js/solina_panel.js"></script>
+    <script src="/static/js/amsynth_panel.js"></script>
     <script src="/static/js/guitar_models.js"></script>
     <script src="/static/js/strum_editor.js"></script>
     <script src="/static/js/guitar_panel.js"></script>

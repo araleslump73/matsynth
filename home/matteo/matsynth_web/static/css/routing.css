@@ -138,12 +138,17 @@
 #ms-panel-routing.is-patch .ms-panel-sheet { height: 92vh; height: 92dvh; }
 #ms-panel-routing.is-patch .rt-body { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 12px; }
 #ms-panel-routing.is-patch .pb-bar { flex: none; }
-.pb-work { flex: 1 1 auto; min-height: 0; display: flex; gap: 12px; }
+.pb-work { position: relative; flex: 1 1 auto; min-height: 0; display: flex; gap: 12px; }
 .pb-stagewrap { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; }
 #ms-panel-routing.is-patch .pb-stage { flex: 1 1 auto; max-height: none; min-height: 0; }
-.pb-work .pb-insp { flex: 0 0 400px; min-height: 0; margin: 0; overflow-y: auto; overscroll-behavior: contain; align-content: start;
-    padding: 10px; border-radius: 18px; border: 1px solid #26263e; background: linear-gradient(180deg, #141424, #10101b);
-    box-shadow: -8px 0 30px rgba(0, 0, 0, 0.35); -webkit-overflow-scrolling: touch; }
+/* Il dettaglio (effetto, cavo) e' un pannello in overlay sopra il grafo, che resta a tutta larghezza: si chiude con la X. */
+.pb-work .pb-insp { position: absolute; z-index: 6; top: 10px; right: 10px; width: min(400px, 46%); max-height: calc(100% - 20px); min-height: 0; margin: 0;
+    overflow-y: auto; overscroll-behavior: contain; align-content: start;
+    padding: 10px; border-radius: 18px; border: 1px solid #34345a; background: linear-gradient(180deg, rgba(22, 22, 38, 0.95), rgba(14, 14, 25, 0.96));
+    -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(183, 148, 255, 0.12), -4px 0 28px rgba(183, 148, 255, 0.1); -webkit-overflow-scrolling: touch; }
+/* lo zoom si sposta a sinistra del pannello, cosi' non ci finisce sotto */
+.pb-work.has-sel .pb-zoom { right: calc(min(400px, 46%) + 22px); }
 .pb-work .pb-insp.is-new { animation: pb-insp-in 0.16s ease-out; }
 @keyframes pb-insp-in { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: none; } }
 .pb-insp-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px 0 6px; }

@@ -8,6 +8,7 @@ from unittest import mock
 
 from helpers import import_app, redirect_app_paths     # mette matsynth_web in sys.path
 
+import amsynth_params
 import engines
 import midi_router
 
@@ -183,6 +184,19 @@ class SetupTest(unittest.TestCase):
         argv = engines.commands('mug73', {'mug73_outputs': '3,4'})[0][0]
         self.assertIn('system:playback_3,system:playback_4', argv)
         self.assertEqual(engines.commands('cguitar', {})[0][0][1:3], ['--model', 'classical'])
+
+    def test_amsynth_command_writes_its_files_and_runs_headless(self):
+        with tempfile.TemporaryDirectory() as d:
+            argv = engines._amsynth_argv(d)
+            self.assertEqual(argv[:2], ['env', 'HOME=' + d])
+            self.assertIn('-x', argv)                                     # senza interfaccia grafica
+            self.assertEqual(argv[argv.index('-n') + 1], 'Amsynth')       # nome del client JACK e ALSA
+            self.assertIn('--jack_autoconnect=false', argv)               # i collegamenti li fa jack_routes
+            with open(d + '/.config/amsynth/controllers', encoding='utf-8') as f:
+                self.assertEqual(f.read(), amsynth_params.controllers_file())
+            with open(argv[argv.index('-b') + 1], encoding='utf-8') as f:
+                self.assertTrue(f.read().startswith('amSynth\n<preset>'))
+            self.assertEqual(engines.commands('amsynth', {})[0][1], '/tmp/amsynth.log')
         organ = engines.commands('organ', {})
         self.assertEqual(organ[0][0], ['a2jmidid', '-e'])
         self.assertGreater(organ[0][2], 0)
@@ -222,7 +236,7 @@ class AppGlueTest(unittest.TestCase):
 
     def _parts(self):
         parts = [midi_router.default_part(t) for t in range(16)]
-        for t, alias in ((2, 'dx7'), (5, 'cguitar')):
+        for t, alias in ((2, 'dx7'), (5, 'cguitar'), (6, 'amsynth')):
             parts[t]['destination'] = {'kind': 'external', 'device_alias': alias, 'channel': 0}
         return parts
 
@@ -231,7 +245,7 @@ class AppGlueTest(unittest.TestCase):
             self.assertEqual(self.a._engines_wanted(), {'dx7'})
 
     def test_ready_connects_then_sends_parts_and_controls(self):
-        for key in ('epiano', 'solina', 'dx7', 'cguitar'):
+        for key in ('epiano', 'solina', 'dx7', 'amsynth', 'cguitar'):
             self.sent.clear()
             self.cc.clear()
             self.a._engine_ready(key)

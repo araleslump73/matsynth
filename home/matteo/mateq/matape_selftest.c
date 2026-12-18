@@ -81,8 +81,46 @@ static void test_click(void) {
     assert(click_add(&c, 9999999, 0) == -1);                          /* coda piena */
 }
 
+/* Ascolto dell'ingresso della traccia armata: volume, mono su due lati, send, sfumata all'armo e al disarmo. */
+static void test_input(void) {
+    tape_t *t = malloc(sizeof *t);
+    assert(t && !tape_init(t));
+    float il[64], ir[64], L[64], R[64], a[4][64], *ax[4] = { a[0], a[1], a[2], a[3] };
+    for (int k = 0; k < 64; k++) { il[k] = 0.5f; ir[k] = -0.25f; }
+    memset(L, 0, sizeof L); memset(R, 0, sizeof R);
+    tape_input(t, il, ir, L, R, 64, ax, 2);                          /* nessuno in ascolto: niente */
+    assert(L[63] == 0.0f && R[63] == 0.0f);
+    atomic_store(&t->gain[3], 0.5f);
+    atomic_store(&t->send[3][1], 1.0f);
+    atomic_store(&t->in_slot, 3);                                    /* mono */
+    memset(L, 0, sizeof L); memset(R, 0, sizeof R); memset(a, 0, sizeof a);
+    tape_input(t, il, ir, L, R, 64, ax, 2);                          /* primo periodo: sale da zero */
+    assert(L[0] == 0.0f && L[63] > 0.2f && L[63] < 0.25f && R[63] == L[63]);
+    assert(a[0][63] == 0.0f && a[2][63] > 0.0f && a[3][63] == a[2][63]);          /* bus 1 = buffer 2 e 3 */
+    memset(L, 0, sizeof L); memset(R, 0, sizeof R); memset(a, 0, sizeof a);
+    tape_input(t, il, ir, L, R, 64, ax, 2);                          /* a regime: 0.5 * 0.5, send post-fader */
+    assert(fabsf(L[10] - 0.25f) < 1e-6f && fabsf(R[10] - 0.25f) < 1e-6f && fabsf(a[2][10] - 0.25f) < 1e-6f);
+    L[0] = 1.0f;                                                     /* somma, non sovrascrive */
+    tape_input(t, il, ir, L, R, 64, ax, 2);
+    assert(fabsf(L[0] - 1.25f) < 1e-6f);
+    atomic_store(&t->in_stereo, 1);
+    memset(L, 0, sizeof L); memset(R, 0, sizeof R);
+    tape_input(t, il, ir, L, R, 64, ax, 2);
+    assert(fabsf(R[10] + 0.125f) < 1e-6f);
+    atomic_store(&t->in_slot, -1);                                   /* disarmo: sfuma, poi silenzio */
+    memset(L, 0, sizeof L); memset(R, 0, sizeof R);
+    tape_input(t, il, ir, L, R, 64, ax, 2);
+    assert(L[0] > 0.24f && L[63] < 0.01f);
+    memset(L, 0, sizeof L);
+    tape_input(t, il, ir, L, R, 64, ax, 2);
+    assert(L[0] == 0.0f && L[63] == 0.0f && t->in_cur == -1);
+    tape_free(t);
+    free(t);
+}
+
 int main(void) {
     test_click();
+    test_input();
     tape_t *t = malloc(sizeof *t);
     assert(t && !tape_init(t));
 
@@ -167,6 +205,30 @@ int main(void) {
         eq_set(&t->eq[0], (double)RATE, 0.0, 0.0, 0.0);
         eq_snap(&t->eq[0]);
         for (int b = 0; b < 4; b++) atomic_store(&t->send[0][b], 0.0f);
+        atomic_store(&t->gain[0], 1.0f);
+        tape_reset(t, 0);
+    }
+
+    /* uscita diretta: la traccia 0 va nelle sue porte e non nel mix; send ed EQ restano della traccia */
+    {
+        static float DL[64], DR[64], AL[1][64], AR[1][64];
+        float *ax[2] = { AL[0], AR[0] };
+        atomic_store(&t->send[0][0], 0.5f);
+        atomic_store(&t->gain[0], 2.0f);
+        tape_reset(t, 500);
+        while (tape_fill(t)) { }
+        memset(AL, 0, sizeof AL); memset(AR, 0, sizeof AR); memset(DL, 0, sizeof DL); memset(DR, 0, sizeof DR);
+        t->dir[0] = DL; t->dir[1] = DR;
+        tape_mix_aux(t, L, R, 32, 1.0f, 1.0f, ax, 1);
+        assert(s16(DL[0]) == 1200 && s16(DR[0]) == 1200);          /* (100 + 500) * 2 nella porta diretta */
+        assert(L[0] == 0 && R[31] == 0);                           /* niente nel mix principale */
+        assert(s16(AL[0][0]) == 600);                              /* il send resta quello della traccia */
+        t->dir[0] = t->dir[1] = NULL;
+        atomic_store(&t->send[0][0], 0.0f);
+        tape_reset(t, 500);
+        while (tape_fill(t)) { }
+        tape_mix_aux(t, L, R, 32, 1.0f, 1.0f, NULL, 0);            /* senza uscita diretta come prima */
+        assert(s16(L[0]) == 1200);
         atomic_store(&t->gain[0], 1.0f);
         tape_reset(t, 0);
     }

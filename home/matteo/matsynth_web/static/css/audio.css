@@ -58,6 +58,8 @@
 .st-fx-help { color: var(--ms-text-dim); line-height: 1.4; }
 
 /* ── Suona: strisce e pannello delle tracce audio (viola, come l'audio nella mappa Collegamenti) ── */
+/* stesso ordine di Studio: prima le tracce MIDI (live.js da' loro order 1..16), poi l'audio, il "+" in fondo (99) */
+.lv-ausep, .lv-strip.lv-strip-au { order: 50; }
 .lv-ausep { flex: 0 0 22px; display: flex; align-items: center; justify-content: center; border-left: 2px solid #5b4a8a; }
 .lv-ausep span { writing-mode: vertical-rl; transform: rotate(180deg); font-size: 0.7rem; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; color: #b794ff; }
 .lv-strip.lv-strip-au { background: #1d1830; border-color: #5b4a8a; }

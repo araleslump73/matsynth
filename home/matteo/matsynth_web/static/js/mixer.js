@@ -35,7 +35,7 @@
         '#ff4488', '#4488ff', '#ffff44', '#aa44ff', '#44ffaa', '#ff8888', '#88ccff', '#cccccc'];
     var RETURNS = S.RETURNS;
     var ENGINE_ICON = { pi: 'fa-music', mug73: 'fa-wave-square', organ: 'fa-church', epiano: 'fa-keyboard', solina: 'fa-stream',
-        dx7: 'fa-atom', cguitar: 'fa-guitar', keyboard: 'fa-keyboard', external: 'fa-plug', audio: 'fa-microphone-alt' };
+        dx7: 'fa-atom', amsynth: 'fa-chart-line', cguitar: 'fa-guitar', keyboard: 'fa-keyboard', external: 'fa-plug', audio: 'fa-microphone-alt' };
 
     function isObj(v) { return v !== null && typeof v === 'object' && !Array.isArray(v); }
     function at(map, k) { if (!map) return undefined; var v = map[String(k)]; return v === undefined ? map[k] : v; }
@@ -85,7 +85,9 @@
                 mute: !!at(daw.muted, t), solo: !!at(daw.solo, t),
                 sends: sendsOf(info), sendMode: info && info.send_mode || (engine === 'pi' ? 'fluid' : 'engine'),
                 shared: info && Array.isArray(info.shared_with) ? info.shared_with : [],
-                chain: chainOf(mixer, sourceKey(engine)), external: engine === 'keyboard' || engine === 'external'
+                internal: (info && info.send_mode || (engine === 'pi' ? 'fluid' : 'engine')) === 'fluid' ? S.clamp(info && info.fluid_rev || 0, 0, 1) : null,
+                internalCho: (info && info.send_mode || (engine === 'pi' ? 'fluid' : 'engine')) === 'fluid' ? S.clamp(info && info.fluid_cho || 0, 0, 1) : null,
+                csrc: sourceKey(engine), chain: chainOf(mixer, sourceKey(engine)), external: engine === 'keyboard' || engine === 'external'
             });
         }
         var audio = daw.audio && Array.isArray(daw.audio.tracks) ? daw.audio.tracks : [];
@@ -96,7 +98,7 @@
                 name: a.name || tx('mixer.audio_n', { n: a.id + 1 }), sound: tx('mixer.traccia_audio'),
                 color: '#ff9f43', icon: 'fa-microphone-alt', volume: a.volume, pan: null, mute: !!a.mute, solo: !!a.solo,
                 sends: sendsOf(info), sendMode: info && info.send_mode || 'audio', shared: [],
-                eq: a.eq || null, chain: [], external: false
+                eq: a.eq || null, csrc: 'matape_t' + a.id, chain: chainOf(mixer, 'matape_t' + a.id), external: false
             });
         });
         return { strips: strips, returns: returns, available: mixer.available !== false };
@@ -144,6 +146,7 @@
         function say(msg, kind) { if (MS.shell && MS.shell.toast) MS.shell.toast(msg, kind); }
         function errText(r) { return pp && pp.errorText ? pp.errorText(r) : tx('routing.errore'); }
         function fxBase(t) { return t === 'eq' ? 'EQ' : t === 'rev' ? tx('mixer.riverbero') : P.baseName(t, tx); }
+        function page() { return doc.body.getAttribute('data-page') || 'suona'; }
         function visible() { return !view.hidden && mode === 'console'; }
 
         /* ── Vista: Console | Patchbay ── */
@@ -182,9 +185,10 @@
         var coalSend = pp.createCoalescer(function (key, v, meta) { meta.send(v, meta.final); }, S.SEND_MS);   // send: piu' radi
         var sentLevel = {};                              // ultimo livello inviato per striscia+ritorno (trascinamento)
         function setSend(s, r, v, final) {
-            coalSend.push('send:' + s.key + ':' + (r.id || r.type), v, { final: final, send: function (val, fin) {
-                var key = s.key + ':' + (r.id || r.type);
-                var prev = sentLevel[key] === undefined ? s.sends[returnIndex(r)] || 0 : sentLevel[key];
+            var rk = r.internal ? (r.cho ? 'intc' : 'int') : (r.id || r.type);
+            coalSend.push('send:' + s.key + ':' + rk, v, { final: final, send: function (val, fin) {
+                var key = s.key + ':' + rk;
+                var prev = sentLevel[key] === undefined ? (r.internal ? (r.cho ? s.internalCho : s.internal) : s.sends[returnIndex(r)]) || 0 : sentLevel[key];
                 sentLevel[key] = fin ? undefined : val;
                 var req = S.sendStep(http, s.index, s.sendMode, r, val, fin, prev);
                 if (req) req.then(function (res) {
@@ -193,7 +197,7 @@
                 });
             } }, !!final);
             // I motori condivisi seguono subito (il server scrive lo stesso valore sulle altre tracce)
-            if (S.sharedFor(s.sendMode, r)) s.shared.forEach(function (i) {
+            if (!r.internal && S.sharedFor(s.sendMode, r)) s.shared.forEach(function (i) {
                 var other = stripEls[i >= AUDIO_BASE ? 'a' + (i - AUDIO_BASE) : 'm' + i];
                 var k = other && other.sends[returnIndex(r)];
                 if (k) k.set(v);
@@ -227,6 +231,12 @@
                 eqb.style.setProperty('--fc', P.color('eq'));
                 eqb.addEventListener('click', function () { openSheet({ kind: 'eq', strip: s }); });
                 slots.appendChild(eqb);
+                // Gli effetti di una traccia audio sono solo suoi: matape la fa uscire da una porta sua (matape:t<n>).
+                s.chain.forEach(function (c) { slots.appendChild(slotPill(s, c)); });
+                var addA = h('button', { type: 'button', class: 'mx-slot-add', 'aria-label': tx('mixer.aggiungi_effetto'), title: tx('mixer.aggiungi_effetto') },
+                    [h('i', { class: 'fas fa-plus', 'aria-hidden': 'true' })]);
+                addA.addEventListener('click', function () { openSheet({ kind: 'add', strip: s }); });
+                slots.appendChild(addA);
             } else if (s.external) {
                 slots.appendChild(h('span', { class: 'mx-slot-note', text: tx('mixer.esterno') }));
             } else {
@@ -250,12 +260,27 @@
                 sends.appendChild(k.el);
                 return k;
             });
-            if (s.sendMode === 'fluid') sends.title = tx('mixer.send_fluid_aiuto');
+            var intKnob = null, choKnob = null;
+            if (s.sendMode === 'fluid') {
+                var ir = S.internalReturn();
+                intKnob = knob({ label: tx('mixer.send_a', { nome: ir.name }), short: 'INT', color: ir.color, value: s.internal || 0, def: 0.25,
+                    small: true, fmt: function (v) { return pct(v) + '%'; }, onChange: function (v, final) { setSend(s, ir, v, final); } });
+                intKnob.el.setAttribute('data-ret', 'internal');
+                intKnob.el.title = tx('mixer.rev_interno_aiuto');
+                sends.insertBefore(intKnob.el, sends.firstChild);
+                var ic = S.internalChorus();
+                choKnob = knob({ label: tx('mixer.send_a', { nome: ic.name }), short: 'CHO', color: ic.color, value: s.internalCho || 0, def: 0.25,
+                    small: true, fmt: function (v) { return pct(v) + '%'; }, onChange: function (v, final) { setSend(s, ic, v, final); } });
+                choKnob.el.setAttribute('data-ret', 'internal-chorus');
+                choKnob.el.title = tx('mixer.cho_interno_aiuto');
+                sends.insertBefore(choKnob.el, intKnob.el.nextSibling);
+                sends.title = tx('mixer.send_fluid_aiuto');
+            }
             var ext = h('div', { class: 'mx-ext' }, [slots, sends]);
             ext.style.setProperty('--tc', s.color);
             var out = h('button', { type: 'button', class: 'mx-out', title: tx('mixer.uscita') }, [h('i', { class: 'fas fa-sign-out-alt', 'aria-hidden': 'true' }), h('span', { text: outText(s) })]);
             out.addEventListener('click', function () { openSheet({ kind: 'out', strip: s }); });
-            return { ext: ext, out: out, s: s, sig: stripSig(s), sends: sendKnobs, li: null };
+            return { ext: ext, out: out, s: s, sig: stripSig(s), sends: sendKnobs, intKnob: intKnob, choKnob: choKnob, li: null };
         }
         function mount(rec, li) {
             var src = li.querySelector('.lv-strip-src');
@@ -310,7 +335,7 @@
         function wireGlow() {
             Object.keys(stripEls).forEach(function (k) {
                 var rec = stripEls[k];
-                if (rec.li) rec.li.classList.toggle('has-send', rec.sends.some(function (kn) { return kn.v > 0.001; }));
+                if (rec.li) rec.li.classList.toggle('has-send', rec.sends.concat(rec.intKnob ? [rec.intKnob, rec.choKnob] : []).some(function (kn) { return kn.v > 0.001; }));
             });
         }
 
@@ -327,10 +352,13 @@
                     if (!r.ok) say(errText(r), 'error');
                 });
             }, pp.THROTTLE_MS);
-            var SHORT = { gain: 'VOL', 'reverb.level': 'REV', 'chorus.level': 'CHO' };
+            var SHORT = { gain: 'VOL', 'reverb.level': 'REV', 'chorus.level': 'CHO', 'reverb.room-size': 'ROOM', 'reverb.damp': 'DAMP',
+                'reverb.width': 'WID', 'chorus.nr': 'VOC', 'chorus.speed': 'SPD', 'chorus.depth': 'DEP' };
             var row = h('div', { class: 'mx-fs-knobs' });
+            // Parametri fini: una riga per gruppo (riverbero, chorus) sotto le tre manopole principali.
+            var fineRows = { rev: h('div', { class: 'mx-fs-knobs mx-fs-fine' }), cho: h('div', { class: 'mx-fs-knobs mx-fs-fine' }) };
             L.MASTER.forEach(function (d) {
-                var kn = S.knob({ label: d.label + tx('live.fluidsynth'), short: SHORT[d.key] || d.label, color: '#e0c46a', value: L.masterFraction(d, fsValues[d.key].value),
+                var kn = S.knob({ label: d.label + tx('live.fluidsynth'), short: SHORT[d.key] || d.label, color: d.key.indexOf('chorus') === 0 ? '#7fd1c7' : '#e0c46a', value: L.masterFraction(d, fsValues[d.key].value),
                     def: L.masterFraction(d, d.def),
                     fmt: function (f) { return L.formatMaster(d, L.masterFromFraction(d, f)) + (fsValues[d.key].known === false ? '?' : ''); },
                     onChange: function (f, final) {
@@ -339,9 +367,11 @@
                         coalFs.push(d.key, v, null, !!final);
                     } });
                 fsKnobs[d.key] = { k: kn, d: d };
-                row.appendChild(kn.el);
+                (d.fine ? fineRows[d.fine] : row).appendChild(kn.el);
             });
-            fsBody = h('div', { class: 'mx-fs-body', hidden: true }, [row, h('p', { class: 'mx-hint', text: tx('live.vale_solo_per_fluidsynth_non') })]);
+            fsBody = h('div', { class: 'mx-fs-body', hidden: true }, [row,
+                h('p', { class: 'mx-fs-sub', text: tx('mixer.fs_param_rev') }), fineRows.rev,
+                h('p', { class: 'mx-fs-sub', text: tx('mixer.fs_param_cho') }), fineRows.cho, h('p', { class: 'mx-hint', text: tx('live.vale_solo_per_fluidsynth_non') })]);
             var head = h('button', { type: 'button', class: 'mx-fs-head', 'aria-expanded': 'false' }, [
                 h('i', { class: 'fas fa-microchip', 'aria-hidden': 'true' }), h('span', { text: tx('mixer.motore_fluidsynth') }),
                 h('i', { class: 'fas fa-chevron-down mx-fs-chev', 'aria-hidden': 'true' })]);
@@ -404,6 +434,8 @@
                 if (rec.li !== li) { unmount(rec); mount(rec, li); }
                 rec.s = s;
                 rec.sends.forEach(function (k, i) { if (!k.dragging()) k.set(s.sends[i] || 0); });
+                if (rec.intKnob && !rec.intKnob.dragging()) rec.intKnob.set(s.internal || 0);
+                if (rec.choKnob && !rec.choKnob.dragging()) rec.choKnob.set(s.internalCho || 0);
                 keep[s.key] = rec;
             });
             Object.keys(stripEls).forEach(function (k) { if (!keep[k]) unmount(stripEls[k]); });
@@ -541,7 +573,7 @@
                 } else sheetBody.appendChild(h('p', { class: 'mx-hint', text: tx(o.mode === 'send' ? 'mixer.nessun_ritorno' : 'mixer.nessun_esistente') }));
                 sheetBody.appendChild(h('h4', { class: 'mx-addh', text: tx('mixer.nuovo_effetto') }));
                 sheetBody.appendChild(grid);
-                sheetBody.appendChild(h('p', { class: 'mx-hint', text: tx(o.mode === 'send' ? 'mixer.aggiungi_aiuto_send' : 'mixer.aggiungi_aiuto') }));
+                sheetBody.appendChild(h('p', { class: 'mx-hint', text: tx(o.mode === 'send' ? 'mixer.aggiungi_aiuto_send' : o.strip && o.strip.audio ? 'mixer.aggiungi_aiuto_audio' : 'mixer.aggiungi_aiuto') }));
             } else if (o.kind === 'eq' && force) {
                 sheetTitle.textContent = 'EQ · ' + o.strip.name;
                 sheetEl.style.setProperty('--fc', P.color('eq'));
@@ -562,6 +594,16 @@
         function existingFx(strip, mode) {
             var out = [];
             if (mode === 'send') {
+                if (strip.sendMode === 'fluid') {
+                    var ir = S.internalReturn(), il = strip.internal || 0;
+                    out.push({ type: 'rev', name: ir.name, color: ir.color, here: il > 0.001, title: tx('mixer.rev_interno_aiuto'),
+                        note: il > 0.001 ? tx('mixer.gia_attivo', { pct: pct(il) }) : tx('mixer.alza_mandata'),
+                        pick: function () { setSend(strip, ir, 0.5, true); closeSheet(); say(tx('mixer.mandata_attiva', { nome: ir.name, traccia: strip.name }), 'info'); } });
+                    var ic = S.internalChorus(), cl = strip.internalCho || 0;
+                    out.push({ type: 'chorus', name: ic.name, color: ic.color, here: cl > 0.001, title: tx('mixer.cho_interno_aiuto'),
+                        note: cl > 0.001 ? tx('mixer.gia_attivo', { pct: pct(cl) }) : tx('mixer.alza_mandata'),
+                        pick: function () { setSend(strip, ic, 0.5, true); closeSheet(); say(tx('mixer.mandata_attiva', { nome: ic.name, traccia: strip.name }), 'info'); } });
+                }
                 (m.returns || []).forEach(function (r, ri) {
                     if (!r.exists || !r.id) return;
                     var lv = strip.sends[ri] || 0;
@@ -584,7 +626,7 @@
                     pick: function () {
                         if (!shared) { chainEdit(strip, chainIds(strip).concat([inst.id]), null, function () { openSheet({ kind: 'fx', id: inst.id, strip: strip }); }); return; }
                         if (chainIds(strip).length) { say(tx('mixer.condividi_serve_vuota'), 'info'); return; }
-                        http.request('POST', '/api/audio_graph', { op: 'connect', from: 'src:' + strip.src, to: 'fx:' + inst.id }).then(function (r) {
+                        http.request('POST', '/api/audio_graph', { op: 'connect', from: 'src:' + (strip.csrc || strip.src), to: 'fx:' + inst.id }).then(function (r) {
                             if (!r.ok) { say(errText(r), 'error'); return; }
                             doc.dispatchEvent(new root.CustomEvent('matsynth:fxchange'));
                             load();
@@ -637,7 +679,7 @@
                             if (r.id !== inst.id) return;
                             m.strips.forEach(function (s) { if ((s.sends[ri] || 0) > 0.001 && !s.audio && srcs.indexOf(s.src) < 0) srcs.push(s.src); });
                         });
-                        if (!srcs.length && o.strip && !o.strip.audio) srcs.push(o.strip.src);
+                        if (!srcs.length && o.strip) srcs.push(o.strip.csrc || o.strip.src);
                         if (!srcs.length) { say(tx('mixer.scegli_traccia_insert'), 'info'); return; }
                         body.sources = srcs;
                     }
@@ -655,7 +697,7 @@
         function chainEdit(s, order, insert, then) {
             var body = { order: order };
             if (insert) body.insert = insert;
-            http.request('POST', '/api/fx/chain/' + encodeURIComponent(s.src), body).then(function (r) {
+            http.request('POST', '/api/fx/chain/' + encodeURIComponent(s.csrc || s.src), body).then(function (r) {
                 if (!r.ok) { say(errText(r), 'error'); if (then) then(null); return; }
                 doc.dispatchEvent(new root.CustomEvent('matsynth:fxchange'));
                 load();
@@ -697,11 +739,18 @@
             else { gen += 1; stale = true; closeSheet(); if (patchHost) patchHost.hidden = true; }
         });
         doc.addEventListener('matsynth:mixermode', function (e) { setMode(e.detail && e.detail.mode === 'patch' ? 'patch' : 'console', true); });
+        // Navigazione a pagine: Suona ha la Console del mixer, Patchbay e Mappa sono pagine a parte.
+        doc.addEventListener('matsynth:pagechange', function (e) {
+            var pg = e.detail && e.detail.page;
+            if (pg === 'suona') setMode('console');
+            else if (pg === 'patch' || pg === 'map') setMode('patch');
+            else { if (patchHost) patchHost.hidden = true; closeSheet(); }
+        });
         // Da Studio o dal pannello della parte ("Apri nel mixer", una pastiglia d'effetto): Suona, Console, la striscia
         // della traccia in vista e, se c'e', il dettaglio dell'effetto.
         doc.addEventListener('matsynth:mixerfocus', function (e) {
             var d = e.detail || {};
-            if (MS.shell && MS.shell.showView) MS.shell.showView('live');
+            if (MS.shell && MS.shell.showPage) MS.shell.showPage('suona');
             if (mode !== 'console') setMode('console');
             var key = d.index >= AUDIO_BASE ? 'a' + (d.index - AUDIO_BASE) : 'm' + d.index;
             function go() {

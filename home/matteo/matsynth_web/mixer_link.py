@@ -7,7 +7,7 @@ richiesta al primo send > 0: Riverbero (rev) ed Eco (delay); a zero si spengono 
 grafo, quindi non costano CPU) e restano con le loro manopole.
 
 Cosa matfx capisce. I livelli di un ritorno sono per SORGENTE (`sends` dell'istanza, fx_link):
-  - traccia su un motore (mug73, organ, epiano, solina, dx7, cguitar): livello della sorgente = send della traccia.
+  - traccia su un motore (mug73, organ, epiano, solina, dx7, amsynth, cguitar): livello della sorgente = send della traccia.
     Piu' tracce sullo stesso motore condividono il livello (il motore e' un'unica uscita audio): si scrive su tutte,
     nel caso si siano disallineate vale il massimo;
   - traccia audio (matape): un bus ausiliare stabile per ritorno (matape:aux<k>_L/R, k = 0..3), sorgente virtuale
@@ -21,7 +21,7 @@ Cosa matfx capisce. I livelli di un ritorno sono per SORGENTE (`sends` dell'ista
 import fx_link
 import fx_types
 
-ENGINE_KEYS = ('mug73', 'organ', 'epiano', 'solina', 'dx7', 'cguitar')
+ENGINE_KEYS = ('mug73', 'organ', 'epiano', 'solina', 'dx7', 'amsynth', 'cguitar')
 MAX_BUSES = fx_link.MAX_AUX
 
 # Ritorni predefiniti: tipo -> nome e colore suggerito (esadecimale).
@@ -34,6 +34,7 @@ FALLBACK_COLOR = '#9aa5b1'
 MODE_ENGINE, MODE_AUDIO, MODE_FLUID, MODE_NONE = 'engine', 'audio', 'fluid', 'none'
 SHARED_KEYS = ENGINE_KEYS + ('fluidsynth',)      # sorgenti con un livello solo per tutte le tracce che le usano
 REV_CC = '91'
+CHO_CC = '93'                    # send al chorus interno di FluidSynth (come REV_CC per il riverbero)
 
 
 # ══════════════════ Validazione ══════════════════

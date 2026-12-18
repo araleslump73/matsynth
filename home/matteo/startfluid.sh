@@ -50,7 +50,7 @@ fi
 
 # 7. JACK. E' sempre acceso: FluidSynth esce tramite JACK e i collegamenti si scelgono nella matrice di
 #    Impostazioni (audio_routes, applicati da jack_routes.py), per esempio uscite 3-4.
-#    Mug-73, organo, piano elettrico, Solina, DX7 e chitarra classica NON partono qui: li accende MatSynth quando
+#    Mug-73, organo, piano elettrico, Solina, DX7, Amsynth e chitarra classica NON partono qui: li accende MatSynth quando
 #    una traccia li usa (matsynth_web/engines.py).
 #    JACK serve per condividere la scheda e funziona con qualsiasi scheda (dmix di ALSA no: per esempio
 #    il Fantom accetta solo float, che dmix non sa mixare).
@@ -83,9 +83,9 @@ sudo killall -9 fluidsynth 2>/dev/null
 sudo killall -9 python3 2>/dev/null
 pkill -f mateq_run.sh 2>/dev/null
 pkill -f matrev_run.sh 2>/dev/null
-killall -9 mug73d epianod solinad dx7d guitard mateq matrev matfx matape setBfree a2jmidid jackd 2>/dev/null
+killall -9 mug73d epianod solinad dx7d amsynth guitard mateq matrev matfx matape setBfree a2jmidid jackd 2>/dev/null
 # i log della sessione precedente restano leggibili (xrun, limitatore di Mug-73) dopo un riavvio
-for LOG in /tmp/jackd.log /tmp/mug73d.log /tmp/epianod.log /tmp/solinad.log /tmp/dx7d.log /tmp/guitard-classical.log /tmp/setbfree.log; do [ -s "$LOG" ] && mv -f "$LOG" "${LOG%.log}.prev.log"; done
+for LOG in /tmp/jackd.log /tmp/mug73d.log /tmp/epianod.log /tmp/solinad.log /tmp/dx7d.log /tmp/amsynth.log /tmp/guitard-classical.log /tmp/setbfree.log; do [ -s "$LOG" ] && mv -f "$LOG" "${LOG%.log}.prev.log"; done
 
 if command -v jackd >/dev/null; then
     export JACK_NO_AUDIO_RESERVATION=1

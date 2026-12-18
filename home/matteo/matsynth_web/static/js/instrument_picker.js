@@ -27,15 +27,15 @@
 
     /* ══════════════════ Parte pura ══════════════════ */
 
-    var ORDER = ['pi', 'keyboard', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'guitar'];
-    var ALIAS = { mug73: 'mug73', organ: 'organ', epiano: 'epiano', solina: 'solina', dx7: 'dx7' };
+    var ORDER = ['pi', 'keyboard', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'amsynth', 'guitar'];
+    var ALIAS = { mug73: 'mug73', organ: 'organ', epiano: 'epiano', solina: 'solina', dx7: 'dx7', amsynth: 'amsynth' };
     var ICON = { pi: 'fa-microchip', keyboard: 'fa-keyboard', mug73: 'fa-sliders-h', organ: 'fa-grip-lines-vertical',
-        epiano: 'fa-music', solina: 'fa-water', dx7: 'fa-wave-square', guitar: 'fa-guitar' };
+        epiano: 'fa-music', solina: 'fa-water', dx7: 'fa-wave-square', amsynth: 'fa-chart-line', guitar: 'fa-guitar' };
 
     function label(id) {
         return id === 'pi' ? 'Pi' : id === 'keyboard' ? tx('live.tastiera_2') : id === 'mug73' ? 'Mug-73'
             : id === 'organ' ? tx('live.organo') : id === 'epiano' ? tx('live.piano_elettrico') : id === 'solina' ? 'Solina'
-            : id === 'guitar' ? tx('guitar.chitarra') : 'DX7';
+            : id === 'guitar' ? tx('guitar.chitarra') : id === 'amsynth' ? 'Amsynth' : 'DX7';
     }
 
     // Casella in uso per la parte: 'guitar' per ogni modello di chitarra, se no la sorgente di live.js.
@@ -77,7 +77,7 @@
                 c.sub = gm ? GM().label(gm) : tx('ipk.sub_guitar');   // le chitarre del SoundFont ci sono sempre
             } else {
                 c.sub = id === 'mug73' ? tx('ipk.sub_mug73') : id === 'organ' ? tx('ipk.sub_organ') : id === 'epiano' ? tx('ipk.sub_epiano')
-                    : id === 'solina' ? tx('ipk.sub_solina') : tx('ipk.sub_dx7');
+                    : id === 'solina' ? tx('ipk.sub_solina') : id === 'amsynth' ? tx('ipk.sub_amsynth') : tx('ipk.sub_dx7');
                 if (!ctx.loaded) { c.ok = false; c.reason = tx('ipk.lettura'); }
                 else if (!live.deviceReady(dev(ALIAS[id]))) { c.ok = false; c.reason = tx('ipk.non_disponibile'); }
                 else if (id === 'organ' && cur !== 'organ' && live.freeManual(ctx.others) === null) { c.ok = false; c.reason = tx('ipk.organo_pieno'); }
@@ -101,6 +101,7 @@
             : target === 'epiano' ? p + tx('live.suona_con_il_piano_elettrico') + ch + ').'
             : target === 'solina' ? p + tx('live.suona_con_la_solina') + ch + ').'
             : target === 'dx7' ? p + tx('live.suona_con_il_dx7') + ch + ').'
+            : target === 'amsynth' ? p + tx('live.suona_con_l_amsynth') + ch + ').'
             : target === 'guitar' ? p + tx('live.suona_con_la_chitarra', { m: GM().label(model || 'classical') }) + ch + ').'
             : target === 'mug73' ? p + tx('live.suona_con_mug_73_canale') + ch + ').'
             : p + tx('live.suona_con_il_pi');

@@ -179,6 +179,8 @@
 @keyframes mx-fs-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .mx-fs-body[hidden] { display: none; }
 .mx-fs-knobs { display: flex; justify-content: space-around; gap: 8px; padding: 10px 0 2px; border-top: 1px solid #22222f; }
+.mx-fs-sub { margin: 10px 0 0; padding-top: 8px; border-top: 1px solid #22222f; color: var(--ms-text-dim, #8892a6); font-size: .7rem; letter-spacing: .02em; }
+.mx-fs-fine { border-top: 0; padding-top: 4px; flex-wrap: wrap; }
 .mx-fs-knobs .mx-knob { min-width: 64px; min-height: 66px; }
 .mx-fs-knobs .mx-knob-svg { width: 48px; height: 48px; }
 .mx-fs-knobs .mx-knob-num { top: 17px; opacity: 1; color: var(--ms-text); font-size: .68rem; }

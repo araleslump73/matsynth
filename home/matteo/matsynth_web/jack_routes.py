@@ -44,18 +44,20 @@ SOURCES = {
     'epiano': ('Piano elettrico', 'EPiano'),
     'solina': ('Solina', 'Solina'),
     'dx7': ('DX7', 'DX7'),
+    'amsynth': ('Amsynth', 'Amsynth'),
     'cguitar': ('Chitarra classica', 'Classica'),
     'matape': ('Tracce audio', 'matape'),
 }
 # matape gira solo quando il progetto ha tracce audio, i motori solo quando una traccia li usa (li collega app.py
 # appena partono): all'avvio la loro assenza e' normale e non va aspettata.
-ON_DEMAND = ('matape', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'cguitar')     # idem i motori (engines.py)
+ON_DEMAND = ('matape', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'amsynth', 'cguitar')     # idem i motori (engines.py)
 FX_CLIENT = 'matfx'
 FX_ALIVE = FX_CLIENT + ':alive'      # porta sempre presente: matfx e' in esecuzione anche senza istanze
 MAX_OUTPUTS = 64
 MAX_PAIRS_PER_SOURCE = 8
 _PAIR = re.compile(r'^(\d{1,2}),(\d{1,2})$')
-AUX_PORT = re.compile(r'^[^:]+:aux\d_[LR]$')       # matape:aux0_L ... (send per traccia audio)
+on_direct = None      # funzione(lista di id traccia): app.py la usa per dire a matape quali tracce hanno uscita diretta
+AUX_PORT = re.compile(r'^[^:]+:(aux|t)\d_[LR]$')   # matape:aux0_L ... (send per traccia audio), matape:t0_L ... (uscita diretta)
 
 
 # ══════════════════ Parte pura ══════════════════
@@ -83,7 +85,7 @@ def default_routes(state):
     (FluidSynth su 1-2 con l'autoconnect, Mug-73 sulla coppia `mug73_outputs`)."""
     state = state if isinstance(state, dict) else {}
     m = state.get('mug73_outputs')
-    return {'fluidsynth': ['1,2'], 'mug73': [m if valid_pair(m) else '1,2'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'dx7': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']}
+    return {'fluidsynth': ['1,2'], 'mug73': [m if valid_pair(m) else '1,2'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'dx7': ['1,2'], 'amsynth': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']}
 
 
 def routes_view(state):
@@ -300,6 +302,13 @@ class Jack:
         names = [n for n in names if not AUX_PORT.match(n)]       # i bus aux di matape non sono l'uscita principale
         return (names[0], names[1]) if len(names) >= 2 else None
 
+    def track_ports(self, track):
+        """Uscita diretta (sinistra, destra) di una traccia audio di matape, o None se non c'e'."""
+        names = self._names(self.lib.jack_get_ports(self.c, f'^matape:t{int(track)}_[LR]$'.encode(), _AUDIO, _JackPortIsOutput))
+        left = f'matape:t{int(track)}_L'
+        right = f'matape:t{int(track)}_R'
+        return (left, right) if left in names and right in names else None
+
     def port_exists(self, port):
         return bool(self.lib.jack_port_by_name(self.c, port.encode()))
 
@@ -451,23 +460,32 @@ def apply(routes, jack_factory=None, fx=None, with_params=False, fx_wait=1.5, se
                 m_on = m_on and set(master_link.IN_PORTS + master_link.OUT_PORTS) <= have
                 res['master'] = m_on
 
-            for k, pairs in routes.items():
-                if k not in SOURCES:
-                    continue
-                ports = j.source_ports(SOURCES[k][1])
+            if fx is not None and on_direct is not None:     # matape registra le porte; poi richiama apply (on_direct di AudioEngine)
+                on_direct(fx_link.separate_tracks(eff))
+            # Sorgenti, piu' le tracce audio con uscita diretta (matape:t<i>), che escono dalla matrice di matape.
+            jobs = [(k, SOURCES[k][1], pairs) for k, pairs in routes.items() if k in SOURCES]
+            if isinstance(routes.get('matape'), list):
+                jobs += [(fx_link.track_key(t), 'matape', routes['matape']) for t in fx_link.separate_tracks(eff)]
+            for k, client, pairs in jobs:
+                track = k in fx_link.TRACK_KEYS
+                label = SOURCES['matape'][0] if track else SOURCES[k][0]
+                if track:
+                    ports = j.track_ports(fx_link.TRACK_KEYS.index(k)) if hasattr(j, 'track_ports') else None
+                else:
+                    ports = j.source_ports(client)
                 if not ports:
-                    if k not in ON_DEMAND:
+                    if k not in ON_DEMAND and not track:
                         res['missing'].append(k)
                     continue
                 ok = True
                 usable, absent = usable_pairs(pairs, n_out)
-                if absent:
-                    msg = (f'{SOURCES[k][0]}: uscite {", ".join(p.replace(",", "-") for p in absent)} '
+                if absent and not track:                 # per le tracce lo dice gia' matape
+                    msg = (f'{label}: uscite {", ".join(p.replace(",", "-") for p in absent)} '
                            f'assenti su questa scheda ({n_out} uscite)')
                     if not any(p in pairs for p in usable):
                         msg += ': resta su 1-2'
                     res['errors'].append(msg)
-                sp = fx_link.source_plan(k, usable, eff)
+                sp = fx_link.track_plan(k, usable, eff) if track else fx_link.source_plan(k, usable, eff)
                 wl, wr = wanted_channels(sp['direct'])
                 wants = [{master_link.dest(n, m_on) for n in wl}, {master_link.dest(n, m_on) for n in wr}]
                 by = {i['id']: i for i in eff}
@@ -481,9 +499,10 @@ def apply(routes, jack_factory=None, fx=None, with_params=False, fx_wait=1.5, se
                     for n in add:
                         ok &= j.connect(port, n)
                 if ok:
-                    res['applied'].append(k)
+                    if not track:
+                        res['applied'].append(k)
                 else:
-                    res['errors'].append(f'{SOURCES[k][0]}: collegamento rifiutato da JACK')
+                    res['errors'].append(f'{label}: collegamento rifiutato da JACK')
 
             _link_aux(j, eff)
 

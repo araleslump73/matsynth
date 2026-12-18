@@ -201,6 +201,8 @@
     function isEpiano(part) { return isExternal(part) && part.destination.device_alias === EPIANO_ALIAS; }
     var SOLINA_ALIAS = 'solina';
     function isSolina(part) { return isExternal(part) && part.destination.device_alias === SOLINA_ALIAS; }
+    var AMSYNTH_ALIAS = 'amsynth';
+    function isAmsynth(part) { return isExternal(part) && part.destination.device_alias === AMSYNTH_ALIAS; }
     // Chitarra (guitar_panel.js): la Classica (cguitar) o una chitarra del SoundFont (Pi, GM 24-31). -> id del modello o null
     function guitarOf(part) {
         var gm = root.MatSynth && root.MatSynth.guitarModels;
@@ -1008,6 +1010,13 @@
                 else host.appendChild(note(tx('part_panel.il_suono_della_solina')));
                 return;
             }
+            if (isAmsynth(part)) {                                   // il suo pannello (amsynth_panel.js), come la Solina
+                var am = root.MatSynth && root.MatSynth.amsynthPanel;
+                if (am && am.mountConsole && api) epUi = am.mountConsole(host, { api: api, createKnob: createKnob, createCoalescer: createCoalescer,
+                    say: say, errorText: errorText });
+                else host.appendChild(note(tx('part_panel.il_suono_dell_amsynth')));
+                return;
+            }
             if (guitarOf(part)) {                                    // il suo pannello (guitar_panel.js), come la Solina
                 var gt = root.MatSynth && root.MatSynth.guitarPanel;
                 if (gt && gt.mountConsole && api) epUi = gt.mountConsole(host, { api: api, state: state, partId: partId, model: guitarOf(part),
@@ -1130,7 +1139,7 @@
             editBtn.hidden = !isMug73(part);
             container.classList.toggle('pp-ext', ext);
             // Piano elettrico: niente scelta del suono dalla testata, i suoi preset sono i pulsanti del pannello (scheda Suono).
-            container.classList.toggle('pp-ep', isEpiano(part) || isSolina(part) || isDX7(part) || guitarOf(part) === 'classical');
+            container.classList.toggle('pp-ep', isEpiano(part) || isSolina(part) || isDX7(part) || isAmsynth(part) || guitarOf(part) === 'classical');
         }
 
         /* ── routing ── */

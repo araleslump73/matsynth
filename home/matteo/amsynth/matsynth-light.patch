@@ -1,0 +1,68 @@
+diff -ruN a/src/Effects/Distortion.cpp b/src/Effects/Distortion.cpp
+--- a/src/Effects/Distortion.cpp	2026-12-17 20:53:35.330658867 +0100
++++ b/src/Effects/Distortion.cpp	2026-12-17 20:53:35.351658928 +0100
+@@ -38,7 +38,8 @@
+ 		if(x<0) s=-1; else s=1;
+ 		x*=s;
+ 		float c = crunch.tick();
+-		x = pow (x, c < 0.01f ? 0.01f : c);
++		// MatSynth: con crunch a zero (c = 1) x^c = x, niente pow() per campione
++		if (c < 0.9999f) x = pow (x, c < 0.01f ? 0.01f : c);
+ 		buffer[i] = x*s;
+ 	}
+ }
+diff -ruN a/src/Effects/SoftLimiter.cpp b/src/Effects/SoftLimiter.cpp
+--- a/src/Effects/SoftLimiter.cpp	2026-12-17 20:53:35.332658873 +0100
++++ b/src/Effects/SoftLimiter.cpp	2026-12-17 20:53:35.351658928 +0100
+@@ -41,6 +41,8 @@
+ {
+ 	double x;
+ 	unsigned i;
++	// MatSynth: sotto soglia il guadagno e' 1, niente log()/exp() per campione (log(xpeak) < thresh <=> xpeak < exp(thresh))
++	const double tlin = exp(thresh);
+ 	for (i=0; i<nframes; i++)
+ 	{
+ 		x = fabs(*l) + fabs (*r);
+@@ -48,7 +50,7 @@
+ 		if (x>xpeak) xpeak=(1-release)*xpeak + attack*(x-xpeak);
+ 		else xpeak=(1-release)*xpeak;
+ 			
+-		if (xpeak>0){
++		if (xpeak>tlin){
+ //			x = 1/xpeak;
+ 			x = log(xpeak);
+ 			x -= thresh;
+diff -ruN a/src/VoiceAllocationUnit.cpp b/src/VoiceAllocationUnit.cpp
+--- a/src/VoiceAllocationUnit.cpp	2026-12-17 20:53:35.333658875 +0100
++++ b/src/VoiceAllocationUnit.cpp	2026-12-17 20:53:35.351658928 +0100
+@@ -324,7 +324,18 @@
+ 		r[i * stride] = mBuffer[i] * mPanGainRight;
+ 	}
+ 
+-	reverb->processmix (l, r, l, r, nframes, stride);
++	// MatSynth: con riverbero a zero da piu' di un secondo (de-zipper fermo) processmix vale out = in * (1 + dry),
++	// dry = 1: lo stesso guadagno senza i 16 filtri del freeverb per campione.
++	if (reverb->getwet() > 0.f) {
++		mReverbIdleFrames = 0;
++	} else if (mReverbIdleFrames < 48000) {
++		mReverbIdleFrames += nframes;
++	}
++	if (mReverbIdleFrames < 48000) {
++		reverb->processmix (l, r, l, r, nframes, stride);
++	} else {
++		for (unsigned i=0; i<nframes; i++) { l[i * stride] *= 2.f; r[i * stride] *= 2.f; }
++	}
+ 	limiter->Process (l,r, nframes, stride);
+ }
+ 
+diff -ruN a/src/VoiceAllocationUnit.h b/src/VoiceAllocationUnit.h
+--- a/src/VoiceAllocationUnit.h	2026-12-17 20:53:35.335658881 +0100
++++ b/src/VoiceAllocationUnit.h	2026-12-17 20:53:35.351658928 +0100
+@@ -86,6 +86,7 @@
+ 	
+ 	SoftLimiter	*limiter;
+ 	revmodel	*reverb;
++	unsigned	mReverbIdleFrames = 0;	// MatSynth: campioni passati con riverbero a zero
+ 	Distortion	*distortion;
+ 	
+ 	float	*mBuffer;

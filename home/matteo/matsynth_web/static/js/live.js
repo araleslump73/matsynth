@@ -37,7 +37,14 @@
     var MASTER = [
         { key: 'gain', label: tx('live.volume_master'), min: 0, max: 3, step: 0.1, def: 1.0, digits: 1 },
         { key: 'reverb.level', label: 'Reverb', min: 0, max: 1, step: 0.05, def: 0.4, digits: 2 },
-        { key: 'chorus.level', label: 'Chorus', min: 0, max: 1, step: 0.05, def: 0.4, digits: 2 }
+        { key: 'chorus.level', label: 'Chorus', min: 0, max: 1, step: 0.05, def: 0.4, digits: 2 },
+        // Parametri fini di FluidSynth (stessi limiti e predefiniti di app.FLUID_FX_PARAMS); `fine` = nel riquadro Motore, per gruppo.
+        { key: 'reverb.room-size', label: tx('live.rev_stanza'), min: 0, max: 1.2, step: 0.05, def: 0.2, digits: 2, fine: 'rev' },
+        { key: 'reverb.damp', label: tx('live.rev_smorzo'), min: 0, max: 1, step: 0.05, def: 0.0, digits: 2, fine: 'rev' },
+        { key: 'reverb.width', label: tx('live.rev_ampiezza'), min: 0, max: 20, step: 0.5, def: 0.5, digits: 1, fine: 'rev' },
+        { key: 'chorus.nr', label: tx('live.cho_voci'), min: 0, max: 99, step: 1, def: 3, digits: 0, fine: 'cho' },
+        { key: 'chorus.speed', label: tx('live.cho_velocita'), min: 0.1, max: 5, step: 0.1, def: 0.3, digits: 1, fine: 'cho' },
+        { key: 'chorus.depth', label: tx('live.cho_profondita'), min: 0, max: 21, step: 0.5, def: 8, digits: 1, fine: 'cho' }
     ];
 
     function clampStep(def, v) {
@@ -107,7 +114,7 @@
     // Sorgente del suono di una parte: 'pi' (FluidSynth), 'keyboard' (la stessa tastiera da cui suona: destinazione =
     // alias d'ingresso), 'mug73' (il synth Mug-73 sul Pi, alias MUG73_ALIAS), 'external' (altro strumento esterno).
     // `label` e' il testo breve della strip.
-    var MUG73_ALIAS = 'mug73', ORGAN_ALIAS = 'organ', EPIANO_ALIAS = 'epiano', SOLINA_ALIAS = 'solina', DX7_ALIAS = 'dx7';
+    var MUG73_ALIAS = 'mug73', ORGAN_ALIAS = 'organ', EPIANO_ALIAS = 'epiano', SOLINA_ALIAS = 'solina', DX7_ALIAS = 'dx7', AMSYNTH_ALIAS = 'amsynth';
     var CGUITAR_ALIAS = 'cguitar';
     function sourceOf(part) {
         if (!part || !part.destination) return { kind: 'pi', label: 'Pi' };
@@ -117,6 +124,7 @@
         if (d.device_alias === EPIANO_ALIAS) return { kind: 'epiano', label: tx('live.piano_elettrico') };
         if (d.device_alias === SOLINA_ALIAS) return { kind: 'solina', label: 'Solina' };
         if (d.device_alias === DX7_ALIAS) return { kind: 'dx7', label: 'DX7' };
+        if (d.device_alias === AMSYNTH_ALIAS) return { kind: 'amsynth', label: 'Amsynth' };
         if (d.device_alias === CGUITAR_ALIAS) return { kind: 'cguitar', label: tx('guitar.classica_breve') };
         if (d.device_alias === ORGAN_ALIAS) {
             // un solo organo, tre tastiere: il nome dice quale (canali 1-3)
@@ -166,6 +174,7 @@
         if (target === 'mug73') return { patch: { destination: { kind: 'external', device_alias: MUG73_ALIAS, channel: ch }, monitor: true } };
         if (target === 'epiano') return { patch: { destination: { kind: 'external', device_alias: EPIANO_ALIAS, channel: ch }, monitor: true } };
         if (target === 'solina') return { patch: { destination: { kind: 'external', device_alias: SOLINA_ALIAS, channel: ch }, monitor: true } };
+        if (target === 'amsynth') return { patch: { destination: { kind: 'external', device_alias: AMSYNTH_ALIAS, channel: ch }, monitor: true } };
         if (target === 'dx7') return { patch: { destination: { kind: 'external', device_alias: DX7_ALIAS, channel: ch }, monitor: true } };
         if (target === 'cguitar') return { patch: { destination: { kind: 'external', device_alias: target, channel: ch }, monitor: true } };
         // l'organo ascolta solo i canali 1-3 (upper, lower, pedali): la parte va sulla prima tastiera libera
@@ -189,7 +198,7 @@
     // Prossima sorgente al tocco: Pi -> Tastiera -> Mug-73 -> Pi, saltando quelle non disponibili. Se oltre al Pi non
     // c'e' nulla si propone la tastiera, cosi' sourcePatch spiega cosa manca.
     function nextSource(cur, ok) {
-        var order = ['pi', 'keyboard', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'cguitar'];
+        var order = ['pi', 'keyboard', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'amsynth', 'cguitar'];
         var i = order.indexOf(cur);
         if (i < 0) i = order.length - 1;       // da un altro strumento esterno si torna al Pi
         for (var k = 1; k <= order.length; k++) {

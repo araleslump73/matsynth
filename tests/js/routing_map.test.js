@@ -202,6 +202,15 @@ test('patchModel: FluidSynth e tracce audio compaiono solo se usati (progetto nu
     assert.ok(wired.nodes.some(n => n.id === 'src:fluidsynth'));
 });
 
+test('patchModel: una traccia audio con effetti solo suoi ha il suo nodo e il suo cavo', () => {
+    const fx = { present: true, instances: [{ id: 'comp1', type: 'comp', mode: 'insert', on: true, sources: ['matape_t1'], sends: {}, out: '1,2', params: {} }] };
+    const m = R.patchModel(patchIn({ fx, on: {}, used: { fluidsynth: false, matape: false },
+        sources: [{ id: 'fluidsynth', label: 'FluidSynth' }, { id: 'matape', label: 'Tracce audio' }] }));
+    const n = m.nodes.find(x => x.id === 'src:matape_t1');
+    assert.ok(n && n.kind === 'src' && n.outs[0] === 'src:matape_t1');
+    assert.ok(m.wires.some(w => w.from === 'src:matape_t1' && w.to === 'fx:comp1'));
+});
+
 test('patchModel: sorgente muta in avviso, uscite usate ma assenti dalla scheda in avviso, matfx assente = tutto in bypass', () => {
     const m = R.patchModel(patchIn({ routes: { fluidsynth: [], mug73: ['7,8'] }, fx: { present: false, instances: [FX({ sources: ['mug73'], out: '7,8' })] } }));
     assert.ok(m.nodes.find(n => n.id === 'src:fluidsynth').warn);
