@@ -26,7 +26,7 @@ import rev_link
 
 UDP_HOST = '127.0.0.1'
 UDP_PORT = 7393
-MAX_INSTANCES = 8
+MAX_INSTANCES = 16
 MAX_REV = fx_types.max_of('rev')  # il riverbero e' la parte pesante: al massimo quattro
 SOURCE_KEYS = ('fluidsynth', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'amsynth', 'cguitar', 'matape')    # come jack_routes.SOURCES
 # Sorgenti "virtuali": i bus ausiliari di matape (porte matape:aux<k>_L/R, send per traccia audio). Nei send di un
@@ -92,10 +92,13 @@ def clean_name(v):
     return re.sub(r'\s+', ' ', v).strip()[:MAX_NAME] if isinstance(v, str) else ''
 
 
-def make(id_, type_, mode='insert', on=True, params=None, sources=(), sends=None, out=DEFAULT_OUT, name=''):
-    return {'id': id_, 'type': type_, 'mode': mode, 'on': on, 'params': _params(type_, params),
+def make(id_, type_, mode='insert', on=True, params=None, sources=(), sends=None, out=DEFAULT_OUT, name='', sync='free'):
+    inst = {'id': id_, 'type': type_, 'mode': mode, 'on': on, 'params': _params(type_, params),
             'sources': [s for s in ALL_SOURCES if s in sources], 'sends': dict(sends or {}), 'out': out,
             'name': clean_name(name)}
+    if type_ == 'delay':                                  # solo il delay si aggancia al tempo (sync: vedi fx_types.SYNCS)
+        inst['sync'] = fx_types.clean_sync(sync)
+    return inst
 
 
 # ══════════════════ Validazione e normalizzazione ══════════════════
@@ -123,20 +126,19 @@ def _clean(raw):
                 sends[k] = lv
     srcs = raw.get('sources')
     return make(id_, type_, mode, raw.get('on') is not False, raw.get('params'),
-                srcs if isinstance(srcs, list) else (), sends, out, raw.get('name'))
+                srcs if isinstance(srcs, list) else (), sends, out, raw.get('name'), raw.get('sync'))
 
 
 def normalize(raw_list):
     """Lista grezza -> lista valida: istanze scartate se rotte o doppie o oltre i limiti, uscite verso istanze che non
-    esistono riportate a 1-2, cicli spezzati."""
+    esistono riportate a 1-2, cicli spezzati. Il budget NON conta: si applica solo quando si aggiunge (check), cosi' i
+    salvataggi fatti con costi diversi non perdono effetti."""
     out, seen, count = [], set(), {}
     for raw in raw_list if isinstance(raw_list, list) else ():
         inst = _clean(raw)
         if not inst or inst['id'] in seen or len(out) >= MAX_INSTANCES:
             continue
         if count.get(inst['type'], 0) >= fx_types.max_of(inst['type']):
-            continue
-        if fx_types.load(out) + fx_types.cost(inst['type']) > fx_types.BUDGET:
             continue
         count[inst['type']] = count.get(inst['type'], 0) + 1
         seen.add(inst['id'])
@@ -168,14 +170,16 @@ def _cycle_from(instances, id_):
     return False
 
 
-def check(instances):
-    """Istanze (gia' normalizzate o appena modificate) -> messaggio d'errore o None."""
+def check(instances, budget=True, before=None):
+    """Istanze (gia' normalizzate o appena modificate) -> messaggio d'errore o None. `budget=False` al caricamento.
+    Con `before` (le istanze prima della modifica) il budget ferma solo una modifica che fa crescere il carico: un rack
+    salvato con i costi vecchi e ora sopra budget resta modificabile (spostare, spegnere, togliere)."""
     if len(instances) > MAX_INSTANCES:
         return f'al massimo {MAX_INSTANCES} effetti'
     for t in TYPES:
         if sum(i['type'] == t for i in instances) > fx_types.max_of(t):
             return f"al massimo {fx_types.max_of(t)} effetti di tipo {t}" if t != 'rev' else f'al massimo {MAX_REV} riverberi'
-    if fx_types.load(instances) > fx_types.BUDGET:
+    if budget and fx_types.load(instances) > fx_types.BUDGET and (before is None or fx_types.load(instances) > fx_types.load(before)):
         return 'rack pieno: troppi effetti pesanti, togline uno'
     ids = _by_id(instances)
     for i in instances:
@@ -237,12 +241,12 @@ def add(instances_, type_, mode='insert'):
     nid = new_id(instances_, type_)
     inst = make(nid, type_, mode)
     new = instances_ + [inst]
-    bad = check(new)
+    bad = check(new, before=instances_)
     return (None, None, bad) if bad else (new, inst, None)
 
 
 def add_chain(instances_, routes, chain_id, src='cguitar', links=None):
-    """Catena pronta (fx_presets.CHAINS: comp -> drive -> cab -> chorus -> delay) o, con `links` = [{type, on, params}],
+    """Catena pronta (fx_presets.CHAINS: gate -> comp -> drive -> cab -> chorus -> delay) o, con `links` = [{type, on, params}],
     una catena salvata dall'utente: la sorgente `src` entra nel primo e l'ultimo esce dove usciva la sorgente (la prima
     coppia dei suoi collegamenti, o 1-2). -> (istanze, routes, [id], None) oppure (None, None, None, messaggio).
     `routes` = {sorgente: [destinazioni]} come jack_routes.routes_view."""
@@ -283,7 +287,7 @@ def add_chain(instances_, routes, chain_id, src='cguitar', links=None):
                 after = i['id']
     if after:
         made[-1]['out'] = 'fx:' + after
-    bad = check(new)
+    bad = check(new, before=instances_)
     if bad:
         return None, None, None, bad
     direct, inserts = _wires(src, mine, new)
@@ -315,7 +319,7 @@ def remove(instances_, id_):
 
 def update(instances_, id_, body):
     """Corpo di POST /api/fx/<id> -> (nuova lista, istanza, None) oppure (None, None, messaggio).
-    Chiavi: params {..} (parziale), on (bool), mode, out, sources [..], sends {sorgente: livello}, name, save (bool)."""
+    Chiavi: params {..} (parziale), on (bool), sync (solo delay), mode, out, sources [..], sends {sorgente: livello}, name, save (bool)."""
     cur = _by_id(instances_).get(id_)
     if cur is None:
         return None, None, f'effetto sconosciuto: {id_}'
@@ -342,6 +346,10 @@ def update(instances_, id_, body):
             if not isinstance(v, str):
                 return None, None, 'name: testo'
             new['name'] = clean_name(v)
+        elif k == 'sync':
+            if cur['type'] != 'delay' or v not in fx_types.SYNCS:
+                return None, None, 'sync: solo il delay, uno fra ' + ', '.join(fx_types.SYNCS)
+            new['sync'] = v
         elif k == 'on':
             if not isinstance(v, bool):
                 return None, None, 'on: vero o falso'
@@ -367,7 +375,7 @@ def update(instances_, id_, body):
     if not changed:
         return None, None, 'niente da cambiare'
     result = [new if i['id'] == id_ else i for i in instances_]
-    bad = check(result)
+    bad = check(result, before=instances_)
     return (None, None, bad) if bad else (result, new, None)
 
 
@@ -522,10 +530,31 @@ def graph_message(instances_, with_params=False, master=None):
     return ('\n'.join(lines) + '\n').encode('ascii')
 
 
+_tempo = {'bpm': None}                      # sorgente del BPM (la imposta app.py): serve ai delay agganciati al tempo
+
+
+def set_tempo_source(fn):
+    """`fn()` -> BPM corrente (o None): da qui i delay con `sync` calcolano `time` a ogni invio a matfx."""
+    _tempo['bpm'] = fn
+
+
+def send_params_of(inst):
+    """Parametri come li vede matfx: per un delay agganciato (`sync` != free) `time` viene dal BPM, non dalla manopola."""
+    fn = _tempo['bpm']
+    t = fx_types.sync_time(inst.get('sync'), fn() if fn else None) if inst['type'] == 'delay' else None
+    return inst['params'] if t is None else dict(inst['params'], time=t)
+
+
+def synced(instances_):
+    """Istanze delay accese e agganciate al tempo."""
+    return [i for i in instances_ if i['type'] == 'delay' and i['on'] and i.get('sync', 'free') != 'free']
+
+
 def params_text(inst):
     keys = fx_types.keys(inst['type']) if inst['type'] in fx_types.NEW_TYPES else (
         eq_link.BANDS if inst['type'] == 'eq' else rev_link.PARAMS)
-    return ' '.join(_num(inst['params'][k]) for k in keys)
+    params = send_params_of(inst)
+    return ' '.join(_num(params[k]) for k in keys)
 
 
 def _send(data, port, sock_factory):
@@ -575,6 +604,35 @@ def query_gr(inst_id, port=UDP_PORT, timeout=0.08, sock_factory=socket.socket):
         s.sendto(f'r {inst_id}\n'.encode('ascii'), (UDP_HOST, port))
         got = parse_gr(s.recvfrom(64)[0])
         return got[1] if got and got[0] == inst_id else None
+    except OSError:
+        return None
+    finally:
+        s.close()
+
+
+def parse_load(data):
+    """Risposta di matfx a "c": b"c 23.4 0\n" -> (cpu %, xrun) o None."""
+    try:
+        t = data.decode('ascii').split()
+        cpu, xr = float(t[1]), int(t[2])
+        if t[0] != 'c' or len(t) != 3 or cpu != cpu or not 0 <= cpu <= 1000 or xr < 0:
+            return None
+        return cpu, xr
+    except (UnicodeDecodeError, ValueError, IndexError):
+        return None
+
+
+def query_load(port=UDP_PORT, timeout=0.08, sock_factory=socket.socket):
+    """Carico reale di matfx: (cpu % di JACK, xrun dall'avvio) o None se matfx non risponde."""
+    try:
+        s = sock_factory(socket.AF_INET, socket.SOCK_DGRAM)
+    except OSError:
+        return None
+    try:
+        s.settimeout(timeout)
+        s.bind((UDP_HOST, 0))
+        s.sendto(b'c\n', (UDP_HOST, port))
+        return parse_load(s.recvfrom(64)[0])
     except OSError:
         return None
     finally:
@@ -737,7 +795,7 @@ def _graph_edit(routes, instances_, op, frm, to, level=None):
     if target == 'fx:' + inst['id']:
         return None, None, None, 'un effetto non puo\' uscire in se stesso'
     inst['out'] = target
-    bad = check(insts)
+    bad = check(insts, before=instances_)
     if bad:
         return None, None, None, bad
     for s in keys:                                       # chi passava da qui arriva ora sulla nuova coppia finale
@@ -862,7 +920,7 @@ def edit_chain(instances_, routes, src, order, out=None, insert=None):
         by[head]['sources'] = [s for s in ALL_SOURCES if s in by[head]['sources'] or s == src]
     elif end not in direct:
         direct.append(end)                            # niente pedali: la sorgente va dritta dove usciva la catena
-    bad = check(insts)
+    bad = check(insts, before=instances_)
     if bad:
         return no(bad)
     inserts = [i['id'] for i in insts if i['mode'] == 'insert' and src in i['sources']]

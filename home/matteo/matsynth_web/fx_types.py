@@ -8,6 +8,12 @@ la scelgono il DSP in C e la scheda in JavaScript con la stessa formula.
 Parte pura, provata in tests/test_fx_types.py.
 """
 
+# EQ parametrico (peq.h): filtro taglia-bassi + 4 bande (tipo, frequenza, guadagno, Q); predefiniti = PEQ_DEFAULT.
+_PEQ_DEF = (0.0, 0.4628, 0.25, 0.2311, 0.5, 0.3333, 0.5, 0.4659, 0.5, 0.4, 0.5, 0.6990, 0.5, 0.4,
+            0.75, 0.8004, 0.5, 0.3333)
+_PEQ_KEYS = ('lc_on', 'lc_freq') + tuple('b%d_%s' % (b, k) for b in range(1, 5) for k in ('type', 'freq', 'gain', 'q'))
+_PEQ = tuple(zip(_PEQ_KEYS, (round(v, 3) for v in _PEQ_DEF)))       # il server tiene 3 decimali (clean): stesso valore a 0,1% dal C
+
 # Ordine = ordine di FX_TYPES in fxgraph.h. `params`: (chiave, predefinito). `send`: puo' essere un send (restituisce
 # solo il trattato). `max`: quante istanze al massimo. `cost`: peso sul budget, misurato come costo di CPU stereo rispetto
 # al riverbero (= 1) dal benchmark di mateq/fxnew_selftest.c sul Pi (arrotondato per eccesso; il riverbero e' il 4,5% di
@@ -15,10 +21,11 @@ Parte pura, provata in tests/test_fx_types.py.
 FX_TYPES = {
     'eq':     {'params': (), 'send': False, 'max': 8, 'cost': 0.3},
     'rev':    {'params': (), 'send': True, 'max': 4, 'cost': 1.0},
-    'comp':   {'params': (('thresh', 0.5), ('ratio', 0.45), ('attack', 0.25), ('release', 0.45), ('makeup', 0.15)),
+    'comp':   {'params': (('thresh', 0.5), ('ratio', 0.45), ('attack', 0.25), ('release', 0.45), ('makeup', 0.15),
+                         ('blend', 1.0)),
                'send': False, 'max': 2, 'cost': 0.1},
-    'drive':  {'params': (('gain', 0.4), ('tone', 0.5), ('level', 0.5), ('type', 0.0)),
-               'send': False, 'max': 2, 'cost': 0.55},
+    'drive':  {'params': (('gain', 0.4), ('tone', 0.5), ('level', 0.5), ('type', 0.0), ('bass', 0.5), ('mid', 0.5)),
+               'send': False, 'max': 2, 'cost': 0.7},
     'cab':    {'params': (('model', 0.0), ('low', 0.5), ('presence', 0.5), ('mix', 1.0)),
                'send': False, 'max': 2, 'cost': 0.6},
     'chorus': {'params': (('rate', 0.25), ('depth', 0.5), ('mix', 0.5), ('voices', 0.0)),
@@ -29,10 +36,45 @@ FX_TYPES = {
                'send': False, 'max': 2, 'cost': 0.05},
     'delay':  {'params': (('time', 0.3), ('feedback', 0.35), ('tone', 0.6), ('mix', 0.3), ('pingpong', 0.0)),
                'send': True, 'max': 2, 'cost': 0.2},
+    'amp':    {'params': (('gain', 0.4), ('bass', 0.5), ('mid', 0.5), ('treble', 0.5), ('presence', 0.5), ('master', 0.5),
+                          ('voice', 0.5), ('cab', 0.0)),
+               'send': False, 'max': 2, 'cost': 1.2},
+    'peq':    {'params': _PEQ, 'send': False, 'max': 8, 'cost': 0.5},
+    # noise gate: soglia -80..-20 dB, attacco/rilascio in ms, hold, range (0 = nessun effetto, 1 = -80 dB)
+    'gate':   {'params': (('thresh', 0.5), ('attack', 0.3), ('hold', 0.3), ('release', 0.4), ('range', 0.8)),
+               'send': False, 'max': 2, 'cost': 0.05},
+    'flanger': {'params': (('rate', 0.3), ('depth', 0.6), ('feedback', 0.65), ('manual', 0.4), ('mix', 0.5)),
+                'send': False, 'max': 2, 'cost': 0.3},
+    # wah: mode 0 pedale / 0,5 LFO / 1 inviluppo
+    'wah':    {'params': (('mode', 1.0), ('freq', 0.4), ('q', 0.5), ('sens', 0.6), ('mix', 1.0)),
+               'send': False, 'max': 2, 'cost': 0.25},
 }
 ORDER = tuple(FX_TYPES)
 NEW_TYPES = tuple(t for t in ORDER if FX_TYPES[t]['params'])        # quelli con le sole manopole 0-1
-BUDGET = 6.0                                                          # somma dei costi: oltre, "rack pieno"
+BUDGET = 8.0                                                          # somma dei costi: oltre, "rack pieno" (solo quando si aggiunge; misurato sul Pi: 8.0 ~ 36% di un core al peggio)
+
+
+# Delay agganciato al tempo (solo Python/JavaScript: a matfx arriva soltanto `time`, calcolato dal BPM). Valore -> quarti.
+SYNC_BEATS = {'1/4': 1.0, '1/8.': 0.75, '1/8': 0.5, '1/8t': 1.0 / 3, '1/16': 0.25}
+SYNCS = ('free',) + tuple(SYNC_BEATS)
+DELAY_MIN_MS, DELAY_MAX_MS = 20.0, 1500.0           # time 0..1 = 20 + 1480 * v^2 ms (delay.h)
+
+
+def clean_sync(v):
+    return v if v in SYNCS else 'free'
+
+
+def sync_ms(sync, bpm):
+    """Tempo del delay in ms per un valore di sync e un BPM, fra 20 e 1500 ms; None se libero o BPM non valido."""
+    if sync not in SYNC_BEATS or isinstance(bpm, bool) or not isinstance(bpm, (int, float)) or not bpm > 0 or bpm == float('inf'):
+        return None
+    return max(DELAY_MIN_MS, min(DELAY_MAX_MS, 60000.0 / bpm * SYNC_BEATS[sync]))
+
+
+def sync_time(sync, bpm):
+    """Manopola `time` (0..1) del delay per sync e BPM (inversa di 20 + 1480 * v^2), o None se libero."""
+    ms = sync_ms(sync, bpm)
+    return None if ms is None else round(((ms - DELAY_MIN_MS) / (DELAY_MAX_MS - DELAY_MIN_MS)) ** 0.5, 4)
 
 
 def send_ok(type_):

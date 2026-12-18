@@ -27,7 +27,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "eq.h"
+#include "peq.h"
 #include "wav.h"
 
 #define TAPE_SLOTS 8
@@ -65,7 +65,7 @@ typedef struct {
     float now[TAPE_SLOTS];                          /* volume applicato (lato audio), per le rampe */
     _Atomic float send[TAPE_SLOTS][TAPE_AUX];       /* livello verso il bus (0..1), dopo volume ed EQ; 0 = niente */
     float send_now[TAPE_SLOTS][TAPE_AUX];           /* livello applicato (lato audio), per le rampe */
-    eq_t eq[TAPE_SLOTS];                            /* si imposta con eq_set */
+    peq_t eq[TAPE_SLOTS];                           /* si imposta con peq_set (o peq_set_legacy) */
     float *dir[TAPE_SLOTS * 2];                     /* (lato audio) uscita diretta L/R della traccia in questo periodo: la
                                                      * imposta chi chiama prima di mixare; NULL = nel mix l/r */
     /* Ascolto dell'ingresso (traccia armata): passa per volume, EQ e send della traccia `in_slot`. EQ a parte (stessi
@@ -75,11 +75,17 @@ typedef struct {
     int in_cur;                                     /* (lato audio) traccia in ascolto al periodo prima */
     float in_now;                                   /* (lato audio) volume applicato all'ingresso, per le rampe */
     float in_send_now[TAPE_AUX];
-    eq_t in_eq[TAPE_SLOTS];
+    peq_t in_eq[TAPE_SLOTS];
     uint32_t deficit;                              /* (lato audio) fotogrammi mancati da scartare per restare a tempo */
     atomic_ulong underruns;                         /* fotogrammi suonati come silenzio perche' il disco era in ritardo */
     int16_t io[TAPE_CHUNK * 2];                     /* appoggio della lettura (lato disco) */
 } tape_t;
+
+/* EQ parametrico di una traccia (suono e ingresso insieme); i valori mancanti prendono PEQ_DEFAULT. */
+static inline void tape_set_peq(tape_t *t, int i, double fs, const double *v, int np) {
+    peq_set(&t->eq[i], fs, v, np);
+    peq_set(&t->in_eq[i], fs, v, np);
+}
 
 static inline int tape_init(tape_t *t) {
     memset(t, 0, sizeof *t);
@@ -87,8 +93,8 @@ static inline int tape_init(tape_t *t) {
     for (int i = 0; i < TAPE_SLOTS; i++) {
         atomic_store(&t->gain[i], 1.0f);
         t->now[i] = 1.0f;
-        eq_init(&t->eq[i]);
-        eq_init(&t->in_eq[i]);
+        peq_init(&t->eq[i]);
+        peq_init(&t->in_eq[i]);
     }
     atomic_store(&t->in_slot, -1);
     t->in_cur = -1;
@@ -211,7 +217,7 @@ static inline void tape_snap_gains(tape_t *t) {
     for (int i = 0; i < TAPE_SLOTS; i++) {
         t->now[i] = atomic_load(&t->gain[i]);
         for (int b = 0; b < TAPE_AUX; b++) t->send_now[i][b] = atomic_load(&t->send[i][b]);
-        eq_snap(&t->eq[i]);
+        peq_snap(&t->eq[i]);
     }
 }
 
@@ -317,12 +323,12 @@ static inline void tape_mix_aux(tape_t *t, float *l, float *r, uint32_t n, float
             if (b < n_aux && (st > 0.0f || s0[b] > 0.0f)) sending = 1;
         }
         if (!t->n_clips[i] || (g == 0.0f && target == 0.0f)) {            /* le clip cambiano solo a fermo */
-            eq_clear_state(&t->eq[i]);
+            peq_clear_state(&t->eq[i]);
             continue;
         }
         float step = (target - g) / (float)n, m = master0, mstep = (master1 - master0) / (float)n;
         float *ol = t->dir[2 * i] ? t->dir[2 * i] : l, *or_ = t->dir[2 * i] ? t->dir[2 * i + 1] : r;   /* uscita diretta o mix */
-        if (!sending && eq_idle(&t->eq[i])) {                           /* EQ piatto, niente send: somma diretta */
+        if (!sending && peq_idle(&t->eq[i])) {                           /* EQ piatto, niente send: somma diretta */
             for (uint32_t j = 0; j < k; j++) {
                 const int16_t *f = t->ring + (size_t)((tail + j) & (TAPE_RING_FRAMES - 1)) * TAPE_WIDTH;
                 float v = g * m * (1.0f / 32768.0f);
@@ -333,7 +339,7 @@ static inline void tape_mix_aux(tape_t *t, float *l, float *r, uint32_t n, float
             }
             continue;
         }
-        int flat = eq_idle(&t->eq[i]);
+        int flat = peq_idle(&t->eq[i]);
         float el[TAPE_EQ_BLOCK], er[TAPE_EQ_BLOCK];                      /* prima l'EQ, poi il volume */
         for (uint32_t done = 0; done < k;) {
             uint32_t c = k - done < TAPE_EQ_BLOCK ? k - done : TAPE_EQ_BLOCK;
@@ -342,7 +348,7 @@ static inline void tape_mix_aux(tape_t *t, float *l, float *r, uint32_t n, float
                 el[j] = f[2 * i] * (1.0f / 32768.0f);
                 er[j] = f[2 * i + 1] * (1.0f / 32768.0f);
             }
-            if (!flat) eq_process(&t->eq[i], el, er, el, er, c);
+            if (!flat) peq_process(&t->eq[i], el, er, el, er, c);
             for (uint32_t j = 0; j < c; j++) {
                 float v = g * m;
                 ol[done + j] += v * el[j];
@@ -386,7 +392,7 @@ static inline void tape_input(tape_t *t, const float *il, const float *ir, float
     if (n_aux > TAPE_AUX) n_aux = TAPE_AUX;
     int cur = t->in_cur;
     if (cur >= 0 && slot != cur && t->in_now == 0.0f) {             /* la vecchia traccia e' sfumata: si cambia */
-        eq_clear_state(&t->in_eq[cur]);
+        peq_clear_state(&t->in_eq[cur]);
         for (int b = 0; b < TAPE_AUX; b++) t->in_send_now[b] = 0.0f;
         t->in_cur = cur = -1;
     }
@@ -394,7 +400,7 @@ static inline void tape_input(tape_t *t, const float *il, const float *ir, float
         if (slot < 0) return;                                       /* niente in ascolto: zero cicli */
         t->in_cur = cur = slot;
         t->in_now = 0.0f;
-        eq_snap(&t->in_eq[cur]);
+        peq_snap(&t->in_eq[cur]);
     }
     /* finche' la traccia e' quella giusta si va al suo volume; altrimenti si sfuma a zero (poi si cambia) */
     int live = slot == cur;
@@ -411,7 +417,7 @@ static inline void tape_input(tape_t *t, const float *il, const float *ir, float
         if (b < n_aux && (st > 0.0f || s0[b] > 0.0f)) sending = 1;
     }
     if (g == 0.0f && target == 0.0f && !sending) {
-        eq_clear_state(&t->in_eq[cur]);
+        peq_clear_state(&t->in_eq[cur]);
         return;
     }
     const float *src_r = atomic_load(&t->in_stereo) ? ir : il;
@@ -421,7 +427,7 @@ static inline void tape_input(tape_t *t, const float *il, const float *ir, float
         uint32_t c = n - done < TAPE_EQ_BLOCK ? n - done : TAPE_EQ_BLOCK;
         memcpy(el, il + done, c * sizeof *el);
         memcpy(er, src_r + done, c * sizeof *er);
-        if (!eq_idle(&t->in_eq[cur])) eq_process(&t->in_eq[cur], el, er, el, er, c);
+        if (!peq_idle(&t->in_eq[cur])) peq_process(&t->in_eq[cur], el, er, el, er, c);
         float gg = g;
         for (uint32_t j = 0; j < c; j++) {
             ol[done + j] += g * el[j];

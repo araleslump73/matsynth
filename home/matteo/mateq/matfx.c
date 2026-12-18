@@ -3,7 +3,7 @@
  *   insert: sorgenti -> matfx:<id>_in_L/R    -> matfx:<id>_out_L/R -> uscite della scheda (o un'altra istanza)
  *   send:   sorgenti -> matfx:<id>_<sorgente>_L/R (ognuna col suo livello) -> riverbero (solo coda) -> <id>_out_L/R
  *
- * Un solo programma invece di uno per effetto: a ogni periodo JACK sveglia un client solo. Le istanze (massimo 8) e le
+ * Un solo programma invece di uno per effetto: a ogni periodo JACK sveglia un client solo. Le istanze (massimo 16) e le
  * loro porte si creano e si tolgono dal thread di controllo; il ciclo audio legge un grafo immutabile pubblicato con
  * un puntatore atomico e non aspetta mai. Le catene fra istanze (l'uscita di una in un'altra) sono interne: un
  * collegamento JACK verso se stessi costerebbe un periodo di ritardo.
@@ -14,9 +14,10 @@
  *   "l <id> <sorgente> <livello>"   solo il livello di un send
  *   "m <dB> <limitatore 0|1>"       solo volume e limitatore dello stadio Master
  *   "r <id>"                        riduzione di un compressore: risponde "r <id> <dB>" (<= 0)
+ *   "c"                             carico reale: risponde al mittente "c <cpu_load %> <xrun dall'avvio>" (jack_cpu_load, %.1f)
  *   "q"                             livelli del Master: risponde al mittente "m <acceso> <picco L> <picco R> <guadagno lim.>"
  *                                   (lineari, da l'ultima "q")
- * Niente connessione; risposta solo a "q".
+ * Niente connessione; risposta solo a "q", "r" e "c".
  *
  * Stadio Master (riga M del grafo, master.h): volume generale e limitatore prima delle casse. Acceso, matfx apre
  * master_in_L/R (ci arrivano le sorgenti dirette alle uscite 1-2) e master_out_L/R (va alle uscite 1-2); le istanze
@@ -42,7 +43,8 @@
 #include "master.h"
 
 #define FX_T_COMP 2
-#define FX_MAXN 8192                     /* periodo massimo gestito (campioni) */
+#define FX_T_GATE 11
+#define FX_MAXN 8192                     /* periodo massimo gestito (campioni; il Pi usa 256: le pagine oltre il periodo non si toccano, non occupano RAM) */
 #define FX_QUIET 1e-6f                   /* -120 dBFS: sotto e' silenzio */
 #define FX_HOLD_S 2.0                    /* silenzio in ingresso E in uscita prima di saltare il DSP: piu' del delay
                                             piu' lungo (1,5 s), o si perderebbero le ripetizioni */
@@ -155,6 +157,8 @@ static int process(jack_nframes_t n, void *arg) {
 }
 
 static void on_shutdown(void *arg) { (void)arg; g_quit = 1; }
+static atomic_int g_xruns;                                     /* xrun dall'avvio (conta il callback di JACK) */
+static int on_xrun(void *arg) { (void)arg; atomic_fetch_add_explicit(&g_xruns, 1, memory_order_relaxed); return 0; }
 static void on_signal(int s) { (void)s; g_quit = 1; }
 
 /* ═══════════ thread di controllo ═══════════ */
@@ -379,9 +383,9 @@ static void handle(char *buf, int sock, const struct sockaddr_in *from) {
         apply_graph(&g);
         return;
     }
-    char *tok[12], *sv = NULL;
+    char *tok[28], *sv = NULL;
     int nt = 0;
-    for (char *t = strtok_r(buf, " \t\r\n", &sv); t && nt < 12; t = strtok_r(NULL, " \t\r\n", &sv)) tok[nt++] = t;
+    for (char *t = strtok_r(buf, " \t\r\n", &sv); t && nt < 28; t = strtok_r(NULL, " \t\r\n", &sv)) tok[nt++] = t;
     if (nt >= 3 && !strcmp(tok[0], "p")) {                 /* parametri: l'istanza deve esserci */
         int i = find_live(tok[1]);
         if (i < 0) return;
@@ -398,10 +402,15 @@ static void handle(char *buf, int sock, const struct sockaddr_in *from) {
         char out[96];
         int len = snprintf(out, sizeof out, "m %d %.5f %.5f %.5f\n", on, l, r, gr);
         sendto(sock, out, (size_t)len, 0, (const struct sockaddr *)from, sizeof *from);
-    } else if (nt == 2 && !strcmp(tok[0], "r")) {          /* riduzione del compressore: "r <id> <dB>" */
+    } else if (nt == 1 && !strcmp(tok[0], "c")) {          /* carico reale: "c <cpu %> <xrun>" */
+        char out[64];
+        int len = snprintf(out, sizeof out, "c %.1f %d\n", (double)jack_cpu_load(g_client), atomic_load_explicit(&g_xruns, memory_order_relaxed));
+        sendto(sock, out, (size_t)len, 0, (const struct sockaddr *)from, sizeof *from);
+    } else if (nt == 2 && !strcmp(tok[0], "r")) {          /* riduzione del compressore: "r <id> <dB>" (anche il gate) */
         int i = find_live(tok[1]);
         float gr = 0;
         if (i >= 0 && g_live->s[i].d->type == FX_T_COMP) gr = atomic_load_explicit(&((comp_t *)g_live->s[i].d->st)->gr_db, memory_order_relaxed);
+        if (i >= 0 && g_live->s[i].d->type == FX_T_GATE) gr = atomic_load_explicit(&((gate_t *)g_live->s[i].d->st)->gr_db, memory_order_relaxed);
         char out[64];
         int len = snprintf(out, sizeof out, "r %s %.2f\n", tok[1], gr);
         sendto(sock, out, (size_t)len, 0, (const struct sockaddr *)from, sizeof *from);
@@ -434,6 +443,7 @@ int main(int argc, char **argv) {
     if (!g_alive) { fprintf(stderr, "matfx: porta alive non registrata\n"); return 1; }
     jack_set_process_callback(g_client, process, NULL);
     jack_on_shutdown(g_client, on_shutdown, NULL);
+    jack_set_xrun_callback(g_client, on_xrun, NULL);
 
     int sock = socket(AF_INET, SOCK_DGRAM, 0);
     struct sockaddr_in a;

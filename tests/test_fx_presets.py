@@ -22,6 +22,22 @@ class PresetsTest(unittest.TestCase):
             for p in fx_presets.FACTORY[t]:
                 self.assertEqual(fx_presets.clean_params(t, p['params']), p['params'], p['id'])
 
+    def test_new_pedal_presets(self):
+        ids = {t: [p['id'] for p in fx_presets.FACTORY[t]] for t in ('gate', 'flanger', 'wah', 'comp')}
+        self.assertEqual(ids['gate'], ['light', 'hi_gain', 'tight'])
+        self.assertEqual(ids['flanger'], ['jet', 'soft', 'metal'])
+        self.assertEqual(ids['wah'], ['auto', 'lfo', 'pedal'])
+        self.assertIn('parallel', ids['comp'])
+        self.assertEqual(fx_presets.factory_params('comp', 'parallel')['blend'], 0.45)
+        self.assertTrue(all(p['params']['blend'] == 1.0 for p in fx_presets.FACTORY['comp'] if p['id'] != 'parallel'))
+        self.assertLess(fx_presets.factory_params('flanger', 'metal')['feedback'], 0.5)       # retroazione negativa
+        self.assertEqual(fx_presets.factory_params('wah', 'pedal')['mode'], 0.0)
+        self.assertEqual(fx_presets.CHAIN_ORDER[0], 'gate')
+        for c in fx_presets.CHAINS.values():
+            self.assertEqual(set(c['presets']), set(fx_presets.CHAIN_ORDER))
+        self.assertEqual(fx_presets.CHAINS['lead']['presets']['gate'], 'hi_gain')
+        self.assertNotIn('gate', fx_presets.CHAINS['clean']['on'])
+
     def test_guitar_reverb_preset(self):
         g = next(p for p in fx_presets.FACTORY['rev'] if p['id'] == 'guitar')
         self.assertEqual(g['name'], 'Chitarra')
@@ -43,6 +59,26 @@ class PresetsTest(unittest.TestCase):
         self.assertEqual(fx_presets.resolve('rev', 'hall', back)['name'], 'Sala')
         self.assertIsNone(fx_presets.delete_user(back, 'u:9'))
         self.assertEqual(fx_presets.delete_user(back, 'u:1'), {t: [] for t in fx_presets.TYPES})
+
+    def test_old_presets_without_new_knobs_survive(self):
+        import json
+        old = {'comp': {'thresh': .4, 'ratio': .5, 'attack': .3, 'release': .4, 'makeup': .5},
+               'drive': {'gain': .5, 'tone': .5, 'level': .5, 'type': 0.0}}
+        with open(self.path, 'w') as f:
+            json.dump({'format': fx_presets.FORMAT, 'version': 1, 'next': 5, 'presets': {
+                'comp': [{'id': 1, 'name': 'vecchio', 'params': old['comp']}],
+                'drive': [{'id': 2, 'name': 'vecchio', 'params': old['drive']}]}}, f)
+        user, _n = fx_presets.read_user(self.path)
+        self.assertEqual(user['comp'][0]['params']['blend'], 1.0)
+        self.assertEqual((user['drive'][0]['params']['bass'], user['drive'][0]['params']['mid']), (.5, .5))
+        links = fx_presets.clean_links([{'type': 'comp', 'params': old['comp']}, {'type': 'drive', 'params': old['drive']}], fill=True)
+        with open(os.path.join(self.tmp, 'ch.json'), 'w') as f:
+            json.dump({'next': 3, 'chains': [{'id': 1, 'name': 'vecchia', 'links': [{'type': 'comp', 'on': True, 'params': old['comp']}]}]}, f)
+        self.assertEqual(len(fx_presets.read_chains(os.path.join(self.tmp, 'ch.json'))[0]), 1)
+        self.assertEqual([l['type'] for l in links], ['comp', 'drive'])
+        self.assertEqual(links[0]['params']['blend'], 1.0)
+        # chiavi sconosciute o valori fuori scala restano respinti
+        self.assertIsNone(fx_presets.clean_params('comp', dict(old['comp'], blend=2), fill=True))
 
     def test_bad_input(self):
         user = {t: [] for t in fx_presets.TYPES}

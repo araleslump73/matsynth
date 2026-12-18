@@ -31,6 +31,7 @@ import threading
 import time
 
 import eq_link
+import peq_link
 import mixer_link
 
 MAX_TRACKS = 8
@@ -45,8 +46,8 @@ JOIN_S = 0.002                  # tolleranza di "contigui" (Unisci)
 UNITY_VOLUME = 100              # 0..127 come i volumi MIDI; 100 = il file com'e'
 TRACK_KEYS = ('id', 'name', 'volume', 'mute', 'solo', 'clips')
 CLIP_KEYS = ('id', 'file', 'name', 'channels', 'file_s', 'start_s', 'offset_s', 'dur_s')
-OPTIONAL_KEYS = ('eq', 'sends', 'input', 'output')  # eq: {'low', 'mid', 'high'} in dB, manca se la traccia e' piatta; sends: {fx_id: 0..1} verso i ritorni (mixer_link), manca se vuoto
-EDITABLE = ('name', 'volume', 'mute', 'solo', 'eq', 'sends', 'input', 'output')
+OPTIONAL_KEYS = ('eq', 'peq', 'sends', 'input', 'output')  # eq: {'low', 'mid', 'high'} in dB, manca se la traccia e' piatta; peq: 18 valori 0..1 (peq_link.py), se c'e' vale al posto di eq; sends: {fx_id: 0..1} verso i ritorni (mixer_link), manca se vuoto
+EDITABLE = ('name', 'volume', 'mute', 'solo', 'eq', 'peq', 'sends', 'input', 'output')
 FLAT_EQ = (0, 0, 0)
 
 READY_TIMEOUT = 5.0
@@ -124,6 +125,18 @@ def _valid_eq(eq):
     return isinstance(eq, dict) and set(eq) == set(eq_link.BANDS) and None not in map(eq_link.db_value, eq.values())
 
 
+def _valid_peq(v):
+    return isinstance(v, list) and len(v) == peq_link.NP and peq_link.clean(v) is not None
+
+
+def eq_spec(t):
+    """EQ della traccia per matape: 18 valori (peq) se c'e' `peq`, altrimenti (bassi, medi, alti) in dB, o None se piatta."""
+    if t.get('peq'):
+        return tuple(t['peq'])
+    eq = t.get('eq')
+    return tuple(eq[b] for b in eq_link.BANDS) if eq else None
+
+
 def invalid_field(track):
     """Nome del primo campo non valido di una traccia (clip comprese), o None."""
     if not isinstance(track, dict) or set(track) - set(OPTIONAL_KEYS) != set(TRACK_KEYS):
@@ -141,6 +154,8 @@ def invalid_field(track):
             return key
     if 'eq' in track and not _valid_eq(track['eq']):
         return 'eq'
+    if 'peq' in track and not _valid_peq(track['peq']):
+        return 'peq'
     if 'sends' in track and not mixer_link.valid_stored(track['sends']):
         return 'sends'
     if 'input' in track and not valid_input(track['input']):
@@ -232,9 +247,8 @@ def desired(tracks, any_solo, directory):
         clips = tuple((os.path.join(directory, c['file']), c['start_s'], c['offset_s'], c['dur_s'])
                       for c in t['clips'] if os.path.isfile(os.path.join(directory, c['file'])))
         if clips:
-            eq = t.get('eq')
-            out[t['id']] = (clips, round(gain(t, any_solo), 4)) + (
-                (tuple(eq[b] for b in eq_link.BANDS),) if eq else ())
+            eq = eq_spec(t)
+            out[t['id']] = (clips, round(gain(t, any_solo), 4)) + ((eq,) if eq else ())
     return out
 
 
@@ -597,7 +611,8 @@ class AudioEngine:
                 if self._gains.get(slot) != g and self._send(f'gain {slot} {g:.4f}'):
                     self._gains[slot] = g
                 # (matape parte con volume 1 ed EQ piatto)
-                if self._eqs.get(slot, FLAT_EQ) != eq and self._send(f'eq {slot} {eq[0]} {eq[1]} {eq[2]}'):
+                line = peq_link.command(slot, eq) if len(eq) == peq_link.NP else f'eq {slot} {eq[0]} {eq[1]} {eq[2]}'
+                if self._eqs.get(slot, FLAT_EQ) != eq and self._send(line):
                     self._eqs[slot] = eq
             self._sync_sends()
             if not self.playing and self.alive():
@@ -829,6 +844,16 @@ class AudioTracksMixin:
                     new['eq'] = eq
                 else:
                     del new['eq']                          # piatta: come una traccia senza EQ
+            if 'eq' in changes and 'peq' not in changes:
+                new.pop('peq', None)                       # i vecchi tre potenziometri tornano a comandare (peq vince su eq)
+            if 'peq' in changes:
+                if changes['peq'] is None:
+                    new.pop('peq', None)                   # torna al vecchio eq a 3 bande
+                else:
+                    peq = peq_link.clean(changes['peq']) if isinstance(changes['peq'], list) else None
+                    if peq is None:
+                        return self._nope('BAD_REQUEST', 'Valore non valido: peq', {'field': 'peq'})
+                    new['peq'] = peq
             if 'sends' in changes:
                 sends, bad_sends = mixer_link.check_sends(changes['sends'])
                 if bad_sends:
@@ -1293,8 +1318,7 @@ class AudioTracksMixin:
         t = self._audio_find(self.audio_armed) if self.audio_armed is not None else None
         if t is None:
             return None
-        eq = t.get('eq')
-        return (t['id'], round(gain(t, self._any_solo), 4), tuple(eq[b] for b in eq_link.BANDS) if eq else None,
+        return (t['id'], round(gain(t, self._any_solo), 4), eq_spec(t),
                 2 if len(self.input_of(t['id'])) == 2 else 1)
 
     def audio_record_ready(self):

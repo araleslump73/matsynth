@@ -31,7 +31,7 @@ class TableTest(unittest.TestCase):
             d = fx_types.defaults(t)
             self.assertEqual(tuple(d), fx_types.keys(t))
             self.assertTrue(all(0 <= v <= 1 for v in d.values()), t)
-            self.assertLessEqual(len(d), 8)
+            self.assertLessEqual(len(d), 18 if t == 'peq' else 8)
 
     def test_update_and_clean(self):
         self.assertEqual(fx_types.update('drive', {'gain': 0.7}), ({'gain': 0.7}, None))
@@ -42,10 +42,74 @@ class TableTest(unittest.TestCase):
         self.assertEqual(c['feedback'], fx_types.defaults('delay')['feedback'])
         self.assertNotIn('x', c)
 
+    def test_new_types_counts_and_presets(self):
+        n = {t: len(fx_types.keys(t)) for t in fx_types.NEW_TYPES}
+        self.assertEqual((n['drive'], n['amp'], n['peq']), (6, 8, 18))
+        self.assertEqual(fx_types.keys('drive')[-2:], ('bass', 'mid'))
+        self.assertEqual(fx_types.keys('peq')[:4], ('lc_on', 'lc_freq', 'b1_type', 'b1_freq'))
+        self.assertEqual(fx_types.keys('peq')[-1], 'b4_q')
+        self.assertEqual(fx_types.ORDER[-5:], ('amp', 'peq', 'gate', 'flanger', 'wah'))
+        for t in ('drive', 'amp', 'peq'):
+            self.assertGreaterEqual(len(fx_presets.FACTORY[t]), 1)
+        for t, lst in fx_presets.FACTORY.items():
+            if t in fx_types.NEW_TYPES:
+                for p in lst:
+                    self.assertEqual(set(p['params']), set(fx_types.keys(t)), (t, p['id']))
+                    self.assertTrue(all(0 <= v <= 1 for v in p['params'].values()), (t, p['id']))
+        self.assertEqual(fx_presets.factory_params('peq', 'flat'), fx_types.defaults('peq'))
+
     def test_schema(self):
         sc = fx_types.schema()
         self.assertEqual(list(sc), list(fx_types.ORDER))
-        self.assertEqual([p['key'] for p in sc['comp']['params']], ['thresh', 'ratio', 'attack', 'release', 'makeup'])
+        self.assertEqual([p['key'] for p in sc['comp']['params']], ['thresh', 'ratio', 'attack', 'release', 'makeup', 'blend'])
+        self.assertEqual(fx_types.defaults('comp')['blend'], 1.0)
+        self.assertEqual(fx_types.keys('gate'), ('thresh', 'attack', 'hold', 'release', 'range'))
+        self.assertEqual(fx_types.keys('flanger'), ('rate', 'depth', 'feedback', 'manual', 'mix'))
+        self.assertEqual(fx_types.keys('wah'), ('mode', 'freq', 'q', 'sens', 'mix'))
+
+
+class SyncTest(unittest.TestCase):
+    def test_sync_ms_and_time(self):
+        self.assertEqual(fx_types.sync_ms('1/4', 120), 500.0)
+        self.assertEqual(fx_types.sync_ms('1/8', 120), 250.0)
+        self.assertEqual(fx_types.sync_ms('1/8.', 120), 375.0)
+        self.assertAlmostEqual(fx_types.sync_ms('1/8t', 120), 166.667, 2)
+        self.assertEqual(fx_types.sync_ms('1/16', 120), 125.0)
+        self.assertIsNone(fx_types.sync_ms('free', 120))
+        for bad in (0, -5, None, True, float('nan'), 'x'):
+            self.assertIsNone(fx_types.sync_ms('1/4', bad), bad)
+        self.assertEqual(fx_types.sync_ms('1/4', 30), 1500.0)       # 2000 ms -> massimo del delay
+        self.assertEqual(fx_types.sync_ms('1/16', 300), 50.0)
+        self.assertEqual(fx_types.sync_ms('1/16', 3000), 20.0)      # minimo del delay
+
+    def test_time_knob_inverts_the_delay_formula(self):
+        for sync in fx_types.SYNC_BEATS:
+            for bpm in (40, 90, 120, 200):
+                v = fx_types.sync_time(sync, bpm)
+                self.assertTrue(0 <= v <= 1)
+                self.assertAlmostEqual(20 + 1480 * v * v, fx_types.sync_ms(sync, bpm), delta=0.2)
+        self.assertEqual(fx_types.sync_time('1/4', 30), 1.0)
+        self.assertIsNone(fx_types.sync_time('free', 120))
+
+    def test_instance_field_and_params_sent(self):
+        import fx_link
+        d = fx_link.make('delay1', 'delay')
+        self.assertEqual(d['sync'], 'free')
+        self.assertNotIn('sync', fx_link.make('drive1', 'drive'))
+        self.assertEqual(fx_link._clean(dict(d, sync='1/8'))['sync'], '1/8')
+        self.assertEqual(fx_link._clean(dict(d, sync='boh'))['sync'], 'free')
+        new, got, bad = fx_link.update([d], 'delay1', {'sync': '1/4'})
+        self.assertIsNone(bad)
+        self.assertEqual(got['sync'], '1/4')
+        self.assertIsNotNone(fx_link.update([d], 'delay1', {'sync': '1/3'})[2])
+        self.assertIsNotNone(fx_link.update([fx_link.make('drive1', 'drive')], 'drive1', {'sync': '1/4'})[2])
+        fx_link.set_tempo_source(lambda: 120)
+        try:
+            self.assertEqual(fx_link.params_text(got).split()[0], '%g' % fx_types.sync_time('1/4', 120))
+            self.assertEqual(fx_link.params_text(d).split()[0], '0.3')                 # libero: la manopola
+            self.assertEqual(fx_link.synced([got, d]), [got])
+        finally:
+            fx_link.set_tempo_source(None)
 
 
 class FxLinkTest(unittest.TestCase):
@@ -93,7 +157,7 @@ class FxLinkTest(unittest.TestCase):
     def test_ids_per_type(self):
         for t in fx_types.ORDER:
             self.assertTrue(fx_link._ID.match(t + '1'))
-        self.assertIsNone(fx_link._ID.match('flanger1'))
+        self.assertIsNone(fx_link._ID.match('flanger0'))
         self.assertIsNone(fx_link._ID.match('drive0'))
         self.assertIsNone(fx_link._clean({'id': 'drive1', 'type': 'cab'}))
 
@@ -103,17 +167,20 @@ class FxLinkTest(unittest.TestCase):
             lst, _i, bad = fx_link.add(lst, 'drive')
             self.assertIsNone(bad)
         self.assertIn('drive', fx_link.add(lst, 'drive')[2])
-        # normalize scarta in silenzio quello che sfora
+        # normalize scarta in silenzio quello che sfora i limiti per tipo
         raw = [fx_link.make('drive%d' % n, 'drive') for n in (1, 2, 3)]
         self.assertEqual(len(fx_link.normalize(raw)), fx_types.max_of('drive'))
         # budget: quattro riverberi + quattro EQ stanno ancora, un pedale pesante in piu' no
         heavy = [fx_link.make('rev%d' % n, 'rev') for n in (1, 2, 3, 4)] + [fx_link.make('eq%d' % n, 'eq') for n in (1, 2, 3, 4)]
         self.assertIsNone(fx_link.check(heavy))
         self.assertEqual(fx_link.normalize(heavy), heavy)
-        full = [fx_link.make('rev%d' % n, 'rev') for n in (1, 2, 3, 4)] + [fx_link.make('drive1', 'drive'), fx_link.make('drive2', 'drive'),
-                                                                        fx_link.make('cab1', 'cab'), fx_link.make('cab2', 'cab')]
+        full = ([fx_link.make('rev%d' % n, 'rev') for n in (1, 2, 3, 4)] + [fx_link.make('amp%d' % n, 'amp') for n in (1, 2)]
+                + [fx_link.make('drive1', 'drive'), fx_link.make('drive2', 'drive'), fx_link.make('cab1', 'cab')])      # 8.4 > 8.0
         self.assertIn('rack pieno', fx_link.check(full))
-        self.assertEqual(len(fx_link.normalize(full)), 7)          # il secondo cab non entra nel budget
+        # il budget vale solo quando si AGGIUNGE: caricando, nulla si perde per il costo
+        self.assertEqual(fx_link.normalize(full), full)
+        self.assertIsNone(fx_link.check(full, budget=False))
+        self.assertIn('rack pieno', fx_link.add(full[:-1], 'cab')[2])
 
     def test_guitar_chain_fits(self):
         chain = [fx_link.make(i, t) for i, t in (('comp1', 'comp'), ('drive1', 'drive'), ('cab1', 'cab'),
@@ -141,7 +208,7 @@ class MeterTest(unittest.TestCase):
 class PresetsTest(unittest.TestCase):
     def test_every_factory_preset_is_complete(self):
         for t in fx_types.NEW_TYPES:
-            self.assertGreaterEqual(len(fx_presets.FACTORY[t]), 3, t)
+            self.assertGreaterEqual(len(fx_presets.FACTORY[t]), 1 if t == 'peq' else 3, t)
             ids = [p['id'] for p in fx_presets.FACTORY[t]]
             self.assertEqual(len(ids), len(set(ids)), t)
             for p in fx_presets.FACTORY[t]:
@@ -157,3 +224,17 @@ class PresetsTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class OverBudgetEditTest(unittest.TestCase):
+    def test_loaded_rack_over_budget_stays_editable(self):
+        """Rack salvato coi costi vecchi e ora sopra budget: si puo' cambiare un parametro, non aggiungere."""
+        big = [fx_link.make('rev%d' % n, 'rev') for n in (1, 2, 3, 4)] + \
+              [fx_link.make(i, t) for i, t in (('amp1', 'amp'), ('amp2', 'amp'), ('drive1', 'drive'), ('drive2', 'drive'),
+                                         ('phaser1', 'phaser'), ('phaser2', 'phaser'))]
+        self.assertGreater(fx_types.load(big), fx_types.BUDGET)
+        self.assertIsNone(fx_link.check(big, budget=False))
+        new, _inst, bad = fx_link.update(big, 'rev1', {'on': False})
+        self.assertIsNone(bad)
+        self.assertIsNotNone(new)
+        self.assertIn('rack pieno', fx_link.add(big, 'trem')[2])

@@ -11,6 +11,7 @@ import wave
 
 import helpers
 import audio_tracks
+import peq_link
 import project_store
 from tempo_map import TempoMap
 from test_persistence_app import _AppCase
@@ -256,6 +257,14 @@ class EngineTest(unittest.TestCase, _Engine):
 
 
 class ModelTest(unittest.TestCase):
+    def test_peq_validation(self):
+        t = audio_tracks.new_track(0)
+        self.assertIsNone(audio_tracks.invalid_field(dict(t, peq=peq_link.defaults())))
+        for bad in ([0.5] * 17, [0.5] * 19, 'x', [True] + [0.5] * 17):
+            self.assertEqual(audio_tracks.invalid_field(dict(t, peq=bad)), 'peq')
+        self.assertEqual(audio_tracks.eq_spec(dict(t, eq={'low': 1, 'mid': 0, 'high': 0})), (1, 0, 0))
+        self.assertEqual(len(audio_tracks.eq_spec(dict(t, peq=peq_link.defaults()))), 18)
+
     def test_eq_validation_and_desired(self):
         t = audio_tracks.new_track(0)
         eq = {'low': 3, 'mid': 0, 'high': -2.5}
@@ -544,6 +553,40 @@ class ToolsTest(_DawCase):
         track = self.daw.audio_update_track(tid, {'eq': {'low': 0, 'high': 0}})
         self.assertNotIn('eq', track)
         self.assertEqual(self.tape().lines[-1], f'eq {tid} 0 0 0')
+
+    def test_peq_goes_to_matape_and_into_the_project(self):
+        tid, _cid = self.add(seconds=2.5)
+        flat = peq_link.defaults()
+        bell = list(flat)
+        bell[6:10] = [0.5, 0.5, 0.7, 0.4]
+        self.assertIsNone(self.daw.audio_update_track(tid, {'peq': [2] * 5 + ['x']}))
+        track = self.daw.audio_update_track(tid, {'peq': bell})
+        self.assertEqual(track['peq'], bell)
+        self.assertEqual(self.tape().lines[-1], peq_link.command(tid, bell))
+        doc = project_store.build_project_doc(self.daw.snapshot_session(), {}, {'id': 'x', 'name': 'x'})
+        self.assertEqual(doc['audio'][0]['peq'], bell)
+        project_store._validate_audio(doc['audio'])
+        content = project_store.project_to_session(dict(doc, transport={
+            'bpm': 120, 'beats_per_measure': 4, 'loop': {'enabled': False, 'start_beat': 0, 'end_beat': 0}}))
+        self.daw.load_session(content)
+        self.assertEqual(self.daw.audio_tracks[0]['peq'], bell)
+        track = self.daw.audio_update_track(tid, {'peq': None})                 # torna al legacy
+        self.assertNotIn('peq', track)
+        self.assertTrue(self.tape().lines[-1].startswith(f'eq {tid} '))
+
+    def test_legacy_eq_patch_drops_peq(self):
+        tid, _cid = self.add(seconds=2.5)
+        bell = list(peq_link.defaults())
+        bell[6] = 0.7
+        self.daw.audio_update_track(tid, {'peq': bell})
+        track = self.daw.audio_update_track(tid, {'eq': {'low': 6}})
+        self.assertNotIn('peq', track)
+        self.assertEqual(track['eq']['low'], 6)
+        self.assertEqual(audio_tracks.eq_spec(track)[0], 6)
+        self.assertTrue(self.tape().lines[-1].startswith(f'eq {tid} '))
+        # insieme a peq, vince peq
+        track = self.daw.audio_update_track(tid, {'eq': {'low': 3}, 'peq': bell})
+        self.assertEqual(track['peq'], bell)
 
     def test_project_roundtrip_with_clip_ids(self):
         tid, cid = self.add(seconds=2.5)

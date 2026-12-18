@@ -31,10 +31,15 @@ class ModelTest(unittest.TestCase):
             insts, _i, bad = fx_link.add(insts, 'rev')
             self.assertIsNone(bad)
         self.assertIn('riverber', fx_link.add(insts, 'rev')[2])
-        for _ in range(fx_link.MAX_INSTANCES - fx_link.MAX_REV):
-            insts, _i, bad = fx_link.add(insts, 'eq')
-            self.assertIsNone(bad)
-        self.assertIn('massimo', fx_link.add(insts, 'eq')[2])
+        self.assertEqual(fx_link.MAX_INSTANCES, 16)
+        # fino a 16 istanze con tipi leggeri (il limite per tipo e il budget restano): la 17a e' rifiutata
+        insts = []
+        for t, n in (('eq', 8), ('comp', 2), ('trem', 2), ('chorus', 2), ('delay', 2)):
+            for _ in range(n):
+                insts, _i, bad = fx_link.add(insts, t)
+                self.assertIsNone(bad)
+        self.assertEqual(len(insts), fx_link.MAX_INSTANCES)
+        self.assertIn('massimo', fx_link.add(insts, 'phaser')[2])
         self.assertEqual(len(fx_link.normalize(insts + [fx_link.make('eq9', 'eq')])), fx_link.MAX_INSTANCES)
 
     def test_add_reuses_the_lowest_free_id_and_remove_reroutes_chains(self):

@@ -343,8 +343,8 @@ def validate_fx(fx, path):
         if not isinstance(insts, list):
             _fail(_join(path, 'instances'), 'lista attesa')
         norm = fx_link.normalize(insts)
-        if len(norm) != len(insts) or fx_link.check(norm):
-            _fail(_join(path, 'instances'), fx_link.check(norm) or 'istanze non valide, doppie o oltre i limiti')
+        if len(norm) != len(insts) or fx_link.check(norm, budget=False):
+            _fail(_join(path, 'instances'), fx_link.check(norm, budget=False) or 'istanze non valide, doppie o oltre i limiti')
         return
     _keys(fx, path, ('eq', 'reverb'))
     eqp, rvp = _join(path, 'eq'), _join(path, 'reverb')

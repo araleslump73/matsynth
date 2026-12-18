@@ -37,6 +37,28 @@ static void make_wav(const char *path, int channels, uint32_t frames, int base, 
     fclose(f);
 }
 
+/* WAV mono con un seno (ampiezza 8000) a `hz`. */
+static void make_sine(const char *path, uint32_t frames, double hz) {
+    FILE *f = fopen(path, "wb");
+    assert(f);
+    uint32_t data = frames * 2u;
+    fwrite("RIFF", 1, 4, f);
+    le32(f, 36 + data);
+    fwrite("WAVEfmt ", 1, 8, f);
+    le32(f, 16); le16(f, 1); le16(f, 1); le32(f, RATE); le32(f, RATE * 2u); le16(f, 2); le16(f, 16);
+    fwrite("data", 1, 4, f);
+    le32(f, data);
+    for (uint32_t k = 0; k < frames; k++) le16(f, (uint16_t)(int16_t)lrint(8000 * sin(2 * M_PI * hz * k / RATE)));
+    fclose(f);
+}
+
+/* Ampiezza (picco) di L sugli ultimi `n` campioni. */
+static double peak_of(const float *x, uint32_t from, uint32_t n) {
+    double m = 0;
+    for (uint32_t k = from; k < from + n; k++) if (fabs(x[k]) > m) m = fabs(x[k]);
+    return m;
+}
+
 static float L[4096], R[4096];
 static int s16(float v) { return (int)lrintf(v * 32768.0f); }
 
@@ -194,16 +216,16 @@ int main(void) {
         tape_mix_aux(t, L, R, 32, 1.0f, 1.0f, ax, 4);
         assert(AL[2][0] == 0 && AL[2][16] > 0 && AL[2][16] < L[16] && AL[2][31] > AL[2][16] && AL[2][31] < L[31]);
         /* con EQ attivo il send prende il segnale dopo l'EQ (uguale al mix con volume 1) */
-        eq_set(&t->eq[0], (double)RATE, 6.0, 0.0, 0.0);
-        eq_snap(&t->eq[0]);
+        peq_set_legacy(&t->eq[0], (double)RATE, 6.0, 0.0, 0.0);
+        peq_snap(&t->eq[0]);
         atomic_store(&t->send[0][2], 0.5f);
         tape_reset(t, 500);
         while (tape_fill(t)) { }
         memset(AL, 0, sizeof AL); memset(AR, 0, sizeof AR);
         tape_mix_aux(t, L, R, 32, 1.0f, 1.0f, ax, 4);
         for (int j = 0; j < 32; j++) assert(fabsf(AL[2][j] - 0.5f * L[j]) < 1e-6f);
-        eq_set(&t->eq[0], (double)RATE, 0.0, 0.0, 0.0);
-        eq_snap(&t->eq[0]);
+        peq_set_legacy(&t->eq[0], (double)RATE, 0.0, 0.0, 0.0);
+        peq_snap(&t->eq[0]);
         for (int b = 0; b < 4; b++) atomic_store(&t->send[0][b], 0.0f);
         atomic_store(&t->gain[0], 1.0f);
         tape_reset(t, 0);
@@ -315,18 +337,60 @@ int main(void) {
     one(t, 1, "t_flat.wav", 0, 0, 4000);
     atomic_store(&t->gain[0], 0.25f);
     atomic_store(&t->gain[1], 0.0f);
-    eq_set(&t->eq[0], RATE, 12, 0, 0);
+    peq_set_legacy(&t->eq[0], RATE, 12, 0, 0);
     tape_reset(t, 0);                                               /* a fermo: vale dal primo campione */
-    assert(!t->eq[0].ramping && !t->eq[0].cur_flat[0] && eq_idle(&t->eq[1]));
+    assert(!t->eq[0].ramping && !t->eq[0].cur_flat[1] && peq_idle(&t->eq[1]));
     play(t, 3000);
     assert(abs(s16(L[2999]) - (int)lrint(14400 * 0.25 * pow(10, 12 / 20.0))) < 20 && L[2999] == R[2999]);
     /* tornato piatto mentre suona: una rampa e poi di nuovo il segnale esatto */
     tape_reset(t, 0);
     play(t, 1500);
-    eq_set(&t->eq[0], RATE, 0, 0, 0);
+    peq_set_legacy(&t->eq[0], RATE, 0, 0, 0);
     play(t, 1000);
     play(t, 64);
-    assert(eq_idle(&t->eq[0]) && s16(L[0]) == 3600);
+    assert(peq_idle(&t->eq[0]) && s16(L[0]) == 3600);
+    /* EQ parametrico (comando peq): piatto = passaggio identico; campana +6 dB a 1 kHz sul seno; eq legacy come prima */
+    {
+        static float ref[3000];
+        make_sine("t_sine.wav", 4000, 1000.0);
+        one(t, 0, "t_sine.wav", 0, 0, 4000);
+        atomic_store(&t->gain[0], 1.0f);
+        atomic_store(&t->gain[1], 0.0f);
+        tape_set_peq(t, 0, (double)RATE, NULL, 0);                  /* tutto di fabbrica: piatto */
+        tape_reset(t, 0);
+        assert(peq_idle(&t->eq[0]));
+        play(t, 3000);
+        memcpy(ref, L, sizeof ref);
+        double p0 = peak_of(ref, 2000, 500);
+        assert(fabs(p0 - 8000.0 / 32768) < 1e-3);
+        double v[PEQ_NP];
+        for (int k = 0; k < PEQ_NP; k++) v[k] = PEQ_DEFAULT[k];
+        v[6 + 0] = 0.5; v[6 + 1] = log(1000.0 / 20) / log(1000.0); v[6 + 2] = 0.5 + 6.0 / 30; v[6 + 3] = 0.4;
+        tape_set_peq(t, 0, (double)RATE, v, PEQ_NP);                /* banda 2 = campana 1 kHz +6 dB */
+        tape_reset(t, 0);
+        assert(!peq_idle(&t->eq[0]));
+        play(t, 3000);
+        double ratio = peak_of(L, 2000, 500) / p0;
+        assert(fabs(20 * log10(ratio) - 6.0) < 0.2);
+        /* di nuovo piatto: bit per bit come prima */
+        tape_set_peq(t, 0, (double)RATE, NULL, 0);
+        tape_reset(t, 0);
+        play(t, 3000);
+        assert(peq_idle(&t->eq[0]));
+        for (int k = 0; k < 3000; k++) assert(L[k] == ref[k]);
+        /* eq a 3 bande: i medi +6 dB a 1 kHz fanno lo stesso (campana 1 kHz Q 0,7: circa +6 dB) */
+        peq_set_legacy(&t->eq[0], RATE, 0, 6, 0);
+        tape_reset(t, 0);
+        play(t, 3000);
+        assert(fabs(20 * log10(peak_of(L, 2000, 500) / p0) - 6.0) < 0.2);
+        peq_set_legacy(&t->eq[0], RATE, 0, 0, 0);
+        peq_set_legacy(&t->in_eq[0], RATE, 0, 0, 0);
+        tape_reset(t, 0);
+        play(t, 64);
+        atomic_store(&t->gain[1], 1.0f);
+        tape_clear(t, 0);
+    }
+
     atomic_store(&t->gain[0], 1.0f);
     atomic_store(&t->gain[1], 1.0f);
     tape_clear(t, 1);
@@ -389,7 +453,7 @@ int main(void) {
     assert(count == 50);
 
     remove("t_mono.wav"); remove("t_stereo.wav"); remove("t_flat.wav"); remove("t_flat.peaks");
-    remove("t_rate.wav"); remove("t_bits.wav"); remove("t_rec.wav");
+    remove("t_rate.wav"); remove("t_bits.wav"); remove("t_rec.wav"); remove("t_sine.wav");
     puts("matape_selftest: ok");
     return 0;
 }

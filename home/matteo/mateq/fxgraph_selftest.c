@@ -55,6 +55,18 @@ int main(void) {
     char many[1024] = "G\n";
     for (int i = 0; i <= FX_MAXSLOT; i++) { char l[40]; snprintf(l, sizeof l, "S s%d eq insert 1 -\n", i); strcat(many, l); }
     CHECK(parse(many, &g, err) == -1, "troppe istanze accettate");
+    CHECK(FX_MAXSLOT == 16 && FX_MAXP == 20, "limiti attesi 16 istanze e 20 parametri");
+    {   /* esattamente FX_MAXSLOT istanze: accettate; la 17a e' rifiutata (sopra) */
+        char ok16[1024] = "G\n";
+        for (int i = 0; i < FX_MAXSLOT; i++) { char l[40]; snprintf(l, sizeof l, "S s%d eq insert 1 -\n", i); strcat(ok16, l); }
+        CHECK(parse(ok16, &g, err) == 0 && g.n == 16, "16 istanze rifiutate: %s", err);
+        /* riga P con 20 numeri (np_min..np_max del tipo permettendo): il tokenizer non deve troncarla */
+        char l20[512];
+        int off = snprintf(l20, sizeof l20, "G\nS a eq insert 1 -\nP a 1 2 3");
+        for (int i = 3; i < 20; i++) off += snprintf(l20 + off, sizeof l20 - off, " 0.5");
+        int rc = parse(l20, &g, err);
+        CHECK(rc == -1 && strstr(err, "P a"), "P con 20 numeri su eq: atteso rifiuto per np_max, dato '%s'", err);
+    }
 
     /* livelli fuori scala e NaN */
     CHECK(parse("G\nS a rev send 1 -\nN a x 7\nN a y nan\nN a z -3\n", &g, err) == 0, "send fuori scala rifiutato");
@@ -87,7 +99,7 @@ int main(void) {
     CHECK(parse("G\nS a eq insert 1 -\nP a 1 2 3 4\n", &g, err) == -1, "EQ con 4 numeri accettato");
     CHECK(parse("G\nS a delay insert 1 -\nP a 1 2 3 4 5 6\n", &g, err) == -1, "delay con 6 numeri accettato");
     CHECK(parse("G\nS a delay insert 1 -\nP a\n", &g, err) == -1, "P senza numeri accettato");
-    CHECK(parse("G\nS a flanger insert 1 -\n", &g, err) == -1, "tipo sconosciuto accettato");
+    CHECK(parse("G\nS a octaver insert 1 -\n", &g, err) == -1, "tipo sconosciuto accettato");
 
     if (fails) { printf("%d controlli falliti\n", fails); return 1; }
     printf("fxgraph_selftest: tutto ok\n");

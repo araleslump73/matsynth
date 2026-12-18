@@ -58,6 +58,13 @@ test('formati in unita\' vere (stesse formule dei DSP in C)', () => {
     assert.equal(f('cab', 'low', 50), '0 dB');
     assert.equal(f('cab', 'presence', 100), '+6 dB');
     assert.equal(f('cab', 'low', 0), '-6 dB');
+    assert.equal(f('drive', 'mid', 0), '-8 dB');
+    assert.equal(f('drive', 'mid', 100), '+8 dB');
+    assert.equal(f('amp', 'bass', 100), '+12 dB');
+    assert.equal(f('amp', 'treble', 0), '-12 dB');
+    assert.equal(f('amp', 'presence', 100), '+8 dB');
+    assert.equal(P.F.driveBass(50, 0), 400);
+    assert.equal(Math.round(P.F.driveBass(100, 4)), 168);          // fuzz 60 Hz * 2,8
 });
 
 test('le scelte coprono 0..100 e hanno testi; il drive sceglie il tipo piu\' vicino', () => {
@@ -72,7 +79,8 @@ test('le scelte coprono 0..100 e hanno testi; il drive sceglie il tipo piu\' vic
             } else assert.equal(typeof d.fmt(50), 'string');
         }
     }
-    assert.deepEqual([0, 20, 50, 80, 100].map(v => P.driveType(v)), [0, 0, 1, 2, 2]);
+    assert.deepEqual([0, 20, 50, 80, 100].map(v => P.driveType(v)), [0, 1, 2, 3, 4]);
+    assert.deepEqual([10, 40, 60, 90].map(v => P.driveType(v)), [0, 2, 2, 4]);
 });
 
 test('risposta della cassa come in C: bassi tagliati, picco di presenza, alti che crollano', () => {
@@ -85,7 +93,7 @@ test('risposta della cassa come in C: bassi tagliati, picco di presenza, alti ch
 });
 
 test('ogni visualizzazione e\' un SVG valido, senza NaN, anche con parametri mancanti o estremi', () => {
-    const extreme = [{}, null, { time: 1, feedback: 1, mix: 1, pingpong: 1, rate: 1, depth: 1, gain: 1, type: 1, model: 1, thresh: 0, ratio: 1 },
+    const extreme = [{}, null, { time: 1, feedback: 1, mix: 1, hold: 1, release: 1, range: 1, manual: 1, mode: 1, freq: 1, q: 1, sens: 1, blend: 0, pingpong: 1, rate: 1, depth: 1, gain: 1, type: 1, model: 1, thresh: 0, ratio: 1 },
         { time: 0, feedback: 0, mix: 0, rate: 0, depth: 0, gain: 0, type: 0, model: 0, thresh: 1, ratio: 0, shape: 1, stages: 1, voices: 1, low: 0, presence: 1 }];
     for (const type of P.PEDALS) {
         for (const p of extreme) {
@@ -131,4 +139,96 @@ test('nomi dei pedali e dei preset: chiavi dei testi, i tuoi restano col nome sa
         assert.ok(ids.length >= 3, type);
         ids.forEach(id => assert.ok(P.presetKey(type, id), 'manca il nome del preset ' + type + ':' + id));
     }
+});
+
+test('drive a 6 comandi, amp a 8 e peq fuori dai pedali', () => {
+    assert.equal(P.PARAMS.drive.length, 6);
+    assert.equal(P.PARAMS.drive[0].choice.length, 5);
+    assert.deepEqual(P.PARAMS.drive[0].choice.map(c => c[0]), [0, 25, 50, 75, 100]);
+    assert.equal(P.PARAMS.amp.length, 8);
+    assert.equal(P.isPedal('peq'), false);
+    assert.ok(P.ORDER.includes('peq') && P.ORDER.indexOf('peq') === P.ORDER.length - 1);
+    assert.equal(P.PEDALS.includes('peq'), false);
+    assert.ok(P.viz('peq', {}).includes('<svg'));
+});
+
+test('viz amp: tre valvole, la cassa compare solo con cab > 0', () => {
+    const v = (p) => P.viz('amp', p);
+    assert.equal((v({}).match(/class="fxv-tube-glass"/g) || []).length, 3);
+    assert.ok(!/fxv-cone/.test(v({ cab: 0 })));
+    assert.ok(/fxv-cone/.test(v({ cab: 0.75 })));
+    const gi = (p) => parseFloat(v(p).match(/--gi:([\d.]+)/)[1]);
+    assert.ok(gi({ gain: 0.9, voice: 1 }) > gi({ gain: 0.1, voice: 0 }));
+});
+
+test('peq: miniatura = curva vera (piatta con i predefiniti, mossa con una campana)', () => {
+    const C = require('../../home/matteo/matsynth_web/static/js/peq_curve.js');
+    const flat = P.viz('peq', C.toParams(C.defaults()));
+    assert.match(flat, /^<svg class="fxv"/);
+    const p = C.toParams(C.defaults());
+    p.b2_gain = C.vOfGain(9);
+    const bump = P.viz('peq', p);
+    assert.notEqual(bump, flat);
+    assert.match(bump, /fxv-line/);
+});
+
+test('gate, flanger e wah: unita\' vere come in gate.h, flanger.h, wah.h', () => {
+    const f = (type, key, v) => P.PARAMS[type].find(d => d.key === key).fmt(v);
+    assert.equal(f('gate', 'thresh', 0), '-80 dB');
+    assert.equal(f('gate', 'thresh', 100), '-20 dB');
+    assert.equal(f('gate', 'attack', 0), '0.1 ms');
+    assert.equal(f('gate', 'attack', 100), '20 ms');
+    assert.equal(f('gate', 'hold', 50), '150 ms');
+    assert.equal(f('gate', 'release', 0), '5 ms');
+    assert.equal(f('gate', 'release', 100), '800 ms');
+    assert.equal(f('gate', 'range', 0), '0 dB');
+    assert.equal(f('gate', 'range', 100), '-80 dB');
+    assert.equal(f('flanger', 'rate', 0), '0.05 Hz');
+    assert.equal(f('flanger', 'rate', 100), '5 Hz');
+    assert.equal(f('flanger', 'feedback', 0), '-90%');
+    assert.equal(f('flanger', 'feedback', 50), '0%');
+    assert.equal(f('flanger', 'feedback', 100), '+90%');
+    assert.equal(f('flanger', 'manual', 0), '0.3 ms');
+    assert.equal(f('flanger', 'manual', 100), '5 ms');
+    assert.equal(f('wah', 'q', 0), '1');
+    assert.equal(f('comp', 'blend', 45), '45%');
+    assert.equal(P.PARAMS.comp.length, 6);
+    // la frequenza del wah dipende dal modo (pedale / LFO / inviluppo)
+    assert.equal(P.wahFreqText(0, 0), '350 Hz');
+    assert.equal(P.wahFreqText(100, 0), '2.2 kHz');
+    assert.equal(P.wahFreqText(0, 50), '0.2 Hz');
+    assert.equal(P.wahFreqText(100, 50), '6 Hz');
+    assert.equal(P.wahFreqText(0, 100), '200 Hz');
+    assert.equal(P.wahFreqText(100, 100), '1.2 kHz');
+    assert.deepEqual([0, 20, 50, 70, 100].map(v => P.F.wahMode(v)), [0, 0, 1, 1, 2]);
+});
+
+test('viz gate: la soglia e il range cambiano il disegno; flanger e wah animati dalla velocita\' vera', () => {
+    const g1 = P.viz('gate', { thresh: 0.2, range: 1 }), g2 = P.viz('gate', { thresh: 0.8, range: 1 });
+    assert.notEqual(g1, g2);
+    assert.match(g1, /fxv-door-t/);
+    assert.notEqual(P.viz('gate', { thresh: 0.5, range: 0 }), P.viz('gate', { thresh: 0.5, range: 1 }));
+    const dur = (svg) => parseFloat(svg.match(/--dur:([\d.]+)s/)[1]);
+    assert.ok(dur(P.viz('flanger', { rate: 0.1 })) > dur(P.viz('flanger', { rate: 0.9 })));
+    assert.notEqual(P.viz('flanger', { feedback: 0.1 }), P.viz('flanger', { feedback: 0.9 }));
+    assert.match(P.viz('wah', { mode: 0 }), /fxv-treadle/);
+    assert.ok(!/fxv-treadle/.test(P.viz('wah', { mode: 1 })));
+    assert.match(P.viz('wah', { mode: 0.5 }), /fxv-wah-lfo/);
+    assert.match(P.viz('wah', { mode: 1 }), /fxv-wah-env/);
+    assert.ok(dur(P.viz('wah', { mode: 0.5, freq: 0 })) > dur(P.viz('wah', { mode: 0.5, freq: 1 })));
+    // compressore in parallelo: la curva sale rispetto al tutto compresso
+    assert.notEqual(P.viz('comp', { blend: 0.45 }), P.viz('comp', { blend: 1 }));
+});
+
+test('delay agganciato al tempo: stesse formule di fx_types.py', () => {
+    assert.equal(P.syncMs('1/4', 120), 500);
+    assert.equal(P.syncMs('1/8.', 120), 375);
+    assert.equal(P.syncMs('1/4', 30), 1500);                       // limite del delay
+    assert.equal(P.syncMs('free', 120), null);
+    assert.equal(P.syncMs('1/4', 0), null);
+    assert.ok(Math.abs(20 + 1480 * Math.pow(P.syncTime('1/8', 100), 2) - 300) < 0.01);
+    const opt = P.INST_OPTS.delay[0];
+    assert.equal(opt.key, 'sync');
+    assert.deepEqual(opt.choice.map(c => c[0]), ['free', '1/4', '1/8.', '1/8', '1/8t', '1/16']);
+    assert.equal(P.PARAMS.delay.some(d => d.key === 'sync'), false);   // non e' una manopola: non va a matfx
 });

@@ -37,18 +37,22 @@ FACTORY = {
         # chitarra (classica e SoundFont): stanza media, coda ~1,2 s, smorzata, pre-delay corto, niente fango sotto
         {'id': 'guitar', 'name': 'Chitarra', 'params': {'mix': 0.2, 'decay': 0.42, 'damp': 0.62, 'pre': 0.12, 'lowcut': 0.6}},
     ],
-    # pedali da chitarra: manopole 0-1 nell'ordine di fx_types.FX_TYPES (comp: thresh ratio attack release makeup, ecc.)
+    # pedali da chitarra: manopole 0-1 nell'ordine di fx_types.FX_TYPES (comp: thresh ratio attack release makeup blend, ecc.)
     'comp': [
-        {'id': 'strum', 'name': 'Pennata pulita', 'params': {'thresh': 0.5, 'ratio': 0.5, 'attack': 0.3, 'release': 0.45, 'makeup': 0.2}},
-        {'id': 'sustain', 'name': 'Sustain', 'params': {'thresh': 0.35, 'ratio': 0.75, 'attack': 0.2, 'release': 0.65, 'makeup': 0.3}},
-        {'id': 'gentle', 'name': 'Leggero', 'params': {'thresh': 0.6, 'ratio': 0.3, 'attack': 0.35, 'release': 0.4, 'makeup': 0.1}},
-        {'id': 'limit', 'name': 'Limitatore', 'params': {'thresh': 0.7, 'ratio': 1.0, 'attack': 0.05, 'release': 0.3, 'makeup': 0.1}},
+        {'id': 'strum', 'name': 'Pennata pulita', 'params': {'thresh': 0.5, 'ratio': 0.5, 'attack': 0.3, 'release': 0.45, 'makeup': 0.2, 'blend': 1.0}},
+        {'id': 'sustain', 'name': 'Sustain', 'params': {'thresh': 0.35, 'ratio': 0.75, 'attack': 0.2, 'release': 0.65, 'makeup': 0.3, 'blend': 1.0}},
+        {'id': 'gentle', 'name': 'Leggero', 'params': {'thresh': 0.6, 'ratio': 0.3, 'attack': 0.35, 'release': 0.4, 'makeup': 0.1, 'blend': 1.0}},
+        {'id': 'limit', 'name': 'Limitatore', 'params': {'thresh': 0.7, 'ratio': 1.0, 'attack': 0.05, 'release': 0.3, 'makeup': 0.1, 'blend': 1.0}},
+        # compressione parallela: schiaccia forte e rimette il secco (45% compresso): sustain senza perdere l'attacco
+        {'id': 'parallel', 'name': 'Parallelo', 'params': {'thresh': 0.3, 'ratio': 0.85, 'attack': 0.25, 'release': 0.5, 'makeup': 0.3, 'blend': 0.45}},
     ],
     'drive': [
-        {'id': 'blues', 'name': 'Blues', 'params': {'gain': 0.25, 'tone': 0.45, 'level': 0.55, 'type': 0.0}},
-        {'id': 'crunch', 'name': 'Crunch', 'params': {'gain': 0.4, 'tone': 0.5, 'level': 0.5, 'type': 0.0}},
-        {'id': 'lead', 'name': 'Lead', 'params': {'gain': 0.7, 'tone': 0.55, 'level': 0.45, 'type': 0.5}},
-        {'id': 'fuzz', 'name': 'Fuzz', 'params': {'gain': 0.6, 'tone': 0.5, 'level': 0.35, 'type': 1.0}},
+        {'id': 'blues', 'name': 'Blues', 'params': {'gain': 0.25, 'tone': 0.45, 'level': 0.55, 'type': 0.0, 'bass': 0.5, 'mid': 0.5}},
+        {'id': 'crunch', 'name': 'Crunch', 'params': {'gain': 0.4, 'tone': 0.5, 'level': 0.5, 'type': 0.0, 'bass': 0.5, 'mid': 0.5}},
+        {'id': 'lead', 'name': 'Lead', 'params': {'gain': 0.7, 'tone': 0.55, 'level': 0.45, 'type': 0.5, 'bass': 0.55, 'mid': 0.55}},
+        {'id': 'fuzz', 'name': 'Fuzz', 'params': {'gain': 0.6, 'tone': 0.5, 'level': 0.35, 'type': 1.0, 'bass': 0.5, 'mid': 0.5}},
+        {'id': 'ts', 'name': 'Tube Screamer', 'params': {'gain': 0.45, 'tone': 0.55, 'level': 0.55, 'type': 0.25, 'bass': 0.6, 'mid': 0.6}},
+        {'id': 'metal', 'name': 'Metal', 'params': {'gain': 0.75, 'tone': 0.55, 'level': 0.5, 'type': 0.75, 'bass': 0.7, 'mid': 0.35}},
     ],
     'cab': [
         {'id': 'open12', 'name': '1x12 aperto', 'params': {'model': 0.0, 'low': 0.5, 'presence': 0.5, 'mix': 1.0}},
@@ -80,17 +84,46 @@ FACTORY = {
         {'id': 'tape', 'name': 'Nastro', 'params': {'time': 0.45, 'feedback': 0.55, 'tone': 0.4, 'mix': 0.3, 'pingpong': 0.0}},
         {'id': 'ambient', 'name': 'Ambient', 'params': {'time': 0.66, 'feedback': 0.6, 'tone': 0.45, 'mix': 0.35, 'pingpong': 1.0}},
     ],
+    # testata a valvole con cassa opzionale (voice: 0 pulito, 0,5 crunch, 1 lead; cab: 0 nessuna, 0,25 1x12, 0,5 2x12, 0,75 4x12, 1 1x10)
+    'amp': [
+        {'id': 'clean_us', 'name': 'Clean americano', 'params': {'gain': 0.35, 'bass': 0.55, 'mid': 0.45, 'treble': 0.6, 'presence': 0.55, 'master': 0.4, 'voice': 0.0, 'cab': 0.25}},
+        {'id': 'crunch_uk', 'name': 'Crunch inglese', 'params': {'gain': 0.55, 'bass': 0.5, 'mid': 0.6, 'treble': 0.6, 'presence': 0.55, 'master': 0.55, 'voice': 0.5, 'cab': 0.75}},
+        {'id': 'lead', 'name': 'Lead', 'params': {'gain': 0.75, 'bass': 0.55, 'mid': 0.45, 'treble': 0.55, 'presence': 0.6, 'master': 0.5, 'voice': 1.0, 'cab': 0.75}},
+        {'id': 'blues', 'name': 'Blues', 'params': {'gain': 0.4, 'bass': 0.5, 'mid': 0.65, 'treble': 0.5, 'presence': 0.45, 'master': 0.6, 'voice': 0.5, 'cab': 0.5}},
+    ],
+    # EQ parametrico: predefiniti = PEQ_DEFAULT di peq.h
+    'peq': [
+        {'id': 'flat', 'name': 'Piatto', 'params': dict(fx_types.defaults('peq'))},
+    ],
+    # noise gate: thresh -80..-20 dB (0,55 = -47 dB; sotto 0,5 il fruscio dopo un ampli lead passa), attack 0,1..20 ms, hold 0..300 ms, release 5..800 ms, range 0 = nessun effetto, 1 = -80 dB
+    'gate': [
+        {'id': 'light', 'name': 'Leggero', 'params': {'thresh': 0.45, 'attack': 0.2, 'hold': 0.3, 'release': 0.45, 'range': 0.8}},
+        {'id': 'hi_gain', 'name': 'Chitarra distorta', 'params': {'thresh': 0.55, 'attack': 0.1, 'hold': 0.25, 'release': 0.35, 'range': 1.0}},
+        {'id': 'tight', 'name': 'Stretto', 'params': {'thresh': 0.55, 'attack': 0.05, 'hold': 0.15, 'release': 0.2, 'range': 1.0}},
+    ],
+    # flanger: feedback 0 = -0,9, 0,5 = 0, 1 = +0,9 (negativo = suono metallico, cavo)
+    'flanger': [
+        {'id': 'jet', 'name': 'Jet', 'params': {'rate': 0.2, 'depth': 0.9, 'feedback': 0.8, 'manual': 0.3, 'mix': 0.5}},
+        {'id': 'soft', 'name': 'Morbido', 'params': {'rate': 0.25, 'depth': 0.5, 'feedback': 0.6, 'manual': 0.45, 'mix': 0.45}},
+        {'id': 'metal', 'name': 'Metallico', 'params': {'rate': 0.15, 'depth': 0.7, 'feedback': 0.1, 'manual': 0.35, 'mix': 0.6}},
+    ],
+    # wah: mode 1 inviluppo (auto-wah), 0,5 LFO, 0 pedale (si muove a mano con "freq")
+    'wah': [
+        {'id': 'auto', 'name': 'Auto-wah', 'params': {'mode': 1.0, 'freq': 0.4, 'q': 0.55, 'sens': 0.65, 'mix': 1.0}},
+        {'id': 'lfo', 'name': 'Ciuccia', 'params': {'mode': 0.5, 'freq': 0.45, 'q': 0.6, 'sens': 0.7, 'mix': 1.0}},
+        {'id': 'pedal', 'name': 'Pedale', 'params': {'mode': 0.0, 'freq': 0.5, 'q': 0.5, 'sens': 0.5, 'mix': 1.0}},
+    ],
 }
 
 
-# Catene chitarra pronte (Patchbay > "Catena chitarra"): comp -> drive -> cab -> chorus -> delay, create in un colpo con
+# Catene chitarra pronte (Patchbay > "Catena chitarra"): gate -> comp -> drive -> cab -> chorus -> delay, create in un colpo con
 # i preset di fabbrica indicati; `on` = quali pedali nascono accesi (gli altri restano pronti, spenti = saltati).
-CHAIN_ORDER = ('comp', 'drive', 'cab', 'chorus', 'delay')
+CHAIN_ORDER = ('gate', 'comp', 'drive', 'cab', 'chorus', 'delay')
 CHAINS = {
-    'clean': {'on': ('comp', 'chorus'), 'presets': {'comp': 'strum', 'drive': 'blues', 'cab': 'open12', 'chorus': 'light', 'delay': 'slap'}},
-    'crunch': {'on': ('comp', 'drive', 'cab'), 'presets': {'comp': 'strum', 'drive': 'crunch', 'cab': 'cab212', 'chorus': 'light', 'delay': 'echo'}},
-    'lead': {'on': ('comp', 'drive', 'cab', 'delay'), 'presets': {'comp': 'sustain', 'drive': 'lead', 'cab': 'cab412', 'chorus': 'classic', 'delay': 'tape'}},
-    'ambient': {'on': ('comp', 'chorus', 'delay'), 'presets': {'comp': 'gentle', 'drive': 'blues', 'cab': 'open12', 'chorus': 'lush', 'delay': 'ambient'}},
+    'clean': {'on': ('comp', 'chorus'), 'presets': {'gate': 'light', 'comp': 'strum', 'drive': 'blues', 'cab': 'open12', 'chorus': 'light', 'delay': 'slap'}},
+    'crunch': {'on': ('gate', 'comp', 'drive', 'cab'), 'presets': {'gate': 'hi_gain', 'comp': 'strum', 'drive': 'crunch', 'cab': 'cab212', 'chorus': 'light', 'delay': 'echo'}},
+    'lead': {'on': ('gate', 'comp', 'drive', 'cab', 'delay'), 'presets': {'gate': 'hi_gain', 'comp': 'sustain', 'drive': 'lead', 'cab': 'cab412', 'chorus': 'classic', 'delay': 'tape'}},
+    'ambient': {'on': ('comp', 'chorus', 'delay'), 'presets': {'gate': 'light', 'comp': 'gentle', 'drive': 'blues', 'cab': 'open12', 'chorus': 'lush', 'delay': 'ambient'}},
 }
 
 
@@ -106,11 +139,13 @@ def keys(type_):
     return eq_link.BANDS if type_ == 'eq' else rev_link.PARAMS
 
 
-def clean_params(type_, raw):
-    """Parametri completi e validi del tipo, o None."""
+def clean_params(type_, raw, fill=False):
+    """Parametri completi e validi del tipo, o None. `fill`: le manopole mancanti prendono il default (file salvati prima)."""
     if type_ not in TYPES or not isinstance(raw, dict):
         return None
     check = eq_link.db_value if type_ == 'eq' else rev_link._unit        # i tipi nuovi: manopole 0-1 come il riverbero
+    if fill and type_ in fx_types.NEW_TYPES:
+        raw = {**fx_types.defaults(type_), **raw}                           # preset salvati prima di nuove manopole: le mancanti ai valori di default
     out = {}
     for k in keys(type_):
         v = check(raw.get(k))
@@ -124,7 +159,7 @@ def _clean_entry(type_, e):
     if not isinstance(e, dict) or not isinstance(e.get('id'), int) or isinstance(e.get('id'), bool):
         return None
     name = e.get('name')
-    params = clean_params(type_, e.get('params'))
+    params = clean_params(type_, e.get('params'), fill=True)
     if not isinstance(name, str) or not name.strip() or params is None:
         return None
     return {'id': e['id'], 'name': name.strip()[:MAX_NAME], 'params': params}
@@ -205,7 +240,7 @@ MAX_CHAINS = 30
 MAX_LINKS = 8
 
 
-def clean_links(raw):
+def clean_links(raw, fill=False):
     """[{type, on, params}] valida (parametri completi) o None."""
     if not isinstance(raw, list) or not 0 < len(raw) <= MAX_LINKS:
         return None
@@ -213,7 +248,7 @@ def clean_links(raw):
     for ln in raw:
         if not isinstance(ln, dict) or ln.get('type') not in TYPES or ln.get('type') == 'rev':
             return None
-        params = clean_params(ln['type'], ln.get('params'))
+        params = clean_params(ln['type'], ln.get('params'), fill=fill)
         if params is None:
             return None
         out.append({'type': ln['type'], 'on': ln.get('on') is not False, 'params': params})
@@ -231,7 +266,7 @@ def read_chains(path):
     for e in doc.get('chains') or [] if isinstance(doc, dict) and isinstance(doc.get('chains'), list) else []:
         if not isinstance(e, dict) or not isinstance(e.get('id'), int) or isinstance(e.get('id'), bool):
             continue
-        links = clean_links(e.get('links'))
+        links = clean_links(e.get('links'), fill=True)
         if links and isinstance(e.get('name'), str) and e['name'].strip():
             items.append({'id': e['id'], 'name': e['name'][:MAX_NAME], 'links': links})
     top = max([e['id'] for e in items] or [0]) + 1

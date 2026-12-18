@@ -22,6 +22,7 @@
     var isNode = typeof module === 'object' && module.exports;
     var tx = (isNode ? require('./i18n.js') : root.MatSynth.i18n).t;
     var P = isNode ? require('./fx_pedals.js') : root.MatSynth.fxPedals;
+    var PC = isNode ? require('./peq_curve.js') : root.MatSynth.peqCurve;
 
     // Parametri del riverbero (0..1 sul server, 0..100 sulla manopola): chiave, testo, colore.
     var REV = [['mix', 'live.rev_mix', '#6fb6ff'], ['decay', 'live.rev_durata', '#b794ff'], ['damp', 'live.rev_scuro', '#ff9f43'],
@@ -104,9 +105,66 @@
                 ['low', 'mid', 'high'].forEach(function (k) { eq[k] = Math.max(-12, Math.min(12, Number(i.params[k]) || 0)); });
                 ui.update({ id: i.id, eq: eq }, !enabled);
             };
-        } else if (P.isPedal(inst.type)) buildPedal();
+        } else if (inst.type === 'peq') buildPeq();
+        else if (P.isPedal(inst.type)) buildPedal();
         else buildRev();
         return finish();
+
+        /* EQ parametrico (peq): custodia come i pedali, ma al posto delle manopole l'editor a curva (peq_editor.js). In una
+         * strip stretta (compact) resta la sola miniatura della curva. Manda solo le chiavi cambiate (lc_on, b1_freq...). */
+        function buildPeq() {
+            var type = 'peq', color = P.color(type), wide = opts.compact === false;
+            var el = h('div', 'au-eq fx-pedal fx-pedal-peq' + (wide ? ' fx-wide' : ' fx-pedal-compact'));
+            el.style.setProperty('--pc', color);
+            el.setAttribute('role', 'group');
+            el.setAttribute('aria-label', title);
+            el.title = tx(P.helpKey(type));
+            var head = h('div', 'au-eq-head fx-pedal-head');
+            var icon = h('span', 'au-eq-icon fx-pedal-ico');
+            icon.setAttribute('aria-hidden', 'true');
+            icon.appendChild(h('i', 'fas ' + P.icon(type)));
+            head.appendChild(icon);
+            head.appendChild(h('span', 'au-eq-title', title));
+            var badge = h('span', 'au-eq-badge', '');
+            head.appendChild(badge);
+            head.appendChild(h('span', 'fx-led'));
+            el.appendChild(head);
+            card.el = el;
+            power(head);
+            card.foot = h('div', 'fx-foot');
+            card.foot.appendChild(card.powerBtn);
+            var vizBox = h('div', 'fxv-box');
+            el.appendChild(vizBox);
+            var ed = null, vizSig = null;
+            if (wide) {
+                ed = root.MatSynth.peqEditor.create({ color: color, label: title, onBlocked: opts.onBlocked,
+                    onChange: function (values, final) {
+                        var all = PC.toParams(values), cur = (card.inst || inst).params, p = {}, any = false;
+                        Object.keys(all).forEach(function (k) { if (final || Math.abs((Number(cur[k]) || 0) - all[k]) > 0.00005) { p[k] = all[k]; any = true; } });
+                        if (!any && !final) return;
+                        card.inst.params = Object.assign({}, cur, all);
+                        push({ params: p, save: !!final });
+                        if (final && opts.onParams) opts.onParams(card.inst.params);
+                    } });
+                el.appendChild(ed.el);
+            }
+            coreUpdate = function (i, enabled) {
+                el.classList.toggle('is-on', i.on === true);
+                el.classList.toggle('is-disabled', !enabled);
+                var t = (i.mode === 'send' ? tx('live.fx_send') + ' · ' : '') + (i.on ? tx('live.rev_on') : tx('live.rev_off'));
+                if (badge.textContent !== t) badge.textContent = t;
+                if (ed) { ed.set(PC.fromParams(i.params), enabled); return; }
+                var sig = PC.KEYS.map(function (k) { return Math.round((Number(i.params[k]) || 0) * 1000); }).join(',');
+                if (sig === vizSig) return;
+                vizSig = sig;
+                var tmp = h('div');
+                tmp.innerHTML = P.viz(type, i.params);
+                vizBox.textContent = '';
+                if (tmp.firstChild) vizBox.appendChild(tmp.firstChild);
+            };
+            var prevDestroy = card.stopPedal;
+            card.stopPedal = function () { if (ed) ed.destroy(); if (prevDestroy) prevDestroy(); };
+        }
 
         /* Pedale da chitarra (comp, drive, cab, chorus, phaser, trem, delay): custodia colorata con LED, visualizzazione
          * viva (SVG di fx_pedals.js, animata solo da CSS), scelte a bottoni, manopole e pedale a pestone per accendere. */
@@ -134,22 +192,58 @@
             var vizBox = h('div', 'fxv-box');
             el.appendChild(vizBox);
             var grText = null;
-            if (type === 'comp') {
+            if (type === 'comp' || type === 'gate') {
                 grText = h('span', 'fxv-grtxt', '');
                 grText.title = tx('fxp.gr');
                 vizBox.appendChild(grText);
             }
             var optRow = h('div', 'fx-opts');
             var knobRow = h('div', 'au-eq-knobs fx-pedal-knobs');
-            var knobs = {}, segs = {}, vizSig = null;
+            var knobs = {}, segs = {}, instSegs = {}, vizSig = null;
+            // "Tight" del drive: Hz veri del passa-alto del modello scelto (drive.h), letti dall'istanza a ogni disegno.
+            function fmtOf(d) {
+                if (type === 'wah' && d.key === 'freq') return function (v) { return P.wahFreqText(v, unit100((card.inst || inst).params.mode)); };
+                if (type === 'delay' && d.key === 'time') return function (v) { return ((card.inst || inst).sync || 'free') !== 'free' ? '\u266a sync' : d.fmt(v); };
+                if (type !== 'drive' || d.key !== 'bass') return d.fmt;
+                return function (v) { return P.fmtHz(P.F.driveBass(v, P.driveType(unit100((card.inst || inst).params.type)))); };
+            }
+            var wahMode = -1, lastSync = null;
+            // Opzioni dell'istanza (delay: aggancio al tempo): bottoni come le scelte, ma scrivono un campo dell'istanza, non una manopola.
+            (P.INST_OPTS[type] || []).forEach(function (d) {
+                var seg = h('div', 'fx-seg' + (d.choice.length > 3 ? ' fx-seg-many' : ''));
+                seg.style.setProperty('--n', String(d.choice.length));
+                seg.setAttribute('role', 'group');
+                seg.setAttribute('aria-label', tx(d.label));
+                var bs = d.choice.map(function (c) {
+                    var b = h('button', 'fx-seg-b', tx(c[2]));
+                    b.type = 'button';
+                    b.title = tx(c[1]);
+                    b.setAttribute('aria-label', tx(c[1]));
+                    b.addEventListener('click', function () {
+                        if (!card.enabled) { if (opts.onBlocked) opts.onBlocked(); return; }
+                        var o = {};
+                        o[d.key] = c[0];
+                        card.inst = Object.assign({}, card.inst, o);
+                        push(Object.assign({ save: true }, o));
+                        card.update(card.inst, card.enabled);
+                    });
+                    seg.appendChild(b);
+                    return b;
+                });
+                optRow.appendChild(seg);
+                instSegs[d.key] = { buttons: bs, choice: d.choice, def: d.def };
+            });
+            var driveModel = -1;
             specs.forEach(function (d) {
                 if (d.choice) {
-                    var seg = h('div', 'fx-seg');
+                    var seg = h('div', 'fx-seg' + (d.choice.length > 3 ? ' fx-seg-many' : ''));
+                    seg.style.setProperty('--n', String(d.choice.length));
                     seg.setAttribute('role', 'group');
                     seg.setAttribute('aria-label', tx(d.label));
                     var bs = d.choice.map(function (c) {
-                        var b = h('button', 'fx-seg-b', tx(c[1]));
+                        var b = h('button', 'fx-seg-b', tx(c[2] || c[1]));     // etichetta breve se c'e', nome intero nel title
                         b.type = 'button';
+                        if (c[2]) { b.title = tx(c[1]); b.setAttribute('aria-label', tx(c[1])); }
                         b.addEventListener('click', function () {
                             if (!card.enabled) { if (opts.onBlocked) opts.onBlocked(); return; }
                             var p = {};
@@ -167,7 +261,7 @@
                     return;
                 }
                 var k = pp.createKnob({ label: tx(d.label), ariaLabel: title + ' ' + tx(d.label), min: 0, max: 100,
-                    def: unit100(inst.params[d.key]), color: d.color, format: d.fmt,
+                    def: unit100(inst.params[d.key]), color: d.color, format: fmtOf(d),
                     onChange: function (v, final) {
                         var p = {};
                         p[d.key] = v / 100;
@@ -194,7 +288,7 @@
                 var svg = tmp.firstChild;
                 if (!svg) return;
                 if (old) vizBox.replaceChild(svg, old); else vizBox.insertBefore(svg, vizBox.firstChild);
-                if (type === 'comp') paintGr(card.gr || 0);
+                if (type === 'comp' || type === 'gate') paintGr(card.gr || 0);
             }
             function paintGr(db) {                            // barra a destra: 0 dB = vuota, -24 dB = piena
                 card.gr = db;
@@ -205,10 +299,10 @@
                 }
                 if (grText) grText.textContent = db < -0.4 ? Math.round(db * 10) / 10 + ' dB' : '';
             }
-            // Meter del compressore (api.meter, spinto ogni 200 ms) solo mentre la scheda e' in pagina, accesa e visibile.
+            // Meter del compressore e del gate (api.meter, spinto ogni 200 ms) solo mentre la scheda e' in pagina, accesa e visibile.
             // Come il Master di Live: la richiesta successiva parte solo a risposta arrivata (mai due insieme).
             var meterTimer = null, meterOn = false;
-            function meterWanted() { return type === 'comp' && card.on && card.enabled && card.el.isConnected && !doc.hidden; }
+            function meterWanted() { return (type === 'comp' || type === 'gate') && card.on && card.enabled && card.el.isConnected && !doc.hidden; }
             function meterTick() {
                 meterTimer = null;
                 if (!meterOn) return;
@@ -226,6 +320,11 @@
             }
             card.stopPedal = function () { meterOn = false; if (meterTimer) root.clearTimeout(meterTimer); meterTimer = null; };
             coreUpdate = function (i, enabled) {
+                Object.keys(instSegs).forEach(function (k) {
+                    var is = instSegs[k], cur = i[k] || is.def;
+                    is.buttons.forEach(function (b, n) { b.setAttribute('aria-pressed', is.choice[n][0] === cur ? 'true' : 'false'); b.disabled = !enabled; });
+                });
+                var syncNow = type === 'delay' ? (i.sync || 'free') : null;
                 specs.forEach(function (d) {
                     if (d.choice) {
                         var sg = segs[d.key], v = (Number(i.params[d.key]) || 0) * 100, best = 0, bd = 1e9;
@@ -233,8 +332,17 @@
                         sg.buttons.forEach(function (b, n) { b.setAttribute('aria-pressed', n === best ? 'true' : 'false'); b.disabled = !enabled; });
                         return;
                     }
+                    if (type === 'drive' && d.key === 'bass') {
+                        var dm = P.driveType(unit100(i.params.type));
+                        if (dm !== driveModel) { driveModel = dm; knobs.bass.set(-1); }       // il modello e' cambiato: riscrive gli Hz
+                    }
+                    if (type === 'wah' && d.key === 'freq') {
+                        var wm = P.F.wahMode(unit100(i.params.mode));
+                        if (wm !== wahMode) { wahMode = wm; knobs.freq.set(-1); }            // il modo e' cambiato: riscrive unita'
+                    }
+                    if (type === 'delay' && d.key === 'time' && syncNow !== lastSync) { lastSync = syncNow; knobs.time.set(-1); }
                     if (!knobs[d.key].dragging()) knobs[d.key].set(unit100(i.params[d.key]));
-                    knobs[d.key].setEnabled(enabled);
+                    knobs[d.key].setEnabled(enabled && !(type === 'delay' && d.key === 'time' && syncNow !== 'free'));
                 });
                 el.classList.toggle('is-on', i.on === true);
                 el.classList.toggle('is-disabled', !enabled);

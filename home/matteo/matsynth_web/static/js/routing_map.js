@@ -368,6 +368,10 @@
         list.forEach(function (i) {
             if (i.mode === 'insert') (i.sources || []).forEach(function (k) { if (/^matape_t\d$/.test(k) && trackKeys.indexOf(k) < 0) trackKeys.push(k); });
         });
+        (Array.isArray(inp.audioIds) ? inp.audioIds : []).forEach(function (id) {   // ogni traccia audio ha il suo nodo, anche senza effetti
+            var k = 'matape_t' + id;
+            if (/^matape_t\d$/.test(k) && trackKeys.indexOf(k) < 0) trackKeys.push(k);
+        });
         trackKeys.sort();
         trackKeys.forEach(function (k) {
             nodes.push({ id: 'src:' + k, kind: 'src', key: k, label: tx('mixer.audio_n', { n: +k.slice(8) + 1 }), color: SRC_COLORS.matape,
@@ -403,9 +407,19 @@
                 else if (i.mode === 'send' && ((i.sends || {})[s.id] || 0) > 0) wires.push({ from: 'src:' + s.id, to: 'fx:' + i.id, kind: 'send', level: i.sends[s.id], color: color, dim: !i.on });
             });
         });
+        var tapeOut = Array.isArray(routes.matape) ? routes.matape : [];
         trackKeys.forEach(function (k) {
+            var own = eff.some(function (i) { return i.mode === 'insert' && (i.sources || []).indexOf(k) >= 0; });
+            if (own) {
+                eff.forEach(function (i) {
+                    if (i.mode === 'insert' && (i.sources || []).indexOf(k) >= 0) wires.push({ from: 'src:' + k, to: 'fx:' + i.id, kind: 'audio', color: SRC_COLORS.matape, dim: !i.on });
+                });
+                return;
+            }
+            // Senza uscita diretta propria la traccia e' nel mix di matape: i suoi cavi sono quelli di `matape` (uscite e insert).
+            sourcePlan('matape', tapeOut, eff).direct.forEach(function (p) { wires.push({ from: 'src:' + k, to: 'out:' + p, kind: 'audio', color: SRC_COLORS.matape, dim: false }); });
             eff.forEach(function (i) {
-                if (i.mode === 'insert' && (i.sources || []).indexOf(k) >= 0) wires.push({ from: 'src:' + k, to: 'fx:' + i.id, kind: 'audio', color: SRC_COLORS.matape, dim: !i.on });
+                if (i.mode === 'insert' && (i.sources || []).indexOf('matape') >= 0) wires.push({ from: 'src:' + k, to: 'fx:' + i.id, kind: 'audio', color: SRC_COLORS.matape, dim: !i.on });
             });
         });
         eff.forEach(function (i) {
@@ -690,7 +704,8 @@
                     if (cc > 0) fluidRev = Math.max(fluidRev, Math.min(1, cc / 127));
                 }
             });
-            return { routes: data.routes, fx: data.fx, sources: data.sources, jack: data.jack, on: on, used: used, fluidRev: fluidRev };
+            return { routes: data.routes, fx: data.fx, sources: data.sources, jack: data.jack, on: on, used: used, fluidRev: fluidRev,
+                audioIds: ((daw.audio && daw.audio.tracks) || []).map(function (a) { return a.id; }) };
         }
         function nodeName(id) {
             var m = patchEls && patchEls.byId[id.indexOf('out:') === 0 ? 'sys' : id];
@@ -698,6 +713,36 @@
             if (id.indexOf('out:') === 0) return m.label + ' ' + m.portLabels[m.ins.indexOf(id)];
             return m.label;
         }
+
+        // Carico DSP di JACK (jack_cpu_load, tutto il sistema audio) riportato da matfx (GET /api/fx/load): una lettura al disegno dell'intestazione, poi ogni 3 s solo a pannello visibile.
+        var cpuEl = null, cpuTimer = null, cpuLast = null, cpuX0 = null, cpuAt = 0;
+        function cpuPaint() {
+            if (!cpuEl) return;
+            var l = cpuLast;
+            if (!l) { cpuEl.hidden = true; return; }
+            cpuEl.hidden = false;
+            if (cpuX0 === null || l.xruns < cpuX0) cpuX0 = l.xruns;      // matfx riavviato: il contatore riparte da zero
+            var bad = l.xruns > cpuX0;
+            cpuEl.textContent = tx('fxp.cpu_reale', { cpu: Math.round(l.cpu), xrun: l.xruns });
+            cpuEl.className = 'pb-cpu' + (bad || l.cpu > 80 ? ' is-bad' : l.cpu > 60 ? ' is-warn' : '');
+        }
+        function cpuFetch() {
+            cpuAt = Date.now();
+            http.request('GET', '/api/fx/load').then(function (r) {
+                var b = r && r.ok && r.body;
+                cpuLast = b && b.ok === true && typeof b.cpu === 'number' ? { cpu: b.cpu, xruns: b.xruns | 0 } : null;
+                cpuPaint();
+            });
+        }
+        // Niente setInterval nei moduli (static.test.js): un setTimeout che si riarma da solo finche' il pannello e' visibile.
+        function cpuStop() { if (cpuTimer) { clearTimeout(cpuTimer); cpuTimer = null; } }
+        function cpuTick() {
+            cpuTimer = null;
+            if (panel.hidden || !cpuEl || !cpuEl.isConnected) return;
+            cpuFetch();
+            cpuTimer = setTimeout(cpuTick, 3000);
+        }
+        function cpuStart() { if (!cpuTimer && !panel.hidden) cpuTimer = setTimeout(cpuTick, 3000); }
 
         // Scheda in alto: Patchbay | Mappa, e i comandi della patchbay.
         function header() {
@@ -719,7 +764,7 @@
             });
             bar.appendChild(tabs);
             if (tab === 'patch' && data.fx) {
-                var list = fxList(), max = data.fx.max || 8, types = data.fx.types || {};
+                var list = fxList(), max = data.fx.max || 16, types = data.fx.types || {};
                 var budget = data.fx.budget || 0, load = list.reduce(function (a, i) { return a + ((types[i.type] || {}).cost || 0); }, 0);
                 var full = false;
                 var tools = h('div', { class: 'pb-tools' });
@@ -733,7 +778,8 @@
                 // Chiavi scritte per esteso: i testi non si compongono a pezzi (cosi' si trovano e si traducono).
                 [['eq', tx('routing.fx_aggiungi_eq')], ['rev', tx('routing.fx_aggiungi_rev')], ['comp', tx('fxp.aggiungi_comp')], ['drive', tx('fxp.aggiungi_drive')],
                     ['cab', tx('fxp.aggiungi_cab')], ['chorus', tx('fxp.aggiungi_chorus')], ['phaser', tx('fxp.aggiungi_phaser')],
-                    ['trem', tx('fxp.aggiungi_trem')], ['delay', tx('fxp.aggiungi_delay')]].forEach(function (d) {
+                    ['trem', tx('fxp.aggiungi_trem')], ['delay', tx('fxp.aggiungi_delay')], ['amp', tx('fxp.aggiungi_amp')], ['peq', tx('fxp.aggiungi_peq')],
+                    ['gate', tx('fxp.aggiungi_gate')], ['flanger', tx('fxp.aggiungi_flanger')], ['wah', tx('fxp.aggiungi_wah')]].forEach(function (d) {
                     var info = types[d[0]] || {}, n = list.filter(function (i) { return i.type === d[0]; }).length;
                     var heavy = budget && load + (info.cost || 0) > budget;
                     if (heavy) full = true;
@@ -768,6 +814,11 @@
                     meter.appendChild(h('span', { class: 'pb-load-bar', style: 'width:' + pct + '%' }));
                     tools.appendChild(meter);
                 }
+                cpuEl = h('span', { class: 'pb-cpu', role: 'status', hidden: 'hidden', title: tx('fxp.cpu_titolo') });
+                tools.appendChild(cpuEl);
+                cpuPaint();
+                if (Date.now() - cpuAt > 1000) cpuFetch();
+                cpuStart();
                 tools.appendChild(chainMenu());
                 var re = h('button', { type: 'button', class: 'pb-btn pb-btn-ghost', title: tx('patch.riordina'), 'aria-label': tx('patch.riordina') });
                 re.appendChild(h('i', { class: 'fas fa-magic', 'aria-hidden': 'true' }));
@@ -904,7 +955,7 @@
                 if (n.warn) gEl.appendChild(s('text', { x: n.x + PB.W - 14, y: n.y + 24, class: 'pb-flag', 'text-anchor': 'end' }, '⚠'));
                 n.ins.forEach(function (id, i) { port(gEl, n, id, 'in', i, n.kind === 'sys' ? n.portLabels[i] : n.kind === 'fx' ? 'in' : '', n.portWarn && n.portWarn[i]); });
                 n.outs.forEach(function (id, i) { port(gEl, n, id, 'out', i, n.kind === 'fx' ? 'out' : '', false); });
-                if (n.kind === 'fx') (n.type === 'eq' ? vizEq : P.isPedal(n.type) ? vizPedal : vizRev)(gEl, n);
+                if (n.kind === 'fx') (n.type === 'eq' ? vizEq : (P.isPedal(n.type) || n.type === 'peq') ? vizPedal : vizRev)(gEl, n);
                 gEl.appendChild(s('title', {}, n.label + ' · ' + n.sub));
                 nodesG.appendChild(gEl);
             });
@@ -1500,7 +1551,7 @@
             if (visible === wasVisible) return;
             wasVisible = visible;
             if (visible) load();
-            else { gen += 1; clearTimeout(redrawTimer); focus = null; }
+            else { gen += 1; clearTimeout(redrawTimer); cpuStop(); focus = null; }
         }).observe(panel, { attributes: true, attributeFilter: ['hidden'] });
     };
 

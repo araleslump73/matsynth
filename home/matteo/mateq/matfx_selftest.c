@@ -30,6 +30,8 @@ jack_client_t *jack_client_open(const char *n, jack_options_t o, jack_status_t *
 jack_nframes_t jack_get_sample_rate(jack_client_t *c) { (void)c; return 48000; }
 int jack_set_process_callback(jack_client_t *c, JackProcessCallback cb, void *a) { (void)c; (void)cb; (void)a; return 0; }
 void jack_on_shutdown(jack_client_t *c, JackShutdownCallback cb, void *a) { (void)c; (void)cb; (void)a; }
+int jack_set_xrun_callback(jack_client_t *c, JackXRunCallback cb, void *a) { (void)c; (void)cb; (void)a; return 0; }
+float jack_cpu_load(jack_client_t *c) { (void)c; return 12.34f; }
 int jack_activate(jack_client_t *c) { (void)c; return 0; }
 int jack_client_close(jack_client_t *c) { (void)c; return 0; }
 
@@ -96,6 +98,7 @@ static void gate_test(const char *type, const double *p, int np, const char *par
 }
 
 int main(void) {
+    CHECK(!strcmp(FX_TYPES[FX_T_COMP].name, "comp") && !strcmp(FX_TYPES[FX_T_GATE].name, "gate"), "FX_T_COMP/FX_T_GATE non corrispondono a FX_TYPES");
     g_fs = 48000;
     master_init(&g_master, g_fs);
     g_alive = jack_port_register(NULL, "alive", "", 0, 0);
@@ -136,6 +139,24 @@ int main(void) {
     gate_test("delay", DLY, 5, "1 0.02 0.6 0.8 0", 0);             /* ripetizioni a 1,5 s: non vanno tagliate */
     gate_test("rev", REV, 3, "0.5 0.7 0.5", 0);
     gate_test("chorus", CHO, 4, "0.3 0.5 0.5 0", 1);
+
+    /* comando "c": risponde "c <cpu> <xrun>" al mittente */
+    {
+        int us = socket(AF_INET, SOCK_DGRAM, 0);
+        struct sockaddr_in a = { 0 };
+        socklen_t al = sizeof a;
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        struct timeval tv = { 1, 0 };
+        setsockopt(us, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        CHECK(us >= 0 && bind(us, (struct sockaddr *)&a, sizeof a) == 0 && getsockname(us, (struct sockaddr *)&a, &al) == 0, "socket di prova");
+        atomic_store(&g_xruns, 3);
+        char cmd[] = "c", rep[64] = "";
+        handle(cmd, us, &a);
+        ssize_t n = recvfrom(us, rep, sizeof rep - 1, 0, NULL, NULL);
+        CHECK(n > 0 && !strcmp(rep, "c 12.3 3\n"), "risposta di c: '%s'", rep);
+        close(us);
+    }
 
     printf(fails ? "matfx_selftest: %d prove fallite\n" : "matfx_selftest: tutto ok\n", fails);
     return fails != 0;

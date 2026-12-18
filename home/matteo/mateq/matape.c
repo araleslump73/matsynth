@@ -8,7 +8,8 @@
  *   clear <traccia>                          toglie le clip della traccia
  *   clip <traccia> <inizio> <nel_file> <durata> <percorso>      WAV 16 bit alla frequenza di JACK
  *   gain <traccia> <0..4>                    0 = muta; ha effetto subito
- *   eq <traccia> <bassi> <medi> <alti>       dB da -12 a 12; ha effetto subito
+ *   eq <traccia> <bassi> <medi> <alti>       dB da -12 a 12; ha effetto subito (EQ a 3 bande di una volta, peq_set_legacy)
+ *   peq <traccia> <v1> ... <v18>             EQ parametrico (peq.h) con 18 valori normalizzati 0..1; meno valori = il resto di fabbrica
  *   aux <n>                                  n = 0..4 bus di send attivi: porte aux<k>_L / aux<k>_R per k < n (le altre
  *                                            non esistono); all'avvio 0. Risponde "aux <n>" a porte pronte
  *   direct <maschera>                        tracce (bit i = traccia i) con uscita propria: porte t<i>_L / t<i>_R, e la
@@ -336,8 +337,20 @@ static void command(char *line) {
         printf("direct %d\n", atomic_load(&g_dir_mask));
     } else if (!strcmp(verb, "eq")) {
         if (sscanf(rest, "%d %lf %lf %lf", &i, &a, &b, &c) != 4 || i < 0 || i >= TAPE_SLOTS) return;
-        eq_set(&g_tape.eq[i], (double)g_rate, a, b, c);
-        eq_set(&g_tape.in_eq[i], (double)g_rate, a, b, c);
+        peq_set_legacy(&g_tape.eq[i], (double)g_rate, a, b, c);
+        peq_set_legacy(&g_tape.in_eq[i], (double)g_rate, a, b, c);
+    } else if (!strcmp(verb, "peq")) {
+        double v[PEQ_NP];
+        int np = 0, at = 0;
+        if (sscanf(rest, "%d%n", &i, &at) != 1 || i < 0 || i >= TAPE_SLOTS) return;
+        for (const char *q = rest + at; np < PEQ_NP;) {
+            char *e2;
+            double x = strtod(q, &e2);
+            if (e2 == q) break;
+            v[np++] = x;
+            q = e2;
+        }
+        tape_set_peq(&g_tape, i, (double)g_rate, v, np);
     } else if (!strcmp(verb, "loop")) {
         if (sscanf(rest, "%lf %lf", &a, &b) != 2) return;
         int64_t s = frames_of(a), e = frames_of(b);

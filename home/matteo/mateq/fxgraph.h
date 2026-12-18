@@ -15,6 +15,7 @@
  *                                                       stages mix; trem: rate depth shape stereo; delay: time feedback tone mix pingpong)
  *   M <0|1> <dB> <limitatore 0|1>                     stadio Master (master.h): con 1 matfx apre master_in/master_out;
  *                                                       un'istanza con uscita "^" esce dentro il Master (senza JACK)
+ * Limiti: FX_MAXSLOT (16) istanze, FX_MAXP (20) numeri per riga P; un datagramma "p" porta al massimo 22 token (letti fino a 28).
  * L'insieme e' lo stato completo: cio' che non e' elencato sparisce.
  * Se non ci sta (porte JACK o memoria) matfx lo rifiuta per intero e tiene quello di prima.
  */
@@ -26,17 +27,18 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define FX_MAXSLOT 8
+#define FX_MAXSLOT 16                    /* istanze massime (Python: fx_link.MAX_INSTANCES) */
 #define FX_MAXSRC 8
 #define FX_IDLEN 16
-#define FX_MAXP 8
+#define FX_MAXP 20                       /* numeri massimi di una riga P: la riga ha fino a 22 token (P, id, 20 numeri) */
 
 /* Tipi di effetto: l'indice e' il campo `type`. Stesso ordine di FX_DSP (fxtypes.h). np_min = numero minimo di
  * parametri in una riga P (e in un "p"); send_ok = puo' essere un send. */
 typedef struct { const char *name; int np_min, np_max, send_ok; } fx_typemeta_t;
 static const fx_typemeta_t FX_TYPES[] = {
-    { "eq", 3, 3, 0 }, { "rev", 3, 5, 1 }, { "comp", 1, 5, 0 }, { "drive", 1, 4, 0 }, { "cab", 1, 4, 0 },
+    { "eq", 3, 3, 0 }, { "rev", 3, 5, 1 }, { "comp", 1, 6, 0 }, { "drive", 1, 6, 0 }, { "cab", 1, 4, 0 },
     { "chorus", 1, 4, 1 }, { "phaser", 1, 5, 0 }, { "trem", 1, 4, 0 }, { "delay", 1, 5, 1 },
+    { "amp", 1, 8, 0 }, { "peq", 1, 18, 0 }, { "gate", 1, 5, 0 }, { "flanger", 1, 5, 0 }, { "wah", 1, 5, 0 },
 };
 #define FX_NTYPES ((int)(sizeof FX_TYPES / sizeof FX_TYPES[0]))
 
@@ -82,9 +84,9 @@ static int fx_parse(char *text, fx_graph_t *g, char *err, size_t errlen) {
     int first = 1;
 #define FX_FAIL(...) do { snprintf(err, errlen, __VA_ARGS__); return -1; } while (0)
     for (char *line = strtok_r(text, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
-        char *sv2 = NULL, *tok[12];
+        char *sv2 = NULL, *tok[28];
         int nt = 0;
-        for (char *t = strtok_r(line, " \t\r", &sv2); t && nt < 12; t = strtok_r(NULL, " \t\r", &sv2)) tok[nt++] = t;
+        for (char *t = strtok_r(line, " \t\r", &sv2); t && nt < 28; t = strtok_r(NULL, " \t\r", &sv2)) tok[nt++] = t;
         if (!nt) continue;
         if (first) { first = 0; if (!strcmp(tok[0], "G")) continue; FX_FAIL("manca la riga G"); }
         if (!strcmp(tok[0], "S")) {

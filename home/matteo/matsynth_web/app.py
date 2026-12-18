@@ -1797,14 +1797,40 @@ def api_fx_chain_delete(cid):
             return _respond(err('DISK_ERROR', 'catena non cancellata: %s' % e))
     return jsonify(ok(chains=fx_presets.chains_listing(keep)))
 
+# Delay agganciati al tempo: `time` si ricalcola dal BPM del brano a ogni invio a matfx (grafo, parametri) e, quando il BPM
+# cambia, dal gancio `daw.on_state_change` (chiamato a ogni emissione dello stato DAW: confronta con l'ultimo BPM usato).
+fx_link.set_tempo_source(lambda: daw.bpm)
+_fx_sync_seen = {'bpm': None}
+
+def _fx_resync_tempo():
+    try:
+        bpm = daw.bpm
+        if bpm == _fx_sync_seen['bpm']:
+            return
+        _fx_sync_seen['bpm'] = bpm
+        for inst in fx_link.synced(_fx_live['list'] or []):     # senza lock: puo' girare dentro una modifica del DAW
+            fx_link.send_params(inst)
+    except Exception as e:                    # il tempo non deve mai fermarsi per un effetto
+        print(f'[fx] sync tempo: {e}')
+
+daw.on_state_change = _fx_resync_tempo
+
+@app.route('/api/fx/load', methods=['GET'])
+def api_fx_load():
+    """Carico DSP di JACK (jack_cpu_load: tutto il sistema audio, non solo matfx) e xrun dall'avvio di matfx, riportati da matfx; la pagina lo chiede ogni 3 s solo a rack visibile."""
+    r = fx_link.query_load()
+    if r is None:
+        return jsonify({'ok': False})
+    return jsonify(ok(cpu=r[0], xruns=r[1]))
+
 @app.route('/api/fx/<fx_id>/meter', methods=['GET'])
 def api_fx_meter(fx_id):
-    """Riduzione di guadagno di un compressore (dB, <= 0); la pagina lo chiede solo mentre la scheda e' aperta."""
+    """Riduzione di guadagno di un compressore o di un gate (dB, <= 0); la pagina lo chiede solo mentre la scheda e' aperta."""
     inst = next((i for i in _fx_current_list() if i['id'] == fx_id), None)
     if inst is None:
         return _respond(err('NOT_FOUND', f'effetto sconosciuto: {fx_id}', {'field': 'fx'}, http=404))
-    if inst['type'] != 'comp':
-        return _respond(err('BAD_REQUEST', 'solo il compressore ha un meter', {'field': 'fx'}, http=400))
+    if inst['type'] not in ('comp', 'gate'):
+        return _respond(err('BAD_REQUEST', 'solo compressore e gate hanno un meter', {'field': 'fx'}, http=400))
     return jsonify(ok(gr=fx_link.query_gr(fx_id) if inst['on'] else None))
 
 # Misuratori: un solo thread li legge da matfx e li spinge alle pagine iscritte (api.meter), solo finche' ce ne sono.
@@ -1815,7 +1841,7 @@ _meter_lock = threading.Lock()
 _meter_task = None
 
 def _meter_values(ids):
-    comps = {i['id']: i for i in _fx_current_list() if i['type'] == 'comp' and i['on']}
+    comps = {i['id']: i for i in _fx_current_list() if i['type'] in ('comp', 'gate') and i['on']}
     out = dict.fromkeys(ids)
     for i in ids:
         if i == 'master':
@@ -1916,7 +1942,7 @@ def api_fx_set(fx_id):
         return _respond(err('BAD_REQUEST', bad, {'field': 'fx'}, http=400))
     old = next(i for i in before if i['id'] == fx_id)
     save = data.get('save', True) is not False
-    structural = (set(data) - {'params', 'sends', 'save', 'name'}) or (
+    structural = (set(data) - {'params', 'sends', 'save', 'name', 'sync'}) or (
         'sends' in data and _send_set(old) != _send_set(inst) and inst['mode'] == 'send')
     if structural:
         _fx_save_and_route(new)
@@ -1924,8 +1950,8 @@ def api_fx_set(fx_id):
             _mixer_reconcile()                # un ritorno che non e' piu' send: via i send delle tracce
         return jsonify(ok(**_fx_body(new)))
     _fx_live['list'] = new
-    if 'params' in data:
-        fx_link.send_params(inst)
+    if 'params' in data or 'sync' in data:
+        fx_link.send_params(inst)             # un delay agganciato manda `time` calcolato dal BPM (fx_link.send_params_of)
     if 'sends' in data:
         for s, lv in inst['sends'].items():
             if old['sends'].get(s) != lv:
@@ -2212,7 +2238,8 @@ def api_mixer():
         else:
             at = next(x for x in daw.audio_tracks if x['id'] == t['n'] - audio_tracks.AUDIO_BASE)
             item.update(name=at['name'], color=None, volume=at['volume'], pan=None, mute=at['mute'], solo=at['solo'],
-                        eq=dict(at.get('eq') or dict.fromkeys(eq_link.BANDS, 0)), instrument=None)
+                        eq=dict(at.get('eq') or dict.fromkeys(eq_link.BANDS, 0)), peq=list(at['peq']) if at.get('peq') else None,
+                        instrument=None)
         out_tracks.append(item)
     with JACK_LOCK:
         jack = jack_routes.status(**_fx_kwargs(state))

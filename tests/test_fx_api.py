@@ -46,7 +46,7 @@ class FxApiTest(unittest.TestCase):
     def test_get_defaults_come_from_the_legacy_state(self):
         b = self.client.get('/api/fx').get_json()
         self.assertEqual(self._ids(b), ['eq1', 'rev1'])
-        self.assertEqual((b['available'], b['max'], b['max_db']), (True, 8, 12))
+        self.assertEqual((b['available'], b['max'], b['max_db']), (True, 16, 12))
         self._write({'eq': {'low': 4}, 'reverb': {'enabled': True}})
         b = self.client.get('/api/fx').get_json()
         self.assertEqual((b['instances'][0]['params']['low'], b['instances'][1]['on']), (4, True))
@@ -54,7 +54,7 @@ class FxApiTest(unittest.TestCase):
 
     def test_pedals_add_update_and_types_in_body(self):
         b = self.client.get('/api/fx').get_json()
-        self.assertEqual(set(b['types']), {'eq', 'rev', 'comp', 'drive', 'cab', 'chorus', 'phaser', 'trem', 'delay'})
+        self.assertEqual(set(b['types']), {'eq', 'rev', 'comp', 'drive', 'cab', 'chorus', 'phaser', 'trem', 'delay', 'amp', 'peq', 'gate', 'flanger', 'wah'})
         self.assertGreater(b['budget'], b['load'])
         r = self.client.post('/api/fx', json={'type': 'delay', 'mode': 'send'}).get_json()
         self.assertEqual(r['added'], 'delay1')
@@ -64,7 +64,19 @@ class FxApiTest(unittest.TestCase):
         self.assertEqual(self.params[-1][1]['time'], 0.6)
         self.assertEqual(self.client.post('/api/fx/delay1', json={'params': {'time': 7}}).status_code, 400)
         self.assertEqual(self.client.post('/api/fx', json={'type': 'drive', 'mode': 'send'}).status_code, 400)
-        self.assertEqual(self.client.post('/api/fx', json={'type': 'flanger'}).status_code, 400)
+        self.assertEqual(self.client.post('/api/fx', json={'type': 'chorusx'}).status_code, 400)
+
+    def test_delay_sync_roundtrip_and_resync_on_bpm_change(self):
+        self.client.post('/api/fx', json={'type': 'delay', 'mode': 'send'})
+        r = self.client.post('/api/fx/delay1', json={'sync': '1/8'})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertEqual(next(i for i in r.get_json()['instances'] if i['id'] == 'delay1')['sync'], '1/8')
+        self.assertEqual(next(i for i in self._state()['fx']['instances'] if i['id'] == 'delay1')['sync'], '1/8')
+        self.assertEqual(self.client.post('/api/fx/delay1', json={'sync': 'pippo'}).status_code, 400)
+        self.client.post('/api/fx', json={'type': 'comp'})
+        self.assertEqual(self.client.post('/api/fx/comp1', json={'sync': '1/4'}).status_code, 400)
+        self.assertEqual(self.app.fx_link.params_text(next(i for i in self.app._fx_current_list() if i['id'] == 'delay1')).split()[0],
+                         '%g' % self.app.fx_types.sync_time('1/8', self.app.daw.bpm))
 
     def test_guitar_chain_takes_the_guitar_off_the_eq_and_ends_in_it(self):
         self._write({'cguitar': True, 'audio_routes': {'cguitar': ['1,2']}, 'fx': {'v': 2, 'instances': [
@@ -81,12 +93,14 @@ class FxApiTest(unittest.TestCase):
         r = self.client.post('/api/fx/chain', json={'chain': 'crunch'})
         self.assertEqual(r.status_code, 200, r.get_json())
         body = r.get_json()
-        self.assertEqual(body['added'], ['comp1', 'drive1', 'cab1', 'chorus1', 'delay1'])
+        self.assertEqual(body['added'], ['gate1', 'comp1', 'drive1', 'cab1', 'chorus1', 'delay1'])
         by = {i['id']: i for i in body['fx']['instances']}
-        self.assertEqual(by['comp1']['sources'], ['cguitar'])
+        self.assertEqual(by['gate1']['sources'], ['cguitar'])
+        self.assertEqual(by['gate1']['out'], 'fx:comp1')
         self.assertEqual((by['comp1']['out'], by['drive1']['out'], by['cab1']['out'], by['chorus1']['out'], by['delay1']['out']),
                          ('fx:drive1', 'fx:cab1', 'fx:chorus1', 'fx:delay1', 'fx:eq1'))
-        self.assertEqual([i for i in ('comp1', 'drive1', 'cab1', 'chorus1', 'delay1') if by[i]['on']], ['comp1', 'drive1', 'cab1'])
+        self.assertEqual([i for i in ('gate1', 'comp1', 'drive1', 'cab1', 'chorus1', 'delay1') if by[i]['on']], ['gate1', 'comp1', 'drive1', 'cab1'])
+        self.assertEqual(by['gate1']['params']['range'], 1.0)             # preset "Chitarra distorta"
         self.assertEqual(by['drive1']['params']['gain'], 0.4)             # preset di fabbrica "crunch"
         self.assertEqual(self._state()['audio_routes']['cguitar'], ['1,2'])
         self.assertTrue(self.applied)
@@ -176,13 +190,30 @@ class FxApiTest(unittest.TestCase):
         self.assertEqual(self._state(), {'mug73': True})
         self.assertEqual((self.params, self.applied), ([], []))
 
+    def test_load_reports_matfx_cpu_and_xruns(self):
+        with mock.patch.object(self.app.fx_link, 'query_load', lambda **k: (23.4, 2)):
+            b = self.client.get('/api/fx/load').get_json()
+        self.assertEqual((b['ok'], b['cpu'], b['xruns']), (True, 23.4, 2))
+
+    def test_load_without_matfx_is_not_ok(self):
+        with mock.patch.object(self.app.fx_link, 'query_load', lambda **k: None):
+            self.assertEqual(self.client.get('/api/fx/load').get_json(), {'ok': False})
+        # nessuno ascolta sulla porta: risposta vera di fx_link, senza finti
+        self.assertIsNone(self.app.fx_link.query_load(port=1, timeout=0.02))
+
+    def test_load_reply_parsing(self):
+        parse = self.app.fx_link.parse_load
+        self.assertEqual(parse(b'c 23.4 0\n'), (23.4, 0))
+        for bad in (b'c x 0', b'c 5', b'r 1 2', b'c nan 1', b'c 5 -1', b'\xff'):
+            self.assertIsNone(parse(bad), bad)
+
     def test_routes_body_reports_the_instances(self):
         self._write({'mug73': False})
         with mock.patch.object(self.app.jack_routes, 'status', lambda **kw: {'running': True, 'outputs': 18, 'fx': {'present': True}, 'live': {}}):
             b = self.client.get('/api/audio_routes').get_json()
         self.assertEqual([i['id'] for i in b['fx']['instances']], ['eq1', 'rev1'])
         self.assertTrue(b['fx']['present'])
-        self.assertEqual((b['fx']['max'], b['fx']['max_rev']), (8, 4))
+        self.assertEqual((b['fx']['max'], b['fx']['max_rev']), (16, 4))
 
     def test_audio_graph_saves_routes_and_fx_together_and_applies_once(self):
         self._write({'mug73': True, 'audio_routes': {'fluidsynth': ['1,2'], 'mug73': ['3,4']}})

@@ -615,6 +615,8 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
                 new_ids[free[l]] = cid
             self._set_track(ch, events, new_ids)
 
+    on_state_change = None          # gancio opzionale (app.py: delay agganciati al tempo), chiamato a ogni stato emesso
+
     def _emit_state_change(self):
         """Emette lo stato DAW corrente via WebSocket (differito all'uscita
         dal lock se chiamato dentro una mutazione)."""
@@ -622,6 +624,8 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
             self._emit_pending = True
             return
         self._audio_sync()
+        if self.on_state_change:
+            self.on_state_change()
         if self.socketio:
             state = self.get_state()
             self.socketio.emit('daw_state_update', state, namespace='/')

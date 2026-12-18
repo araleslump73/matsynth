@@ -27,6 +27,7 @@
     var isNode = typeof module === 'object' && module.exports;
     var tx = (isNode ? require('./i18n.js') : root.MatSynth.i18n).t;
     var S = isNode ? require('./mix_strip.js') : root.MatSynth.mixStrip;
+    var PC = isNode ? require('./peq_curve.js') : root.MatSynth.peqCurve;
 
     /* ══════════════════ Parte pura ══════════════════ */
 
@@ -36,6 +37,12 @@
     var RETURNS = S.RETURNS;
     var ENGINE_ICON = { pi: 'fa-music', mug73: 'fa-wave-square', organ: 'fa-church', epiano: 'fa-keyboard', solina: 'fa-stream',
         dx7: 'fa-atom', amsynth: 'fa-chart-line', cguitar: 'fa-guitar', keyboard: 'fa-keyboard', external: 'fa-plug', audio: 'fa-microphone-alt' };
+
+    // EQ della traccia audio piatto? Vale l'EQ parametrico (peq) se c'e', altrimenti le tre bande in dB.
+    function eqFlat(s) {
+        if (s.peq) return PC.isFlat(s.peq);
+        return !s.eq || (!s.eq.low && !s.eq.mid && !s.eq.high);
+    }
 
     function isObj(v) { return v !== null && typeof v === 'object' && !Array.isArray(v); }
     function at(map, k) { if (!map) return undefined; var v = map[String(k)]; return v === undefined ? map[k] : v; }
@@ -98,7 +105,7 @@
                 name: a.name || tx('mixer.audio_n', { n: a.id + 1 }), sound: tx('mixer.traccia_audio'),
                 color: '#ff9f43', icon: 'fa-microphone-alt', volume: a.volume, pan: null, mute: !!a.mute, solo: !!a.solo,
                 sends: sendsOf(info), sendMode: info && info.send_mode || 'audio', shared: [],
-                eq: a.eq || null, csrc: 'matape_t' + a.id, chain: chainOf(mixer, 'matape_t' + a.id), external: false
+                eq: a.eq || null, peq: Array.isArray(a.peq) ? a.peq : null, csrc: 'matape_t' + a.id, chain: chainOf(mixer, 'matape_t' + a.id), external: false
             });
         });
         return { strips: strips, returns: returns, available: mixer.available !== false };
@@ -108,7 +115,7 @@
 
     // Firma di una striscia: si ridisegna solo se cambia (le altre restano, anche col dito sopra).
     function stripSig(s) {
-        return JSON.stringify([s.name, s.sound, s.color, s.engine, s.mute, s.solo, s.sendMode, s.shared, s.chain, s.eq, s.external]);
+        return JSON.stringify([s.name, s.sound, s.color, s.engine, s.mute, s.solo, s.sendMode, s.shared, s.chain, s.eq, s.peq, s.external]);
     }
 
     // Lista Effetti: `id` in posizione `to` della fila (gli altri scorrono).
@@ -265,7 +272,7 @@
         function buildExt(s) {
             var slots = h('div', { class: 'mx-slots', role: 'group', 'aria-label': tx('mixer.effetti') });
             if (s.audio) {
-                var flat = !s.eq || (!s.eq.low && !s.eq.mid && !s.eq.high);
+                var flat = eqFlat(s);
                 var eqb = h('button', { type: 'button', class: 'mx-slot' + (flat ? '' : ' is-on') }, [
                     h('span', { class: 'mx-slot-led', 'aria-hidden': 'true' }), h('i', { class: 'fas fa-sliders-h', 'aria-hidden': 'true' }),
                     h('span', { class: 'mx-slot-name', text: 'EQ' })]);
@@ -653,7 +660,25 @@
                 sheetBody.textContent = '';
                 var backE = backRow(o);
                 if (backE) sheetBody.appendChild(backE);
-                if (MS.studioAudio && MS.studioAudio.eqCard) {
+                if (MS.peqEditor) {
+                    sheetEl.style.setProperty('--fc', P.color('peq'));
+                    var st = o.strip, start = st.peq ? PC.fromList(st.peq) : st.eq ? PC.fromLegacy(st.eq.low || 0, st.eq.mid || 0, st.eq.high || 0) : PC.defaults();
+                    var busyP = false, nextP = null;
+                    var sendPeq = function (vals) {                  // una richiesta alla volta, l'ultimo valore vince
+                        if (busyP) { nextP = vals; return; }
+                        busyP = true;
+                        http.request('PATCH', '/api/audio_tracks/' + st.audioId, { peq: vals.map(function (v) { return Math.round(v * 10000) / 10000; }) }).then(function (r) {
+                            busyP = false;
+                            if (!r.ok) say(errText(r), 'error');
+                            var n = nextP;
+                            nextP = null;
+                            if (n) sendPeq(n);
+                        });
+                    };
+                    var ed = MS.peqEditor.create({ color: P.color('peq'), label: tx('peq.curva'), onChange: function (vals) { st.peq = vals; sendPeq(vals); } });
+                    ed.set(start, true);
+                    sheetBody.appendChild(ed.el);
+                } else if (MS.studioAudio && MS.studioAudio.eqCard) {
                     var card = MS.studioAudio.eqCard({ send: function (slot, body) { return http.request('PATCH', '/api/audio_tracks/' + slot, body).then(function (r) { if (!r.ok) say(errText(r), 'error'); return r; }); } });
                     card.update({ id: o.strip.audioId, eq: o.strip.eq }, false);
                     sheetBody.appendChild(card.el);
@@ -788,7 +813,7 @@
             return li;
         }
         function eqRow(s) {
-            var flat = !s.eq || (!s.eq.low && !s.eq.mid && !s.eq.high);
+            var flat = eqFlat(s);
             var li = h('li', { class: 'mx-crow is-fixed' + (flat ? '' : ' is-on') });
             li.style.setProperty('--fc', P.color('eq'));
             li.appendChild(h('span', { class: 'mx-grip is-fixed', 'aria-hidden': 'true' }, [icon('fa-thumbtack')]));

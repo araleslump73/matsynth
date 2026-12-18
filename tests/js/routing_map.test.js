@@ -211,6 +211,17 @@ test('patchModel: una traccia audio con effetti solo suoi ha il suo nodo e il su
     assert.ok(m.wires.some(w => w.from === 'src:matape_t1' && w.to === 'fx:comp1'));
 });
 
+test('patchModel: una traccia audio senza uscita diretta segue i cavi di matape, insert compresi', () => {
+    const ins = (id, sources, out) => ({ id, type: 'comp', mode: 'insert', on: true, sources, sends: {}, out, params: {} });
+    const src = [{ id: 'fluidsynth', label: 'FluidSynth' }, { id: 'matape', label: 'Tracce audio' }];
+    const m = R.patchModel(patchIn({ routes: { matape: ['1,2', '3,4'] }, on: {}, used: { matape: true }, sources: src, audioIds: [0, 1],
+        fx: { present: true, instances: [ins('comp1', ['matape'], '1,2'), ins('comp2', ['matape_t1'], '3,4')] } }));
+    const w = m.wires.map(x => x.from + '>' + x.to);
+    assert.ok(w.includes('src:matape_t0>fx:comp1') && w.includes('src:matape_t0>out:3,4'));
+    assert.ok(!w.includes('src:matape_t0>out:1,2') && !w.includes('src:matape_t0>fx:comp2'));
+    assert.ok(w.includes('src:matape_t1>fx:comp2') && !w.includes('src:matape_t1>fx:comp1'));       // ha l'uscita sua: non e' nel mix
+});
+
 test('patchModel: sorgente muta in avviso, uscite usate ma assenti dalla scheda in avviso, matfx assente = tutto in bypass', () => {
     const m = R.patchModel(patchIn({ routes: { fluidsynth: [], mug73: ['7,8'] }, fx: { present: false, instances: [FX({ sources: ['mug73'], out: '7,8' })] } }));
     assert.ok(m.nodes.find(n => n.id === 'src:fluidsynth').warn);

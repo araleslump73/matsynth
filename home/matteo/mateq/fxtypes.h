@@ -7,16 +7,21 @@
 #ifndef MATFX_FXTYPES_H
 #define MATFX_FXTYPES_H
 
+#include "amp.h"
 #include "cab.h"
 #include "chorus.h"
 #include "comp.h"
 #include "delay.h"
 #include "drive.h"
 #include "eq.h"
+#include "flanger.h"
+#include "gate.h"
 #include "fxgraph.h"
+#include "peq.h"
 #include "phaser.h"
 #include "rev.h"
 #include "trem.h"
+#include "wah.h"
 
 typedef struct {
     size_t size;
@@ -44,11 +49,11 @@ static void t_rev_wet(void *s, int on) { rev_set_wet_only(s, on); }
 static void t_rev_done(void *s) { rev_free(s); }
 
 static int t_comp_init(void *s, double fs) { return comp_init(s, fs); }
-static void t_comp_set(void *s, double fs, const double *p, int np) { (void)fs; comp_set(s, p[0], P_(1, 0.0), P_(2, 0.2), P_(3, 0.4), P_(4, 0.0)); }
+static void t_comp_set(void *s, double fs, const double *p, int np) { (void)fs; comp_set(s, p[0], P_(1, 0.0), P_(2, 0.2), P_(3, 0.4), P_(4, 0.0), P_(5, 1.0)); }
 static void t_comp_proc(void *s, const float *a, const float *b, float *c, float *d, uint32_t n) { comp_process(s, a, b, c, d, n); }
 
 static int t_drive_init(void *s, double fs) { return drive_init(s, fs); }
-static void t_drive_set(void *s, double fs, const double *p, int np) { (void)fs; drive_set(s, p[0], P_(1, 0.5), P_(2, 0.5), P_(3, 0.0)); }
+static void t_drive_set(void *s, double fs, const double *p, int np) { (void)fs; drive_set(s, p[0], P_(1, 0.5), P_(2, 0.5), P_(3, 0.0), P_(4, 0.5), P_(5, 0.5)); }
 static void t_drive_proc(void *s, const float *a, const float *b, float *c, float *d, uint32_t n) { drive_process(s, a, b, c, d, n); }
 
 static int t_cab_init(void *s, double fs) { return cab_init(s, fs); }
@@ -75,6 +80,30 @@ static void t_delay_proc(void *s, const float *a, const float *b, float *c, floa
 static void t_delay_wet(void *s, int on) { delay_set_wet_only(s, on); }
 static void t_delay_done(void *s) { delay_free(s); }
 
+static int t_amp_init(void *s, double fs) { return amp_init(s, fs); }
+static void t_amp_set(void *s, double fs, const double *p, int np) {
+    (void)fs;
+    amp_set(s, p[0], P_(1, 0.5), P_(2, 0.5), P_(3, 0.5), P_(4, 0.5), P_(5, 0.5), P_(6, 0.5), P_(7, 0.0));
+}
+static void t_amp_proc(void *s, const float *a, const float *b, float *c, float *d, uint32_t n) { amp_process(s, a, b, c, d, n); }
+
+static int t_peq_init(void *s, double fs) { (void)fs; peq_init(s); return 0; }
+static void t_peq_set(void *s, double fs, const double *p, int np) { peq_set(s, fs, p, np); }
+static void t_peq_proc(void *s, const float *a, const float *b, float *c, float *d, uint32_t n) { peq_process(s, a, b, c, d, n); }
+
+static int t_gate_init(void *s, double fs) { return gate_init(s, fs); }
+static void t_gate_set(void *s, double fs, const double *p, int np) { (void)fs; gate_set(s, p[0], P_(1, 0.3), P_(2, 0.3), P_(3, 0.4), P_(4, 0.0)); }
+static void t_gate_proc(void *s, const float *a, const float *b, float *c, float *d, uint32_t n) { gate_process(s, a, b, c, d, n); }
+
+static int t_flanger_init(void *s, double fs) { return flanger_init(s, fs); }
+static void t_flanger_set(void *s, double fs, const double *p, int np) { (void)fs; flanger_set(s, p[0], P_(1, 0.6), P_(2, 0.6), P_(3, 0.4), P_(4, 0.0)); }
+static void t_flanger_proc(void *s, const float *a, const float *b, float *c, float *d, uint32_t n) { flanger_process(s, a, b, c, d, n); }
+static void t_flanger_done(void *s) { flanger_free(s); }
+
+static int t_wah_init(void *s, double fs) { return wah_init(s, fs); }
+static void t_wah_set(void *s, double fs, const double *p, int np) { (void)fs; wah_set(s, p[0], P_(1, 0.5), P_(2, 0.5), P_(3, 0.5), P_(4, 0.0)); }
+static void t_wah_proc(void *s, const float *a, const float *b, float *c, float *d, uint32_t n) { wah_process(s, a, b, c, d, n); }
+
 #undef P_
 
 /* stesso ordine di FX_TYPES (fxgraph.h) */
@@ -88,6 +117,11 @@ static const fxdsp_t FX_DSP[FX_NTYPES] = {
     /* phaser */ { sizeof(phaser_t), t_phaser_init, t_phaser_set, t_phaser_proc, NULL, NULL },
     /* trem   */ { sizeof(trem_t), t_trem_init, t_trem_set, t_trem_proc, NULL, NULL },
     /* delay  */ { sizeof(delay_t), t_delay_init, t_delay_set, t_delay_proc, t_delay_wet, t_delay_done },
+    /* amp    */ { sizeof(amp_t), t_amp_init, t_amp_set, t_amp_proc, NULL, NULL },
+    /* peq    */ { sizeof(peq_t), t_peq_init, t_peq_set, t_peq_proc, NULL, NULL },
+    /* gate   */ { sizeof(gate_t), t_gate_init, t_gate_set, t_gate_proc, NULL, NULL },
+    /* flanger*/ { sizeof(flanger_t), t_flanger_init, t_flanger_set, t_flanger_proc, NULL, t_flanger_done },
+    /* wah    */ { sizeof(wah_t), t_wah_init, t_wah_set, t_wah_proc, NULL, NULL },
 };
 
 #endif
