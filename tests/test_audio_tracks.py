@@ -634,6 +634,29 @@ class TransportTest(_DawCase):
         self.assertEqual(self.daw.last_error['code'], 'AUDIO_UNAVAILABLE')
         self.assertFalse(self.daw.start_recording())
 
+    def test_track_input_wins_over_the_general_one(self):
+        tid = self.track()
+        linked = []
+        self.daw.audio_link_input = lambda channels: linked.append(channels)
+        self.daw.audio_input = lambda: 0                                # niente ingresso generale
+        self.assertIsNone(self.daw.audio_arm(tid))
+        self.assertIsNotNone(self.daw.audio_update_track(tid, {'input': [3, 4]}))
+        self.assertEqual(self.daw.input_of(tid), [3, 4])
+        self.assertTrue(self.daw.audio_arm(tid))
+        self.assertIn(f'monitor 1 {tid} 2', self.tape().lines)          # stereo, dal suo ingresso
+        time.sleep(0.1)
+        self.assertEqual(linked[-1], [3, 4])
+        self.assertIsNone(self.daw.audio_update_track(tid, {'input': [3, 5]}))      # non consecutivi
+        self.daw.audio_update_track(tid, {'input': None})               # torna al generale: nessuno -> disarmata
+        self.assertIsNone(self.daw.audio_armed)
+
+    def test_track_output_is_a_valid_pair_or_nothing(self):
+        tid = self.track()
+        self.assertEqual(self.daw.audio_update_track(tid, {'output': '3,4'})['output'], '3,4')
+        for bad in ('2,3', '3,5', 'x', 7):
+            self.assertIsNone(self.daw.audio_update_track(tid, {'output': bad}), bad)
+        self.assertNotIn('output', self.daw.audio_update_track(tid, {'output': None}))
+
     def test_audio_only_record_makes_a_clip_one_undo(self):
         tid = self.track()
         self.daw.set_position(2.0)

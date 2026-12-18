@@ -1706,6 +1706,17 @@ def api_fx_chain():
         return _respond(err('BAD_REQUEST', 'atteso un oggetto {chain}', {'field': 'chain'}, http=400))
     links = None
     cid = data.get('chain')
+    copy_from = data.get('copy_from')
+    if cid is None and copy_from is not None:
+        # Copia la parte privata della catena di un'altra sorgente (la sua resta com'e'); i pedali sono nuovi (id nuovi)
+        if copy_from not in fx_link.ALL_SOURCES:
+            return _respond(err('BAD_REQUEST', 'sorgente da copiare sconosciuta: %s' % copy_from, {'field': 'copy_from'}, http=400))
+        cur = _fx_current_list()
+        byid = {i['id']: i for i in cur}
+        links = [{'type': byid[i]['type'], 'on': byid[i]['on'], 'params': dict(byid[i]['params'])}
+                 for i in fx_link.chain_view(cur, copy_from)['private']]
+        if not links:
+            return _respond(err('BAD_REQUEST', 'la traccia da copiare non ha effetti suoi', {'field': 'copy_from'}, http=400))
     if isinstance(cid, str) and cid.startswith('c:'):
         items, _n = fx_presets.read_chains(FX_CHAINS_FILE)
         hit = next((e for e in items if 'c:%d' % e['id'] == cid), None)
@@ -2172,6 +2183,7 @@ def _matape_direct(ids):
 
 
 jack_routes.on_direct = _matape_direct
+jack_routes.track_outputs = lambda: {t['id']: t['output'] for t in daw.audio_tracks if 'output' in t}
 
 
 @app.route('/api/mixer', methods=['GET'])
@@ -7285,7 +7297,7 @@ def _matape_connect():
         if res.get('errors'):
             print(f"[audio_tracks] collegamenti: {res['errors']}")
         _link_click()
-        _link_audio_input(state)
+        _link_audio_input(state, daw.input_of(daw.audio_armed) if daw.audio_armed is not None else None)
     # in un thread: il motore puo' partire da dentro un'operazione che tiene gia' altri lock
     threading.Thread(target=run, daemon=True).start()
 
@@ -7337,8 +7349,10 @@ def api_click_preview():
     return jsonify(ok())
 
 
-def _link_audio_input(state):
-    channels = jack_routes.input_channels(state)
+def _link_audio_input(state, channels=None):
+    """Collega l'ingresso scelto a matape; `channels` (della traccia armata) vale piu' di quello generale in `state`."""
+    if channels is None:
+        channels = jack_routes.input_channels(state)
     try:
         with JACK_LOCK, jack_routes.Jack() as j:
             if channels and channels[-1] > j.captures():
@@ -7351,12 +7365,13 @@ def _link_audio_input(state):
 
 # Ingresso scelto e correzione della latenza, in memoria: il DAW li legge anche sotto il lock di editing, dove non
 # si deve aspettare ne' STATE_LOCK ne' la SD.
-_audio_cfg = {'channels': 0, 'latency_ms': 0}
+_audio_cfg = {'channels': 0, 'list': [], 'latency_ms': 0}
 
 
 def _load_audio_cfg(state):
     v = state.get('audio_latency_ms')
-    _audio_cfg['channels'] = len(jack_routes.input_channels(state))
+    _audio_cfg['list'] = jack_routes.input_channels(state)
+    _audio_cfg['channels'] = len(_audio_cfg['list'])
     _audio_cfg['latency_ms'] = v if isinstance(v, (int, float)) and not isinstance(v, bool) and -500 <= v <= 500 else 0
 
 
@@ -7378,6 +7393,8 @@ _load_audio_cfg(_audio_state_file())
 daw.click_cfg = beat_click.settings(_audio_state_file().get('click'))
 daw.audio_dir = AUDIO_TRACKS_DIR
 daw.audio_input = lambda: _audio_cfg['channels']
+daw.audio_input_list = lambda: list(_audio_cfg['list'])
+daw.audio_link_input = lambda channels: _link_audio_input(None, channels)
 daw.audio_latency_ms = lambda: _audio_cfg['latency_ms']
 daw.audio_peaks = lambda path: threading.Thread(target=_audio_take_peaks, args=(path,), daemon=True).start()
 daw.audio_engine = audio_tracks.AudioEngine(lambda: MATAPE_BIN, on_start=_matape_connect)
@@ -7485,7 +7502,10 @@ def api_audio_track_remove(track_id):
 @app.route('/api/audio_tracks/<int:track_id>', methods=['PATCH'])
 def api_audio_track_update(track_id):
     """Corpo: uno o piu' fra name, volume, mute, solo."""
-    track = daw.audio_update_track(track_id, _studio_json())
+    body = _studio_json()
+    track = daw.audio_update_track(track_id, body)
+    if track is not None and 'output' in body:       # la traccia esce da una porta sua: registrala e collegala
+        threading.Thread(target=_mixer_aux_ready, daemon=True).start()
     return _studio_result(None if track is None else {'track': track}, 'Traccia audio non aggiornata')
 
 
@@ -7496,6 +7516,9 @@ def api_audio_track_arm(track_id):
         return _respond(err('BAD_REQUEST', 'armed: bool atteso', {'field': 'armed'}))
     if armed:
         body = _audio_input_body(_audio_state_file())
+        own = next((t.get('input') for t in daw.audio_tracks if t['id'] == track_id), None)
+        if own:
+            body['restart_needed'] = body['jack'] and own[-1] > body['captures']
         if body['jack'] and body['restart_needed']:
             return _respond(err('AUDIO_UNAVAILABLE', "JACK non ha ancora aperto l'ingresso scelto: riavvia il servizio "
                                                      '(Impostazioni > Audio, Salva e riavvia).'))
@@ -7682,14 +7705,14 @@ def api_audio_peaks(name):
 
 
 def _audio_input_body(state):
-    running, captures = False, 0
+    running, captures, outputs = False, 0, 0
     try:
         with JACK_LOCK, jack_routes.Jack() as j:
-            running, captures = True, j.captures()
+            running, captures, outputs = True, j.captures(), j.outputs()
     except jack_routes.JackUnavailable:
         pass
     channels = jack_routes.input_channels(state)
-    return {'channels': channels, 'latency_ms': _audio_cfg['latency_ms'], 'captures': captures, 'jack': running,
+    return {'channels': channels, 'latency_ms': _audio_cfg['latency_ms'], 'captures': captures, 'outputs': outputs, 'jack': running,
             'restart_needed': bool(channels) and (not running or channels[-1] > captures)}
 
 
@@ -7719,9 +7742,9 @@ def api_audio_input_save():
             state['audio_latency_ms'] = latency
         _write_state_atomic(state)
     _load_audio_cfg(state)
-    if not channels:
+    if daw.audio_armed is not None and not daw.input_of(daw.audio_armed):
         daw.audio_armed = None
-    _link_audio_input(state)
+    _link_audio_input(state, daw.input_of(daw.audio_armed) if daw.audio_armed is not None else None)
     daw._emit_state_change()
     return jsonify(ok(**_audio_input_body(state)))
 

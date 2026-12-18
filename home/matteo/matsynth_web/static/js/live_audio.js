@@ -24,9 +24,15 @@
     function tracksOf(daw) { return daw && daw.audio && Array.isArray(daw.audio.tracks) ? daw.audio.tracks : []; }
     function trackOf(daw, slot) { return tracksOf(daw).filter(function (t) { return t.id === slot; })[0] || null; }
     // Cosa registra la traccia: l'ingresso scelto per l'impianto (1 = mono, 2 = stereo).
-    function inputLabel(daw) {
-        var n = daw && daw.audio ? daw.audio.input : 0;
+    function inputLabel(daw, t) {
+        var n = t && t.input ? t.input.length : daw && daw.audio ? daw.audio.input : 0;
         return n === 2 ? tx('audio.stereo') : n === 1 ? tx('audio.mono') : tx('audio.senza_ingresso');
+    }
+    // Scelte d'uscita di una traccia: nel mix, oppure una coppia della scheda (n = uscite fisiche).
+    function outputOptions(n) {
+        var out = [{ value: '', label: tx('audio.uscita_mix') }];
+        for (var a = 1; a < Math.max(2, n || 0); a += 2) out.push({ value: a + ',' + (a + 1), label: tx('audio.uscita_coppia', { a: a, b: a + 1 }) });
+        return out;
     }
     // Volume dalla posizione del dito sul cursore verticale (8 px di margine sopra e sotto, come le parti).
     function faderValue(clientY, rect) {
@@ -37,6 +43,7 @@
     api.tracksOf = tracksOf;
     api.trackOf = trackOf;
     api.inputLabel = inputLabel;
+    api.outputOptions = outputOptions;
     api.faderValue = faderValue;
 
     /* ══════════════════ Parte DOM ══════════════════ */
@@ -183,6 +190,7 @@
         var pStudio = h('button', { type: 'button', class: 'lv-btn' }, [icon('sliders-h'), ' ' + tx('audio.apri_in_studio')]);
         var pInput = h('select', { class: 'ms-select', 'aria-label': tx('audio.ingresso') });
         var pInputNote = h('p', { class: 'ms-note' });
+        var pOutput = h('select', { class: 'ms-select', 'aria-label': tx('audio.uscita') });
         var pLevel = h('span', { class: 'lv-au-level lv-au-level-wide', 'aria-hidden': 'true' }, [h('span')]);
         [
             h('label', { class: 'ms-field' }, [h('span', { text: tx('audio.nome_traccia_audio') }), pName]),
@@ -191,6 +199,8 @@
             pInfo,
             h('div', { class: 'lv-au-actions' }, [pLoad, pStudio]),
             h('label', { class: 'ms-field' }, [h('span', { text: tx('audio.ingresso') }), pInput]),
+            h('label', { class: 'ms-field' }, [h('span', { text: tx('audio.uscita') }), pOutput]),
+            h('p', { class: 'ms-note', text: tx('audio.uscita_nota') }),
             h('div', { class: 'ms-field' }, [h('span', { text: tx('audio.livello_ingresso') }), pLevel]),
             pInputNote
         ].forEach(function (n) { opts.host.appendChild(n); });
@@ -202,17 +212,30 @@
             MS.shell.showView('studio');
             state.setSelection({ kind: 'track', track: 16 + selected });
         });
-        pInput.addEventListener('change', function () {
-            MS.studioAudio.saveInput(pInput.value).then(function (r) {
-                if (!r.ok) opts.say(r.message, 'error');
-                loadInput();
-            });
-        });
+        // Ingresso e uscita sono della traccia selezionata; "" = quello generale / il mix.
+        function patchTrack(body) {
+            return send('PATCH', url(selected), body).then(function () { loadInput(); });
+        }
+        pInput.addEventListener('change', function () { patchTrack({ input: pInput.value ? pInput.value.split(',').map(Number) : null }); });
+        pOutput.addEventListener('change', function () { patchTrack({ output: pOutput.value || null }); });
+        function fillTrackIo(b) {
+            var t = selected === null ? null : trackOf(daw(), selected);
+            var general = MS.studioAudio.inputOptions(b.captures, b.channels).filter(function (o) { return o.value; });
+            var mine = t && t.input ? t.input.join(',') : '';
+            var what = (b.channels || []).length === 2 ? tx('audio.stereo') : (b.channels || []).length === 1 ? tx('audio.mono') : tx('audio.senza_ingresso');
+            fill(pInput, [{ value: '', label: tx('audio.ingresso_generale', { what: what }) }].concat(general), mine);
+            fill(pOutput, outputOptions(b.outputs), t && t.output ? t.output : '');
+        }
+        function fill(sel, options, value) {
+            sel.textContent = '';
+            options.forEach(function (o) { sel.appendChild(h('option', { value: o.value, text: o.label })); });
+            sel.value = value;
+        }
         function loadInput() {
             return http.request('GET', '/api/audio_input').then(function (r) {
                 if (!r.ok || !r.body) return;
                 inputInfo = r.body;
-                MS.studioAudio.fillInputSelect(pInput, r.body);
+                fillTrackIo(r.body);
                 pInputNote.textContent = r.body.restart_needed ? tx('audio.ingresso_dopo_il_riavvio') : '';
             });
         }
@@ -228,6 +251,7 @@
             setText(pInfo, n ? tx('audio.clip_sulla_traccia', { count: n }) : tx('audio.nessuna_clip'));
             pLoad.disabled = !!(transport().is_playing || transport().is_recording);
             pInput.disabled = !!transport().is_recording;
+            if (inputInfo && doc.activeElement !== pInput && doc.activeElement !== pOutput) fillTrackIo(inputInfo);
         }
 
         function draw() {
@@ -242,7 +266,7 @@
                 var on = k === selected;
                 setPressed(r.sel, on);
                 r.li.classList.toggle('is-selected', on);
-                setText(r.src, inputLabel(d));
+                setText(r.src, inputLabel(d, t));
                 if (drag !== k && !busy[k]) showFader(r, t.volume);
                 setPressed(r.mute, t.mute);
                 setPressed(r.solo, t.solo);

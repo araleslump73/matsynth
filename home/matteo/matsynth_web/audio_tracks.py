@@ -45,8 +45,8 @@ JOIN_S = 0.002                  # tolleranza di "contigui" (Unisci)
 UNITY_VOLUME = 100              # 0..127 come i volumi MIDI; 100 = il file com'e'
 TRACK_KEYS = ('id', 'name', 'volume', 'mute', 'solo', 'clips')
 CLIP_KEYS = ('id', 'file', 'name', 'channels', 'file_s', 'start_s', 'offset_s', 'dur_s')
-OPTIONAL_KEYS = ('eq', 'sends')  # eq: {'low', 'mid', 'high'} in dB, manca se la traccia e' piatta; sends: {fx_id: 0..1} verso i ritorni (mixer_link), manca se vuoto
-EDITABLE = ('name', 'volume', 'mute', 'solo', 'eq', 'sends')
+OPTIONAL_KEYS = ('eq', 'sends', 'input', 'output')  # eq: {'low', 'mid', 'high'} in dB, manca se la traccia e' piatta; sends: {fx_id: 0..1} verso i ritorni (mixer_link), manca se vuoto
+EDITABLE = ('name', 'volume', 'mute', 'solo', 'eq', 'sends', 'input', 'output')
 FLAT_EQ = (0, 0, 0)
 
 READY_TIMEOUT = 5.0
@@ -69,6 +69,21 @@ def _is_num(v):
 
 def _is_int(v):
     return isinstance(v, int) and not isinstance(v, bool)
+
+
+MAX_IO = 64                          # canali della scheda ammessi (come jack_routes.MAX_OUTPUTS)
+
+
+def valid_input(v):
+    """Ingresso della traccia: [n] mono oppure [n, n+1] stereo. Manca se usa quello generale (Impostazioni)."""
+    return (isinstance(v, list) and 1 <= len(v) <= 2 and all(_is_int(n) and 1 <= n <= MAX_IO for n in v)
+            and (len(v) == 1 or v[1] == v[0] + 1))
+
+
+def valid_output(v):
+    """Uscita della traccia: coppia "a,a+1" con a dispari. Manca se la traccia esce nel mix (collegamenti di matape)."""
+    m = re.match(r'^(\d{1,2}),(\d{1,2})$', v) if isinstance(v, str) else None
+    return bool(m) and int(m.group(1)) % 2 == 1 and int(m.group(2)) == int(m.group(1)) + 1 and int(m.group(2)) <= MAX_IO
 
 
 def invalid_clip(clip):
@@ -128,6 +143,10 @@ def invalid_field(track):
         return 'eq'
     if 'sends' in track and not mixer_link.valid_stored(track['sends']):
         return 'sends'
+    if 'input' in track and not valid_input(track['input']):
+        return 'input'
+    if 'output' in track and not valid_output(track['output']):
+        return 'output'
     for i, clip in enumerate(track['clips']):
         bad = invalid_clip(clip)
         if bad:
@@ -723,6 +742,8 @@ class AudioTracksMixin:
     audio_engine = None
     audio_dir = None
     audio_input = staticmethod(lambda: 0)
+    audio_input_list = staticmethod(lambda: [])     # ingresso generale come lista di canali ([] = nessuno)
+    audio_link_input = None                          # funzione(canali): collega l'ingresso della scheda a matape
     audio_latency_ms = staticmethod(lambda: 0)
     audio_peaks = None
     audio_armed = None              # id della traccia audio armata (una alla volta), o None
@@ -792,6 +813,8 @@ class AudioTracksMixin:
         self.last_error = None
         if not isinstance(changes, dict) or not changes or set(changes) - set(EDITABLE):
             return self._nope('BAD_REQUEST', f'Campi ammessi: {", ".join(EDITABLE)}', {'field': ''})
+        if 'input' in changes and (self.is_recording or self.is_counting_in):
+            return self._nope('RECORDING_ACTIVE', "Non si cambia l'ingresso durante la registrazione.")
         before = self._audible_snapshot()
         with self._edit():
             old = self._audio_find(track_id)
@@ -814,6 +837,9 @@ class AudioTracksMixin:
                     new['sends'] = sends
                 else:
                     new.pop('sends', None)              # vuoto: come una traccia senza send
+            for key in ('input', 'output'):
+                if key in changes and changes[key] in (None, [], ''):
+                    new.pop(key, None)                  # vuoto: ingresso generale / uscita nel mix
             if isinstance(new['name'], str):
                 new['name'] = new['name'].strip()[:MAX_NAME]
             bad = invalid_field(new)
@@ -825,8 +851,29 @@ class AudioTracksMixin:
                 self._audio_replace(track_id, new)
                 self._update_audible()               # un solo audio zittisce anche il MIDI
                 self._emit_state_change()
+                if 'input' in changes and track_id == self.audio_armed:
+                    if self.input_of(track_id):
+                        self._audio_link_input()
+                    else:
+                        self.audio_armed = None          # niente ingresso, ne' suo ne' generale
         self._release_silenced(before)
         return dict(new)
+
+    def input_of(self, track_id):
+        """Canali d'ingresso con cui registra la traccia: il suo, o quello generale. [] = nessuno."""
+        t = self._audio_find(track_id)
+        if t and 'input' in t:
+            return list(t['input'])
+        general = list(self.audio_input_list())
+        return general or list(range(1, self.audio_input() + 1))    # solo il numero: canali 1.. (come i test)
+
+    def _audio_link_input(self):
+        """Porta sull'ingresso della traccia armata i collegamenti JACK (in un thread: JACK puo' farsi attendere)."""
+        hook = self.audio_link_input
+        if hook is None or self.audio_armed is None:
+            return
+        channels = self.input_of(self.audio_armed)
+        threading.Thread(target=hook, args=(channels,), daemon=True).start()
 
     def audio_arm(self, track_id, armed=True):
         """Arma (una traccia audio alla volta). Armare richiede un ingresso scelto."""
@@ -835,10 +882,11 @@ class AudioTracksMixin:
             return self._nope('RECORDING_ACTIVE', 'Ferma il Record prima di armare un\'altra traccia')
         if not self._audio_find(track_id):
             return self._audio_missing(track_id)
-        if armed and not self.audio_input():
-            return self._nope('AUDIO_UNAVAILABLE', 'Scegli prima l\'ingresso di registrazione in Impostazioni > Audio.')
+        if armed and not self.input_of(track_id):
+            return self._nope('AUDIO_UNAVAILABLE', 'Scegli prima l\'ingresso di registrazione (della traccia o in Impostazioni > Audio).')
         if armed:
             self.audio_armed = track_id
+            self._audio_link_input()
         elif self.audio_armed == track_id:
             self.audio_armed = None
         self._emit_state_change()
@@ -1247,7 +1295,7 @@ class AudioTracksMixin:
             return None
         eq = t.get('eq')
         return (t['id'], round(gain(t, self._any_solo), 4), tuple(eq[b] for b in eq_link.BANDS) if eq else None,
-                2 if self.audio_input() == 2 else 1)
+                2 if len(self.input_of(t['id'])) == 2 else 1)
 
     def audio_record_ready(self):
         """C'e' una traccia audio armata?"""
@@ -1255,9 +1303,11 @@ class AudioTracksMixin:
 
     def _audio_begin_take(self, position):
         """Prima di un Record con una traccia audio armata. -> None se va bene, altrimenti il motivo."""
-        engine, channels = self.audio_engine, self.audio_input()
+        engine = self.audio_engine
+        channels = len(self.input_of(self.audio_armed))
         if engine is None or not channels:
-            return 'Scegli l\'ingresso di registrazione in Impostazioni > Audio.'
+            return 'Scegli l\'ingresso di registrazione (della traccia o in Impostazioni > Audio).'
+        self._audio_link_input()
         os.makedirs(self.audio_dir, exist_ok=True)
         name = secrets.token_hex(16) + '.wav'
         self._audio_take = {'track': self.audio_armed, 'file': name, 'start_s': position, 'channels': channels}

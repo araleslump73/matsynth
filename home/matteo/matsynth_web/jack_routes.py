@@ -56,6 +56,7 @@ FX_ALIVE = FX_CLIENT + ':alive'      # porta sempre presente: matfx e' in esecuz
 MAX_OUTPUTS = 64
 MAX_PAIRS_PER_SOURCE = 8
 _PAIR = re.compile(r'^(\d{1,2}),(\d{1,2})$')
+track_outputs = None    # funzione() -> {id traccia: coppia}: tracce audio con uscita scelta, anche senza insert (app.py)
 on_direct = None      # funzione(lista di id traccia): app.py la usa per dire a matape quali tracce hanno uscita diretta
 AUX_PORT = re.compile(r'^[^:]+:(aux|t)\d_[LR]$')   # matape:aux0_L ... (send per traccia audio), matape:t0_L ... (uscita diretta)
 
@@ -460,12 +461,14 @@ def apply(routes, jack_factory=None, fx=None, with_params=False, fx_wait=1.5, se
                 m_on = m_on and set(master_link.IN_PORTS + master_link.OUT_PORTS) <= have
                 res['master'] = m_on
 
+            own = dict(track_outputs() or {}) if track_outputs is not None else {}
             if fx is not None and on_direct is not None:     # matape registra le porte; poi richiama apply (on_direct di AudioEngine)
-                on_direct(fx_link.separate_tracks(eff))
+                on_direct(sorted(set(fx_link.separate_tracks(eff)) | set(own)))
             # Sorgenti, piu' le tracce audio con uscita diretta (matape:t<i>), che escono dalla matrice di matape.
             jobs = [(k, SOURCES[k][1], pairs) for k, pairs in routes.items() if k in SOURCES]
             if isinstance(routes.get('matape'), list):
-                jobs += [(fx_link.track_key(t), 'matape', routes['matape']) for t in fx_link.separate_tracks(eff)]
+                jobs += [(fx_link.track_key(t), 'matape', [own[t]] if t in own else routes['matape'])
+                         for t in sorted(set(fx_link.separate_tracks(eff)) | set(own))]
             for k, client, pairs in jobs:
                 track = k in fx_link.TRACK_KEYS
                 label = SOURCES['matape'][0] if track else SOURCES[k][0]

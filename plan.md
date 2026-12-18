@@ -388,6 +388,8 @@ I payload definitivi e le risposte d'errore devono essere documentati prima di s
 
 - Target touch almeno 44x44 CSS px; controlli primari preferibilmente 48px o piu'.
 - Test viewport: 360x800 e 390x844, tablet 768x1024 e 1024x768, desktop 1366x768.
+- **Tablet in verticale e in orizzontale**: ogni vista (Suona, Patchbay, Mappa, Studio, editor, pannelli e popover) va ottimizzata per entrambi gli orientamenti, non solo per il portrait ridotto da desktop. Viewport da provare: 768x1024, 820x1180, 834x1194, 1024x1366 (portrait) e 1024x768, 1180x820, 1366x1024 (landscape). In portrait le schede restano visibili (la tendina solo sotto 640 px), il trasporto sta su una riga e lo spazio verticale si usa per il contenuto; in landscape niente barre che rubano altezza.
+- **Barra in alto stabile**: il layout dipende solo dalla larghezza dello schermo, mai dallo stato (vista, metro, BPM, Ascolta acceso, avvisi): gli elementi variabili hanno larghezza fissa e la barra non va a capo ne' cambia altezza da sola. Ogni nuovo pulsante nella barra si verifica a 768, 1100 e 1720 px in Suona e in Studio.
 - Niente overflow orizzontale della shell. Lo scorrimento della timeline e' intenzionale e confinato al suo contenitore.
 - Etichette leggibili, selezione e stato Record riconoscibili anche senza colore; icone con nome accessibile.
 - Pointer Events e gestione coerente di tap/drag/cancel. Zoom/scorrimento non devono creare note o spostare clip accidentalmente.

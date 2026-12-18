@@ -1474,7 +1474,9 @@
             panel.classList.toggle('is-chains', tab === 'chains');
             if (tab === 'chains') { drawChains(force); return; }
             if (tab === 'patch') {
-                var psig = 'p|' + JSON.stringify([data.routes, data.fx, data.jack, data.sources, sel, armedPort, note, data.running, focus]);
+                // patchInput(): quali sorgenti compaiono (tracce audio, FluidSynth in uso) dipende da daw/parts, non solo dai dati del server.
+                var pin = patchInput();
+                var psig = 'p|' + JSON.stringify([data.routes, data.fx, data.jack, data.sources, sel, armedPort, note, data.running, focus, [pin.used, pin.fluidRev]]);
                 if (!force && psig === lastSig) return;
                 lastSig = psig;
                 keepView();

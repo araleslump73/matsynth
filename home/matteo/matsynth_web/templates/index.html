@@ -45,18 +45,19 @@
                     <i class="fas fa-music" id="ms-nav-cur-ico" aria-hidden="true"></i><span id="ms-nav-cur-txt">{{ t('shell.suona') }}</span><i class="fas fa-chevron-down ms-nav-caret" aria-hidden="true"></i>
                 </button>
                 <div class="ms-nav-list" id="ms-nav-list" role="group">
-                    <button type="button" class="ms-nav-btn ms-nav-primary" data-page-target="suona" data-view-target="live">
+                    <button type="button" class="ms-nav-btn ms-nav-primary" data-page-target="suona" data-view-target="live" title="{{ t('shell.suona') }} · {{ t('shell.riordina_schede_hint') }}">
                         <i class="fas fa-music" aria-hidden="true"></i><span class="ms-nav-name">{{ t('shell.suona') }}</span><small>{{ t('shell.suona_desc') }}</small>
                     </button>
-                    <button type="button" class="ms-nav-btn ms-nav-primary" data-page-target="patch">
+                    <button type="button" class="ms-nav-btn ms-nav-primary" data-page-target="patch" title="{{ t('mixer.patchbay') }} · {{ t('shell.riordina_schede_hint') }}">
                         <i class="fas fa-project-diagram" aria-hidden="true"></i><span class="ms-nav-name">{{ t('mixer.patchbay') }}</span><small>{{ t('shell.patchbay_desc') }}</small>
                     </button>
-                    <button type="button" class="ms-nav-btn ms-nav-primary" data-page-target="map">
+                    <button type="button" class="ms-nav-btn ms-nav-primary" data-page-target="map" title="{{ t('shell.mappa') }} · {{ t('shell.riordina_schede_hint') }}">
                         <i class="fas fa-route" aria-hidden="true"></i><span class="ms-nav-name">{{ t('shell.mappa') }}</span><small>{{ t('shell.mappa_desc') }}</small>
                     </button>
-                    <button type="button" class="ms-nav-btn ms-nav-primary" data-page-target="studio" data-view-target="studio">
+                    <button type="button" class="ms-nav-btn ms-nav-primary" data-page-target="studio" data-view-target="studio" title="{{ t('shell.studio') }} · {{ t('shell.riordina_schede_hint') }}">
                         <i class="fas fa-sliders-h fa-rotate-90" aria-hidden="true"></i><span class="ms-nav-name">{{ t('shell.studio') }}</span><small>{{ t('shell.studio_desc') }}</small>
                     </button>
+                    <p class="ms-nav-hint"><i class="fas fa-grip-lines" aria-hidden="true"></i>{{ t('shell.riordina_schede_hint') }}</p>
                 </div>
             </nav>
             <div class="st-bar ms-tbar" id="ms-tbar" role="toolbar" aria-label="{{ t('shell.trasporto') }}">
@@ -143,6 +144,7 @@
                             <button type="button" class="ms-menu-item" role="menuitem" data-open-panel="library" data-section="home"><i class="fas fa-hdd" aria-hidden="true"></i><span>{{ t('shell.file') }}</span></button>
                         </div>
                         <div class="ms-menu-group" role="group" aria-label="{{ t('shell.impostazioni') }}">
+                            <button type="button" class="ms-menu-item" role="menuitem" data-action="nav-reset"><i class="fas fa-undo-alt" aria-hidden="true"></i><span>{{ t('shell.ripristina_ordine_schede') }}</span></button>
                             <button type="button" class="ms-menu-item" role="menuitem" data-open-panel="settings"><i class="fas fa-cog" aria-hidden="true"></i><span>{{ t('shell.impostazioni') }}</span></button>
                         </div>
                     </div>

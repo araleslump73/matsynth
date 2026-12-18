@@ -79,6 +79,137 @@
         setText(txt, label);
         if (changed) doc.dispatchEvent(new root.CustomEvent('matsynth:pagechange', { detail: { page: page } }));
     }
+    /* ── Ordine delle schede (Suona, Patchbay, Mappa, Studio) ────────────────────────────────────────────
+     * Tieni premuto una scheda e trascinala (col mouse basta trascinare); da tastiera Alt + frecce.
+     * L'ordine e' una preferenza di questo browser: tablet e PC possono averlo diverso. */
+    var NAV_DEFAULT = ['suona', 'patch', 'map', 'studio'];
+    function navList() { return $('ms-nav-list'); }
+    function navButtons() { var l = navList(); return l ? [].slice.call(l.querySelectorAll('.ms-nav-btn[data-page-target]')) : []; }
+    function navOrderNow() { return navButtons().map(function (b) { return b.getAttribute('data-page-target'); }); }
+    function savedNavOrder() {
+        var v = state ? state.getPref('navOrder', null) : null;
+        if (!Array.isArray(v)) return NAV_DEFAULT.slice();
+        var seen = {}, out = [];
+        v.forEach(function (id) { if (NAV_DEFAULT.indexOf(id) >= 0 && !seen[id]) { seen[id] = true; out.push(id); } });
+        NAV_DEFAULT.forEach(function (id) { if (!seen[id]) out.push(id); });     // schede nuove o mancanti in coda
+        return out;
+    }
+    function applyNavOrder(order) {
+        var l = navList(), hint = l && l.querySelector('.ms-nav-hint');
+        if (!l) return;
+        order.forEach(function (id) {
+            var b = l.querySelector('.ms-nav-btn[data-page-target="' + id + '"]');
+            if (b) l.insertBefore(b, hint || null);
+        });
+    }
+    function saveNavOrder() {
+        var o = navOrderNow();
+        if (state) state.setPref('navOrder', o.join() === NAV_DEFAULT.join() ? null : o);
+    }
+    function resetNavOrder() { applyNavOrder(NAV_DEFAULT); saveNavOrder(); }
+    // Sposta una scheda di un posto (tastiera); rimette il fuoco sul pulsante.
+    function moveNavBtn(btn, delta) {
+        var all = navButtons(), i = all.indexOf(btn), j = i + delta;
+        if (i < 0 || j < 0 || j >= all.length) return;
+        var l = navList();
+        l.insertBefore(btn, delta > 0 ? all[j].nextSibling : all[j]);
+        saveNavOrder(); btn.focus();
+    }
+    function wireNavReorder() {
+        var l = navList();
+        if (!l) return;
+        var HOLD_MS = 380, SLOP = 8, drag = null, swallow = false;
+        function column() {
+            var b = navButtons();
+            return b.length > 1 && b[1].getBoundingClientRect().top > b[0].getBoundingClientRect().bottom - 4;
+        }
+        function place() {              // il pulsante segue il dito: transform = posizione voluta - posizione naturale
+            var b = drag.btn;
+            b.style.transform = '';
+            var r = b.getBoundingClientRect();
+            var dx = drag.col ? 0 : drag.px - drag.offX - r.left;
+            var dy = drag.col ? drag.py - drag.offY - r.top : 0;
+            b.style.transform = 'translate(' + dx + 'px,' + dy + 'px) scale(1.06)';
+        }
+        function begin() {
+            if (!drag || drag.on) return;
+            drag.on = true; drag.col = column();
+            var r = drag.btn.getBoundingClientRect();
+            drag.offX = drag.px - r.left; drag.offY = drag.py - r.top;
+            try { l.setPointerCapture(drag.id); } catch (e) { /* puntatore gia' rilasciato */ }   // sulla lista: spostare il pulsante nel DOM farebbe perdere la cattura
+            drag.btn.classList.add('is-dragging'); l.classList.add('is-reordering');
+            if (root.navigator && root.navigator.vibrate) { try { root.navigator.vibrate(12); } catch (e2) { /* non supportato */ } }
+            place();
+        }
+        function reorder() {
+            var b = drag.btn, sibs = navButtons().filter(function (x) { return x !== b; });
+            b.style.transform = '';
+            var all = navButtons(), idx = all.indexOf(b), target = null;
+            for (var i = 0; i < sibs.length; i++) {
+                var r = sibs[i].getBoundingClientRect(), c = drag.col ? (r.top + r.bottom) / 2 : (r.left + r.right) / 2;
+                var p = drag.col ? drag.py : drag.px, after = all.indexOf(sibs[i]) > idx;
+                if (after ? p > c : p < c) { if (after || !target) target = sibs[i]; }   // verso destra l'ultimo sorpassato, verso sinistra il primo
+            }
+            if (target) {
+                var first = {};
+                sibs.forEach(function (x) { first[x.getAttribute('data-page-target')] = x.getBoundingClientRect(); });
+                var tIdx = all.indexOf(target);
+                l.insertBefore(b, tIdx > idx ? target.nextSibling : target);
+                sibs.forEach(function (x) {      // FLIP: i vicini scivolano al nuovo posto invece di saltare
+                    var f = first[x.getAttribute('data-page-target')], n = x.getBoundingClientRect();
+                    var dx = f.left - n.left, dy = f.top - n.top;
+                    if ((dx || dy) && x.animate && !(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches)) {
+                        x.animate([{ transform: 'translate(' + dx + 'px,' + dy + 'px)' }, { transform: 'none' }], { duration: 180, easing: 'ease-out' });
+                    }
+                });
+            }
+            place();
+        }
+        function end(commit) {
+            if (!drag) return;
+            clearTimeout(drag.timer);
+            var d = drag; drag = null;
+            if (d.on) {
+                d.btn.style.transform = ''; d.btn.classList.remove('is-dragging'); l.classList.remove('is-reordering');
+                try { l.releasePointerCapture(d.id); } catch (e) { /* gia' rilasciato */ }
+                if (commit) saveNavOrder();
+                swallow = true; root.setTimeout(function () { swallow = false; }, 350);   // il tocco che chiude il trascinamento non cambia scheda
+            }
+        }
+        l.addEventListener('pointerdown', function (e) {
+            var b = e.target.closest ? e.target.closest('.ms-nav-btn[data-page-target]') : null;
+            if (!b || (e.pointerType === 'mouse' && e.button !== 0) || drag) return;
+            drag = { btn: b, id: e.pointerId, touch: e.pointerType !== 'mouse', sx: e.clientX, sy: e.clientY, px: e.clientX, py: e.clientY, on: false,
+                timer: e.pointerType === 'mouse' ? 0 : root.setTimeout(begin, HOLD_MS) };
+        });
+        l.addEventListener('pointermove', function (e) {
+            if (!drag || e.pointerId !== drag.id) return;
+            drag.px = e.clientX; drag.py = e.clientY;
+            if (!drag.on) {
+                var moved = Math.abs(e.clientX - drag.sx) + Math.abs(e.clientY - drag.sy) > SLOP;
+                if (!moved) return;
+                if (drag.touch) { clearTimeout(drag.timer); drag = null; return; }   // il dito si e' mosso prima del tempo: non e' un riordino
+                begin();
+            }
+            if (e.cancelable) e.preventDefault();
+            reorder();
+        });
+        l.addEventListener('pointerup', function (e) { if (drag && e.pointerId === drag.id) end(true); });
+        l.addEventListener('pointercancel', function (e) { if (drag && e.pointerId === drag.id) end(true); });
+        l.addEventListener('lostpointercapture', function () { if (drag && drag.on) end(true); });
+        // Tocco lungo = menu di sistema su Android: qui serve al riordino.
+        l.addEventListener('contextmenu', function (e) { if (e.target.closest && e.target.closest('.ms-nav-btn') && (drag || e.pointerType === 'touch' || e.button === 0)) e.preventDefault(); });
+        l.addEventListener('click', function (e) { if (swallow) { e.stopPropagation(); e.preventDefault(); } }, true);
+        l.addEventListener('keydown', function (e) {
+            var b = e.target.closest ? e.target.closest('.ms-nav-btn[data-page-target]') : null;
+            if (!b || !e.altKey) return;
+            var k = e.key, d = (k === 'ArrowLeft' || k === 'ArrowUp') ? -1 : (k === 'ArrowRight' || k === 'ArrowDown') ? 1 : 0;
+            if (!d) return;
+            e.preventDefault(); moveNavBtn(b, d);
+        });
+        applyNavOrder(savedNavOrder());
+    }
+
     // Apre una pagina: Suona, Console, Patchbay, Mappa (vista live) o Studio.
     function showPage(page) {
         if (page === 'studio') return showView('studio');
@@ -212,6 +343,7 @@
             case 'export': if (MS.exporter) MS.exporter.open(); break;
             case 'import': if (MS.exporter) MS.exporter.importAny(); break;
             case 'save-dirty': saveDirty(); break;
+            case 'nav-reset': resetNavOrder(); break;
             default: return false;
         }
         return true;
@@ -362,6 +494,7 @@
     }
 
     function wireUi() {
+        wireNavReorder();
         var navToggle = $('ms-nav-toggle');
         if (navToggle) navToggle.addEventListener('click', function (e) {
             e.stopPropagation();

@@ -137,6 +137,21 @@ class PureTest(unittest.TestCase):
         j2 = FakeJack(matfx=True, clients={'matape': ['matape:out_L', 'matape:out_R']})            # porte dirette non ancora nate
         self.assertEqual(apply({'matape': ['1,2']}, j2, fx=[comp])['errors'], [])
 
+    def test_track_with_its_own_output_leaves_the_mix(self):
+        got = []
+        old, jr.on_direct = jr.on_direct, got.append
+        old_out, jr.track_outputs = jr.track_outputs, lambda: {2: '5,6'}
+        self.addCleanup(setattr, jr, 'on_direct', old)
+        self.addCleanup(setattr, jr, 'track_outputs', old_out)
+        j = FakeJack(matfx=True, clients={'matape': ['matape:out_L', 'matape:out_R']})
+        j.conn.update({'matape:t2_L': set(), 'matape:t2_R': set()})
+        res = apply({'matape': ['1,2']}, j, fx=[])
+        self.assertEqual(res['errors'], [])
+        self.assertEqual(got, [[2]])
+        self.assertEqual(j.conn['matape:t2_L'], {P(5)})
+        self.assertEqual(j.conn['matape:t2_R'], {P(6)})
+        self.assertEqual(j.conn['matape:out_L'], {P(1)})
+
     def test_direct_hook_gets_the_tracks_that_have_effects(self):
         got = []
         old, jr.on_direct = jr.on_direct, got.append

@@ -256,13 +256,14 @@ body.daw-app { height: 100vh; height: 100dvh; min-height: 0; }
 .ms-main { overflow: hidden; }
 .ms-view-live { overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 
-/* Barra unica: vista | trasporto e tempo | stato, menu, PANIC. Pulsanti da 48 px. */
-.ms-gb-row { flex-wrap: wrap; gap: 6px 10px; padding: 6px 8px; min-height: 0; }
+/* Barra unica: vista | trasporto e tempo | stato, menu, PANIC. Pulsanti da 48 px.
+ * Da 1720 px una riga sola; sotto, due righe (vista, strumenti, menu / trasporto). Vedi "Livelli di larghezza" in fondo. */
+.ms-gb-row { flex-wrap: nowrap; gap: 6px 10px; padding: 6px 8px; min-height: 0; }
 .ms-viewnav { display: flex; gap: 4px; flex: 0 0 auto; }
 .ms-viewnav .ms-nav-btn { flex: 0 0 auto; flex-direction: row; gap: 8px; min-height: 48px; padding: 0 14px; font-size: 0.92rem; }
 .ms-viewnav .ms-nav-btn i { font-size: 1.05rem; }
 .ms-globalbar .ms-tbar {
-    flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: nowrap; align-items: center; gap: 8px;
+    flex: 1 1 0; min-width: 0; display: flex; flex-wrap: nowrap; align-items: center; gap: 8px;
     overflow-x: auto; scrollbar-width: none; padding: 0; background: transparent; border: 0;
 }
 .ms-tbar::-webkit-scrollbar { display: none; }
@@ -329,30 +330,12 @@ body[data-view="studio"] .ms-globalbar .ms-viewtools { display: flex; }
 .ms-viewtools .st-btn { min-width: 48px; min-height: 48px; padding: 0; }
 .ms-viewtools .st-btn i { font-size: 1.1rem; }
 .ms-viewtools .st-btn-label { display: none; }
-/* Fino a 1560 px: Click e Loop solo icona, "120 · 4/4" senza BPM: la barra sta su una riga. */
-@media (max-width: 1560px) {
-    .ms-gb-row { column-gap: 6px; }
-    .ms-viewnav .ms-nav-btn { padding: 0 10px; }
-    .ms-viewtools [data-st-cmd="editor"] { display: none; }          /* "Modifica note" e' nei menu di clip e tracce */
-    .ms-tbar .st-chip { padding: 0 10px; }
-    .ms-tbar .st-chip .st-chip-unit { display: none; }               /* "120 · 4/4" senza la parola BPM */
-    .ms-tbar #st-click .st-btn-label, .ms-tbar #st-loop .st-btn-label { display: none; }
-}
 /* Schermo non abbastanza largo per una riga: il trasporto va sulla seconda riga, intera. */
-@media (max-width: 1100px) {
-    .ms-tbar { order: 3; flex-basis: 100%; }
-    /* Niente scorrimento orizzontale (senza barra visibile nascondeva "riavvolgi"): se non c'e' posto va a capo. */
+@media (max-width: 1719px) {
+    .ms-gb-row { flex-wrap: wrap; }
+    .ms-globalbar .ms-tbar { order: 3; flex: 1 0 100%; }
+    /* Larghezze fisse (vedi "Barra stabile"): se non sta in una riga va a capo sempre allo stesso punto, mai in base allo stato. */
     .ms-globalbar .ms-tbar { flex-wrap: wrap; overflow: visible; row-gap: 6px; }
-}
-@media (max-width: 600px) {
-    .ms-viewnav .ms-nav-btn span, .ms-tbar .st-btn-label { display: none; }
-    .ms-viewnav .ms-nav-btn { padding: 0 12px; }
-    /* telefono: vista, strumenti, menu e PANIC su una riga; il trasporto sulla seconda */
-    .ms-panic span { display: none; }
-    .ms-panic { min-width: 52px; padding: 0 10px; }
-    .ms-panic i { font-size: 1.15rem; }
-    .ms-viewtools [data-st-cmd="inspector"] { display: none; }       /* "Dettagli" e' nei menu "tieni premuto" */
-    .ms-gb-end { gap: 6px; }
 }
 
 /* ══ Barra stabile ═══════════════════════════════════════════════════════════════════════════════════════════
@@ -363,6 +346,14 @@ body[data-view="studio"] .ms-globalbar .ms-viewtools { display: flex; }
 .ms-tbar .st-btn-play .st-btn-label, .ms-tbar .st-btn-rec .st-btn-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ms-tbar .st-rec-ci { position: absolute; top: 2px; right: 2px; }
 #st-tempo-bpm { display: inline-block; min-width: 3ch; text-align: right; }
+/* Posizione e tempo: larghezza fissa (battuta a 3 cifre e tempo a 3 cifre di minuti stanno sempre dentro). */
+.ms-tbar .st-pos { flex: 0 0 auto; box-sizing: border-box; width: 112px; min-width: 0; overflow: hidden; }
+.ms-tbar .st-bbt, .ms-tbar .st-time { white-space: nowrap; }
+/* Tempo: il testo sotto il BPM ("♩ BPM · 15/16", "7/8") taglia con i puntini invece di allargare il display. */
+.st-tempo-box .st-chip { box-sizing: border-box; width: 92px; min-width: 0; overflow: hidden; }
+.st-tempo-box .st-chip .st-chip-sub { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }
+/* Ascolta: le tre barre stanno dentro il pulsante, che non cambia misura. */
+.ms-listen-btn { flex: 0 0 auto; box-sizing: border-box; width: 48px; }
 
 /* Annulla / Ripeti: icona sopra, sotto il nome dell'ultima azione (o "Annulla"/"Ripeti"), a larghezza fissa. */
 .ms-tbar .st-hist { flex-direction: column; justify-content: center; gap: 2px; width: 76px; min-width: 0; padding: 0 4px; }
@@ -376,25 +367,7 @@ body[data-view="studio"] .ms-globalbar .ms-viewtools { display: flex; }
 #ms-dirty::before { content: ''; position: absolute; inset: -8px; }
 #ms-dirty-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 
-@media (max-width: 1199px) { .ms-tbar .st-hist { width: 64px; } }
-@media (max-width: 800px) { .st-hist-txt { display: none; } .ms-tbar .st-hist { width: 48px; padding: 0; } }
-@media (max-width: 600px) { .ms-tbar .st-btn-play, .ms-tbar .st-btn-rec { width: 56px; } }
 
-/* Da 1101 a 1365 px la barra sta su UNA riga anche in Studio (che ha tre strumenti in piu'): cosi' passando da
-   Suona a Studio non si alza ne' si abbassa nulla. Icona sopra e nome sotto, come Annulla/Ripeti, e spazi stretti. */
-@media (min-width: 1101px) and (max-width: 1365px) {
-    .ms-gb-row { column-gap: 4px; }
-    .ms-gb-end, .ms-globalbar .ms-viewtools, .ms-viewnav, .ms-tbar .st-group { gap: 4px; }
-    .ms-globalbar .ms-tbar { gap: 4px; }
-    .ms-globalbar .ms-tbar > .st-group + .st-group, .ms-globalbar .ms-tbar > .st-pos + .st-group { padding-left: 4px; }
-    .ms-viewnav .ms-nav-btn, .ms-panic, .ms-tbar .st-btn-play, .ms-tbar .st-btn-rec { flex-direction: column; gap: 2px; font-size: 0.7rem; line-height: 1.2; }
-    .ms-viewnav .ms-nav-btn { min-width: 54px; padding: 0 6px; }
-    .ms-panic { padding: 0 6px; letter-spacing: 0.5px; }
-    .ms-tbar .st-btn-play { width: 60px; padding: 0 2px; }
-    .ms-tbar .st-btn-rec { width: 68px; padding: 0 2px; }
-    .ms-tbar .st-btn-play .st-btn-label, .ms-tbar .st-btn-rec .st-btn-label { max-width: 100%; white-space: nowrap; }
-    .ms-tbar .st-chip { padding: 0 8px; }
-}
 
 /* ══ Trasporto: console ═══════════════════════════════════════════════════════════════════════════════════════
  * Pulsanti di trasporto in un unico blocco; posizione e tempo come display retroilluminati (si accendono in Play,
@@ -496,24 +469,12 @@ body[data-view="studio"] .ms-globalbar .ms-viewtools { display: flex; }
 /* Click e Loop accesi: luce d'accento */
 .ms-tbar .st-toggle[aria-pressed="true"] { color: #fff; box-shadow: inset 0 -3px 0 var(--ms-accent), 0 0 10px rgba(0, 212, 255, 0.3); }
 
-/* Larghezze strette: display piu' compatti; tra 1101 e 1365 px niente - / + nella barra (restano nel popover) */
-@media (min-width: 1101px) and (max-width: 1365px) {
-    .ms-tbar .st-tempo-box .st-bpm-step { display: none; }
-    .ms-tbar .st-pos { min-width: 92px; padding: 2px 8px 2px 18px; }
-    .st-beat-led { left: 7px; }
-}
-@media (max-width: 600px) {
-    .ms-tbar .st-pos { min-width: 88px; padding: 2px 6px 2px 18px; }
-    .ms-tbar .st-bbt { font-size: 1.05rem; }
-    .st-beat-led { left: 7px; }
-    .ms-tbar .st-bpm-step { width: 30px; }
-}
 @media (prefers-reduced-motion: reduce) {
     .ms-tbar .st-btn-rec.is-on, .ms-tbar .st-btn-rec.is-counting, .st-beat-led, .st-tempo-box .st-chip.is-bump strong { animation: none !important; }
 }
 
 /* ── Viste allo stesso livello: Suona | Console | Patchbay | Mappa | Studio ───────────────────────────────────────
- * Larghi: pulsanti affiancati (toggle nascosto). Stretti (< 1100 px): tendina col nome della vista corrente. */
+ * Larghi: pulsanti affiancati (toggle nascosto). Stretti (fino a 640 px, telefono): tendina col nome della vista corrente. */
 .ms-viewnav { position: relative; align-items: center; }
 .ms-nav-list { display: flex; gap: 4px; }
 .ms-nav-current { display: none; }
@@ -521,7 +482,7 @@ body[data-view="studio"] .ms-globalbar .ms-viewtools { display: flex; }
 .ms-viewnav .ms-nav-btn { position: relative; transition: background .15s, box-shadow .2s, color .15s; }
 .ms-viewnav .ms-nav-btn.is-active i { color: var(--ms-accent); filter: drop-shadow(0 0 6px rgba(0, 212, 255, .65)); }
 .ms-viewnav .ms-nav-btn.is-active { box-shadow: inset 0 -3px 0 var(--ms-accent), 0 0 16px rgba(0, 212, 255, .22); }
-@media (max-width: 1099px) {
+@media (max-width: 640px) {
     .ms-nav-current { display: inline-flex; min-width: 132px; justify-content: flex-start; border-color: rgba(0, 212, 255, .45);
         background: linear-gradient(180deg, #1c2438, #12172a); color: #fff; box-shadow: 0 0 14px rgba(0, 212, 255, .16); }
     .ms-nav-current i:first-child { color: var(--ms-accent); filter: drop-shadow(0 0 5px rgba(0, 212, 255, .6)); }
@@ -544,3 +505,86 @@ body[data-view="studio"] .ms-globalbar .ms-viewtools { display: flex; }
 body[data-page="patch"] .lv-root > section:not(.lv-mixer),
 body[data-page="map"] .lv-root > section:not(.lv-mixer) { display: none !important; }
 .lv-mixer-head .mx-seg, .pb-bar .pb-tabs { display: none; }
+
+/* ══ Livelli di larghezza della barra ═══════════════════════════════════════════════════════════════════════════
+ * Il layout dipende SOLO dalla larghezza dello schermo, mai dallo stato (Studio/Suona, Ascolta acceso, metro, BPM):
+ * gli elementi variabili hanno larghezza fissa e la barra non va a capo ne' si alza "ogni tanto".
+ *   >= 1720   una riga sola (schede, trasporto, strumenti, menu); da 1900 schede con il nome, da 2100 anche Suono io / Leggio
+ *   641-1719  due righe: schede + strumenti + menu sopra, trasporto sotto (etichette fino dove ci stanno)
+ *   <= 640    telefono: tendina delle schede, trasporto a capo
+ * Le schede si vedono sempre (tendina solo da telefono); quando mancherebbe posto, solo la scheda attiva ha il nome. */
+.ms-tbar .st-group:not(.st-group-transport) .st-btn-label { display: none; }
+@media (min-width: 1281px) and (max-width: 1719px), (min-width: 2100px) {
+    .ms-tbar #st-mute-live .st-btn-label, .ms-tbar #st-score-btn .st-btn-label { display: inline; }
+}
+@media (min-width: 1281px) and (max-width: 1719px) {
+    .ms-tbar #st-click .st-btn-label, .ms-tbar #st-loop .st-btn-label { display: inline; }
+}
+.ms-viewtools [data-st-cmd="editor"] { display: none; }              /* "Modifica note" e' nei menu di clip e tracce */
+.ms-tbar .st-chip .st-chip-unit { display: none; }
+
+/* Schede compatte: icona per tutte, nome solo per quella attiva (il nome resta per i lettori di schermo). */
+@media (min-width: 641px) and (max-width: 959px), (min-width: 1720px) and (max-width: 1899px) {
+    .ms-viewnav .ms-nav-btn:not(.is-active) { min-width: 48px; padding: 0 12px; }
+    .ms-viewnav .ms-nav-btn:not(.is-active) .ms-nav-name {
+        position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+    }
+}
+
+/* Trasporto: sotto 1100 px Annulla/Ripeti senza il nome dell'azione; sotto 1000 Play/Rec solo icona e spazi stretti
+ * (tablet in verticale: tutto su una riga); sotto 900 niente - / + (restano nel popover). */
+@media (max-width: 1100px) {
+    .st-hist-txt { display: none; }
+    .ms-tbar .st-hist { width: 48px; padding: 0; }
+}
+@media (max-width: 1000px) {
+    .ms-tbar .st-group-transport .st-btn-label { display: none; }
+    .ms-tbar .st-group-transport .st-btn-play, .ms-tbar .st-group-transport .st-btn-rec { width: 48px; min-width: 48px; padding: 0; }
+    .ms-globalbar .ms-tbar, .ms-tbar .st-group { gap: 4px; }
+    .ms-globalbar .ms-tbar > .st-group + .st-group, .ms-globalbar .ms-tbar > .st-pos + .st-group { padding-left: 4px; }
+    .ms-tbar .st-pos { width: 92px; min-width: 0; padding: 2px 6px 2px 18px; }
+    .st-beat-led { left: 7px; }
+    .st-tempo-box .st-chip { width: 84px; }
+    .ms-globalbar .ms-tbar .st-split-caret { min-width: 22px; width: 22px; }
+    .ms-globalbar .ms-tbar .st-hist { min-width: 44px; width: 44px; }
+}
+@media (max-width: 899px) { .ms-tbar .st-tempo-box .st-bpm-step { display: none; } }
+@media (max-width: 700px) {
+    .ms-panic span { display: none; }
+    .ms-panic { min-width: 52px; padding: 0 10px; }
+    .ms-panic i { font-size: 1.15rem; }
+}
+/* Telefono */
+@media (max-width: 640px) {
+    .ms-gb-end { gap: 6px; }
+    .ms-viewtools [data-st-cmd="inspector"] { display: none; }       /* "Dettagli" e' nei menu "tieni premuto" */
+    .ms-tbar .st-pos { width: 92px; }
+    .ms-tbar .st-bbt { font-size: 1.05rem; }
+    .ms-tbar .st-bpm-step { width: 30px; }
+}
+
+/* ── Riordino delle schede: tieni premuto e trascina (shell.js, wireNavReorder) ───────────────────────────── */
+.ms-viewnav .ms-nav-btn { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.ms-nav-hint { display: none; margin: 4px 6px 0; padding-top: 8px; border-top: 1px solid var(--ms-border); font-size: .72rem; color: var(--ms-text-dim); }
+.ms-nav-hint i { margin-right: 8px; opacity: .7; }
+@media (max-width: 640px) { .ms-nav-hint { display: block; } }
+.ms-nav-list.is-reordering { cursor: grabbing; }
+.ms-viewnav .ms-nav-btn.is-dragging {
+    z-index: 5; cursor: grabbing; transition: none; border-color: var(--ms-accent); color: #fff;
+    background: linear-gradient(180deg, #25314f, #151b30);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, .6), 0 0 0 1px rgba(0, 212, 255, .55), 0 0 22px rgba(0, 212, 255, .45);
+}
+.ms-nav-list.is-reordering .ms-nav-btn:not(.is-dragging) { opacity: .72; }
+@media (prefers-reduced-motion: no-preference) {
+    .ms-viewnav .ms-nav-btn.is-dragging { animation: ms-nav-lift .16s ease-out; }
+}
+@keyframes ms-nav-lift { from { box-shadow: 0 0 0 rgba(0, 212, 255, 0); } }
+
+/* Telefono stretto: la riga di sopra (scheda, strumenti, menu) resta su una riga fino a 400 px circa */
+@media (max-width: 480px) {
+    .ms-gb-row { column-gap: 4px; padding: 6px 6px; }
+    .ms-gb-end, .ms-globalbar .ms-viewtools { gap: 4px; }
+    .ms-nav-current { min-width: 0; padding: 0 10px; gap: 6px; }
+    .ms-viewtools .st-btn, .ms-globalbar .ms-gb-end .st-btn { min-width: 44px; width: 44px; }
+    .ms-panic { min-width: 46px; padding: 0 6px; }
+}
