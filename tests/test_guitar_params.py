@@ -108,13 +108,13 @@ class GuitarLinkTest(unittest.TestCase):
         self.assertTrue(guitar_link.ensure_device(r, 'cguitar'))
         self.assertFalse(guitar_link.ensure_device(r, 'cguitar'))
         self.assertEqual(r.devices['cguitar']['output']['descriptor'], {'client': 'Classica', 'port': 'Classica'})
-        self.assertEqual(r.devices['cguitar']['controls'], ['7'])
+        self.assertEqual(r.devices['cguitar']['controls'], ['7', '10'])
 
     def test_existing_alias_realigned(self):
         r = FakeRouter()
         r.devices['cguitar'] = {'label': 'mia', 'controls': ['7', '71']}
         self.assertFalse(guitar_link.ensure_device(r, 'cguitar'))
-        self.assertEqual(r.devices['cguitar'], {'label': 'mia', 'controls': ['7']})
+        self.assertEqual(r.devices['cguitar'], {'label': 'mia', 'controls': ['7', '10']})
 
     def test_state_update_returns_only_changes(self):
         s = guitar_link.GuitarState('cguitar', {'body': 10, 'drive': 3})

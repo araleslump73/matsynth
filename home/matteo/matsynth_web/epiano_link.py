@@ -9,11 +9,11 @@ import threading
 import epiano_params
 
 EPIANO_ALIAS = 'epiano'
-# Alle parti si concede solo il volume (CC7): gli altri comandi (epiano_params.py) sono dello strumento, uno solo,
+# Alle parti si concede volume e pan (CC7, CC10): gli altri comandi (epiano_params.py) sono dello strumento, uno solo,
 # e li regola il pannello (POST /api/epiano), cosi' non li spostano i CC delle singole parti.
 EPIANO_DEVICE = {'label': 'Piano elettrico', 'input': None,
                  'output': {'descriptor': {'client': 'EPiano', 'port': 'EPiano'}},
-                 'controls': ['7']}
+                 'controls': ['7', '10']}
 
 
 def ensure_device(router):

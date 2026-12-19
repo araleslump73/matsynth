@@ -9,11 +9,11 @@ import threading
 import dx7_params
 
 DX7_ALIAS = 'dx7'
-# Alle parti si concede solo il volume (CC7): voce e manopole (dx7_params.py) sono dello strumento, uno solo,
+# Alle parti si concede volume e pan (CC7, CC10): voce e manopole (dx7_params.py) sono dello strumento, uno solo,
 # e le regola il pannello (POST /api/dx7).
 DX7_DEVICE = {'label': 'DX7', 'input': None,
               'output': {'descriptor': {'client': 'DX7', 'port': 'DX7'}},
-              'controls': ['7']}
+              'controls': ['7', '10']}
 
 
 def ensure_device(router):

@@ -531,9 +531,12 @@ class _Player:
         keep = min(1.0, (0.3 + 0.7 * g) * (0.6 + 0.4 * who['ghost']))
         rnd = random.Random(f"{s['seed']}:gh:{bar}")
         out = [h for h in hits if not _is_ghost(h[1], h[2]) or rnd.random() < keep]
+        grid = self.db['grid']
+        if rung < 3:
+            return self.sparse_ghosts(bar, out, g, grid)
         if rung < 4:
             return out
-        grid = self.db['grid']
+
         draws = random.Random(f"{s['seed']}:ghost:{bar}")
         draws = [(draws.random(), draws.random()) for _ in range(self.bar_len * grid)]
         p = g * 0.3 * who['ghost'] * (rung - 3)
@@ -544,6 +547,28 @@ class _Player:
             if step % grid == 0 or x >= p or round(pos, 3) in taken or any(abs(pos - t) < 0.3 for t in loud):
                 continue
             out.append((pos, 's', P.DIGIT_VELOCITY['1' if y < 0.5 else '2'], 0))
+        return out
+
+    def sparse_ghosts(self, bar, hits, g, grid):
+        """Le ghost dei ritmi semplici (gradini 0-2, che non ne scrivono): poche, nei posti di sempre, cioe'
+        l'ultima suddivisione prima del movimento che segue un backbeat (il '2' di '8..2') o, piu' di rado, la
+        suddivisione subito dopo. Quante dipende dallo slider e dal gusto del batterista: a slider 0 nessuna.
+        Il jazzista dal gradino 2 commenta invece di fare ghost: li' non se ne aggiungono."""
+        if self.who['play'] == 'jazz' and self.rung >= 2:
+            return hits
+        rnd = random.Random(f"{self.s['seed']}:sgh:{bar}")
+        p = g * self.who['ghost'] * (0.7 + 0.15 * self.rung)
+        taken = {round(h[0], 3) for h in hits if h[1] in ('s', 'x', 'cl')}
+        backs = sorted(h[0] for h in hits if h[1] in ('s', 'x', 'cl') and h[2] > 70)
+        out = list(hits)
+        for t in backs:
+            for pos, chance in ((t + (grid - 1) / grid, p), (t + 1.0 / grid, p * 0.35)):
+                x, y = rnd.random(), rnd.random()
+                if x >= chance or pos >= self.bar_len - 1e-6 or round(pos, 3) in taken \
+                        or any(abs(pos - b) < 1.0 / grid - 1e-6 for b in backs):
+                    continue
+                taken.add(round(pos, 3))
+                out.append((pos, 's', P.DIGIT_VELOCITY['1' if y < 0.5 else '2'], 0))
         return out
 
     def details(self, bar, hits):
@@ -1281,6 +1306,13 @@ _PIVOT = {'k': 104, 's': 108, 'x': 100, 'cl': 100, 'h': 80, 'o': 84, 'p': 76, 'r
 _SOFT_MAX = 50              # fino a qui un colpo e' un tocco (ghost, cassa piuma): resta un tocco
 HUMAN_MS = 7.0              # scarto tipico (deviazione) a umanizzatore pieno, per humanize = 1
 DRIFT_MS = 2.0              # quanto ogni battuta si sposta tutta insieme (avanti o dietro), a umanizzatore pieno
+# Forza a mano: scarto tipico di velocity di ogni colpo (a v100) a umanizzatore pieno, per humanize = 1, su
+# hi-hat e ride; gli altri pezzi un po' meno (_VEL_LANE). Al predefinito 0.5: circa +-6 sull'hi-hat.
+VEL_SD = 7.0
+_VEL_LANE = {'h': 1.0, 'o': 0.9, 'p': 0.8, 'r': 1.0, 'b': 0.9, 'k': 0.7, 's': 0.7, 'x': 0.6, 'cl': 0.6,
+             'c': 0.6, 'c2': 0.6, 'ch': 0.6, 'sp': 0.7}
+SWELL = 4.5                 # la frase che cresce e cala piano (velocity a v100), a umanizzatore pieno
+HAND = 0.6                  # quanto cambia, battuta per battuta, lo stacco forte-piano della mano sui piatti
 
 
 def _subdivision(frac):
@@ -1307,7 +1339,9 @@ def _render(hits, s, pl, start, end, bpm, channel, db):
     to_beats = float(bpm) / 60000.0
     sigma = HUMAN_MS * who['humanize'] * feel * to_beats
     drift = DRIFT_MS * who['humanize'] * feel * to_beats
-    spread = 0.12 * feel
+    # Forza: scarto di ogni colpo, onda lenta della frase, mano che accenta un po' diverso ogni battuta.
+    hand = feel * who['humanize']
+    vel_sd, swell, hand_var = VEL_SD * hand, SWELL * hand, HAND * min(1.0, hand)
     # Dinamica: 0 = velocity quasi piatte, 0.5 = come scritte, 1 = accenti marcati.
     d = s['dynamics']
     contrast = 0.2 + 1.6 * d if d <= 0.5 else 1.0 + 0.8 * (d - 0.5)
@@ -1337,7 +1371,13 @@ def _render(hits, s, pl, start, end, bpm, channel, db):
             lane_volume[note_lane] = s['cymbals']
     backbeat = {'s', 'x', 'cl'}
     pulse = {'h', 'r', 'k'}
-    rngs, gains, shifts = {}, {}, {}
+    rngs, gains, shifts, depths, waves = {}, {}, {}, {}, {}
+
+    def wave(b):                                   # livello della frase a inizio battuta b (-1..1)
+        w = waves.get(b)
+        if w is None:
+            w = waves[b] = random.Random(f"{seed}:sw:{b}").random() * 2 - 1
+        return w
     seed, power = s['seed'], who['power']
     last_ok = end - 2 * _MIN_LEN
     grace_scale = float(bpm) / 120.0
@@ -1356,7 +1396,10 @@ def _render(hits, s, pl, start, end, bpm, channel, db):
             rnd = rngs[bar] = gen.random
             gains[bar] = LEVEL_GAIN[pl.ld(bar)] * power
             shifts[bar] = (gen.random() * 2 - 1) * drift
+            depths[bar] = 1 + (gen.random() * 2 - 1) * hand_var
         frac = beat % 1.0
+        t = beat / bar_len - bar                   # dove siamo nella battuta (0..1): l'onda passa da qui
+        level = swell * (wave(bar) * (1 - t) + wave(bar + 1) * t)
         if swing:
             q = frac * 4
             iq = int(q + 0.5)
@@ -1368,7 +1411,7 @@ def _render(hits, s, pl, start, end, bpm, channel, db):
             beat += lay
         else:
             beat += pocket.get(lane, 0.0)
-        accent = accents[_subdivision(frac)] if lane in _ACCENTED else 1.0
+        accent = 1 + (accents[_subdivision(frac)] - 1) * depths[bar] if lane in _ACCENTED else 1.0
         if start - 0.125 <= beat < start:
             beat = start                           # primo colpo appena in anticipo: sul bordo
         if beat < start - 1e-9 or beat >= last_ok:
@@ -1381,16 +1424,22 @@ def _render(hits, s, pl, start, end, bpm, channel, db):
         if _is_ghost(lane, velocity):
             # Le ghost restano ghost a ogni forza e dinamica: solo un filo di variazione.
             v = ghost_velocity(velocity) + (rnd() * 2 - 1) * 3 * feel
-        elif velocity <= _SOFT_MAX:
-            v = velocity * (0.85 + 0.15 * gains[bar]) * (1 + (rnd() * 2 - 1) * spread * 0.5)
         else:
-            pivot = _PIVOT.get(lane, 80)
-            v = pivot + (velocity * accent - pivot) * contrast
-            v = v * gains[bar] * (1 + (rnd() * 2 - 1) * spread)
-            if frac < 1e-6 and lane in pulse:
-                v += 3
-            if v > _KNEE:                          # sopra il ginocchio si comprime: gli accenti restano accenti
-                v = _KNEE + (v - _KNEE) * 0.5
+            if velocity <= _SOFT_MAX:
+                v = velocity * (0.85 + 0.15 * gains[bar])
+            else:
+                pivot = _PIVOT.get(lane, 80)
+                v = pivot + (velocity * accent - pivot) * contrast
+                v = v * gains[bar]
+                if frac < 1e-6 and lane in pulse:
+                    v += 3
+                if v > _KNEE:                      # sopra il ginocchio si comprime: gli accenti restano accenti
+                    v = _KNEE + (v - _KNEE) * 0.5
+            # La mano dopo il ginocchio, se no gli accenti sarebbero i colpi piu' uguali. Quasi gaussiana,
+            # entro 2.3 deviazioni, in proporzione alla forza (un tocco resta un tocco).
+            sd = vel_sd * _VEL_LANE.get(lane, 0.8)
+            jit = max(-2.3 * sd, min(2.3 * sd, (rnd() + rnd() + rnd() - 1.5) * 2.0 * sd))
+            v += (jit + level) * v / 100.0
         v = 127 if v > 127 else (1 if v < 1 else int(v))
         note = voices[lane]
         volume = lane_volume[lane]

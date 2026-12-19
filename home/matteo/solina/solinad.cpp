@@ -13,6 +13,7 @@
 //   CC76 ensemble (>=64 acceso), CC77 velocita' ensemble, CC78 profondita' ensemble.
 // MatSynth concede alle parti solo CC7, gli altri li manda il pannello (vedi solina_link.py).
 // Nota: la profondita' e' su CC78 e non su CC1, per non farsela spostare dalla ruota di modulazione della tastiera.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -82,6 +83,7 @@ public:
         v &= 0x7F;
         switch (c) {
         case 7: volume_ = v; break;
+        case 10: pan_ = v; break;                // pan: 64 centro, il lato opposto si abbassa
         case 64: pedal_ = v >= 64; if (!pedal_) releaseHeld(); break;
         case 70: mix_[0] = v / 127.f; break;
         case 71: mix_[1] = v / 127.f; break;
@@ -132,6 +134,7 @@ public:
             return;
         }
         const float master = std::pow(volume_ / 127.f, 1.5f) * 0.5f;
+        const float tl = std::min(1.f, 2.f * (1.f - pan_ / 127.f)), tr = std::min(1.f, 2.f * (pan_ / 127.f));
         for (int i = 0; i < n; i++) {
             float b16 = 0.f, b8 = 0.f, b4 = 0.f;
             for (auto &v : voices_) {
@@ -183,8 +186,9 @@ public:
                 oL = dry * (1.f - .45f * w) + wetL * w * 1.1f;
                 oR = dry * (1.f - .45f * w) + wetR * w * 1.1f;
             }
-            l[i] = soft(oL * master);
-            r[i] = soft(oR * master);
+            panL_ += (tl - panL_) * .002f; panR_ += (tr - panR_) * .002f;
+            l[i] = soft(oL * master) * panL_;
+            r[i] = soft(oR * master) * panR_;
         }
         if (!playing) {
             float peak = 0.f;
@@ -225,6 +229,8 @@ private:
     float sr_ = 48000.f;
     Voice voices_[kVoices];
     uint32_t clock_ = 0;
+    int pan_ = 64;
+    float panL_ = 1.f, panR_ = 1.f;
     int volume_ = 100, attack_ = 40, release_ = 50, rate_ = 64;
     bool pedal_ = false, ens_ = true;
     float depth_ = .6f, mix_[4] = {1.f, 0.f, 0.f, 0.f};

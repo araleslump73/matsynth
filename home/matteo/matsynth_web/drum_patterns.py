@@ -304,7 +304,7 @@ TRIPLET_FILLS = [
 # ── Stili ──────────────────────────────────────────────────────────────────
 # ladder: la scala della complessita', 6 gradini dal piu' semplice al piu' ricco. Ogni gradino aggiunge
 # qualcosa che si sente (e ha la sua etichetta per il pad): 0 l'essenziale (cassa, rullante, ottavi o quarti,
-# niente ghost ne' sincopi); poi una cassa in piu', una variazione su due battute o un colore, le ghost,
+# niente sincopi, ghost solo poche e solo con lo slider); poi una cassa in piu', una variazione su due battute o un colore, le ghost,
 # i sedicesimi o la cassa sincopata, il groove pieno. I groove sono scritti a forza media e col
 # charleston chiuso ('h') per il tempo: piano/forte (drummer.py, _Player.orchestrate) sceglie poi i pezzi
 # (cross-stick, charleston, ride, crash) e quanto forte, senza mai aggiungere note al ritmo.

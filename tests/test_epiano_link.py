@@ -30,20 +30,20 @@ class EpianoLinkTest(unittest.TestCase):
 
     def test_existing_alias_is_kept(self):
         r = FakeRouter()
-        r.devices['epiano'] = {'label': 'mio', 'controls': ['7']}
+        r.devices['epiano'] = {'label': 'mio', 'controls': ['7', '10']}
         self.assertFalse(epiano_link.ensure_device(r))
-        self.assertEqual(r.devices['epiano'], {'label': 'mio', 'controls': ['7']})
+        self.assertEqual(r.devices['epiano'], {'label': 'mio', 'controls': ['7', '10']})
 
     def test_old_controls_are_realigned(self):
-        # una versione precedente concedeva CC71-75 alle parti: si torna al solo volume, il resto resta com'e'
+        # una versione precedente concedeva CC71-75 alle parti: si torna a volume e pan, il resto resta com'e'
         r = FakeRouter()
         r.devices['epiano'] = {'label': 'mio', 'controls': ['7', '71', '72', '73', '74', '75']}
         self.assertFalse(epiano_link.ensure_device(r))
-        self.assertEqual(r.devices['epiano'], {'label': 'mio', 'controls': ['7']})
+        self.assertEqual(r.devices['epiano'], {'label': 'mio', 'controls': ['7', '10']})
 
     def test_controls_match_epianod(self):
         self.assertIn('7', epiano_link.EPIANO_DEVICE['controls'])
-        self.assertEqual(epiano_link.EPIANO_DEVICE['controls'], ['7'])
+        self.assertEqual(epiano_link.EPIANO_DEVICE['controls'], ['7', '10'])
 
 
 class EpianoParamsTest(unittest.TestCase):

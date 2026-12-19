@@ -16,6 +16,7 @@
 #include <jack/jack.h>
 #include <lv2/atom/util.h>
 
+#include <algorithm>
 #include <atomic>
 #include <csignal>
 #include <cstdio>
@@ -28,6 +29,8 @@ AudioEffect *createEffectInstance(audioMasterCallback);  // definita in mdaEPian
 static std::atomic<bool> g_run{true};
 static jack_client_t *g_client;
 static jack_port_t *g_out[2];
+static int g_pan = 64;                      // CC10: 64 centro, il lato opposto si abbassa
+static float g_panL = 1.f, g_panR = 1.f;
 static snd_seq_t *g_seq;
 static mdaEPiano *g_fx;
 
@@ -79,6 +82,7 @@ static int process(jack_nframes_t nframes, void *) {
             pushMidi(seq, m, 3); break;
         case SND_SEQ_EVENT_CONTROLLER: {
             int cc = ev->data.control.param, v = ev->data.control.value & 0x7F;
+            if (cc == 10) { g_pan = v; break; }
             int p = ccParam(cc);
             if (p >= 0) { g_fx->setParameter(p, v / 127.0f); break; }
             m[0] = 0xB0; m[1] = cc & 0x7F; m[2] = v;
@@ -97,7 +101,11 @@ static int process(jack_nframes_t nframes, void *) {
     // Senza, il piano elettrico stava ~7 dB sopra gli altri motori e Autopan/Tremolo superavano il fondo scala.
     // mda ePiano non ha un volume d'uscita da spostare: una moltiplicazione per campione, trascurabile.
     static const float kOutTrim = 0.473f;
-    for (jack_nframes_t i = 0; i < nframes; i++) { out[0][i] *= kOutTrim; out[1][i] *= kOutTrim; }
+    const float tl = std::min(1.f, 2.f * (1.f - g_pan / 127.f)), tr = std::min(1.f, 2.f * (g_pan / 127.f));
+    for (jack_nframes_t i = 0; i < nframes; i++) {
+        g_panL += (tl - g_panL) * .002f; g_panR += (tr - g_panR) * .002f;
+        out[0][i] *= kOutTrim * g_panL; out[1][i] *= kOutTrim * g_panR;
+    }
     return 0;
 }
 

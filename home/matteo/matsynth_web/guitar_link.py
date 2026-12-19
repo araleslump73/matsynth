@@ -17,11 +17,11 @@ MODEL_ARG = {'cguitar': 'classical'}
 
 
 def device(key):
-    """Descrizione dello strumento per il router. Alle parti si concede solo il volume (CC7): gli altri comandi
+    """Descrizione dello strumento per il router. Alle parti si concede volume e pan (CC7, CC10): gli altri comandi
     (guitar_params.py) sono dello strumento e li regola il pannello (POST /api/<chiave>)."""
     name = CLIENTS[key]
     return {'label': guitar_params.MODELS[key].LABEL, 'input': None,
-            'output': {'descriptor': {'client': name, 'port': name}}, 'controls': ['7']}
+            'output': {'descriptor': {'client': name, 'port': name}}, 'controls': ['7', '10']}
 
 
 def ensure_device(router, key):

@@ -30,20 +30,20 @@ class SolinaLinkTest(unittest.TestCase):
 
     def test_existing_alias_is_kept(self):
         r = FakeRouter()
-        r.devices['solina'] = {'label': 'mio', 'controls': ['7']}
+        r.devices['solina'] = {'label': 'mio', 'controls': ['7', '10']}
         self.assertFalse(solina_link.ensure_device(r))
-        self.assertEqual(r.devices['solina'], {'label': 'mio', 'controls': ['7']})
+        self.assertEqual(r.devices['solina'], {'label': 'mio', 'controls': ['7', '10']})
 
     def test_old_controls_are_realigned(self):
-        # una versione precedente concedeva CC71-75 alle parti: si torna al solo volume, il resto resta com'e'
+        # una versione precedente concedeva CC71-75 alle parti: si torna a volume e pan, il resto resta com'e'
         r = FakeRouter()
         r.devices['solina'] = {'label': 'mio', 'controls': ['7', '71', '72', '73', '74', '75']}
         self.assertFalse(solina_link.ensure_device(r))
-        self.assertEqual(r.devices['solina'], {'label': 'mio', 'controls': ['7']})
+        self.assertEqual(r.devices['solina'], {'label': 'mio', 'controls': ['7', '10']})
 
     def test_controls_match_solinad(self):
         self.assertIn('7', solina_link.SOLINA_DEVICE['controls'])
-        self.assertEqual(solina_link.SOLINA_DEVICE['controls'], ['7'])
+        self.assertEqual(solina_link.SOLINA_DEVICE['controls'], ['7', '10'])
 
 
 class SolinaParamsTest(unittest.TestCase):

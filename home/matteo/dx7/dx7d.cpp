@@ -11,6 +11,7 @@
 // CC64 sustain, CC66 sostenuto, CC120/123 tutto spento. Controlli del pannello (0-127):
 //   CC74 brillantezza (filtro passa-basso di Dexed; 127 = filtro escluso), CC71 risonanza, CC75 mono (>=64).
 // MatSynth concede alle parti solo CC7, gli altri li manda il pannello (vedi dx7_link.py).
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -130,6 +131,7 @@ public:
         case 2: synth_->setBreathController(v); break;
         case 4: synth_->setFootController(v); break;
         case 7: volume_ = v; break;
+        case 10: pan_ = v; break;                // pan: 64 centro, il lato opposto si abbassa (il centro resta com'era)
         case 64: synth_->setSustain(v >= 64); break;
         case 66: synth_->setSostenuto(v >= 64); break;
         case 71: synth_->setFilterResonance(v / 127.f * .95f); break;
@@ -162,6 +164,7 @@ public:
     // mono -> due canali, a blocchi di 64 (gli avanzi restano per la chiamata dopo)
     void render(float *l, float *r, int n) {
         const float target = std::pow(volume_ / 127.f, 1.5f) * 0.9f;
+        const float tl = std::min(1.f, 2.f * (1.f - pan_ / 127.f)), tr = std::min(1.f, 2.f * (pan_ / 127.f));
         int i = 0;
         while (i < n) {
             if (pos_ >= kBlock) { synth_->block(buf_); pos_ = 0; }
@@ -169,7 +172,8 @@ public:
             for (int j = 0; j < k; j++) {
                 gain_ += (target - gain_) * .002f;           // niente scalini girando il volume
                 float s = soft(buf_[pos_ + j] * gain_);
-                l[i + j] = s; r[i + j] = s;
+                panL_ += (tl - panL_) * .002f; panR_ += (tr - panR_) * .002f;
+                l[i + j] = s * panL_; r[i + j] = s * panR_;
             }
             pos_ += k; i += k;
         }
@@ -187,6 +191,8 @@ private:
     int pos_ = kBlock;
     int volume_ = 100;
     float gain_ = 0.f;
+    int pan_ = 64;
+    float panL_ = 1.f, panR_ = 1.f;
 };
 
 inline void flushDenormals() {

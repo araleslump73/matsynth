@@ -136,8 +136,27 @@ find "$SRC/matsynth_web" -name '*.py' -not -path '*/__pycache__/*' -print0 \
   | xargs -0 python3 -c 'import ast, sys
 for f in sys.argv[1:]:
     ast.parse(open(f, encoding="utf-8").read(), f)'
-pi '/usr/bin/python3 -c "import flask, flask_socketio, mido, rtmidi"' \
-  || { echo "Sul Pi manca un modulo Python (flask, flask_socketio, mido, rtmidi): installalo prima" >&2; exit 1; }
+# Exit 255 = ssh non e' riuscito a collegarsi (Wi-Fi, Pi occupato): un nuovo tentativo, poi errore chiaro.
+# Altrimenti python3 dice quale modulo manca.
+check_py='import importlib, sys
+miss = []
+for m in ("flask", "flask_socketio", "mido", "rtmidi"):
+    try:
+        importlib.import_module(m)
+    except Exception:
+        miss.append(m)
+print(" ".join(miss)); sys.exit(3 if miss else 0)'
+for try in 1 2; do
+  rc=0; miss="$(pi "/usr/bin/python3 -c '$check_py'")" || rc=$?
+  [ $rc -ne 255 ] && break
+  [ $try -eq 1 ] && { echo "    collegamento SSH al Pi non riuscito, riprovo..." >&2; sleep 3; }
+done
+case $rc in
+  0) ;;
+  255) echo "Non riesco a collegarmi al Pi via SSH ($HOST): e' acceso e in rete?" >&2; exit 1 ;;
+  3) echo "Sul Pi manca un modulo Python: $miss. Installalo prima" >&2; exit 1 ;;
+  *) echo "Controllo dei moduli Python sul Pi fallito (codice $rc)" >&2; exit 1 ;;
+esac
 
 # ---------------------------------------------------------------------------------------------------------------
 # 3. Copia. Niente --delete: sul Pi restano i dati dell'utente. Niente -p: i permessi li sistema il passo dopo

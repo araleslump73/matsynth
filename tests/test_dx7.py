@@ -126,7 +126,7 @@ class ParamsTest(unittest.TestCase):
         self.assertEqual(s.update({'voice': 3, 'bank': 'rom2a', 'bad': 1}), {'bank': 'rom2a'})
 
     def test_device(self):
-        self.assertEqual(dx7_link.DX7_DEVICE['controls'], ['7'])
+        self.assertEqual(dx7_link.DX7_DEVICE['controls'], ['7', '10'])
         self.assertEqual(dx7_link.DX7_DEVICE['output']['descriptor'], {'client': 'DX7', 'port': 'DX7'})
 
 

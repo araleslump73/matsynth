@@ -260,6 +260,7 @@ public:
         switch (c) {
         case 1: liveMute_ = v / 127.f; markAll(); return;
         case 7: volume_ = v; return;
+        case 10: pan_ = v; return;                // pan: 64 centro, il lato opposto si abbassa
         case 64: pedal_ = v >= 64; if (!pedal_) releaseHeld(); return;
         case 120: case 123: allOff(); return;
         case 80:   // stoppata: le note dei prossimi 100 ms; 127 mano ben appoggiata, 64 appena appoggiata (piu' corda)
@@ -297,6 +298,7 @@ public:
 
     void render(float *l, float *r, int n) {
         const float master = std::pow(volume_ / 127.f, 1.5f) * kOutGain;
+        const float tl = std::min(1.f, 2.f * (1.f - pan_ / 127.f)), tr = std::min(1.f, 2.f * (pan_ / 127.f));
         for (int i0 = 0; i0 < n; i0 += kChunk) {
             int m = std::min(kChunk, n - i0);
             control();
@@ -311,7 +313,8 @@ public:
                     x = bodyCut_.run(bodyHp_.run(x + bodyMix_ * b)) * bodyNorm_;
                 }
                 x = soft(x * master);
-                l[i0 + i] = x; r[i0 + i] = x;
+                panL_ += (tl - panL_) * .002f; panR_ += (tr - panR_) * .002f;
+                l[i0 + i] = x * panL_; r[i0 + i] = x * panR_;
             }
             t_ += m;
         }
@@ -698,6 +701,8 @@ private:
     int bodyLen_ = 0;
     uint8_t val_[128];
     int volume_ = 100;
+    int pan_ = 64;
+    float panL_ = 1.f, panR_ = 1.f;
     bool pedal_ = false;
     float liveMute_ = 0, bend_ = 0;
     uint32_t clock_ = 0, seed_ = 12345u;

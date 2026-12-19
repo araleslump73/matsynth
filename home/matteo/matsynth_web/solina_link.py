@@ -9,11 +9,11 @@ import threading
 import solina_params
 
 SOLINA_ALIAS = 'solina'
-# Alle parti si concede solo il volume (CC7): gli altri comandi (solina_params.py) sono dello strumento, uno solo,
+# Alle parti si concede volume e pan (CC7, CC10): gli altri comandi (solina_params.py) sono dello strumento, uno solo,
 # e li regola il pannello (POST /api/solina), cosi' non li spostano i CC delle singole parti.
 SOLINA_DEVICE = {'label': 'Solina', 'input': None,
                  'output': {'descriptor': {'client': 'Solina', 'port': 'Solina'}},
-                 'controls': ['7']}
+                 'controls': ['7', '10']}
 
 
 def ensure_device(router):

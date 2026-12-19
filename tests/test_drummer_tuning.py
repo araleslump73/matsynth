@@ -51,10 +51,16 @@ class GhostTest(unittest.TestCase):
             self.assertLessEqual(statistics.median(ghost), 30, st)
             self.assertGreaterEqual(statistics.median(back), 85, st)
 
-    def test_no_ghosts_at_the_simplest_rung(self):
+    def test_ghost_slider_works_on_simple_rhythms(self):
+        # Anche al gradino piu' semplice lo slider aggiunge qualche ghost (poche); a 0 nessuna.
         for st in M.STYLES:
-            ns = M.notes(M.base(style=st, drummer=P.STYLES[st]['drummer'], ghosts=1.0, complexity=0.0, fill=0.0))
-            self.assertEqual([v for _b, n, v in ns if n == 38 and v < 60], [], st)
+            def count(g):
+                ns = M.notes(M.base(style=st, drummer=P.STYLES[st]['drummer'], ghosts=g, complexity=0.0, fill=0.0))
+                return len([v for _b, n, v in ns if n == 38 and v < 60]) / M.BARS
+            self.assertEqual(count(0.0), 0, st)
+            self.assertLessEqual(count(1.0), 2.0, st)
+        rock = M.notes(M.base(style='rock', drummer='marco', ghosts=1.0, complexity=0.0, fill=0.0))
+        self.assertGreater(len([v for _b, n, v in rock if n == 38 and v < 60]), 0)
 
 
 class HumanizeTest(unittest.TestCase):
@@ -86,6 +92,14 @@ class HumanizeTest(unittest.TestCase):
             self.assertLess(statistics.pstdev(hh0), 1, d)
             self.assertGreater(statistics.pstdev(hh), 3, d)
 
+    def test_default_velocity_moves(self):
+        """Al predefinito (0.5) la forza dell'hi-hat varia abbastanza da sentirsi (non la macchina), di piu'
+        per i batteristi larghi."""
+        sd = {d: statistics.pstdev(self.dev(d, 0.5)[1]) for d in M.DRUMMERS}
+        for d, v in sd.items():
+            self.assertGreater(v, 1.8, d)
+            self.assertLess(v, 6, d)
+        self.assertGreater(sd['nico'], sd['sara'])
 
 class FillTest(unittest.TestCase):
     """4. Fill a 0: nessuno, nemmeno ai cambi di sezione. A 1: un fill ogni 4 battute almeno. In mezzo cresce."""
@@ -183,7 +197,7 @@ class ComplexityVsLoudnessTest(unittest.TestCase):
         for st in M.STYLES:
             for ld in LOUD:
                 r = M.rhythm(M.notes(M.base(style=st, drummer=P.STYLES[st]['drummer'], complexity=0.0, loudness=ld,
-                                            fill=0.0, humanizer=0.0)))
+                                            fill=0.0, humanizer=0.0, ghosts=0.0)))
                 self.assertEqual((r['ghosts_per_bar'], r['synco_per_bar'], r['kick_off_per_bar']), (0, 0, 0), (st, ld))
 
 
