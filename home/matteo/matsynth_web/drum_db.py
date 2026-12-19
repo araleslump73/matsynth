@@ -152,6 +152,11 @@ def all_fills():
     return _ALL_FILLS
 
 
+def fill_pool(vocab, grid, bar_len):
+    """I fill con almeno un'etichetta di `vocab` che stanno in battute da `bar_len` movimenti a griglia `grid`."""
+    return _fill_pool(vocab, grid, bar_len)
+
+
 def _fill_pool(vocab, grid, bar_len):
     vocab = set(vocab.split())
     if grid == 4:
@@ -225,15 +230,17 @@ def _fill_hits(fill, at):
     return [(at + pos, lane, vel, grace) for pos, lane, vel, grace in fill['hits']]
 
 
-def _groove_bar(db, level, index=0, lanes=None):
-    groove = db['levels'][level][0]
+def _groove_bar(db, rung, index=0, lanes=None):
+    """Una battuta del gradino `rung` della scala (limitato a quelli che ci sono), senza ornamenti."""
+    ladder = db['ladder']
+    groove = ladder[max(0, min(len(ladder) - 1, rung))]
     hits = groove['hits'][index % groove['bars']]
     return [(pos, lane, vel, 0) for pos, lane, vel, orn in hits
             if not orn and (lanes is None or lane in lanes)]
 
 
-def _lead_bar(db, lead, bar_len, bar, bars):
-    """Una battuta dell'accompagnamento d'intro (`bar` da 0 a bars-1)."""
+def _lead_bar(db, lead, bar_len, bar, bars, rung=1):
+    """Una battuta dell'accompagnamento d'intro (`bar` da 0 a bars-1); `rung`: il gradino di complessita' del groove."""
     v = P.DIGIT_VELOCITY
     last = bar == bars - 1
     if lead == 'silence':
@@ -251,23 +258,24 @@ def _lead_bar(db, lead, bar_len, bar, bars):
     if lead == 'hat8':
         return [(i / 2, 'h', v['6'] if i % 2 == 0 else v['4'], 0) for i in range(bar_len * 2)]
     if lead == 'kickhat':
-        return _groove_bar(db, 1, bar, set(TIMEKEEPERS) | {'k'} | set(PERCUSSION))
+        return _groove_bar(db, min(rung, 1), bar, set(TIMEKEEPERS) | {'k'} | set(PERCUSSION))
     if lead == 'halftime':
         bricks = db.get('bricks')
         if bricks:
             middle = bricks[0] if len(bricks) > 1 else bar_len / 2.0     # il rullante sul secondo mattoncino
         else:
             middle = 2 if bar_len == 4 else 1.5
-        hits = [h for h in _groove_bar(db, 1, bar, set(TIMEKEEPERS)) if h[0] == int(h[0])]
+        hits = [h for h in _groove_bar(db, min(rung, 1), bar, set(TIMEKEEPERS)) if h[0] == int(h[0])]
         return hits + [(0, 'k', v['8'], 0), (middle, 's', v['8'], 0)]
     if lead == 'toms':
         out = [(i / 2, 't3', v['6'] if i % 2 else v['7'], 0) for i in range(bar_len * 2)]
-        snares = [h for h in _groove_bar(db, 1, bar, {'s', 'x', 'cl'})]
-        return out + [(p, 't2', v['8'], 0) for p, _l, _v, _g in snares] + _groove_bar(db, 1, bar, {'k'})
+        snares = [h for h in _groove_bar(db, min(rung, 1), bar, {'s', 'x', 'cl'}) if h[2] > v['3']]
+        return out + [(p, 't2', v['8'], 0) for p, _l, _v, _g in snares] + _groove_bar(db, min(rung, 1), bar, {'k'})
     if lead == 'bell':
         return [(b, 'b', v['8'] if b == 0 else v['6'], 0) for b in range(bar_len)] + [(0, 'k', v['7'], 0)]
     if lead == 'xstick':
-        return [(p, 'x' if lane in ('s', 'cl') else lane, vel, 0) for p, lane, vel, _g in _groove_bar(db, 0, bar)]
+        return [(p, 'x' if lane in ('s', 'cl') else lane, vel, 0) for p, lane, vel, _g in _groove_bar(db, 0, bar)
+                if not (lane == 's' and vel <= v['3'])]
     if lead == 'heartbeat':
         half = bar_len / 2
         out = [(0, 'k', v['8'], 0), (0.5, 'k', v['5'], 0)]
@@ -295,17 +303,18 @@ def _lead_bar(db, lead, bar_len, bar, bars):
         return [(0, 'c', v['8'], 0), (0, 'k', v['8'], 0), (1.5, 'c', v['8'], 0), (1.5, 'k', v['8'], 0),
                 (1.5, 's', v['7'], 0)]
     if lead == 'groove':
-        return _groove_bar(db, 1, bar)
+        return _groove_bar(db, rung, bar)
     if lead == 'perc':
-        hits = _groove_bar(db, 1, bar, set(PERCUSSION)) or _groove_bar(db, 0, bar, set(PERCUSSION))
+        hits = _groove_bar(db, rung, bar, set(PERCUSSION)) or _groove_bar(db, len(db['ladder']) - 1, bar, set(PERCUSSION))
         return hits or [(i / 4, 'h', v['4'] if i % 2 else v['5'], 0) for i in range(bar_len * 4)]
     raise ValueError(f'intro sconosciuta: {lead}')
 
 
-def render_intro(db, index, bars, bar_len, stretch=1, ghosts=True):
+def render_intro(db, index, bars, bar_len, stretch=1, ghosts=True, rung=1, fills=True):
     """Colpi dell'intro numero `index`, lunga `bars` battute, dall'inizio dell'intro.
     `stretch`: 2 la suona a meta' velocita', 0.5 al doppio (l'intro dura sempre `bars`).
-    `ghosts` False: via le ghost scritte nel groove che fa da intro."""
+    `ghosts` False: via le ghost scritte nel groove che fa da intro. `rung`: il gradino di complessita'
+    del groove d'accompagnamento. `fills` False (slider dei fill a 0): niente fill in coda."""
     name, lead, fill_beats, energy = db['intros'][index]
     out = []
     total = bars * bar_len
@@ -315,11 +324,11 @@ def render_intro(db, index, bars, bar_len, stretch=1, ghosts=True):
     offset = total - pattern_bars * bar_len * stretch
     for bar in range(pattern_bars):
         out += [((bar * bar_len + p) * stretch + offset, lane, vel, g)
-                for p, lane, vel, g in _lead_bar(db, lead, bar_len, bar, pattern_bars)]
+                for p, lane, vel, g in _lead_bar(db, lead, bar_len, bar, pattern_bars, rung)]
     if not ghosts and lead in ('groove', 'xstick'):
         out = [h for h in out if h[1] not in ('s', 'x') or h[2] > P.DIGIT_VELOCITY['3']]
     out = _in_triplets(db, [h for h in out if h[0] > -1e-9])
-    fill_beats = min(fill_beats, bar_len)
+    fill_beats = min(fill_beats, bar_len) if fills else 0
     if fill_beats:
         fill = _pick_fill(db, fill_beats, energy, index, stretch)
         if fill is not None:
@@ -334,17 +343,18 @@ def render_intro(db, index, bars, bar_len, stretch=1, ghosts=True):
 _HELD_ENDINGS = ('rumble', 'swell', 'fade', 'push')
 
 
-def render_ending(db, index, bar_len, hold=None, stretch=1, at=0.0):
+def render_ending(db, index, bar_len, hold=None, stretch=1, at=0.0, fills=True):
     """Colpi del finale numero `index`, con le posizioni relative al colpo finale
     (0 = il colpo, negative prima). `hold`: quanto dura l'ultimo accordo.
     `stretch`: 2 lo prepara a meta' velocita', 0.5 al doppio. `at`: dove cade il colpo nel brano
-    (in movimenti): il rullo sull'accordo tenuto va sulla griglia del brano, non su quella dell'accordo."""
+    (in movimenti): il rullo sull'accordo tenuto va sulla griglia del brano, non su quella dell'accordo.
+    `fills` False (slider dei fill a 0): il finale arriva al colpo senza il fill che lo prepara."""
     name, kind, fill_beats, energy = db['endings'][index]
     v = P.DIGIT_VELOCITY
     big = [(0, 'c', v['9'], 0), (0, 'k', v['9'], 0)]
     out = []
     fill_hits = set()
-    if fill_beats and kind in ('hit', 'dry', 'soft', 'push'):
+    if fills and fill_beats and kind in ('hit', 'dry', 'soft', 'push'):
         beats = min(fill_beats, bar_len)
         fill = _pick_fill(db, beats, energy, index + 11, stretch)
         shift = -0.5 if kind == 'push' else 0.0
@@ -483,7 +493,7 @@ def _span(groove, size, beats):
 
 
 def _brick_levels(style, size, triplet):
-    """I groove (per livello) di un mattoncino da `size` movimenti (2, 3 o 4).
+    """I groove (la scala, gradino per gradino) di un mattoncino da `size` movimenti (2, 3 o 4).
 
     Dritto: 4 = il groove in 4 dello stile, 3 = i suoi primi tre movimenti (non il valzer: in 7/4 il
     rock resta rock), 2 = mezzo groove in 4 (le due meta' a turno). In terzine (`triplet`, 12/8 e 9/8
@@ -492,16 +502,14 @@ def _brick_levels(style, size, triplet):
     st = P.STYLES[style]
     if triplet and st['grid'] != 3:
         family = P.WALTZ_FAMILIES[family3(style, '68')]
-        return [[_span(_as_triplets(parse_groove(g, family['grid'], 3)), 2, size) for g in level]
-                for level in family['levels']]
-    own = [[parse_groove(g, st['grid'], 4) for g in level] for level in st['levels']]
+        return [_span(_as_triplets(parse_groove(g['lanes'], family['grid'], 3)), 2, size) for g in family['ladder']]
+    own = [parse_groove(g['lanes'], st['grid'], 4) for g in st['ladder']]
     if size == 3:
-        return [[{'bars': g['bars'], 'hits': [[h for h in bar if h[0] < 3 - 1e-9] for bar in g['hits']]}
-                 for g in level] for level in own]
+        return [{'bars': g['bars'], 'hits': [[h for h in bar if h[0] < 3 - 1e-9] for bar in g['hits']]} for g in own]
     if size == 4:
         return own
     if size == 2:
-        return [[_halves(g) for g in level] for level in own]
+        return [_halves(g) for g in own]
     raise ValueError(f'mattoncino da {size}: attesi 2, 3 o 4')
 
 
@@ -536,39 +544,35 @@ def _pulse_bar(hits, bricks):
 
 
 def _pulse_grooves(style, bricks):
-    """I livelli di groove di una battuta in crome (mode 'straight': 5/8, 7/8, 11/8, 7/16...): i groove in 4
+    """La scala di groove di una battuta in crome (mode 'straight': 5/8, 7/8, 11/8, 7/16...): i groove in 4
     dello stile suonati a impulsi (_pulse_bar), cosi' ogni stile porta il suo materiale."""
     st = P.STYLES[style]
-    return [[{'bars': g['bars'], 'hits': [_pulse_bar(bar, bricks) for bar in g['hits']]}
-             for g in (parse_groove(x, st['grid'], 4) for x in level)] for level in st['levels']]
+    return [{'bars': g['bars'], 'hits': [_pulse_bar(bar, bricks) for bar in g['hits']]}
+            for g in (parse_groove(x['lanes'], st['grid'], 4) for x in st['ladder'])]
 
 
 def _brick_grooves(style, bricks, triplet):
-    """I livelli di groove di una battuta fatta di mattoncini: il groove i-esimo mette in fila
-    l'i-esimo groove di ogni mattoncino (o il piu' ricco che c'e'). Due mattoncini uguali nella
-    stessa battuta suonano battute diverse del loro groove."""
+    """La scala di groove di una battuta fatta di mattoncini: il gradino i-esimo mette in fila
+    l'i-esimo gradino di ogni mattoncino. Due mattoncini uguali nella stessa battuta suonano battute
+    diverse del loro groove."""
     sources = {size: _brick_levels(style, size, triplet) for size in set(bricks)}
     starts = brick_starts(bricks)
-    levels = []
-    for lv in range(3):
-        n = max(len(sources[b][lv]) for b in bricks)
-        grooves = []
-        for i in range(n):
-            parts = [sources[b][lv][min(i, len(sources[b][lv]) - 1)] for b in bricks]
-            total = 1
-            for p in parts:
-                total = total * p['bars'] // math.gcd(total, p['bars'])
-            bars = []
-            for m in range(total):
-                hits, seen = [], {}
-                for b, at, p in zip(bricks, starts, parts):
-                    occ = seen[b] = seen.get(b, -1) + 1
-                    src = p['hits'][(m * bricks.count(b) + occ) % p['bars']]
-                    hits += [(h[0] + at,) + h[1:] for h in src]
-                bars.append(hits)
-            grooves.append({'bars': total, 'hits': bars})
-        levels.append(grooves)
-    return levels
+    ladder = []
+    for i in range(max(len(sources[b]) for b in bricks)):
+        parts = [sources[b][min(i, len(sources[b]) - 1)] for b in bricks]
+        total = 1
+        for p in parts:
+            total = total * p['bars'] // math.gcd(total, p['bars'])
+        bars = []
+        for m in range(total):
+            hits, seen = [], {}
+            for b, at, p in zip(bricks, starts, parts):
+                occ = seen[b] = seen.get(b, -1) + 1
+                src = p['hits'][(m * bricks.count(b) + occ) % p['bars']]
+                hits += [(h[0] + at,) + h[1:] for h in src]
+            bars.append(hits)
+        ladder.append({'bars': total, 'hits': bars})
+    return ladder
 
 
 def style_db(style, bar_len, feel=None, bricks=None, mode='plain'):
@@ -590,16 +594,17 @@ def style_db(style, bar_len, feel=None, bricks=None, mode='plain'):
         if sum(bricks) != bar_len:
             raise ValueError('i mattoncini devono riempire la battuta')
         grid = 3 if mode == 'compound' else st['grid']
-        levels = (_pulse_grooves(style, bricks) if mode == 'straight'
+        ladder = (_pulse_grooves(style, bricks) if mode == 'straight'
                   else _brick_grooves(style, bricks, mode == 'compound'))
         swing_unit = st['swing_unit'] if grid == 4 and mode == 'plain' else None
     else:
         family = P.WALTZ_FAMILIES[family3(style, feel)] if bar_len == 3 else st
         grid = family['grid']
-        levels = [[parse_groove(g, grid, bar_len) for g in level] for level in family['levels']]
+        ladder = [parse_groove(g['lanes'], grid, bar_len) for g in family['ladder']]
         swing_unit = st['swing_unit'] if grid == 4 else None
     db = {
-        'style': style, 'grid': grid, 'bar_len': bar_len, 'levels': levels, 'bricks': bricks, 'mode': mode,
+        'style': style, 'grid': grid, 'bar_len': bar_len, 'ladder': ladder, 'bricks': bricks, 'mode': mode,
+        'labels': [g['label'] for g in st['ladder']], 'soft': st['soft'],
         'swing': st['swing'] if swing_unit and bar_len == 4 else 0.0,
         'swing_unit': swing_unit,
         'drummer': st['drummer'],
@@ -613,5 +618,5 @@ def style_db(style, bar_len, feel=None, bricks=None, mode='plain'):
 def catalog(style, bar_len=4):
     """Quanti groove, fill, intro e finali ci sono per uno stile."""
     db = style_db(style, bar_len)
-    return {'grooves': sum(len(level) for level in db['levels']), 'fills': len(db['fills']),
+    return {'grooves': len(db['ladder']), 'fills': len(db['fills']),
             'intros': len(db['intros']), 'endings': len(db['endings'])}

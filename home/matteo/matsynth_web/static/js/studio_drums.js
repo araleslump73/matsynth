@@ -17,18 +17,19 @@
     /* ══════════════════ Parte pura ══════════════════ */
 
     // Stessi nomi di drummer.py / drum_patterns.py, nell'ordine del menu.
-    var STYLES = [['rock', 'drummer.stile_rock', 'sara'], ['hardrock', 'drummer.stile_hardrock', 'sara'],
-        ['metal', 'drummer.stile_metal', 'sara'], ['punk', 'drummer.stile_punk', 'sara'], ['pop', 'drummer.stile_pop', 'marco'],
-        ['ballad', 'drummer.stile_ballad', 'anna'], ['dance', 'drummer.stile_dance', 'marco'], ['funk', 'drummer.stile_funk', 'luca'],
-        ['soul', 'drummer.stile_soul', 'marco'], ['rnb', 'drummer.stile_rnb', 'luca'], ['hiphop', 'drummer.stile_hiphop', 'luca'],
-        ['gospel', 'drummer.stile_gospel', 'luca'], ['blues', 'drummer.stile_blues', 'luca'], ['jazz', 'drummer.stile_jazz', 'anna'],
-        ['country', 'drummer.stile_country', 'marco'], ['neworleans', 'drummer.stile_neworleans', 'luca'],
-        ['reggae', 'drummer.stile_reggae', 'anna'], ['bossa', 'drummer.stile_bossa', 'anna'], ['samba', 'drummer.stile_samba', 'marco'],
-        ['afrocuban', 'drummer.stile_afrocuban', 'marco'], ['afrobeat', 'drummer.stile_afrobeat', 'luca'],
-        ['middleeastern', 'drummer.stile_middleeastern', 'anna']];
+    var STYLES = [['rock', 'drummer.stile_rock', 'marco'], ['hardrock', 'drummer.stile_hardrock', 'sara'],
+        ['metal', 'drummer.stile_metal', 'sara'], ['punk', 'drummer.stile_punk', 'marco'], ['pop', 'drummer.stile_pop', 'marco'],
+        ['ballad', 'drummer.stile_ballad', 'nico'], ['dance', 'drummer.stile_dance', 'marco'], ['funk', 'drummer.stile_funk', 'anna'],
+        ['soul', 'drummer.stile_soul', 'marco'], ['rnb', 'drummer.stile_rnb', 'anna'], ['hiphop', 'drummer.stile_hiphop', 'marco'],
+        ['gospel', 'drummer.stile_gospel', 'luca'], ['blues', 'drummer.stile_blues', 'anna'], ['jazz', 'drummer.stile_jazz', 'anna'],
+        ['country', 'drummer.stile_country', 'marco'], ['neworleans', 'drummer.stile_neworleans', 'anna'],
+        ['reggae', 'drummer.stile_reggae', 'nico'], ['bossa', 'drummer.stile_bossa', 'anna'], ['samba', 'drummer.stile_samba', 'luca'],
+        ['afrocuban', 'drummer.stile_afrocuban', 'anna'], ['afrobeat', 'drummer.stile_afrobeat', 'luca'],
+        ['middleeastern', 'drummer.stile_middleeastern', 'luca']];
     // I batteristi: nome (non si traduce), carattere, e gli stili di cui sono il batterista di base.
-    var CHARACTERS = [['marco', 'drummer.carattere_preciso', 'Marco'], ['sara', 'drummer.carattere_energico', 'Sara'],
-        ['luca', 'drummer.carattere_funky', 'Luca'], ['anna', 'drummer.carattere_delicato', 'Anna']];
+    var CHARACTERS = [['marco', 'drummer.carattere_essenziale', 'Marco'], ['nico', 'drummer.carattere_spazioso', 'Nico'],
+        ['luca', 'drummer.carattere_prog', 'Luca'], ['sara', 'drummer.carattere_virtuoso', 'Sara'],
+        ['anna', 'drummer.carattere_jazzista', 'Anna']];
     var INTROS = [['auto', 'drummer.automatica'], ['none', 'drummer.nessuna'], ['always', 'drummer.sempre_intro']];
     var ENDINGS = [['auto', 'drummer.automatico'], ['none', 'drummer.nessuno'], ['always', 'drummer.sempre_finale']];
     // L'andatura del groove rispetto al tempo del brano: valore, scritta sul tasto, spiegazione.
@@ -101,17 +102,44 @@
 
     function clamp01(v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
 
-    // La complessita' seleziona tre livelli di groove; la forza resta regolabile a passi di 0.01.
-    function snapComplexity(value) {
-        return Math.min(2, Math.floor(clamp01(value) * 3)) / 2;
-    }
+    // Il pad ha punti, non valori continui: un punto per gradino della scala di complessita' (drum_patterns: ladder)
+    // e uno per livello di forza (pp, p, mf, f, ff). Ogni punto e' un groove o un'orchestrazione diversa davvero.
+    var RUNGS = 6, LOUD_STEPS = 5;
+    var LOUD_NAMES = ['pp', 'p', 'mf', 'f', 'ff'];
 
-    // Punto del pad (coordinate dentro un riquadro w x h) -> {complexity, loudness}.
+    function snapTo(value, steps) { return Math.round(clamp01(value) * (steps - 1)) / (steps - 1); }
+    function snapComplexity(value) { return snapTo(value, RUNGS); }
+    function snapLoudness(value) { return snapTo(value, LOUD_STEPS); }
+    function stepOf(value, steps) { return Math.round(clamp01(value) * (steps - 1)); }
+
+    // Punto del pad (coordinate dentro un riquadro w x h) -> {complexity, loudness}: ogni punto ha la sua casella,
+    // larga 1/6 e alta 1/5 del pad (il dito non deve centrare il punto).
     function padValue(x, y, w, h) {
         var out = {};
-        out[PAD.x] = snapComplexity(w > 0 ? x / w : 0.5);
-        out[PAD.y] = Math.round(clamp01(h > 0 ? 1 - y / h : 0.5) * 100) / 100;
+        var cx = w > 0 ? Math.min(RUNGS - 1, Math.max(0, Math.floor(x / w * RUNGS))) : 2;                         // 0.4, come normalize_settings
+        var ly = h > 0 ? Math.min(LOUD_STEPS - 1, Math.max(0, Math.floor((1 - y / h) * LOUD_STEPS))) : Math.round((LOUD_STEPS - 1) / 2);
+        out[PAD.x] = Math.round(cx / (RUNGS - 1) * 10000) / 10000;
+        out[PAD.y] = Math.round(ly / (LOUD_STEPS - 1) * 10000) / 10000;
         return out;
+    }
+
+    // Le scritte di un punto del pad: cosa suona a quel gradino (dallo stile, `info` = drummer.pad_info del Pi) e
+    // chi suona a quella forza (pezzo che tiene il tempo, crash, cross-stick). `t` traduce, `has` dice se c'e' la chiave.
+    function padLabels(info, style, drummer, barBeats, value, t, has) {
+        var rung = stepOf(value[PAD.x], RUNGS), level = stepOf(value[PAD.y], LOUD_STEPS);
+        var names = info && ((barBeats === 3 ? info.rungs3 : info.rungs) || {})[style];
+        var raw = names && names[rung];
+        var cx = raw ? (has && has('drummer.lab.' + raw) ? t('drummer.lab.' + raw) : raw)
+            : t('drummer.gradino', { n: rung + 1, tot: RUNGS });
+        var parts = [LOUD_NAMES[level]];
+        var loud = info && info.loud && info.loud[drummer] && info.loud[drummer][level];
+        if (loud) {
+            var soft = (info.soft && info.soft[style]) || 'x';
+            if (loud.xstick && soft !== 's') parts.push(t('drummer.backbeat_' + soft));
+            parts.push(t('drummer.pezzo_' + loud.time));
+            if (loud.crash) parts.push(loud.crash === 1 ? t('drummer.crash_sempre') : t('drummer.crash_ogni', { n: loud.crash }));
+        }
+        return { complexity: cx, loudness: parts.join(' · '), rung: rung, level: level };
     }
 
     function swingAvailable(style) { return NO_SWING.indexOf(style) < 0; }
@@ -131,7 +159,9 @@
     var api = { PACES: PACES, STYLES: STYLES, CHARACTERS: CHARACTERS, PICKUPS: PICKUPS, SLIDERS: SLIDERS, TRACK_SLIDERS: TRACK_SLIDERS,
         VOLUME_SLIDERS: VOLUME_SLIDERS,
         characterOptions: characterOptions, characterInfo: characterInfo, baseDrummer: baseDrummer, pickupOf: pickupOf, pickupStart: pickupStart,
-        followValue: followValue, followSetting: followSetting, padValue: padValue, swingAvailable: swingAvailable, controlState: controlState };
+        followValue: followValue, followSetting: followSetting, padValue: padValue, padLabels: padLabels,
+        snapComplexity: snapComplexity, snapLoudness: snapLoudness, RUNGS: RUNGS, LOUD_STEPS: LOUD_STEPS,
+        swingAvailable: swingAvailable, controlState: controlState };
 
     /* ══════════════════ Parte DOM ══════════════════ */
 
@@ -269,16 +299,29 @@
         var gx = el('span', { class: 'st-dr-guide st-dr-guide-x', 'aria-hidden': 'true' });
         var gy = el('span', { class: 'st-dr-guide st-dr-guide-y', 'aria-hidden': 'true' });
         var puck = el('span', { class: 'st-dr-puck', 'aria-hidden': 'true' });
-        var stops = [0, 1, 2].map(function (i) {
-            var stop = el('span', { class: 'st-dr-stop', 'aria-hidden': 'true' });
-            stop.style.left = (100 / 6 + i * (100 / 3)) + '%';
-            pad.appendChild(stop);
-            return stop;
-        });
+        // I punti: una griglia RUNGS x LOUD_STEPS, ognuno al centro della sua casella.
+        var stops = [];
+        for (var j = 0; j < LOUD_STEPS; j++) {
+            for (var i = 0; i < RUNGS; i++) {
+                var stop = el('span', { class: 'st-dr-stop', 'aria-hidden': 'true' });
+                stop.style.left = ((i + 0.5) / RUNGS * 100) + '%';
+                stop.style.top = ((1 - (j + 0.5) / LOUD_STEPS) * 100) + '%';
+                stop.dataset.x = String(i);
+                stop.dataset.y = String(j);
+                pad.appendChild(stop);
+                stops.push(stop);
+            }
+        }
         pad.appendChild(gx);
         pad.appendChild(gy);
         pad.appendChild(puck);
         wrap.appendChild(pad);
+        // Cosa suona il punto scelto, in parole: si accende quando cambia.
+        var caption = el('div', { class: 'st-dr-caption', role: 'status', 'aria-live': 'polite' });
+        var capCx = el('span', { class: 'st-dr-cap-cx' }), capLd = el('span', { class: 'st-dr-cap-ld' });
+        caption.appendChild(capCx);
+        caption.appendChild(capLd);
+        wrap.appendChild(caption);
         // Lettura: due riquadri numerici; doppio tocco = valori di base.
         var read = el('button', { type: 'button', class: 'st-dr-padread', title: tx('drummer.reset') });
         var nums = {};
@@ -304,7 +347,9 @@
         follow.appendChild(ui.follow);
         wrap.appendChild(follow);
         parent.appendChild(wrap);
-        ui.pad = { el: pad, puck: puck, gx: gx, gy: gy, stops: stops, read: read, nums: nums, drag: null, value: null };
+        ui.pad = { el: pad, puck: puck, gx: gx, gy: gy, stops: stops, read: read, nums: nums, drag: null, value: null,
+            caption: caption, capCx: capCx, capLd: capLd, key: null };
+        loadPadInfo();
 
         function at(e) {
             var r = pad.getBoundingClientRect();
@@ -341,16 +386,16 @@
             ui.pad.drag = null;
             if (ui.clip) showPad(ui.clip.drums);                // gesto annullato: si torna dov'era, nessuna modifica
         });
-        // Tastiera: complessita' a scatti, forza a passi del 5%. Le frecce non vanno alla timeline.
+        // Tastiera: un punto alla volta. Le frecce non vanno alla timeline.
         pad.addEventListener('keydown', function (e) {
-            var dx = { ArrowLeft: -0.5, ArrowRight: 0.5 }[e.key] || 0, dy = { ArrowDown: -0.05, ArrowUp: 0.05 }[e.key] || 0;
+            var dx = { ArrowLeft: -1, ArrowRight: 1 }[e.key] || 0, dy = { ArrowDown: -1, ArrowUp: 1 }[e.key] || 0;
             if (!dx && !dy) return;
             e.preventDefault();
             e.stopPropagation();
             if (ui.pad.disabled || !ui.pad.value) return;
             var v = {};
-            v[PAD.x] = snapComplexity(ui.pad.value[PAD.x] + dx);
-            v[PAD.y] = Math.round(clamp01(ui.pad.value[PAD.y] + dy) * 100) / 100;
+            v[PAD.x] = snapComplexity(ui.pad.value[PAD.x] + dx / (RUNGS - 1));
+            v[PAD.y] = snapLoudness(ui.pad.value[PAD.y] + dy / (LOUD_STEPS - 1));
             showPad(v);
             commit(v);
         });
@@ -362,21 +407,56 @@
         });
     }
 
+    // Le scritte dei punti vengono dal Pi (drummer.pad_info), una volta sola; fino ad allora 'gradino n di 6'.
+    var padInfo = null, padInfoAsked = false;
+    function loadPadInfo() {
+        var api = root.MatSynth && root.MatSynth.api;
+        if (padInfoAsked || !api || !api.request) return;
+        padInfoAsked = true;
+        api.request('GET', '/api/daw/drummer/options').then(function (r) {
+            if (r && r.ok && r.body && r.body.pad) {
+                padInfo = r.body.pad;
+                if (ui && ui.clip && ui.clip.drums && ui.pad.drag === null) showPad(ui.clip.drums);
+            } else {
+                padInfoAsked = false;                       // si riprova alla prossima apertura
+            }
+        });
+    }
+
     function showPad(v) {
-        var p = ui.pad, complexity = snapComplexity(Number(v[PAD.x]) || 0), x = percent(complexity), y = percent(v[PAD.y]);
-        p.value = {};
-        p.value[PAD.x] = complexity;
-        p.value[PAD.y] = v[PAD.y];
-        var stop = Math.round(complexity * 2);
-        var left = 100 / 6 + stop * (100 / 3);
+        var p = ui.pad;
+        var value = {};
+        value[PAD.x] = snapComplexity(Number(v[PAD.x]) || 0);
+        value[PAD.y] = snapLoudness(v[PAD.y] === undefined || v[PAD.y] === null ? 0.5 : Number(v[PAD.y]));
+        p.value = value;
+        var d = (ui.clip && ui.clip.drums) || {};
+        var i18n = root.MatSynth && root.MatSynth.i18n;
+        var lab = padLabels(padInfo, d.style, d.drummer, ui.bpb, value, tx, i18n && i18n.has);
+        var left = (lab.rung + 0.5) / RUNGS * 100, top = (1 - (lab.level + 0.5) / LOUD_STEPS) * 100;
         p.puck.style.left = left + '%';
-        p.puck.style.top = (100 - y) + '%';
+        p.puck.style.top = top + '%';
         p.gx.style.left = left + '%';
-        p.gy.style.top = (100 - y) + '%';
-        p.stops.forEach(function (item, i) { item.classList.toggle('is-active', i === stop); });
-        p.nums.x.textContent = x + '%';
-        p.nums.y.textContent = y + '%';
-        var text = tx('drummer.pad_valori', { complessita: x, forza: y });
+        p.gy.style.top = top + '%';
+        p.stops.forEach(function (item) {
+            var x = Number(item.dataset.x), y = Number(item.dataset.y);
+            item.classList.toggle('is-active', x === lab.rung && y === lab.level);
+            item.classList.toggle('is-line', (x === lab.rung) !== (y === lab.level));
+        });
+        p.nums.x.textContent = (lab.rung + 1) + '/' + RUNGS;
+        p.nums.y.textContent = LOUD_NAMES[lab.level];
+        p.capCx.textContent = lab.complexity;
+        p.capLd.textContent = lab.loudness;
+        // Cambio di punto (o di stile e batterista): il pad e la scritta si accendono, cosi' si vede che e' cambiato.
+        var key = [d.style, d.drummer, lab.rung, lab.level].join('|');
+        if (p.key !== null && p.key !== key) {
+            [p.el, p.caption].forEach(function (node) {
+                node.classList.remove('is-changed');
+                void node.offsetWidth;                      // riparte l'animazione anche se era gia' accesa
+                node.classList.add('is-changed');
+            });
+        }
+        p.key = key;
+        var text = tx('drummer.punto', { complessita: lab.complexity, forza: lab.loudness });
         p.read.setAttribute('aria-label', text);
         p.el.setAttribute('aria-valuetext', text);
     }

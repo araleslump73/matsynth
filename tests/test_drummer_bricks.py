@@ -31,26 +31,25 @@ class BrickMaterialTest(unittest.TestCase):
             for bricks, mode in (((2,), 'plain'), ((3, 2), 'plain'), ((4, 3), 'plain'), ((4, 4, 3), 'straight'),
                                  ((3,), 'compound'), ((4,), 'compound'), ((3, 2), 'compound')):
                 db = drum_db.style_db(style, sum(bricks), bricks=bricks, mode=mode)
-                self.assertEqual(len(db['levels']), 3)
+                self.assertEqual(len(db['ladder']), 6)
                 self.assertTrue(db['fills'], (style, bricks, mode))
-                for level in db['levels']:
-                    for groove in level:
-                        self.assertEqual(len(groove['hits']), groove['bars'])
-                        for bar in groove['hits']:
-                            self.assertTrue(bar)
-                            self.assertTrue(all(0 <= h[0] < sum(bricks) - 1e-9 for h in bar), (style, bricks))
+                for groove in db['ladder']:
+                    self.assertEqual(len(groove['hits']), groove['bars'])
+                    for bar in groove['hits']:
+                        self.assertTrue(bar)
+                        self.assertTrue(all(0 <= h[0] < sum(bricks) - 1e-9 for h in bar), (style, bricks))
                 self.assertTrue(all(f['beats'] <= sum(bricks) for f in db['fills']))
 
     def test_bricks_put_the_written_material_in_a_row(self):
         db = drum_db.style_db('rock', 5, bricks=(3, 2))
-        bar = db['levels'][1][0]['hits'][0]
+        bar = db['ladder'][0]['hits'][0]
         self.assertEqual(lanes_at(bar, 'k'), [0.0, 2.0, 3.0])       # 1-2-3 del groove in 4 + meta' groove
         self.assertEqual(lanes_at(bar, 's'), [1.0, 4.0])            # niente valzer (rullante sul 2 e sul 3)
         self.assertEqual(db['grid'], 4)
         self.assertEqual(db['swing_unit'], P.STYLES['rock']['swing_unit'])
 
-    def backbeat(self, style, bricks, mode='straight', level=1):
-        bar = drum_db.style_db(style, sum(bricks), bricks=bricks, mode=mode)['levels'][level][0]['hits'][0]
+    def backbeat(self, style, bricks, mode='straight', rung=0):
+        bar = drum_db.style_db(style, sum(bricks), bricks=bricks, mode=mode)['ladder'][rung]['hits'][0]
         return lanes_at(bar, 'k'), lanes_at(bar, 's')
 
     def test_eighth_meters_play_the_groove_at_its_own_speed(self):
@@ -65,16 +64,17 @@ class BrickMaterialTest(unittest.TestCase):
             self.assertEqual(self.backbeat('rock', bricks), want, bricks)
 
     def test_eighth_meters_keep_the_hats_on_every_eighth(self):
-        bar = drum_db.style_db('rock', 7, bricks=(4, 3), mode='straight')['levels'][1][0]['hits'][0]
+        bar = drum_db.style_db('rock', 7, bricks=(4, 3), mode='straight')['ladder'][0]['hits'][0]
         self.assertEqual(lanes_at(bar, 'h'), [float(i) for i in range(7)])
 
     def test_styles_sound_different_in_seven_eight(self):
+        # Al gradino 0 l'essenziale e' simile in molti stili dritti (cassa, rullante, ottavi): dal 3 ognuno ha il suo.
         prints = set()
         for style in P.STYLES:
-            bar = drum_db.style_db(style, 7, bricks=(4, 3), mode='straight')['levels'][1][0]['hits'][0]
+            bar = drum_db.style_db(style, 7, bricks=(4, 3), mode='straight')['ladder'][3]['hits'][0]
             prints.add(tuple(sorted((round(h[0], 3), h[1]) for h in bar)))
         self.assertGreaterEqual(len(prints), len(P.STYLES) - 1)
-        funk = drum_db.style_db('funk', 7, bricks=(4, 3), mode='straight')['levels'][1][1]['hits'][0]
+        funk = drum_db.style_db('funk', 7, bricks=(4, 3), mode='straight')['ladder'][5]['hits'][0]
         self.assertTrue(any(h[1] in ('k', 's') and h[0] % 1 for h in funk))   # sedicesimi del funk
 
     def test_seven_four_is_not_a_waltz(self):
@@ -84,14 +84,14 @@ class BrickMaterialTest(unittest.TestCase):
 
     def test_twelve_eight_afro_plays_the_whole_bell_pattern(self):
         db = drum_db.style_db('afrobeat', 4, bricks=(4,), mode='compound')
-        bar = db['levels'][0][0]['hits'][0]
+        bar = db['ladder'][0]['hits'][0]
         eighths = [round(p * 3) for p in lanes_at(bar, 'b')]       # in terzine: 3 crome per movimento
         self.assertEqual(eighths, [0, 2, 4, 5, 7, 9, 11])
         self.assertEqual((db['grid'], db['swing_unit']), (3, None))
 
     def test_twelve_eight_shuffle_uses_the_written_triplet_groove(self):
         db = drum_db.style_db('blues', 4, bricks=(4,), mode='compound')
-        self.assertEqual(db['levels'], drum_db.style_db('blues', 4)['levels'])
+        self.assertEqual(db['ladder'], drum_db.style_db('blues', 4)['ladder'])
 
     def test_straight_eighths_have_no_swing(self):
         self.assertIsNone(drum_db.style_db('hiphop', 7, bricks=(4, 3), mode='straight')['swing_unit'])

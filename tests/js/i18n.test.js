@@ -67,11 +67,14 @@ test('ogni chiave usata nel codice e nei template esiste, e ogni chiave del file
     for (const m of all.matchAll(/\btx\(\s*'([a-z0-9_.]+)'/g)) wanted.add(m[1]);
     for (const m of all.matchAll(/[?:]\s*'([a-z][a-z0-9_]*\.[a-z0-9_]+)'/g)) wanted.add(m[1]);
     for (const m of all.matchAll(/\bt\('([a-z0-9_.]+)'/g)) wanted.add(m[1]);
-    const missing = [...wanted].filter(k => !NOT_KEYS.has(k) && !(k in IT) && !((k + '.one') in IT));
+    // Chiavi composte ('drummer.lab.' + etichetta che arriva dal Pi): il prefisso da solo non e' una chiave.
+    const missing = [...wanted].filter(k => !NOT_KEYS.has(k) && !/[._]$/.test(k) && !(k in IT) && !((k + '.one') in IT));
     assert.deepEqual(missing, [], 'chiavi usate ma assenti da it.json');
     const base = (k) => k.replace(/\.(one|other)$/, '');
     // amsynth_panel.js compone le chiavi ('amsynth.g_' + gruppo, 'amsynth.c_' + comando): non compaiono per intero
-    const unused = Object.keys(IT).filter(k => !/^amsynth\.[gc]_/.test(k) && !all.includes("'" + base(k) + "'"));
+    // e studio_drums.js le scritte del pad ('drummer.lab.' + gradino, 'drummer.pezzo_' + pezzo, 'drummer.backbeat_' + lane)
+    const composed = /^amsynth\.[gc]_|^drummer\.(lab\.|pezzo_|backbeat_)/;
+    const unused = Object.keys(IT).filter(k => !composed.test(k) && !all.includes("'" + base(k) + "'"));
     assert.deepEqual(unused, [], 'chiavi in it.json che nessuno usa');
 });
 

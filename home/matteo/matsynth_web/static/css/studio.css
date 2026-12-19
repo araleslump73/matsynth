@@ -691,6 +691,9 @@ body:not([data-view="studio"]) #st-score-btn { display: none; }
 .st-dr-card-sara { --av: #ff7a45; }
 .st-dr-card-luca { --av: #b57bff; }
 .st-dr-card-anna { --av: #4cd99a; }
+.st-dr-card-nico { --av: #ffd166; }
+/* Cinque batteristi su due colonne: l'ultimo prende tutta la riga. */
+.st-dr-cards > .st-dr-card:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .st-dr-avatar {
     display: flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 50%;
     background: radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.35), transparent 55%), var(--av);
@@ -715,7 +718,7 @@ body:not([data-view="studio"]) #st-score-btn { display: none; }
 .st-dr-card:focus-visible { outline: none; box-shadow: var(--ms-focus); }
 .st-dr-card:disabled { opacity: 0.5; cursor: not-allowed; }
 
-/* Pad: tre scatti per la complessita', forza continua; il mirino indica la posizione attiva. */
+/* Pad: griglia di punti, 6 gradini di complessita' x 5 di forza (pp..ff); il pallino scatta al punto e il cambio si accende. */
 .st-dr-padwrap { display: flex; flex-direction: column; gap: 8px; }
 .st-dr-pad {
     position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 190px; box-sizing: border-box; overflow: hidden;
@@ -734,11 +737,35 @@ body:not([data-view="studio"]) #st-score-btn { display: none; }
 .st-dr-guide { position: absolute; pointer-events: none; background: rgba(0, 212, 255, 0.28); }
 .st-dr-guide-x { top: 0; bottom: 0; left: 50%; width: 1px; }
 .st-dr-guide-y { left: 0; right: 0; top: 50%; height: 1px; }
+.st-dr-pad { background-size: 0 0, auto, auto, auto; }   /* i puntini fitti lasciano il posto ai 30 punti veri */
+.st-dr-guide-x, .st-dr-guide-y, .st-dr-puck { transition: left 0.16s cubic-bezier(.3, 1.4, .5, 1), top 0.16s cubic-bezier(.3, 1.4, .5, 1); }
 .st-dr-stop {
-    position: absolute; top: 50%; width: 5px; height: 5px; border-radius: 50%; transform: translate(-50%, -50%);
-    background: rgba(0, 212, 255, 0.55); box-shadow: 0 0 8px rgba(0, 212, 255, 0.35); pointer-events: none;
+    position: absolute; width: 7px; height: 7px; border-radius: 50%; transform: translate(-50%, -50%);
+    background: rgba(0, 212, 255, 0.38); box-shadow: 0 0 6px rgba(0, 212, 255, 0.25); pointer-events: none;
+    transition: background 0.2s, box-shadow 0.2s, transform 0.2s;
 }
-.st-dr-stop.is-active { background: #fff; box-shadow: 0 0 10px rgba(0, 212, 255, 0.9); }
+.st-dr-stop.is-line { background: rgba(0, 212, 255, 0.75); transform: translate(-50%, -50%) scale(1.25); }
+.st-dr-stop.is-active { background: #fff; box-shadow: 0 0 12px rgba(0, 212, 255, 0.95); }
+@keyframes st-dr-pad-flash {
+    0% { box-shadow: inset 0 0 0 1px rgba(0, 212, 255, 0.9), 0 0 22px rgba(0, 212, 255, 0.55); }
+    100% { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), inset 0 -20px 40px rgba(0, 0, 0, 0.35); }
+}
+@keyframes st-dr-puck-pop { 0% { transform: scale(1.35); } 60% { transform: scale(0.92); } 100% { transform: scale(1); } }
+@keyframes st-dr-cap-in { 0% { opacity: 0.2; transform: translateY(4px); filter: drop-shadow(0 0 0 transparent); }
+    40% { filter: drop-shadow(0 0 8px rgba(0, 212, 255, 0.8)); } 100% { opacity: 1; transform: none; } }
+.st-dr-pad.is-changed { animation: st-dr-pad-flash 0.5s ease-out; }
+.st-dr-pad.is-changed .st-dr-puck { animation: st-dr-puck-pop 0.32s ease-out; }
+.st-dr-caption.is-changed > span { animation: st-dr-cap-in 0.38s ease-out; }
+.st-dr-caption {
+    display: flex; flex-direction: column; gap: 1px; min-height: 38px; padding: 5px 12px; box-sizing: border-box;
+    border: 1px solid #245a6e; border-radius: 10px; background: linear-gradient(90deg, rgba(0, 212, 255, 0.12), transparent 75%), var(--dr-panel);
+}
+.st-dr-cap-cx { font-size: 0.9rem; font-weight: 800; color: #fff; }
+.st-dr-cap-ld { font-size: 0.72rem; font-weight: 700; color: var(--ms-accent); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.st-dr-cap-cx, .st-dr-cap-ld { display: block; }
+@media (prefers-reduced-motion: reduce) {
+    .st-dr-pad.is-changed, .st-dr-pad.is-changed .st-dr-puck, .st-dr-caption.is-changed > span { animation: none; }
+}
 .st-dr-axis {
     position: absolute; padding: 2px 6px; border-radius: 6px; background: rgba(12, 14, 24, 0.7);
     font-size: 0.62rem; font-weight: 800; letter-spacing: 0.8px; text-transform: uppercase; color: var(--ms-text-dim); pointer-events: none;
@@ -863,7 +890,8 @@ body:not([data-view="studio"]) #st-score-btn { display: none; }
     .st-drums { display: grid; grid-template-columns: 1fr 1fr; column-gap: 20px; row-gap: 16px; align-items: start; }
     .st-drums > .st-dr-head, .st-drums > .st-dr-who, .st-drums > .st-dr-more, .st-drums > .st-dr-actions,
     .st-drums > .st-dr-meter-note, .st-drums > .st-dr-lock-note { grid-column: 1 / -1; }
-    .st-dr-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .st-dr-cards { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    .st-dr-cards > .st-dr-card:last-child:nth-child(odd) { grid-column: auto; }
     .st-dr-pad { height: 150px; }
 }
 

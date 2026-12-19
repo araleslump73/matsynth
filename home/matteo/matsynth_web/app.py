@@ -3757,7 +3757,7 @@ def daw_drummer_options():
     """Cosa si puo' scegliere per una clip batterista."""
     styles = [dict(drum_db.catalog(k), id=k, drummer=drum_patterns.STYLES[k]['drummer']) for k in drummer.STYLES]
     return jsonify(ok(styles=styles, drummers=list(drummer.DRUMMERS), intros=list(drummer.INTROS),
-                      endings=list(drummer.ENDINGS), kit=list(drummer.KIT_PARTS))), 200
+                      endings=list(drummer.ENDINGS), kit=list(drummer.KIT_PARTS), pad=drummer.pad_info())), 200
 
 
 @app.route('/api/daw/drummer/track', methods=['POST'])

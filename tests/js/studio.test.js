@@ -524,12 +524,12 @@ test('menu batterista: nome, carattere e stili; prima chi ha lo stile scelto', (
     const it = JSON.parse(fs.readFileSync(path.join(__dirname, '../../home/matteo/matsynth_web/static/lang/it.json'), 'utf8'));
     const t = (k, p) => String(it[k] || k).replace(/\{(\w+)\}/g, (m, n) => (p && n in p ? p[n] : m));
     const funk = drums.characterOptions('funk', t);
-    assert.deepEqual(funk.map(o => o[0]).sort(), ['anna', 'luca', 'marco', 'sara']);
-    assert.equal(funk[0][0], 'luca');
-    assert.match(funk[0][1], /^Luca, Funky \(Funk, /);
+    assert.deepEqual(funk.map(o => o[0]).sort(), ['anna', 'luca', 'marco', 'nico', 'sara']);
+    assert.equal(funk[0][0], 'anna');
+    assert.match(funk[0][1], /^Anna, Jazzista \(Funk, /);
     const rock = drums.characterOptions('rock', t);
-    assert.equal(rock[0][0], 'sara');
-    assert.equal(rock[0][1], 'Sara, Energico (Rock, Hard rock, Metal)');
+    assert.equal(rock[0][0], 'marco');
+    assert.equal(rock[0][1], 'Marco, Essenziale (Rock, Punk, Pop)');
     // Niente parentesi annidate dai nomi lunghi degli stili.
     drums.characterOptions('jazz', t).forEach(o => assert.ok((o[1].match(/\(/g) || []).length === 1, o[1]));
     // Ogni stile ha un batterista di base fra quelli del menu.
@@ -537,22 +537,43 @@ test('menu batterista: nome, carattere e stili; prima chi ha lo stile scelto', (
     drums.STYLES.forEach(st => assert.ok(names.includes(st[2]), st[0]));
     // Le schede "chi suona": stessi dati del menu, stella sul batterista di base dello stile.
     const sara = drums.characterInfo(drums.CHARACTERS.find(c => c[0] === 'sara'), t);
-    assert.deepEqual(sara, { id: 'sara', name: 'Sara', character: 'Energico', styles: ['Rock', 'Hard rock', 'Metal'] });
-    assert.equal(drums.baseDrummer('funk'), 'luca');
+    assert.deepEqual(sara, { id: 'sara', name: 'Sara', character: 'Virtuoso', styles: ['Hard rock', 'Metal'] });
+    assert.deepEqual(names, ['marco', 'nico', 'luca', 'sara', 'anna']);
+    assert.equal(drums.baseDrummer('funk'), 'anna');
     assert.equal(drums.baseDrummer('nessuno'), null);
 });
 
-test('pad del batterista: complessita a tre scatti, forza continua (alto = forte)', () => {
+test('pad del batterista: 6 gradini di complessita x 5 di forza, ogni punto la sua casella (alto = forte)', () => {
     const drums = require('../../home/matteo/matsynth_web/static/js/studio_drums.js');
-    assert.deepEqual(drums.padValue(0, 0, 200, 100), { complexity: 0, loudness: 1 });
-    assert.deepEqual(drums.padValue(200, 100, 200, 100), { complexity: 1, loudness: 0 });
-    assert.deepEqual(drums.padValue(100, 40, 200, 100), { complexity: 0.5, loudness: 0.6 });
-    assert.deepEqual(drums.padValue(40, 40, 200, 100), { complexity: 0, loudness: 0.6 });
-    assert.deepEqual(drums.padValue(150, 40, 200, 100), { complexity: 1, loudness: 0.6 });
-    assert.deepEqual(drums.padValue(65, 40, 200, 100), { complexity: 0, loudness: 0.6 });
-    assert.deepEqual(drums.padValue(135, 40, 200, 100), { complexity: 1, loudness: 0.6 });
-    assert.deepEqual(drums.padValue(-30, 250, 200, 100), { complexity: 0, loudness: 0 });     // dito fuori dal pad
-    assert.deepEqual(drums.padValue(1, 1, 0, 0), { complexity: 0.5, loudness: 0.5 });
+    assert.equal(drums.RUNGS, 6);
+    assert.equal(drums.LOUD_STEPS, 5);
+    assert.deepEqual(drums.padValue(0, 0, 600, 500), { complexity: 0, loudness: 1 });
+    assert.deepEqual(drums.padValue(600, 500, 600, 500), { complexity: 1, loudness: 0 });
+    assert.deepEqual(drums.padValue(250, 250, 600, 500), { complexity: 0.4, loudness: 0.5 });
+    assert.deepEqual(drums.padValue(199, 101, 600, 500), { complexity: 0.2, loudness: 0.75 });   // bordo delle caselle
+    assert.deepEqual(drums.padValue(201, 99, 600, 500), { complexity: 0.4, loudness: 1 });
+    assert.deepEqual(drums.padValue(-30, 900, 600, 500), { complexity: 0, loudness: 0 });       // dito fuori dal pad
+    assert.deepEqual(drums.padValue(1, 1, 0, 0), { complexity: 0.4, loudness: 0.5 });
+    // Tutti i 30 punti sono diversi e i valori salvati in continuo vanno al punto piu' vicino.
+    const seen = new Set();
+    for (let x = 0; x < 6; x++) for (let y = 0; y < 5; y++) seen.add(JSON.stringify(drums.padValue(x * 100 + 50, y * 100 + 50, 600, 500)));
+    assert.equal(seen.size, 30);
+    assert.equal(drums.snapComplexity(0.33), 0.4);
+    assert.equal(drums.snapComplexity(0.29), 0.2);
+    assert.equal(drums.snapLoudness(0.9), 1);
+    assert.equal(drums.snapLoudness(0.6), 0.5);
+    // Le scritte del punto: gradino dello stile (tradotto) e cosa entra/esce a quella forza.
+    const info = { rungs: { rock: ['essenziale', '+ cassa', 'variazione', '+ ghost', 'sedicesimi', 'pieno'] }, rungs3: {},
+        soft: { rock: 'x' }, loud: { marco: [{ time: 'h', crash: null, xstick: true }, {}, {}, {}, { time: 'r', crash: 2, xstick: false }] } };
+    const t = (k, p) => k + (p ? JSON.stringify(p) : ''), has = () => true;
+    const pp = drums.padLabels(info, 'rock', 'marco', 4, { complexity: 0, loudness: 0 }, t, has);
+    assert.equal(pp.complexity, 'drummer.lab.essenziale');
+    assert.equal(pp.loudness, 'pp · drummer.backbeat_x · drummer.pezzo_h');
+    const ff = drums.padLabels(info, 'rock', 'marco', 4, { complexity: 1, loudness: 1 }, t, has);
+    assert.equal(ff.complexity, 'drummer.lab.pieno');
+    assert.equal(ff.loudness, 'ff · drummer.pezzo_r · drummer.crash_ogni{"n":2}');
+    // Senza le informazioni dal Pi: gradino n di 6.
+    assert.equal(drums.padLabels(null, 'rock', 'marco', 4, { complexity: 0.6, loudness: 0.5 }, t, has).complexity, 'drummer.gradino{"n":4,"tot":6}');
     assert.equal(drums.swingAvailable('rock'), true);
     assert.equal(drums.swingAvailable('jazz'), false);
     // Ogni slider ha la sua impostazione e non c'e' due volte.

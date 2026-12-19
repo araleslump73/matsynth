@@ -42,9 +42,9 @@ class DrummerClipTest(unittest.TestCase):
         self.assertTrue(self.daw.track_active[CH])
 
     def test_change_then_undo_restores_settings_and_notes(self):
-        cid = self.make(loudness=0.3)
+        cid = self.make(loudness=0.25)
         before_events, before = list(self.daw.tracks[CH]), clip_of(self.daw, cid)['drums']
-        self.daw.set_drum_clip(CH, cid, drums={'loudness': 0.9, 'kit': {'toms': False}})
+        self.daw.set_drum_clip(CH, cid, drums={'loudness': 1.0, 'kit': {'toms': False}})
         self.assertNotEqual(self.daw.tracks[CH], before_events)
         self.assertFalse(clip_of(self.daw, cid)['drums']['kit']['toms'])
         self.assertTrue(clip_of(self.daw, cid)['drums']['kit']['kick_snare'])
@@ -52,34 +52,34 @@ class DrummerClipTest(unittest.TestCase):
         self.assertEqual(clip_of(self.daw, cid)['drums'], before)
         self.assertEqual(self.daw.tracks[CH], before_events)
         self.assertTrue(self.daw.redo())
-        self.assertEqual(clip_of(self.daw, cid)['drums']['loudness'], 0.9)
+        self.assertEqual(clip_of(self.daw, cid)['drums']['loudness'], 1.0)
 
     def test_each_clip_keeps_its_own_settings(self):
-        first, second = self.make(0, 16, style='rock', loudness=0.3), self.make(16, 32, style='jazz', loudness=0.9)
+        first, second = self.make(0, 16, style='rock', loudness=0.25), self.make(16, 32, style='jazz', loudness=1.0)
         self.daw.set_drum_clip(CH, second, drums={'complexity': 0.8, 'pace': 'double', 'kit': {'toms': False}})
         a, b = clip_of(self.daw, first)['drums'], clip_of(self.daw, second)['drums']
-        self.assertEqual((a['style'], a['loudness']), ('rock', 0.3))
-        self.assertEqual((b['style'], b['loudness'], b['complexity'], b['pace']), ('jazz', 0.9, 0.8, 'double'))
+        self.assertEqual((a['style'], a['loudness']), ('rock', 0.25))
+        self.assertEqual((b['style'], b['loudness'], b['complexity'], b['pace']), ('jazz', 1.0, 0.8, 'double'))
         self.assertTrue(a['kit']['toms'])
         self.assertFalse(b['kit']['toms'])
         self.assertNotEqual(a['complexity'], 0.8)
 
     def test_cymbal_volume_applies_to_the_whole_track(self):
-        first, second = self.make(0, 16), self.make(16, 32, loudness=0.9)
+        first, second = self.make(0, 16), self.make(16, 32, loudness=1.0)
         self.daw.set_drum_clip(CH, first, drums={'cymbals': 0.4})
         self.assertEqual([c['drums']['cymbals'] for c in self.daw.get_clips(CH)], [0.4, 0.4])
-        self.assertEqual(clip_of(self.daw, second)['drums']['loudness'], 0.9)
+        self.assertEqual(clip_of(self.daw, second)['drums']['loudness'], 1.0)
         self.assertEqual(clip_of(self.daw, self.make(32, 48))['drums']['cymbals'], 0.4)
         self.assertTrue(self.daw.undo())
         self.assertTrue(self.daw.undo())
         self.assertEqual([c['drums']['cymbals'] for c in self.daw.get_clips(CH)], [0.8, 0.8])
 
     def test_dynamics_applies_to_the_whole_track(self):
-        first, second = self.make(0, 16), self.make(16, 32, loudness=0.9)
+        first, second = self.make(0, 16), self.make(16, 32, loudness=1.0)
         self.daw.set_drum_clip(CH, first, drums={'dynamics': 0.2, 'cymbals': 0.4})
         self.assertEqual([(c['drums']['dynamics'], c['drums']['cymbals']) for c in self.daw.get_clips(CH)],
                          [(0.2, 0.4), (0.2, 0.4)])
-        self.assertEqual(clip_of(self.daw, second)['drums']['loudness'], 0.9)
+        self.assertEqual(clip_of(self.daw, second)['drums']['loudness'], 1.0)
         self.assertEqual(clip_of(self.daw, self.make(32, 48))['drums']['dynamics'], 0.2)
         self.assertTrue(self.daw.undo())
         self.assertTrue(self.daw.undo())
@@ -106,7 +106,7 @@ class DrummerClipTest(unittest.TestCase):
 
     def test_next_clip_with_pickup_takes_over_the_end_of_the_previous(self):
         verse = self.make(0, 32)
-        chorus = self.make(30, 48, loudness=0.9)
+        chorus = self.make(30, 48, loudness=1.0)
         self.assertTrue(all(b < 30 for b, _n, _v in hits(self.daw, verse)))
         self.assertEqual(clip_of(self.daw, verse)['end_beat'], 32.0)
         crash = [b for b, n, _v in hits(self.daw, chorus) if n == drummer.CRASH]
@@ -328,12 +328,12 @@ class LockedClipTest(unittest.TestCase):
         cid = self.make()
         self.lock(cid)
         kept = list(self.daw.tracks[CH])
-        for change in ({'drums': {'loudness': 0.9}}, {'reroll': True}, {'drums': {'cymbals': 0.2}}):
+        for change in ({'drums': {'loudness': 1.0}}, {'reroll': True}, {'drums': {'cymbals': 0.2}}):
             self.assertIsNone(self.daw.set_drum_clip(CH, cid, **change), change)
             self.assertEqual(self.daw.last_error['code'], 'DRUM_LOCKED')
         self.assertEqual(self.daw.tracks[CH], kept)
         self.lock(cid, False)
-        self.assertIsNotNone(self.daw.set_drum_clip(CH, cid, drums={'loudness': 0.9}), self.daw.last_error)
+        self.assertIsNotNone(self.daw.set_drum_clip(CH, cid, drums={'loudness': 1.0}), self.daw.last_error)
         # Bloccare e cambiare insieme no: le note non seguirebbero le impostazioni.
         self.assertIsNone(self.daw.set_drum_clip(CH, cid, drums={'locked': True, 'loudness': 0.2}))
         self.assertEqual(self.daw.last_error['code'], 'DRUM_LOCKED')
@@ -371,7 +371,7 @@ class LockedClipTest(unittest.TestCase):
         self.assertTrue(clip_of(self.daw, cid)['drums']['locked'])
 
     def test_neighbours_do_not_notice_the_lock(self):
-        first, second = self.make(0, 16), self.make(16, 32, loudness=0.9)
+        first, second = self.make(0, 16), self.make(16, 32, loudness=1.0)
         after = hits(self.daw, second)
         self.lock(first)
         self.assertEqual(hits(self.daw, second), after)
@@ -392,7 +392,7 @@ class LockedClipTest(unittest.TestCase):
         self.assertEqual(shifted(hits(self.daw, cid) + hits(self.daw, right), 0), shifted(kept, 8))
 
     def test_merge_with_a_locked_clip_stays_locked(self):
-        a, b = self.make(0, 16), self.make(16, 32, loudness=0.9)
+        a, b = self.make(0, 16), self.make(16, 32, loudness=1.0)
         self.lock(b)
         kept = sorted(hits(self.daw))
         merged = self.daw.merge_clips(CH, [a, b])['new_clip_id']
