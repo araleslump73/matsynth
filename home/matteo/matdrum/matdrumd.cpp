@@ -5,8 +5,10 @@
 //   matdrumd [--kits CARTELLA] [--client NOME] [--program N] [--jack-connect SX,DX]
 //
 // CARTELLA contiene una sottocartella per kit (kit.idx + samples.raw); Program Change N sceglie l'N-esimo kit in
-// ordine alfabetico. samples.raw si mappa in memoria (mmap): l'attacco di ogni colpo (kLockS) si blocca in RAM con
-// mlock, il resto sta nella cache di Linux e si puo' liberare.
+// ordine alfabetico. samples.raw si mappa in memoria (mmap) e si blocca tutto in RAM (mlock): il callback non deve mai
+// aspettare la SD. Con il solo attacco bloccato le code (piatti) si leggevano dal disco al primo colpo o dopo che Linux
+// le aveva tolte dalla cache: decine di xrun sul Pi. Per lo stesso motivo all'avvio mlockall blocca anche codice, pile
+// e la copia "applicata" della Statica, che altrimenti potrebbe finire nello swap.
 //
 // Strati di dinamica: ogni nota ha piu' registrazioni a forza diversa (strati); la velocity sceglie lo strato e
 // dentro lo strato regola il volume. Piu' colpi nello stesso strato = giro (mai lo stesso due volte di fila).
@@ -35,6 +37,7 @@
 //   05                tutto ai valori di fabbrica
 // Stato (per il pannello): /dev/shm/matdrum.state, riscritto dal thread principale ogni 100 ms (modalita', avanzamento
 // di Applica, riduzione di guadagno di gate e compressori, attivita' dei pezzi).
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -61,7 +64,6 @@ constexpr int kBus = 6;              // indice SysEx del bus del kit
 constexpr int kVoices = 24;          // colpi che suonano insieme
 constexpr int kSlots = 32;           // piu' qualche posto per i colpi che si spengono in dissolvenza
 constexpr int kMaxBlock = 1024;
-constexpr float kLockS = 0.1f;       // attacco bloccato in RAM (s)
 constexpr float kFadeS = 0.02f;     // dissolvenza di un colpo fermato (charlie chiuso, voce rubata)
 constexpr float kSwapFadeS = 0.03f;  // dissolvenza delle voci di un kit sostituito
 constexpr float kHold = 0.1f;        // silenzio prima di smettere di calcolare (s)
@@ -161,19 +163,9 @@ struct Kit {
             }
             hits[i].p = pcm + offs[i];
         }
-        const long page = sysconf(_SC_PAGESIZE);
-        size_t lockedBytes = 0; bool ok = true;
-        for (size_t i = 0; i < hits.size(); i++) {
-            size_t a = (size_t)offs[i] * 2, n = std::min<size_t>(hits[i].len, (size_t)(kLockS * rate)) * hits[i].ch * 2;
-            size_t a0 = a / page * page, n0 = (a + n - a0 + page - 1) / page * page;
-            if (a0 + n0 > bytes) n0 = bytes - a0;
-            madvise((char *)pcm + a0, n0, MADV_WILLNEED);
-            if (mlock((char *)pcm + a0, n0) == 0) lockedBytes += n0; else ok = false;
-        }
-        locked = lockedBytes > 0;
-        fprintf(stderr, "matdrumd: kit %s: %zu strati, %zu colpi, %.1f MB, attacchi in RAM %.1f MB%s\n", name.c_str(),
-                layers.size(), hits.size(), bytes / 1048576.0, lockedBytes / 1048576.0,
-                ok ? "" : " (mlock non riuscita per alcuni: limite memlock)");
+        locked = mlock(pcm, bytes) == 0;       // legge tutto adesso, fuori dal callback
+        fprintf(stderr, "matdrumd: kit %s: %zu strati, %zu colpi, %.1f MB%s\n", name.c_str(), layers.size(),
+                hits.size(), bytes / 1048576.0, locked ? " in RAM" : " (mlock non riuscita: limite memlock)");
         return true;
     }
 };
@@ -799,6 +791,8 @@ int main(int argc, char **argv) {
     g_k.dirs = listKits(root);
     if (g_k.dirs.empty()) { fprintf(stderr, "matdrumd: nessun kit in %s\n", root.c_str()); return 1; }
 
+    if (mlockall(MCL_CURRENT | MCL_FUTURE))
+        fprintf(stderr, "matdrumd: mlockall non riuscita (%s): possibili xrun\n", strerror(errno));
     g_client = jack_client_open(name.c_str(), JackNoStartServer, nullptr);
     if (!g_client) { fprintf(stderr, "matdrumd: JACK non raggiungibile\n"); return 1; }
     const char *pn[4] = {"out_l", "out_r", "rev_l", "rev_r"};

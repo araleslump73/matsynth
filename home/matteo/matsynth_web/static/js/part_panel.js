@@ -305,6 +305,9 @@
             var n = (s.bank_lsb || 0) * 128 + s.program + 1;
             return { name: s.name ? i18n.mugName(s.name) : tx('part_panel.preset') + n, detail: tx('part_panel.mug_73') + (s.bank_msb === 1 ? tx('part_panel.i_miei') : tx('part_panel.fabbrica')) + n };
         }
+        if (part.destination && part.destination.device_alias === 'matdrum') {     // il suono lo fa il kit, nella console
+            return { name: 'Matdrum', detail: tx('matdrum.sottotitolo') };
+        }
         if (isExternal(part)) {
             var bits = [];
             if (s.bank_msb !== null && s.bank_msb !== undefined) bits.push('MSB ' + s.bank_msb);

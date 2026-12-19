@@ -2232,7 +2232,7 @@
 }
 /* tasto "Console" nella striscia di Suona (si vede solo con la destinazione Matdrum) e sorgente della striscia */
 .lv-strip-src[data-src="matdrum"] { background: #2a1510; color: #fff; border: 2px solid #ff5a36; }
-.lv-md-open { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; margin: 4px 0; padding: 0 10px; cursor: pointer; font: inherit; font-size: 0.74rem; font-weight: 800; letter-spacing: 1px; text-transform: uppercase;
+.lv-md-open { display: flex; align-items: center; justify-content: center; gap: 5px; min-height: 44px; margin: 4px 0; padding: 0 6px; cursor: pointer; font: inherit; font-size: 0.7rem; font-weight: 800; letter-spacing: 0.5px; text-transform: uppercase; white-space: nowrap;
     color: #fff; border-radius: 8px; border: 1px solid #000; background: linear-gradient(180deg, #ff7a58, #b8361a); box-shadow: 0 2px 0 #3a0e04, 0 0 10px rgba(255, 90, 54, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.3); }
 .lv-md-open[hidden] { display: none; }
 .lv-md-open:focus-visible { outline: 2px solid #ffb09c; outline-offset: 2px; }
