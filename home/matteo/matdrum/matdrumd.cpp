@@ -719,7 +719,7 @@ static void goStatic() {
         b->parent = g_k.orig; g_k.orig->refs++;
         b->refs = 1; g_k.baked = b;
         play(b);
-    } else play(g_k.orig);            // niente da applicare: suona l'originale
+    } else { g_k.progress = 1.f; play(g_k.orig); }   // niente da applicare: suona l'originale
     unref(old);
 }
 
@@ -808,6 +808,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "matdrumd: ALSA seq non disponibile\n"); return 1;
     }
     snd_seq_set_client_name(g_seq, name.c_str());
+    // All'accensione il server manda tutta la configurazione (~100 SysEx) di colpo e il callback legge solo a ogni
+    // blocco: con i buffer di serie una parte si perderebbe.
+    snd_seq_set_client_pool_input(g_seq, 2000);
+    snd_seq_set_input_buffer_size(g_seq, 1 << 18);
     if (snd_seq_create_simple_port(g_seq, name.c_str(), SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_SUBS_WRITE,
                                    SND_SEQ_PORT_TYPE_MIDI_GENERIC | SND_SEQ_PORT_TYPE_APPLICATION) < 0) {
         fprintf(stderr, "matdrumd: porta ALSA non creata\n"); return 1;
