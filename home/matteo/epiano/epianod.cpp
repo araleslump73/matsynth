@@ -93,6 +93,11 @@ static int process(jack_nframes_t nframes, void *) {
     g_fx->setEventInput(seq);
     float *out[2] = {(float *)jack_port_get_buffer(g_out[0], nframes), (float *)jack_port_get_buffer(g_out[1], nframes)};
     g_fx->processReplacing(nullptr, out, (int32_t)nframes);
+    // -6,5 dB d'uscita, tarato il 2026-12-19 sul Pi contro FluidSynth (CC7 100, velocity 100: tools/engine_levels.py).
+    // Senza, il piano elettrico stava ~7 dB sopra gli altri motori e Autopan/Tremolo superavano il fondo scala.
+    // mda ePiano non ha un volume d'uscita da spostare: una moltiplicazione per campione, trascurabile.
+    static const float kOutTrim = 0.473f;
+    for (jack_nframes_t i = 0; i < nframes; i++) { out[0][i] *= kOutTrim; out[1][i] *= kOutTrim; }
     return 0;
 }
 

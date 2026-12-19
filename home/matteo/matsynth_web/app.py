@@ -84,6 +84,7 @@ import mug73_presets
 import midi_router
 import net_config
 import ui_lang
+import sys_load
 import project_store as ps
 from api_common import ok, err, ack_ok, ack_err, from_router_error
 from daw_recorder import MultiTrackDAW, DawError
@@ -1843,11 +1844,23 @@ def api_fx_meter(fx_id):
     return jsonify(ok(gr=fx_link.query_gr(fx_id) if inst['on'] else None))
 
 # Misuratori: un solo thread li legge da matfx e li spinge alle pagine iscritte (api.meter), solo finche' ce ne sono.
+# Sullo stesso giro viaggia il carico del Pi ('sys': CPU, memoria, temperatura, DSP e xrun di JACK) per l'indicatore
+# della barra alta e la Patchbay (api.sysWatch): si legge solo ogni `every` secondi, e spento non si legge ne' si manda.
 METER_S = 0.2
 METER_TTL = 3.0                               # la pagina rinnova ogni 2 s
+SYS_ID = 'sys'
 _meter_subs = {}                              # sid -> (ids, scadenza)
 _meter_lock = threading.Lock()
 _meter_task = None
+_sys_reader = sys_load.SysLoad()
+_sys_cfg = sys_load.normalize(get_last_state().get('sys_monitor'))
+_sys_next = 0.0                               # monotonic della prossima lettura del carico
+
+def _sys_values():
+    v = _sys_reader.read()
+    r = fx_link.query_load()                  # carico DSP di JACK e xrun, riportati da matfx (None se non risponde)
+    v['dsp'], v['xruns'] = (round(r[0], 1), int(r[1])) if r else (None, None)
+    return v
 
 def _meter_values(ids):
     comps = {i['id']: i for i in _fx_current_list() if i['type'] in ('comp', 'gate') and i['on']}
@@ -1860,8 +1873,9 @@ def _meter_values(ids):
     return out
 
 def _meter_push():
-    """Un giro: toglie le iscrizioni scadute e spedisce i valori. -> False se non c'e' piu' nessuno."""
-    global _meter_task
+    """Un giro: toglie le iscrizioni scadute e spedisce i valori. -> secondi fino al prossimo giro, None se non
+    c'e' piu' nessuno. Con solo il carico iscritto il thread dorme fino alla sua prossima lettura."""
+    global _meter_task, _sys_next
     with _meter_lock:
         now = time.monotonic()
         for sid, (_, until) in list(_meter_subs.items()):
@@ -1869,27 +1883,40 @@ def _meter_push():
                 del _meter_subs[sid]
         if not _meter_subs:
             _meter_task = None
-            return False
+            return None
         subs = [(sid, ids) for sid, (ids, _) in _meter_subs.items()]
-    values = _meter_values({i for _, ids in subs for i in ids})
+    wanted = {i for _, ids in subs for i in ids}
+    sys_due = SYS_ID in wanted and _sys_cfg['on'] and now >= _sys_next
+    values = _meter_values(wanted - {SYS_ID})
+    if sys_due:
+        values[SYS_ID] = _sys_values()
+        # la prima lettura della CPU non ha un valore (serve una differenza): la seconda arriva subito dopo
+        _sys_next = now + (0.5 if values[SYS_ID]['cpu'] is None else _sys_cfg['every'])
     for sid, ids in subs:
-        socketio.emit('meters', {i: values[i] for i in ids}, to=sid)
-    return True
+        msg = {i: values[i] for i in ids if i in values}
+        if msg:
+            socketio.emit('meters', msg, to=sid)
+    if wanted - {SYS_ID}:
+        return METER_S
+    return max(METER_S, min(1.0, _sys_next - time.monotonic()))   # 1 s al massimo: le iscrizioni scadono dopo 3
 
 def _meter_loop():
-    alive = True
-    while alive:
-        socketio.sleep(METER_S)
+    wait = METER_S
+    while wait is not None:
+        socketio.sleep(wait)
         try:
-            alive = _meter_push()
+            wait = _meter_push()
         except Exception as e:                # un giro andato male non ferma i misuratori
             print(f"[meters] {e}")
+            wait = METER_S
 
 @socketio.on('meters_sub')
 def on_meters_sub(data=None):
     global _meter_task
     ids = data.get('ids') if isinstance(data, dict) else None
     ids = [i for i in ids[:16] if isinstance(i, str)] if isinstance(ids, list) else []
+    if not _sys_cfg['on']:
+        ids = [i for i in ids if i != SYS_ID]  # indicatore spento: il carico non si legge e non parte
     with _meter_lock:
         if not ids:
             _meter_subs.pop(request.sid, None)
@@ -1897,6 +1924,36 @@ def on_meters_sub(data=None):
         _meter_subs[request.sid] = (ids, time.monotonic() + METER_TTL)
         if _meter_task is None:
             _meter_task = socketio.start_background_task(_meter_loop)
+
+# Impostazioni > Audio e hardware > Carico del Pi: acceso/spento e ogni quanti secondi. Il cambio va a tutte le pagine.
+@app.route('/api/sys_monitor', methods=['GET'])
+def api_sys_monitor_get():
+    return jsonify(ok(**_sys_cfg, choices=list(sys_load.EVERY_CHOICES)))
+
+@app.route('/api/sys_monitor', methods=['POST'])
+def api_sys_monitor_set():
+    global _sys_cfg, _sys_next
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _respond(err('BAD_REQUEST', 'atteso un oggetto {on, every}', {'field': 'sys_monitor'}))
+    if 'on' in data and not isinstance(data['on'], bool):
+        return _respond(err('BAD_REQUEST', 'on: true o false', {'field': 'on'}))
+    if 'every' in data and data['every'] not in sys_load.EVERY_CHOICES:
+        return _respond(err('BAD_REQUEST', 'every: ' + ', '.join(map(str, sys_load.EVERY_CHOICES)), {'field': 'every'}))
+    cfg = sys_load.normalize({**_sys_cfg, **{k: data[k] for k in ('on', 'every') if k in data}})
+    with _meter_lock:
+        _sys_cfg = cfg
+        _sys_next = 0.0                       # nuova frequenza: la prossima lettura parte subito
+        if not cfg['on']:                     # spento: via il carico dalle iscrizioni gia' attive
+            for sid, (ids, until) in list(_meter_subs.items()):
+                rest = [i for i in ids if i != SYS_ID]
+                if rest:
+                    _meter_subs[sid] = (rest, until)
+                else:
+                    del _meter_subs[sid]
+    save_state('sys_monitor', cfg)
+    socketio.emit('sys_monitor', cfg)
+    return jsonify(ok(**cfg))
 
 @app.route('/api/fx/<fx_id>', methods=['DELETE'])
 def api_fx_delete(fx_id):

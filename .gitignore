@@ -154,3 +154,6 @@ home/matteo/dx7/.dexed-src/
 
 # Grafo per agenti (graphify) — generato, non versionato
 graphify-out/
+
+# impronta dei sorgenti dell'ultima compilazione (deploy-pi.sh)
+.build-src.sha256

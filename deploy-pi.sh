@@ -1,71 +1,214 @@
 #!/bin/bash
-# Deploy non interattivo di MatSynth sul Pi: copia la cartella web, riavvia il servizio, verifica che risponda.
-#   ./deploy-pi.sh              copia tutto + riavvia
-#   ./deploy-pi.sh --no-restart copia soltanto (basta per i soli file statici: js/css/html)
-#   ./deploy-pi.sh --dry-run    mostra cosa verrebbe copiato
-#   ./deploy-pi.sh -h|--help    mostra questo aiuto
+# Deploy completo e non interattivo di MatSynth sul Pi: dopo questo script il Pi ha TUTTA l'app di questo PC.
+#   1. ricompila i motori il cui sorgente e' cambiato dall'ultima compilazione (Docker; vedi ENGINES)
+#   2. controlla la sintassi Python e che sul Pi ci siano i moduli Python che servono
+#   3. copia home/matteo/ -> /home/matteo/ (web, motori, startfluid.sh, script), solo i file cambiati, senza sorgenti C
+#   4. installa i file di sistema cambiati (regola udev, servizio rete, aiutanti in /usr/local/sbin)
+#   5. riavvia matsynth.service (solo se e' cambiato qualcosa), attende HTTP 200 e verifica che Pi e PC coincidano
+#
+#   ./deploy-pi.sh                   tutto
+#   ./deploy-pi.sh --no-restart      copia senza riavviare (basta per js/css/html/lang)
+#   ./deploy-pi.sh --no-build        non ricompila: copia i binari come sono (avvisa se qualcuno e' vecchio)
+#   ./deploy-pi.sh --force-restart   riavvia anche se non e' cambiato niente
+#   ./deploy-pi.sh --dry-run         mostra cosa verrebbe ricompilato e copiato, senza toccare niente
 # Variabili: PI_HOST (default matteo@matsynth), PI_KEY (default ~/.ssh/id_matsynth)
+#
+# Non copia mai: dati dell'utente sul Pi (progetti, preset, last_state.json...: nessun file sul Pi viene cancellato),
+# SoundFont e kit di batteria (/usr/share/sounds/sf2, non sono nel repo), pacchetti apt.
 set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Uso: deploy-pi.sh [--no-restart] [--dry-run] [-h|--help]
+Uso: deploy-pi.sh [--no-restart] [--no-build] [--force-restart] [--dry-run] [-h|--help]
 
-Copia home/matteo/matsynth_web sul Pi, riavvia matsynth.service e attende HTTP 200.
+Aggiorna tutta MatSynth sul Pi: ricompila i motori cambiati, copia web + motori + script,
+installa i file di sistema cambiati, riavvia matsynth.service e verifica.
 
 Opzioni:
-  --no-restart  copia soltanto, senza riavvio (basta per js/css/html/lang;
-                il riavvio cancella la sessione Studio non salvata)
-  --dry-run     elenca i file che verrebbero copiati, senza toccare il Pi
-  -h, --help    mostra questo aiuto
+  --no-restart     copia soltanto, senza riavvio (basta per js/css/html/lang;
+                   il riavvio cancella la sessione Studio non salvata)
+  --no-build       non ricompila i motori: copia i binari presenti (avvisa se sono vecchi)
+  --force-restart  riavvia anche se sul Pi era gia' tutto aggiornato
+  --dry-run        elenca cosa verrebbe ricompilato e copiato, senza toccare niente
+  -h, --help       mostra questo aiuto
 
 Variabili:
   PI_HOST       utente@host del Pi (default matteo@matsynth; usa il nome, non l'IP)
   PI_KEY        chiave SSH (default ~/.ssh/id_matsynth)
-
-Non copia i binari C (matfx, matape...) ne' startfluid.sh: vedi docs.
 EOF
 }
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SRC="$HERE/home/matteo/matsynth_web"
-DEST="/home/matteo/matsynth_web"
+SRC="$HERE/home/matteo"
+DEST="/home/matteo"
 HOST="${PI_HOST:-matteo@matsynth}"
 KEY="${PI_KEY:-$HOME/.ssh/id_matsynth}"
 SSH_OPTS=(-i "$KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=8)
+RSH="ssh ${SSH_OPTS[*]}"
+pi() { ssh "${SSH_OPTS[@]}" "$HOST" "$@"; }
 
-RESTART=1; DRY=0
+RESTART=1; BUILD=1; FORCE_RESTART=0; DRY=0
 for a in "$@"; do
   case "$a" in
     --no-restart) RESTART=0 ;;
+    --no-build) BUILD=0 ;;
+    --force-restart) FORCE_RESTART=1 ;;
     --dry-run) DRY=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Opzione sconosciuta: $a" >&2; usage >&2; exit 2 ;;
   esac
 done
 
-[ -d "$SRC" ] || { echo "Cartella non trovata: $SRC" >&2; exit 1; }
-ssh "${SSH_OPTS[@]}" "$HOST" true || { echo "SSH verso $HOST non riuscito (chiave: $KEY)" >&2; exit 1; }
+[ -d "$SRC/matsynth_web" ] || { echo "Cartella non trovata: $SRC/matsynth_web" >&2; exit 1; }
+pi true || { echo "SSH verso $HOST non riuscito (chiave: $KEY)" >&2; exit 1; }
 
-EXCLUDES=(--exclude=__pycache__ --exclude='*.pyc' --exclude=.git --exclude=last_state.json)
+# ---------------------------------------------------------------------------------------------------------------
+# 1. Motori: cartella | binari prodotti | sorgenti (relativi alla cartella). Un motore e' "vecchio" se l'impronta
+#    dei sorgenti non e' quella dell'ultima compilazione (.build-src.sha256, scritta qui dopo ogni build riuscito).
+#    Senza impronta (primo giro) vale la data: vecchio se un sorgente e' piu' recente di un binario.
+#    guitard_flat non ha piu' una ricetta: si copia com'e'.
+ENGINES=(
+  "mateq|matfx matape matrec matlisten|*.c *.h build.sh Dockerfile"
+  "amsynth|amsynth amsynth_factory.bank|matsynth-light.patch build.sh Dockerfile"
+  "dx7|dx7d|dx7d.cpp dexed-patch.sh compat/*.h build.sh Dockerfile"
+  "epiano|epianod|epianod.cpp build.sh Dockerfile"
+  "guitar|guitard|guitard.cpp guitard_flat_engine.h build.sh Dockerfile"
+  "setbfree|setBfree|matsynth-volume.patch build.sh Dockerfile"
+  "solina|solinad|solinad.cpp build.sh Dockerfile"
+)
+STAMP=.build-src.sha256
+
+src_files() {  # $1 cartella, $2 pattern -> elenco ordinato dei sorgenti esistenti
+  ( cd "$SRC/$1" && for p in $2; do [ -f "$p" ] && echo "$p"; done | sort -u )
+}
+src_hash() { ( cd "$SRC/$1" && src_files "$1" "$2" | xargs -d '\n' sha256sum | sha256sum | cut -d' ' -f1 ); }
+
+engine_stale() {  # $1 cartella, $2 binari, $3 sorgenti -> 0 se da ricompilare
+  local d="$SRC/$1" b s
+  for b in $2; do [ -f "$d/$b" ] || return 0; done
+  if [ -f "$d/$STAMP" ]; then
+    [ "$(cat "$d/$STAMP")" != "$(src_hash "$1" "$3")" ]; return
+  fi
+  for b in $2; do
+    for s in $(src_files "$1" "$3"); do [ "$d/$s" -nt "$d/$b" ] && return 0; done
+  done
+  return 1
+}
+
+STALE=()
+for e in "${ENGINES[@]}"; do
+  IFS='|' read -r dir bins srcs <<<"$e"
+  if engine_stale "$dir" "$bins" "$srcs"; then
+    STALE+=("$e")
+  elif [ "$DRY" = 0 ] && [ ! -f "$SRC/$dir/$STAMP" ]; then
+    src_hash "$dir" "$srcs" > "$SRC/$dir/$STAMP"     # primo giro: binario gia' aggiornato, si fissa l'impronta
+  fi
+done
+
+if [ "${#STALE[@]}" -gt 0 ]; then
+  names="$(for e in "${STALE[@]}"; do echo -n "${e%%|*} "; done)"
+  if [ "$DRY" = 1 ]; then
+    echo "==> Da ricompilare: $names"
+  elif [ "$BUILD" = 0 ]; then
+    echo "ATTENZIONE: motori con sorgenti piu' nuovi del binario (copiati come sono, --no-build): $names" >&2
+  else
+    docker info >/dev/null 2>&1 || { echo "Docker non risponde: serve per ricompilare $names(oppure --no-build)" >&2; exit 1; }
+    for e in "${STALE[@]}"; do
+      IFS='|' read -r dir bins srcs <<<"$e"
+      echo "==> Compilo $dir ($bins)"
+      bash "$SRC/$dir/build.sh"
+      for b in $bins; do
+        case "$b" in *.bank) continue ;; esac
+        file "$SRC/$dir/$b" | grep -q 'ARM aarch64' || { echo "$dir/$b non e' un binario aarch64" >&2; exit 1; }
+      done
+      src_hash "$dir" "$srcs" > "$SRC/$dir/$STAMP"
+    done
+  fi
+else
+  echo "==> Motori gia' compilati dai sorgenti attuali"
+fi
+
+# ---------------------------------------------------------------------------------------------------------------
+# 2. Python: sintassi (qui) e moduli esterni (sul Pi, con lo stesso python3 di startfluid.sh)
+echo "==> Controllo Python"
+find "$SRC/matsynth_web" -name '*.py' -not -path '*/__pycache__/*' -print0 \
+  | xargs -0 python3 -c 'import ast, sys
+for f in sys.argv[1:]:
+    ast.parse(open(f, encoding="utf-8").read(), f)'
+pi '/usr/bin/python3 -c "import flask, flask_socketio, mido, rtmidi"' \
+  || { echo "Sul Pi manca un modulo Python (flask, flask_socketio, mido, rtmidi): installalo prima" >&2; exit 1; }
+
+# ---------------------------------------------------------------------------------------------------------------
+# 3. Copia. Niente --delete: sul Pi restano i dati dell'utente. Niente -p: i permessi li sistema il passo dopo
+#    (alcuni .sh nel repo non hanno il bit x). rsync scrive su un file temporaneo e lo rinomina: si possono
+#    sostituire anche i binari dei motori in esecuzione.
+RSYNC_OPTS=(-rlc --itemize-changes -e "$RSH"
+  --exclude=__pycache__ --exclude='*.pyc' --exclude=.git --exclude=venv
+  --exclude=last_state.json --exclude=midi_devices.json --exclude='*.log' --exclude='*.bak*'
+  --exclude='*.c' --exclude='*.cpp' --exclude='*.h' --exclude='*.patch' --exclude=Dockerfile --exclude=build.sh
+  --exclude="$STAMP" --exclude=.dexed-src --exclude=compat --exclude=dexed-patch.sh
+  --exclude='*_selftest' --exclude='bench*' --exclude=amsynth/home)
+CHANGES="$(rsync -n "${RSYNC_OPTS[@]}" "$SRC/" "$HOST:$DEST/" | grep -v '^\.d' || true)"
+
 if [ "$DRY" = 1 ]; then
-  tar -C "$SRC" "${EXCLUDES[@]}" -cvf /dev/null . | head -200
+  if [ -n "$CHANGES" ]; then echo "==> Verrebbero copiati:"; echo "$CHANGES" | cut -c13-; else echo "==> Sul Pi e' gia' tutto aggiornato"; fi
   exit 0
 fi
 
-echo "==> Copio $SRC -> $HOST:$DEST"
-tar -C "$SRC" "${EXCLUDES[@]}" -cf - . | ssh "${SSH_OPTS[@]}" "$HOST" "tar -C '$DEST' -xf -"
-
-if [ "$RESTART" = 1 ]; then
-  echo "==> Riavvio matsynth.service"
-  ssh "${SSH_OPTS[@]}" "$HOST" "sudo systemctl restart matsynth.service"
-  PI_IP="$(ssh "${SSH_OPTS[@]}" "$HOST" "hostname -I | cut -d' ' -f1")"
-  for i in $(seq 1 30); do
-    code="$(curl -s -m 3 -o /dev/null -w '%{http_code}' "http://$PI_IP:5000/" || true)"
-    [ "$code" = 200 ] && { echo "==> Online (http://$PI_IP:5000/) dopo ~$((i*2))s"; exit 0; }
-    sleep 2
-  done
-  echo "Il servizio non risponde dopo 60 s: controlla 'journalctl -u matsynth -n 50' sul Pi" >&2
-  exit 1
+if [ -n "$CHANGES" ]; then
+  echo "==> Copio sul Pi:"; echo "$CHANGES" | cut -c13- | sed 's/^/    /'
+  rsync "${RSYNC_OPTS[@]}" "$SRC/" "$HOST:$DEST/" >/dev/null
+else
+  echo "==> Sul Pi i file erano gia' aggiornati"
 fi
-echo "==> Copiato (senza riavvio)"
+pi "cd '$DEST' && chmod 755 *.sh mateq/*.sh 2>/dev/null; chmod 755 mateq/matfx mateq/matape mateq/matrec mateq/matlisten \
+  amsynth/amsynth dx7/dx7d epiano/epianod guitar/guitard guitar/guitard_flat setbfree/setBfree solina/solinad 2>/dev/null; true"
+
+# ---------------------------------------------------------------------------------------------------------------
+# 4. File di sistema (come install_card.sh / install_network.sh): installati solo se diversi
+SYS_CHANGED="$(pi 'set -e; out=""
+inst() { cmp -s "$1" "$3" || { sudo install -m "$2" -o root -g root "$1" "$3"; out="$out $3"; }; }
+inst ~/90-matsynth-card.rules 644 /etc/udev/rules.d/90-matsynth-card.rules
+inst ~/matsynth-card.sh 755 /usr/local/sbin/matsynth-card
+inst ~/matsynth-net.sh 755 /usr/local/sbin/matsynth-net
+inst ~/matsynth-network.service 644 /etc/systemd/system/matsynth-network.service
+case "$out" in *rules*) sudo udevadm control --reload-rules ;; esac
+case "$out" in *.service*) sudo systemctl daemon-reload ;; esac
+echo "$out"')"
+[ -n "${SYS_CHANGED// /}" ] && echo "==> File di sistema aggiornati:$SYS_CHANGED"
+
+# ---------------------------------------------------------------------------------------------------------------
+# 5. Verifica: dopo la copia il Pi deve coincidere con il PC
+LEFT="$(rsync -n "${RSYNC_OPTS[@]}" "$SRC/" "$HOST:$DEST/" | grep -v '^\.d' || true)"
+[ -z "$LEFT" ] || { echo "Dopo la copia sul Pi restano differenze:" >&2; echo "$LEFT" >&2; exit 1; }
+
+# Basta un file non statico cambiato perche' serva il riavvio (Python, motori, startfluid.sh, script)
+NEEDS_RESTART="$(echo "$CHANGES" | cut -c13- | grep -vE '^matsynth_web/(static|templates)/' | grep -v '^$' || true)"
+[ -n "${SYS_CHANGED// /}" ] && NEEDS_RESTART="${NEEDS_RESTART}x"
+
+if [ "$RESTART" = 0 ]; then
+  if [ -n "$NEEDS_RESTART" ]; then
+    echo "ATTENZIONE: copiato senza riavvio, ma sono cambiati file che valgono solo dopo il riavvio di matsynth.service" >&2
+  fi
+  echo "==> Copiato (senza riavvio)"; exit 0
+fi
+if [ -z "$CHANGES" ] && [ -z "${SYS_CHANGED// /}" ] && [ "$FORCE_RESTART" = 0 ]; then
+  echo "==> Niente di cambiato: nessun riavvio (--force-restart per riavviare comunque)"; exit 0
+fi
+
+echo "==> Riavvio matsynth.service"
+pi "sudo systemctl restart matsynth.service"
+PI_IP="$(pi "hostname -I | cut -d' ' -f1")"
+for i in $(seq 1 30); do
+  code="$(curl -s -m 3 -o /dev/null -w '%{http_code}' "http://$PI_IP:5000/" || true)"
+  if [ "$code" = 200 ]; then
+    echo "==> Online (http://$PI_IP:5000/) dopo ~$((i*2))s"
+    # nessun processo deve girare su un binario sostituito (vuol dire che non e' stato riavviato)
+    OLD="$(pi 'for p in /proc/[0-9]*; do l=$(readlink $p/exe 2>/dev/null) || continue; case "$l" in /home/matteo/*"(deleted)") echo "  $l";; esac; done' || true)"
+    [ -z "$OLD" ] || { echo "ATTENZIONE: processi ancora sul binario vecchio:" >&2; echo "$OLD" >&2; }
+    exit 0
+  fi
+  sleep 2
+done
+echo "Il servizio non risponde dopo 60 s: controlla 'journalctl -u matsynth -n 50' sul Pi" >&2
+exit 1

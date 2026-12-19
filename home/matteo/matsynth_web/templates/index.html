@@ -26,6 +26,7 @@
     <link rel="stylesheet" href="/static/css/strum_editor.css">
     <link rel="stylesheet" href="/static/css/listen.css">
     <link rel="stylesheet" href="/static/css/engine_status.css">
+    <link rel="stylesheet" href="/static/css/sys_load.css">
     {# Testi della lingua scelta (Impostazioni > Lingua): window.MS_LANG e MS_STRINGS, letti da static/js/i18n.js. #}
     <script src="/lang.js?l={{ lang }}&amp;v={{ lang_version }}"></script>
     <script src="/static/vendor/socket.io/socket.io.min.js"></script>
@@ -113,6 +114,10 @@
                 <button type="button" class="st-btn st-icon ms-listen-btn" id="ms-listen-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="ms-listenpop" aria-pressed="false" aria-label="{{ t('listen.titolo') }}" title="{{ t('listen.titolo') }}">
                     <i class="fas fa-headphones" aria-hidden="true"></i><span class="ms-listen-wave" aria-hidden="true"><i></i><i></i><i></i></span>
                 </button>
+                {# Carico del Pi (sys_load.js): CPU, memoria, DSP di JACK; nascosto se spento in Impostazioni #}
+                <button type="button" class="st-btn ms-sys" id="ms-sys" aria-haspopup="dialog" aria-expanded="false" aria-controls="ms-syspop" data-tone="off" hidden>
+                    <span class="ms-sys-bars" aria-hidden="true"><i class="ms-sys-cpu"></i><i class="ms-sys-mem"></i><i class="ms-sys-dsp"></i></span><span class="ms-sys-num" aria-hidden="true">–</span>
+                </button>
                 <span id="ms-conn" class="ms-pill ms-conn" data-state="connecting" role="status" title="{{ t('shell.collegamento_a_matsynth') }}">
                     <span class="ms-dot" aria-hidden="true"></span><span id="ms-conn-text">{{ t('shell.connessione') }}</span>
                 </span>
@@ -155,6 +160,18 @@
             </div>
         </div>
         {# Popover del tempo: posizionato da studio.js sotto il suo pulsante (coordinate dello schermo) #}
+        <div id="ms-syspop" class="st-pop sl-pop" role="dialog" aria-labelledby="sl-title" hidden>
+            <div class="sl-head">
+                <div class="sl-icon" aria-hidden="true"><i class="fas fa-microchip"></i></div>
+                <div class="sl-title"><h3 id="sl-title">{{ t('sys.titolo') }}</h3><span class="sl-sub" id="sl-every"></span></div>
+            </div>
+            <div class="sl-rows" id="sl-rows" role="status" aria-live="off"></div>
+            <div class="sl-cores-wrap" id="sl-cores-wrap" hidden><p class="sl-label">{{ t('sys.core_titolo') }}</p><div class="sl-cores" id="sl-cores"></div></div>
+            <div class="sl-foot">
+                <span class="sl-xrun" id="sl-xrun" title="{{ t('sys.xrun_aiuto') }}"></span>
+                <button type="button" class="sl-set" id="sl-settings"><i class="fas fa-cog" aria-hidden="true"></i><span>{{ t('sys.impostazioni') }}</span></button>
+            </div>
+        </div>
         <div id="ms-listenpop" class="st-pop ls-pop" role="dialog" aria-labelledby="ls-title" hidden>
             <div class="ls-head">
                 <div class="ls-icon" aria-hidden="true"><i class="fas fa-headphones"></i></div>
@@ -300,6 +317,7 @@
     <script src="/static/js/live_audio.js"></script>
     <script src="/static/js/studio.js"></script>
     <script src="/static/js/listen.js" defer></script>
+    <script src="/static/js/sys_load.js" defer></script>
 <script src="/static/js/editor_model.js"></script>
 <script src="/static/js/auto_lane.js"></script>
 <script src="/static/js/midi_editor.js"></script>

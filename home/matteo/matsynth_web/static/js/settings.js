@@ -639,7 +639,53 @@
         }
 
         /* ── Scheda: Audio e hardware ───────────────────────────────────── */
+        /* Carico del Pi nella barra alta (sys_load.js): acceso/spento e ogni quanti secondi. Spento, il Pi non lo
+         * legge e non lo manda. Il server avvisa tutte le pagine aperte ('sys_monitor'). */
+        var SYS_EVERY = [1, 2, 5, 10];
+        function renderSysMonitor(host) {
+            var out = status();
+            var onBox = h('div', { class: 'sl-seg', role: 'group', 'aria-label': tx('sys.titolo') });
+            var everyBox = h('div', { class: 'sl-seg', role: 'group', 'aria-label': tx('sys.frequenza') });
+            var cur = null;
+            var onBtns = [[true, tx('sys.acceso')], [false, tx('sys.spento')]].map(function (d) {
+                var b = h('button', { type: 'button', class: 'sl-seg-btn', 'aria-pressed': 'false', text: d[1], disabled: true });
+                b.addEventListener('click', function () { send({ on: d[0] }); });
+                onBox.appendChild(b);
+                return [d[0], b];
+            });
+            var everyBtns = SYS_EVERY.map(function (n) {
+                var b = h('button', { type: 'button', class: 'sl-seg-btn', 'aria-pressed': 'false', text: tx('sys.secondi', { s: n }), disabled: true });
+                b.addEventListener('click', function () { send({ every: n }); });
+                everyBox.appendChild(b);
+                return [n, b];
+            });
+            var everyField = h('div', { class: 'ms-field' }, [h('span', { text: tx('sys.frequenza') }), everyBox]);
+            host.appendChild(card(tx('sys.titolo'), [note(tx('sys.nota')), onBox, everyField, out]));
+            function draw() {
+                onBtns.forEach(function (x) { x[1].setAttribute('aria-pressed', cur && cur.on === x[0] ? 'true' : 'false'); x[1].disabled = !cur; });
+                everyBtns.forEach(function (x) { x[1].setAttribute('aria-pressed', cur && cur.every === x[0] ? 'true' : 'false'); x[1].disabled = !cur || !cur.on; });
+                everyField.hidden = !!cur && !cur.on;
+            }
+            function send(body) {
+                if (!cur) return;
+                setStatus(out, 'busy', tx('sys.salvataggio'));
+                http.request('POST', '/api/sys_monitor', body).then(function (r) {
+                    if (!r.ok || !r.body) { setStatus(out, 'error', tx('sys.non_salvato') + errorText(r)); return; }
+                    cur = { on: r.body.on, every: r.body.every };
+                    setStatus(out, 'ok', tx(cur.on ? 'sys.salvato_acceso' : 'sys.salvato_spento', { s: cur.every }));
+                    draw();
+                });
+            }
+            draw();
+            http.request('GET', '/api/sys_monitor').then(function (r) {
+                if (!r.ok || !r.body || typeof r.body.on !== 'boolean') { setStatus(out, 'error', tx('sys.non_letto') + errorText(r)); return; }
+                cur = { on: r.body.on, every: r.body.every };
+                draw();
+            });
+        }
+
         function renderAudio(host, gen) {
+            renderSysMonitor(host);
             var out = status();
             var audioSel = h('select', { id: 'st-audio', class: 'ms-select', disabled: true }, [h('option', { text: tx('settings.ricerca_schede_audio') })]);
             var audioState = null;

@@ -1,6 +1,6 @@
 diff -ruN a/src/Effects/Distortion.cpp b/src/Effects/Distortion.cpp
---- a/src/Effects/Distortion.cpp	2026-12-17 20:53:35.330658867 +0100
-+++ b/src/Effects/Distortion.cpp	2026-12-17 20:53:35.351658928 +0100
+--- a/src/Effects/Distortion.cpp	2024-05-02 18:28:58.000000000 +0200
++++ b/src/Effects/Distortion.cpp	2026-12-19 09:28:22.242557135 +0100
 @@ -38,7 +38,8 @@
  		if(x<0) s=-1; else s=1;
  		x*=s;
@@ -12,8 +12,8 @@ diff -ruN a/src/Effects/Distortion.cpp b/src/Effects/Distortion.cpp
  	}
  }
 diff -ruN a/src/Effects/SoftLimiter.cpp b/src/Effects/SoftLimiter.cpp
---- a/src/Effects/SoftLimiter.cpp	2026-12-17 20:53:35.332658873 +0100
-+++ b/src/Effects/SoftLimiter.cpp	2026-12-17 20:53:35.351658928 +0100
+--- a/src/Effects/SoftLimiter.cpp	2024-05-02 18:28:58.000000000 +0200
++++ b/src/Effects/SoftLimiter.cpp	2026-12-19 09:28:22.242557135 +0100
 @@ -41,6 +41,8 @@
  {
  	double x;
@@ -33,9 +33,33 @@ diff -ruN a/src/Effects/SoftLimiter.cpp b/src/Effects/SoftLimiter.cpp
  			x = log(xpeak);
  			x -= thresh;
 diff -ruN a/src/VoiceAllocationUnit.cpp b/src/VoiceAllocationUnit.cpp
---- a/src/VoiceAllocationUnit.cpp	2026-12-17 20:53:35.333658875 +0100
-+++ b/src/VoiceAllocationUnit.cpp	2026-12-17 20:53:35.351658928 +0100
-@@ -324,7 +324,18 @@
+--- a/src/VoiceAllocationUnit.cpp	2024-05-02 18:28:58.000000000 +0200
++++ b/src/VoiceAllocationUnit.cpp	2026-12-19 10:45:38.430248898 +0100
+@@ -31,6 +31,14 @@
+ #include <iostream>
+ #include <math.h>
+ 
++// MatSynth: -22 dB d'uscita, tarato il 2026-12-19 sul Pi contro FluidSynth (CC7 100, velocity 100, RMS dei 50 ms piu'
++// forti di una nota tenuta, mediana di 6 preset: tools/engine_levels.py). Con riverbero a zero (dry = 1) il passaggio
++// del riverbero raddoppia il segnale e la legge (cc/127)^2 del volume lascia l'Amsynth molto sopra gli altri motori:
++// tanto che il limitatore d'uscita (soglia 0,9 su |L|+|R|) schiacciava gli accordi e le prime misure sottostimavano
++// lo scarto. Il trim va sul volume delle voci: il resto della catena e' lineare fino al limitatore, quindi costa zero
++// per campione.
++static const float kMatsynthOutTrim = 0.079f;
++
+ 
+ const unsigned kBufferSize = 1024;
+ 
+@@ -312,7 +320,7 @@
+ 				active[i] = false;
+ 			} else {
+ 				_voices[i]->SetPitchBend(mPitchBendValue);
+-				_voices[i]->ProcessSamplesMix (mBuffer, nframes, mMasterVol);
++				_voices[i]->ProcessSamplesMix (mBuffer, nframes, mMasterVol * kMatsynthOutTrim);
+ 			}
+ 		}
+ 	}
+@@ -324,7 +332,18 @@
  		r[i * stride] = mBuffer[i] * mPanGainRight;
  	}
  
@@ -56,8 +80,8 @@ diff -ruN a/src/VoiceAllocationUnit.cpp b/src/VoiceAllocationUnit.cpp
  }
  
 diff -ruN a/src/VoiceAllocationUnit.h b/src/VoiceAllocationUnit.h
---- a/src/VoiceAllocationUnit.h	2026-12-17 20:53:35.335658881 +0100
-+++ b/src/VoiceAllocationUnit.h	2026-12-17 20:53:35.351658928 +0100
+--- a/src/VoiceAllocationUnit.h	2024-05-02 18:28:58.000000000 +0200
++++ b/src/VoiceAllocationUnit.h	2026-12-19 09:28:22.242557135 +0100
 @@ -86,6 +86,7 @@
  	
  	SoftLimiter	*limiter;

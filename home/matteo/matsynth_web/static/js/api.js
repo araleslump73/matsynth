@@ -229,13 +229,20 @@
     function meterData(data) {
         if (!isObject(data)) return;
         Object.keys(data).forEach(function (id) {
+            if (id === 'sys') { sysFns.slice().forEach(function (fn) { fn(data.sys); }); return; }
             (meterWait[id] || []).splice(0).forEach(function (done) { done(data[id]); });
         });
     }
 
+    function meterBind(s) {
+        if (s && s !== meterSocket) { meterSocket = s; s.on('meters', meterData); }
+    }
+
     function meterSubscribe(s) {
         var now = Date.now();
-        var ids = Object.keys(meterSeen).filter(function (k) { return now - meterSeen[k] < METER_WAIT_MS; }).sort();
+        var ids = Object.keys(meterSeen).filter(function (k) { return now - meterSeen[k] < METER_WAIT_MS; });
+        if (sysFns.length) ids.push('sys');
+        ids.sort();
         var key = ids.join(',');
         if (key === meterSent && now - meterSentAt < METER_KEEP_MS) return;
         meterSent = key;
@@ -246,7 +253,7 @@
     function meter(id) {
         return new Promise(function (resolve) {
             var s = getSocket();
-            if (s && s !== meterSocket) { meterSocket = s; s.on('meters', meterData); }
+            meterBind(s);
             var list = meterWait[id] || (meterWait[id] = []);
             var timer = setTimeout(function () {
                 list.splice(list.indexOf(done), 1);
@@ -258,6 +265,37 @@
             meterSeen[id] = Date.now();
             if (s && s.connected) meterSubscribe(s);
         });
+    }
+
+    /* Carico del Pi (CPU, memoria, temperatura, DSP e xrun di JACK): fn(valori) a ogni lettura, ogni quanti secondi
+     * dice Impostazioni (il server lo legge solo finche' qualcuno guarda, e spento non manda niente).
+     * Viaggia sul giro dei misuratori: l'iscrizione si rinnova da qui ogni secondo finche' c'e' chi ascolta.
+     * -> funzione che smette di ascoltare. */
+    var sysFns = [], sysTimer = null;
+    function sysKeep() {
+        sysTimer = null;
+        var s = getSocket();
+        meterBind(s);
+        if (s && s.connected) meterSubscribe(s);
+        else meterSent = '';                          // riconnesso: la prossima volta si iscrive di nuovo
+        if (sysFns.length) sysTimer = setTimeout(sysKeep, 1000);
+    }
+    function sysWatch(fn) {
+        if (typeof fn !== 'function') return function () {};
+        sysFns.push(fn);
+        if (sysFns.length === 1) { meterSent = ''; if (sysTimer) clearTimeout(sysTimer); sysKeep(); }
+        var active = true;
+        return function stop() {
+            if (!active) return;
+            active = false;
+            sysFns.splice(sysFns.indexOf(fn), 1);
+            if (!sysFns.length) {
+                if (sysTimer) { clearTimeout(sysTimer); sysTimer = null; }
+                meterSent = '';
+                var s = getSocket();
+                if (s && s.connected) meterSubscribe(s);      // via subito 'sys' dall'iscrizione
+            }
+        };
     }
 
     /* Invio di un file grande, cosi' com'e', con avanzamento (fetch non lo da'). Nessun timeout: la durata
@@ -321,6 +359,7 @@
         upload: upload,
         emit: emit,
         meter: meter,
+        sysWatch: sysWatch,
         command: command,
         push: push,
         on: on,

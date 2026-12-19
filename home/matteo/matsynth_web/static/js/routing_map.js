@@ -739,8 +739,10 @@
             return m.label;
         }
 
-        // Carico DSP di JACK (jack_cpu_load, tutto il sistema audio) riportato da matfx (GET /api/fx/load): una lettura al disegno dell'intestazione, poi ogni 3 s solo a pannello visibile.
-        var cpuEl = null, cpuTimer = null, cpuLast = null, cpuX0 = null, cpuAt = 0;
+        // Carico DSP di JACK (jack_cpu_load, tutto il sistema audio) riportato da matfx: arriva col giro dei misuratori
+        // (api.sysWatch, lo stesso dell'indicatore nella barra alta) solo a pannello visibile. Se il carico e' spento in
+        // Impostazioni il Pi non lo manda e qui non compare.
+        var cpuEl = null, cpuStopWatch = null, cpuLast = null, cpuX0 = null;
         function cpuPaint() {
             if (!cpuEl) return;
             var l = cpuLast;
@@ -751,23 +753,15 @@
             cpuEl.textContent = tx('fxp.cpu_reale', { cpu: Math.round(l.cpu), xrun: l.xruns });
             cpuEl.className = 'pb-cpu' + (bad || l.cpu > 80 ? ' is-bad' : l.cpu > 60 ? ' is-warn' : '');
         }
-        function cpuFetch() {
-            cpuAt = Date.now();
-            http.request('GET', '/api/fx/load').then(function (r) {
-                var b = r && r.ok && r.body;
-                cpuLast = b && b.ok === true && typeof b.cpu === 'number' ? { cpu: b.cpu, xruns: b.xruns | 0 } : null;
+        function cpuStop() { if (cpuStopWatch) { cpuStopWatch(); cpuStopWatch = null; } }
+        function cpuStart() {
+            if (cpuStopWatch || panel.hidden || !http.sysWatch) return;
+            cpuStopWatch = http.sysWatch(function (v) {
+                if (panel.hidden || !cpuEl || !cpuEl.isConnected) { cpuStop(); return; }
+                cpuLast = v && typeof v.dsp === 'number' ? { cpu: v.dsp, xruns: v.xruns | 0 } : null;
                 cpuPaint();
             });
         }
-        // Niente setInterval nei moduli (static.test.js): un setTimeout che si riarma da solo finche' il pannello e' visibile.
-        function cpuStop() { if (cpuTimer) { clearTimeout(cpuTimer); cpuTimer = null; } }
-        function cpuTick() {
-            cpuTimer = null;
-            if (panel.hidden || !cpuEl || !cpuEl.isConnected) return;
-            cpuFetch();
-            cpuTimer = setTimeout(cpuTick, 3000);
-        }
-        function cpuStart() { if (!cpuTimer && !panel.hidden) cpuTimer = setTimeout(cpuTick, 3000); }
 
         // Scheda in alto: Patchbay | Mappa, e i comandi della patchbay.
         function header() {
@@ -842,7 +836,6 @@
                 cpuEl = h('span', { class: 'pb-cpu', role: 'status', hidden: 'hidden', title: tx('fxp.cpu_titolo') });
                 tools.appendChild(cpuEl);
                 cpuPaint();
-                if (Date.now() - cpuAt > 1000) cpuFetch();
                 cpuStart();
                 tools.appendChild(chainMenu());
                 var re = h('button', { type: 'button', class: 'pb-btn pb-btn-ghost', title: tx('patch.riordina'), 'aria-label': tx('patch.riordina') });

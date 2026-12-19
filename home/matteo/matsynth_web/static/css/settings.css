@@ -113,3 +113,14 @@
     .set-title { font-size: 1.2rem; margin-bottom: 12px; }
 }
 
+
+/* Carico del Pi (Audio e hardware): scelte a pulsanti affiancati, comode col dito */
+.sl-seg { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+.sl-seg-btn {
+    flex: 1 1 0; min-width: 64px; min-height: var(--ms-touch); padding: 0 12px; border-radius: var(--ms-radius);
+    background: var(--ms-surface-2); color: var(--ms-text); border: 1px solid var(--ms-border); font-weight: 700;
+    cursor: pointer; touch-action: manipulation; transition: border-color 0.2s, box-shadow 0.2s, color 0.2s;
+}
+.sl-seg-btn[aria-pressed="true"] { border-color: var(--ms-accent); color: #fff; box-shadow: inset 0 -3px 0 var(--ms-accent), 0 0 14px -4px var(--ms-accent); }
+.sl-seg-btn:disabled { opacity: 0.45; cursor: default; }
+.sl-seg-btn:focus-visible { outline: none; box-shadow: var(--ms-focus); }
