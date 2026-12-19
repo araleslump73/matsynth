@@ -44,13 +44,14 @@ SOURCES = {
     'epiano': ('Piano elettrico', 'EPiano'),
     'solina': ('Solina', 'Solina'),
     'dx7': ('DX7', 'DX7'),
+    'matdrum': ('Matdrum', 'Matdrum'),
     'amsynth': ('Amsynth', 'Amsynth'),
     'cguitar': ('Chitarra classica', 'Classica'),
     'matape': ('Tracce audio', 'matape'),
 }
 # matape gira solo quando il progetto ha tracce audio, i motori solo quando una traccia li usa (li collega app.py
 # appena partono): all'avvio la loro assenza e' normale e non va aspettata.
-ON_DEMAND = ('matape', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'amsynth', 'cguitar')     # idem i motori (engines.py)
+ON_DEMAND = ('matape', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'matdrum', 'amsynth', 'cguitar')     # idem i motori (engines.py)
 FX_CLIENT = 'matfx'
 FX_ALIVE = FX_CLIENT + ':alive'      # porta sempre presente: matfx e' in esecuzione anche senza istanze
 MAX_OUTPUTS = 64
@@ -58,7 +59,7 @@ MAX_PAIRS_PER_SOURCE = 8
 _PAIR = re.compile(r'^(\d{1,2}),(\d{1,2})$')
 track_outputs = None    # funzione() -> {id traccia: coppia}: tracce audio con uscita scelta, anche senza insert (app.py)
 on_direct = None      # funzione(lista di id traccia): app.py la usa per dire a matape quali tracce hanno uscita diretta
-AUX_PORT = re.compile(r'^[^:]+:(aux|t)\d_[LR]$')   # matape:aux0_L ... (send per traccia audio), matape:t0_L ... (uscita diretta)
+AUX_PORT = re.compile(r'^[^:]+:((aux|t)\d_[LR]|rev_[lr])$')   # matape:aux0_L ... (send per traccia audio), matape:t0_L ... (uscita diretta), Matdrum:rev_l (send al riverbero)
 
 
 # ══════════════════ Parte pura ══════════════════
@@ -86,7 +87,7 @@ def default_routes(state):
     (FluidSynth su 1-2 con l'autoconnect, Mug-73 sulla coppia `mug73_outputs`)."""
     state = state if isinstance(state, dict) else {}
     m = state.get('mug73_outputs')
-    return {'fluidsynth': ['1,2'], 'mug73': [m if valid_pair(m) else '1,2'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'dx7': ['1,2'], 'amsynth': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']}
+    return {'fluidsynth': ['1,2'], 'mug73': [m if valid_pair(m) else '1,2'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'dx7': ['1,2'], 'matdrum': ['1,2'], 'amsynth': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']}
 
 
 def routes_view(state):
@@ -538,7 +539,7 @@ def aux_port(k, side):
 
 
 def _link_aux(j, eff):
-    """Bus ausiliari di matape -> ingressi send dei ritorni che li usano (chiave virtuale `matape_aux<k>`, livello 1).
+    """Bus ausiliari di matape (e send al riverbero della Matdrum) -> ingressi send dei ritorni che li usano (chiave virtuale `matape_aux<k>`, livello 1).
     Collega solo ai ritorni accesi e solo le porte che ci sono (matape girando); toglie i collegamenti verso matfx
     che non servono piu'. Un JACK senza `port_exists` (fake dei test) non ha bus."""
     exists = getattr(j, 'port_exists', None)
@@ -557,6 +558,18 @@ def _link_aux(j, eff):
                 j.disconnect(port, n)
             for n in add:
                 j.connect(port, n)
+    for side in (0, 1):                                     # Matdrum:rev_l/rev_r -> ritorno riverbero (sorgente `matdrum_rev`)
+        port = f"{SOURCES['matdrum'][1]}:rev_{'lr'[side]}"
+        if not exists(port):
+            continue
+        key = fx_link.REV_KEYS[0]
+        want = {fx_link.send_port(i['id'], key, side) for i in eff
+                if i['on'] and i['mode'] == 'send' and i['sends'].get(key, 0) > 0}
+        add, remove = plan({n for n in j.connections(port) if n.startswith(FX_CLIENT + ':')}, want)
+        for n in remove:
+            j.disconnect(port, n)
+        for n in add:
+            j.connect(port, n)
 
 
 def _main(argv):

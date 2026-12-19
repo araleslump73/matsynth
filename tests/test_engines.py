@@ -185,6 +185,16 @@ class SetupTest(unittest.TestCase):
         self.assertIn('system:playback_3,system:playback_4', argv)
         self.assertEqual(engines.commands('cguitar', {})[0][0][1:3], ['--model', 'classical'])
 
+    def test_matdrum_command_picks_the_saved_kit(self):
+        argv, log, wait = engines.commands('matdrum', {'matdrum_settings': {'kit': 3}})[0]
+        self.assertEqual((argv[0], log), ('/home/matteo/matdrum/matdrumd', '/tmp/matdrumd.log'))
+        self.assertEqual(argv[argv.index('--program') + 1], '3')
+        self.assertEqual(argv[argv.index('--client') + 1], 'Matdrum')
+        self.assertEqual(argv[argv.index('--kits') + 1], engines.MATDRUM_KITS)
+        self.assertEqual(argv[-2:], ['--jack-connect', 'system:playback_1,system:playback_2'])
+        self.assertEqual(engines.commands('matdrum', {})[0][0][argv.index('--program') + 1], '0')
+        self.assertEqual(engines.PROCESSES['matdrum'], ('matdrumd',))
+
     def test_amsynth_command_writes_its_files_and_runs_headless(self):
         with tempfile.TemporaryDirectory() as d:
             argv = engines._amsynth_argv(d)
@@ -245,7 +255,7 @@ class AppGlueTest(unittest.TestCase):
             self.assertEqual(self.a._engines_wanted(), {'amsynth', 'cguitar', 'dx7'})
 
     def test_ready_connects_then_sends_parts_and_controls(self):
-        for key in ('epiano', 'solina', 'dx7', 'amsynth', 'cguitar'):
+        for key in ('epiano', 'solina', 'dx7', 'matdrum', 'amsynth', 'cguitar'):
             self.sent.clear()
             self.cc.clear()
             self.a._engine_ready(key)

@@ -76,6 +76,9 @@ import strum_user
 import dx7_banks
 import dx7_link
 import dx7_params
+import matdrum_link
+import matdrum_params
+import matdrum_presets
 import organ_link
 import organ_params
 import organ_presets
@@ -554,6 +557,35 @@ if dx7_enabled:
             print("[DX7] Strumento 'dx7' aggiunto ai dispositivi MIDI")
     except Exception as e:
         print(f"[DX7] Registrazione dello strumento non riuscita: {e}")
+
+# Matdrum (startfluid.sh no: lo accende engines.py): la batteria a campioni. Kit e catene effetti per pezzo li tiene
+# MatSynth (`matdrum_settings`) e li manda a matdrumd come Program Change + SysEx (matdrum_link.py).
+matdrum_enabled = 'matdrum' in ENGINES
+matdrum_state = matdrum_link.MatdrumState(get_last_state().get('matdrum_settings'))
+
+def _matdrum_send(msgs):
+    """Messaggi di matdrum_link.messages -> matdrumd. False se non e' raggiungibile (si smette al primo rifiuto)."""
+    for kind, arg in msgs:
+        msg = mido.Message('program_change', channel=0, program=arg) if kind == 'program' \
+            else mido.Message('sysex', data=arg)
+        if not router.send_device(matdrum_link.MATDRUM_ALIAS, msg):
+            return False
+    return True
+
+def _matdrum_send_all():
+    """Kit, catene, mixer e modalita' di un matdrumd appena avviato (non conserva niente)."""
+    return _matdrum_send(matdrum_link.all_messages(matdrum_state.values()))
+
+def _matdrum_changed(changes, origin=''):
+    router.call_later(1.0, lambda: save_state('matdrum_settings', matdrum_state.values()), key='matdrum_save')
+    socketio.emit('matdrum_changed', {'values': changes, 'origin': origin})
+
+if matdrum_enabled:
+    try:
+        if matdrum_link.ensure_device(router):
+            print("[Matdrum] Strumento 'matdrum' aggiunto ai dispositivi MIDI")
+    except Exception as e:
+        print(f"[Matdrum] Registrazione dello strumento non riuscita: {e}")
 
 # Organo (startfluid.sh): strumento "organ" nel registro, destinazione delle parti. setBfree non conserva i
 # comandi: li tiene MatSynth (`organ_settings` in last_state.json) e glieli rimanda all'avvio.
@@ -1868,6 +1900,8 @@ def _meter_values(ids):
     for i in ids:
         if i == 'master':
             out[i] = master_link.query()
+        elif i == matdrum_link.MATDRUM_ALIAS:       # stato del daemon (file in /dev/shm): solo a motore acceso
+            out[i] = matdrum_link.read_state() if matdrum_enabled and engine_hub.is_ready(i) else None
         elif i in comps:
             out[i] = fx_link.query_gr(i)
     return out
@@ -3729,7 +3763,7 @@ def daw_drummer_options():
 @app.route('/api/daw/drummer/track', methods=['POST'])
 def daw_drummer_track():
     """Aggiungi il batterista: usa lo slot 10 se e' libero o suona gia' il kit interno, altrimenti il primo
-    libero; la parte va sul canale batteria di FluidSynth. Risposta 201 {channel, clip, part, revision}."""
+    libero; la parte va su Matdrum se c'e' (con i suoi kit), altrimenti sul canale batteria di FluidSynth. Risposta 201 {channel, clip, part, revision}."""
     try:
         data = _studio_json()
         rev, bad = _expected_revision(data)
@@ -3753,8 +3787,15 @@ def daw_drummer_track():
         if res['new_track']:
             try:
                 part = copy.deepcopy(router.get_parts()[ch])
-                part['destination'] = {'kind': 'internal', 'device_alias': None, 'channel': 9}
-                part['sound'] = midi_router.default_internal_sound(9)
+                if matdrum_enabled and matdrum_link.available():
+                    # batteria nuova = Matdrum (campioni a strati); il canale 10 di FluidSynth resta nel selettore
+                    # strumento e i brani gia' fatti tengono la loro destinazione. Round robin: lo fa matdrumd (il
+                    # router lo applica solo al canale 10 interno).
+                    part['destination'] = {'kind': 'external', 'device_alias': matdrum_link.MATDRUM_ALIAS, 'channel': 9}
+                    part['sound'] = midi_router.default_external_sound()
+                else:
+                    part['destination'] = {'kind': 'internal', 'device_alias': None, 'channel': 9}
+                    part['sound'] = midi_router.default_internal_sound(9)
                 part['cc'] = dict(midi_router.DEFAULT_CC)
                 midi_router.validate_part(part, ch)
                 router.apply_part(part, send='all')
@@ -3840,7 +3881,8 @@ def _copy_part_config(src, dest):
 def _own_synths():
     """Alias degli strumenti che stanno nel Pi: si scelgono traccia per traccia, non sono cablaggio."""
     return (organ_link.ORGAN_ALIAS, mug73_link.MUG73_ALIAS, epiano_link.EPIANO_ALIAS,
-            solina_link.SOLINA_ALIAS, dx7_link.DX7_ALIAS, amsynth_link.AMSYNTH_ALIAS) + guitar_params.KEYS
+            solina_link.SOLINA_ALIAS, dx7_link.DX7_ALIAS, matdrum_link.MATDRUM_ALIAS,
+            amsynth_link.AMSYNTH_ALIAS) + guitar_params.KEYS
 
 
 @app.route('/api/daw/track/add', methods=['POST'])
@@ -4590,6 +4632,111 @@ def api_solina_preset_delete(pid):
             return _respond(err('DISK_ERROR', 'preset non cancellato: %s' % e))
     body = _solina_presets_body(keep)
     socketio.emit('solina_presets', body)
+    return jsonify(ok(**body))
+
+
+MATDRUM_PRESETS_FILE = '/home/matteo/matsynth_web/matdrum_presets.json'   # i tuoi preset della Matdrum
+_matdrum_presets_lock = threading.Lock()
+
+
+def _matdrum_presets_body(user=None):
+    """Elenco (di fabbrica e tuoi) e preset in uso."""
+    if user is None:
+        user, _n = matdrum_presets.read_user(MATDRUM_PRESETS_FILE)
+    return dict(presets=matdrum_presets.listing(user), preset=matdrum_presets.current(matdrum_state.values(), user))
+
+
+def _matdrum_body():
+    return dict(values=matdrum_state.values(), kits=matdrum_link.kits(), **_matdrum_presets_body())
+
+
+def _matdrum_apply(changes, origin=''):
+    """Cambi (gia' validati) -> matdrumd e stato. -> risposta d'errore o None."""
+    delta = matdrum_state.plan(changes)
+    if delta and not _matdrum_send(matdrum_link.messages(delta)):
+        return _respond(err('SYNTH_UNAVAILABLE', 'Matdrum non raggiungibile'))
+    changed = matdrum_state.update(changes)
+    if changed:
+        _sound_changed()                       # kit e catene si salvano con scene e brani
+        _matdrum_changed(changed, origin[:40] if isinstance(origin, str) else '')
+    return None
+
+
+@app.route('/api/matdrum')
+def api_matdrum():
+    """Stato (values: kit, mode, pieces, bus), kit presenti [{index, id, name, license}], preset e quello in uso."""
+    return jsonify(ok(enabled=matdrum_enabled, **_matdrum_body()))
+
+
+@app.route('/api/matdrum', methods=['POST'])
+def api_matdrum_set():
+    """{changes: {kit?, pieces?: {pezzo: {...}}, bus?}} (parziale), {preset: id} oppure {reset: true}; origin facoltativo."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _respond(err('BAD_REQUEST', 'corpo JSON atteso', {'field': ''}))
+    if 'preset' in data:
+        user, _n = matdrum_presets.read_user(MATDRUM_PRESETS_FILE)
+        p = matdrum_presets.resolve(data['preset'], user)
+        if p is None:
+            return _respond(err('BAD_REQUEST', 'preset sconosciuto', {'field': 'preset'}))
+        changes = matdrum_params.preset_changes(p['values'])
+    elif data.get('reset') is True:
+        changes = matdrum_params.preset_changes(matdrum_params.defaults())    # kit e modalita' restano; EQ e intonazione tornano Live
+    else:
+        changes = data.get('changes')
+        bad = matdrum_params.check_changes(changes)
+        if bad:
+            return _respond(err('BAD_REQUEST', bad, {'field': 'changes'}))
+    failed = _matdrum_apply(changes, data.get('origin'))
+    return failed or jsonify(ok(**_matdrum_body()))
+
+
+@app.route('/api/matdrum/mode', methods=['POST'])
+def api_matdrum_mode():
+    """{mode: "static" | "live"}: Statica = "Applica" (EQ e intonazione sui campioni); il progresso sta nei meter."""
+    data = request.get_json(silent=True)
+    mode = data.get('mode') if isinstance(data, dict) else None
+    if mode not in matdrum_params.MODES:
+        return _respond(err('BAD_REQUEST', 'mode: live o static atteso', {'field': 'mode'}))
+    if mode == 'static' and matdrum_state.values()['mode'] == 'static':
+        matdrum_state.set_mode('live')         # Applica di nuovo: il daemon rifa i campioni
+    failed = _matdrum_apply({'mode': mode}, data.get('origin'))
+    return failed or jsonify(ok(**_matdrum_body()))
+
+
+@app.route('/api/matdrum/presets', methods=['POST'])
+def api_matdrum_preset_save():
+    """{name}: salva pezzi e bus come preset tuo. Un nome gia' usato (maiuscole a parte) sostituisce quel preset."""
+    data = request.get_json(silent=True)
+    name = data.get('name') if isinstance(data, dict) else None
+    with _matdrum_presets_lock:
+        user, nxt = matdrum_presets.read_user(MATDRUM_PRESETS_FILE)
+        user, nxt, entry, bad = matdrum_presets.save_user(user, nxt, name, matdrum_state.values())
+        if bad:
+            return _respond(err('BAD_REQUEST', bad, {'field': 'name'}))
+        try:
+            matdrum_presets.write_user(MATDRUM_PRESETS_FILE, user, nxt)
+        except OSError as e:
+            return _respond(err('DISK_ERROR', 'preset non salvato: %s' % e))
+    body = _matdrum_presets_body(user)
+    socketio.emit('matdrum_presets', body)
+    return jsonify(ok(id='u:%d' % entry['id'], **body))
+
+
+@app.route('/api/matdrum/presets/<pid>', methods=['DELETE'])
+def api_matdrum_preset_delete(pid):
+    """Cancella uno dei tuoi ("u:<n>"); il numero non torna in uso."""
+    with _matdrum_presets_lock:
+        user, nxt = matdrum_presets.read_user(MATDRUM_PRESETS_FILE)
+        keep = matdrum_presets.delete_user(user, pid)
+        if keep is None:
+            return _respond(err('NOT_FOUND', 'preset sconosciuto', {'field': 'id'}))
+        try:
+            matdrum_presets.write_user(MATDRUM_PRESETS_FILE, keep, nxt)
+        except OSError as e:
+            return _respond(err('DISK_ERROR', 'preset non cancellato: %s' % e))
+    body = _matdrum_presets_body(keep)
+    socketio.emit('matdrum_presets', body)
     return jsonify(ok(**body))
 
 
@@ -5953,6 +6100,11 @@ def _apply_solina(block):
                                    _solina_send_all, 'SOLINA_NOT_APPLIED', 'Solina')
 
 
+def _apply_matdrum(block):
+    return _apply_instrument_block('matdrum', block, matdrum_enabled, matdrum_state, matdrum_params, _matdrum_changed,
+                                   _matdrum_send_all, 'MATDRUM_NOT_APPLIED', 'Matdrum')
+
+
 def _apply_amsynth(block):
     return _apply_instrument_block('amsynth', block, amsynth_enabled, amsynth_state, amsynth_params, _amsynth_changed,
                                    _amsynth_send_all, 'AMSYNTH_NOT_APPLIED', 'Amsynth')
@@ -6006,7 +6158,8 @@ def _capture_scene(scene_id, name, created=None, previous=None):
     elif (previous or {}).get('organ'):
         extras['organ'] = previous['organ']       # salvando a organo spento il suo suono resta
     for key, enabled, state in (('epiano', epiano_enabled, epiano_state), ('solina', solina_enabled, solina_state),
-                                ('dx7', dx7_enabled, dx7_state), ('amsynth', amsynth_enabled, amsynth_state),
+                                ('dx7', dx7_enabled, dx7_state), ('matdrum', matdrum_enabled, matdrum_state),
+                                ('amsynth', amsynth_enabled, amsynth_state),
                                 *((k, guitar_enabled[k], guitar_state[k]) for k in guitar_params.KEYS)):
         if enabled:
             extras[key] = state.values()
@@ -6512,6 +6665,7 @@ def _apply_sound(sound, preflight, scene=None, reset_controllers=False):
     warnings = [w for w in (kit_warning, _apply_mug73(sound.get('mug73'), sound['parts']),
                             _apply_organ(sound.get('organ')), _apply_epiano(sound.get('epiano')),
                             _apply_solina(sound.get('solina')), _apply_dx7(sound.get('dx7')),
+                            _apply_matdrum(sound.get('matdrum')),
                             _apply_amsynth(sound.get('amsynth')),
                             *(_apply_guitar(k, sound.get(k)) for k in guitar_params.KEYS)) if w]
     disk = None
@@ -6643,7 +6797,7 @@ def _stored_sound_block(pid, key):
         if key in guitar_params.KEYS:
             ps.validate_guitar(key, block)
         else:
-            {'epiano': ps.validate_epiano, 'solina': ps.validate_solina, 'dx7': ps.validate_dx7,
+            {'epiano': ps.validate_epiano, 'solina': ps.validate_solina, 'dx7': ps.validate_dx7, 'matdrum': ps.validate_matdrum,
              'amsynth': ps.validate_amsynth}[key](block)
         return block
     except (ps.ContractError, ps.StoreError, KeyError, TypeError, AttributeError):
@@ -6751,7 +6905,8 @@ def _build_current_project_doc(pid, name, created, source_scene, previous_pid=No
     if organ:
         sound['organ'] = organ
     for key, enabled, state in (('epiano', epiano_enabled, epiano_state), ('solina', solina_enabled, solina_state),
-                                ('dx7', dx7_enabled, dx7_state), ('amsynth', amsynth_enabled, amsynth_state),
+                                ('dx7', dx7_enabled, dx7_state), ('matdrum', matdrum_enabled, matdrum_state),
+                                ('amsynth', amsynth_enabled, amsynth_state),
                                 *((k, guitar_enabled[k], guitar_state[k]) for k in guitar_params.KEYS)):
         block = state.values() if enabled else _stored_sound_block(previous_pid, key)
         if block:
@@ -8077,7 +8232,7 @@ def _engine_ready(key):
         socketio.emit('mug73_changed', {'reason': 'sound'})
         return
     _engine_parts(key)
-    send_all = {'epiano': _epiano_send_all, 'solina': _solina_send_all, 'dx7': _dx7_send_all, 'amsynth': _amsynth_send_all,
+    send_all = {'epiano': _epiano_send_all, 'solina': _solina_send_all, 'dx7': _dx7_send_all, 'matdrum': _matdrum_send_all, 'amsynth': _amsynth_send_all,
                 'cguitar': functools.partial(_guitar_send_all, 'cguitar')}[key]
     if not send_all():
         print(f'[Motori] Comandi di {key} non tutti inviati')

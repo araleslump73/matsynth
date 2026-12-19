@@ -16,7 +16,8 @@ const jsFiles = fs.readdirSync(JS_DIR).filter(f => f.endsWith('.js') && f !== 'i
 const code = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/(\s)\/\/[^\n]*/g, '$1');
 // Chiavi che compaiono come stringhe ma non sono testi (nomi di effetti, attributi data-*).
 const NOT_KEYS = new Set(['chorus.level', 'reverb.level', 'editor.audition', 'editor.len', 'editor.track', 'studio.follow',
-    'studio.inspector', 'studio.legacy']);
+    'studio.inspector', 'studio.legacy',
+    'reverb.damp', 'reverb.width', 'chorus.nr', 'chorus.speed', 'chorus.depth']);   // parametri FluidSynth (live.js), non testi
 
 test('t(): segnaposto {nome}, chiave sconosciuta e valori mancanti', () => {
     i18n.use('it', { 'a.b': 'Ciao {name}, hai {n} note', 'a.c': 'Solo testo' });
@@ -69,7 +70,8 @@ test('ogni chiave usata nel codice e nei template esiste, e ogni chiave del file
     const missing = [...wanted].filter(k => !NOT_KEYS.has(k) && !(k in IT) && !((k + '.one') in IT));
     assert.deepEqual(missing, [], 'chiavi usate ma assenti da it.json');
     const base = (k) => k.replace(/\.(one|other)$/, '');
-    const unused = Object.keys(IT).filter(k => !all.includes("'" + base(k) + "'"));
+    // amsynth_panel.js compone le chiavi ('amsynth.g_' + gruppo, 'amsynth.c_' + comando): non compaiono per intero
+    const unused = Object.keys(IT).filter(k => !/^amsynth\.[gc]_/.test(k) && !all.includes("'" + base(k) + "'"));
     assert.deepEqual(unused, [], 'chiavi in it.json che nessuno usa');
 });
 

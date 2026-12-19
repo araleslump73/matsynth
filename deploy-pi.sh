@@ -75,6 +75,7 @@ ENGINES=(
   "guitar|guitard|guitard.cpp guitard_flat_engine.h build.sh Dockerfile"
   "setbfree|setBfree|matsynth-volume.patch build.sh Dockerfile"
   "solina|solinad|solinad.cpp build.sh Dockerfile"
+  "matdrum|matdrumd|matdrumd.cpp matdrum_fx.c matdrum_fx.h ../mateq/*.h build.sh Dockerfile"
 )
 STAMP=.build-src.sha256
 
@@ -162,7 +163,7 @@ else
   echo "==> Sul Pi i file erano gia' aggiornati"
 fi
 pi "cd '$DEST' && chmod 755 *.sh mateq/*.sh 2>/dev/null; chmod 755 mateq/matfx mateq/matape mateq/matrec mateq/matlisten \
-  amsynth/amsynth dx7/dx7d epiano/epianod guitar/guitard guitar/guitard_flat setbfree/setBfree solina/solinad 2>/dev/null; true"
+  amsynth/amsynth dx7/dx7d epiano/epianod guitar/guitard guitar/guitard_flat setbfree/setBfree solina/solinad matdrum/matdrumd 2>/dev/null; true"
 
 # ---------------------------------------------------------------------------------------------------------------
 # 4. File di sistema (come install_card.sh / install_network.sh): installati solo se diversi

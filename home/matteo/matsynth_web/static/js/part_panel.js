@@ -199,6 +199,8 @@
     function isOrgan(part) { return isExternal(part) && part.destination.device_alias === ORGAN_ALIAS; }
     var EPIANO_ALIAS = 'epiano';
     function isEpiano(part) { return isExternal(part) && part.destination.device_alias === EPIANO_ALIAS; }
+    var MATDRUM_ALIAS = 'matdrum';
+    function isMatdrum(part) { return isExternal(part) && part.destination.device_alias === MATDRUM_ALIAS; }
     var SOLINA_ALIAS = 'solina';
     function isSolina(part) { return isExternal(part) && part.destination.device_alias === SOLINA_ALIAS; }
     var AMSYNTH_ALIAS = 'amsynth';
@@ -1010,6 +1012,13 @@
                 else host.appendChild(note(tx('part_panel.il_suono_della_solina')));
                 return;
             }
+            if (isMatdrum(part)) {                                   // la console batteria (matdrum_panel.js)
+                var md = root.MatSynth && root.MatSynth.matdrumPanel;
+                if (md && md.mountConsole && api) epUi = md.mountConsole(host, { api: api, createKnob: createKnob, createCoalescer: createCoalescer,
+                    say: say, errorText: errorText });
+                else host.appendChild(note(tx('part_panel.il_suono_della_matdrum')));
+                return;
+            }
             if (isAmsynth(part)) {                                   // il suo pannello (amsynth_panel.js), come la Solina
                 var am = root.MatSynth && root.MatSynth.amsynthPanel;
                 if (am && am.mountConsole && api) epUi = am.mountConsole(host, { api: api, createKnob: createKnob, createCoalescer: createCoalescer,
@@ -1139,7 +1148,7 @@
             editBtn.hidden = !isMug73(part);
             container.classList.toggle('pp-ext', ext);
             // Piano elettrico: niente scelta del suono dalla testata, i suoi preset sono i pulsanti del pannello (scheda Suono).
-            container.classList.toggle('pp-ep', isEpiano(part) || isSolina(part) || isDX7(part) || isAmsynth(part) || guitarOf(part) === 'classical');
+            container.classList.toggle('pp-ep', isEpiano(part) || isSolina(part) || isDX7(part) || isMatdrum(part) || isAmsynth(part) || guitarOf(part) === 'classical');
         }
 
         /* ── routing ── */

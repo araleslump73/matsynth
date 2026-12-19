@@ -9,6 +9,8 @@ import amsynth_link
 import amsynth_params
 import epiano_link
 import epiano_params
+import matdrum_link
+import matdrum_params
 import midi_router
 import project_store as ps
 import solina_link
@@ -82,6 +84,49 @@ class InstrumentSoundTest(_AppCase):
                 w = getattr(self.app, '_apply_' + name)({next(iter(params.CONTROLS)): 3})
             self.assertEqual(w['code'], code)
             self.assertIsNone(getattr(self.app, '_apply_' + name)(None))
+
+
+class MatdrumSoundTest(_AppCase):
+    """Matdrum: lo stato (kit, catene, mixer) sta in scene e brani e si rimanda al richiamo."""
+
+    def setUp(self):
+        super().setUp()
+        a = self.app
+        a.matdrum_state = matdrum_link.MatdrumState()
+        self.sent = []
+        for target, name, val in ((a, 'matdrum_enabled', True),):
+            p = mock.patch.object(target, name, val)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(a.router, 'send_device', lambda alias, msg: self.sent.append((alias, msg)) or True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_validate_block(self):
+        ps.validate_matdrum(matdrum_params.defaults())
+        ps.validate_matdrum({'kit': 1})
+        for bad in ({}, [], {'x': 1}, {'pieces': {'kick': {'vol': 2}}}, {'kit': 'a'}):
+            self.assertRaises(ps.ContractError, ps.validate_matdrum, bad)
+
+    def test_scene_saves_and_restores(self):
+        self._load_sf()
+        self.client.post('/api/matdrum', json={'changes': {'kit': 2, 'pieces': {'kick': {'vol': 0.4, 'comp': {'on': True}}}}})
+        r = self.client.post('/api/scenes', json={'name': 'Batteria'})
+        self.assertEqual(r.status_code, 201, r.get_json())
+        scene = r.get_json()['scene']
+        self.assertEqual((scene['matdrum']['kit'], scene['matdrum']['pieces']['kick']['vol']), (2, 0.4))
+        self.client.post('/api/matdrum', json={'changes': {'kit': 0, 'pieces': {'kick': {'vol': 0.9}}}})
+        r = self.client.post(f"/api/scenes/{scene['id']}/recall", json={'discard_changes': True, 'allow_partial': True})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        v = self.app.matdrum_state.values()
+        self.assertEqual((v['kit'], v['pieces']['kick']['vol'], v['pieces']['kick']['comp']['on']), (2, 0.4, True))
+        self.assertIn(('program_change', 2), [(m.type, getattr(m, 'program', None)) for _a, m in self.sent])
+
+    def test_disabled_instrument_warns(self):
+        with mock.patch.object(self.app, 'matdrum_enabled', False):
+            w = self.app._apply_matdrum(matdrum_params.defaults())
+        self.assertEqual(w['code'], 'MATDRUM_NOT_APPLIED')
+        self.assertIsNone(self.app._apply_matdrum(None))
 
 
 class SoundFontBanksTest(_AppCase):

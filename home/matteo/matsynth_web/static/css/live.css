@@ -2104,3 +2104,135 @@
 .lv-mixer-go span { flex: 0 1 auto; }
 .lv-mixer-go:hover { filter: brightness(1.1); }
 .lv-mixer-go:focus-visible { outline: none; box-shadow: var(--ms-focus); }
+
+/* ══ Matdrum (matdrum_panel.js): console batteria. Stesso scheletro del piano elettrico (.ep: listello, faccia, feltro) ma
+ *    pelle di tamburo e metallo spazzolato, colore d'identita' vermiglio (--md). Solo transform/opacity animati. ══ */
+.ep.md { --md: #ff5a36; --md-hi: #ffb09c; --md-dim: rgba(255, 90, 54, 0.16); --act: 0; }
+.ep.md .ep-rail {
+    background: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.05) 0 1px, transparent 1px 3px), linear-gradient(180deg, #4a4d54 0%, #2b2d33 48%, #1b1c21 100%);
+    border-bottom: 2px solid #07080a; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 1px 0 var(--md), 0 3px 14px rgba(255, 90, 54, 0.35); color: #e6e8ee;
+}
+.ep.md .ep-logo { font-family: "Trebuchet MS", "Segoe UI", system-ui, sans-serif; font-style: normal; font-weight: 800; letter-spacing: 1.5px; color: #f1f2f6; text-shadow: 0 0 10px rgba(255, 90, 54, 0.7), 0 1px 0 #000; }
+.ep.md .ep-model { color: var(--md-hi); letter-spacing: 3.4px; }
+.ep.md .ep-lamp { background: radial-gradient(circle at 35% 35%, #ffd7cc, var(--md) 45%, #7a1c08 100%); box-shadow: 0 0 10px 2px rgba(255, 90, 54, 0.65), inset 0 0 0 1px #2a0a02; animation: md-breathe 3.2s ease-in-out infinite; }
+@keyframes md-breathe { 50% { transform: scale(0.84); opacity: 0.8; } }
+.ep.md .ep-felt { height: 6px; background: linear-gradient(90deg, #7a1c08, var(--md) 50%, #7a1c08); box-shadow: 0 0 12px rgba(255, 90, 54, 0.5); }
+.ep.md .md-face {
+    gap: 14px; background: radial-gradient(120% 55% at 50% 0%, rgba(255, 90, 54, 0.09), transparent 70%),
+        repeating-radial-gradient(circle at 50% 120%, rgba(255, 255, 255, 0.018) 0 2px, transparent 2px 7px), linear-gradient(180deg, #1c1b1d, #0e0d0f);
+}
+/* barra in alto */
+.md-top { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; }
+.md-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.md-presets { flex: 1 1 200px; }
+.md-save { flex-direction: row; gap: 6px; align-items: stretch; flex: 1 1 200px; }
+.md-field-lbl { font-size: 0.62rem; letter-spacing: 1.6px; text-transform: uppercase; color: #9aa0ad; }
+.md-row { display: flex; gap: 6px; }
+.md-select, .md-name {
+    min-height: 44px; padding: 0 12px; font: inherit; font-size: 0.9rem; color: #eef0f5; min-width: 0; border-radius: 6px; border: 1px solid #07080a;
+    background: linear-gradient(180deg, #2c2e35, #1b1c21); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 2px 0 #050506;
+}
+.md-select { flex: 1 1 auto; }
+.md-name { flex: 1 1 100px; }
+.md-select:focus-visible, .md-name:focus-visible, .md-btn:focus-visible, .md-tab:focus-visible, .md-sw:focus-visible, .md-flag:focus-visible,
+.md-model:focus-visible, .md-segbtn:focus-visible { outline: 2px solid var(--md-hi); outline-offset: 2px; }
+.md-btn {
+    min-height: 44px; min-width: 44px; padding: 0 16px; cursor: pointer; font: inherit; font-size: 0.82rem; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase; color: #eef0f5;
+    border-radius: 6px; border: 1px solid #07080a; background: linear-gradient(180deg, #3a3d46, #22242a); box-shadow: 0 3px 0 #050506, inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    transition: transform 0.06s, box-shadow 0.06s, opacity 0.15s;
+}
+.md-btn:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 1px 0 #050506, inset 0 1px 0 rgba(255, 255, 255, 0.12); }
+.md-btn:disabled { opacity: 0.4; cursor: default; }
+.md-apply:not(:disabled) { background: linear-gradient(180deg, #ff7a58, #d2401f); color: #fff; text-shadow: 0 1px 0 rgba(0, 0, 0, 0.4); box-shadow: 0 3px 0 #5a1608, 0 0 14px rgba(255, 90, 54, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.3); }
+/* Live / Statica: interruttore a due posti con spia, Applica e Annulla accanto, avanzamento sotto */
+.md-mode { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex: 1 1 100%; padding: 8px; border-radius: 8px;
+    background: linear-gradient(180deg, #17161a, #0f0e11); border: 1px solid #000; box-shadow: inset 0 1px 6px rgba(0, 0, 0, 0.8), 0 1px 0 rgba(255, 255, 255, 0.05); }
+.md-seg { display: flex; border-radius: 8px; overflow: hidden; border: 1px solid #000; box-shadow: 0 2px 0 #050506; }
+.md-segbtn {
+    display: flex; align-items: center; gap: 8px; min-height: 48px; min-width: 96px; padding: 0 18px; justify-content: center; cursor: pointer; font: inherit; font-weight: 800; letter-spacing: 1.4px; text-transform: uppercase;
+    color: #8f95a3; border: 0; background: linear-gradient(180deg, #2a2c33, #191a1f); transition: color 0.15s, background 0.15s;
+}
+.md-segbtn + .md-segbtn { border-left: 1px solid #000; }
+.md-segbtn[aria-pressed="true"] { color: #fff; background: linear-gradient(180deg, #121114, #1c1a1e); box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.8); }
+.md-segled { width: 10px; height: 10px; border-radius: 50%; background: #3a3c44; box-shadow: inset 0 0 0 1px #000; }
+.md-segbtn[aria-pressed="true"] .md-segled { background: radial-gradient(circle at 35% 35%, #fff, var(--md) 55%, #7a1c08); box-shadow: 0 0 9px 2px rgba(255, 90, 54, 0.8); }
+.md-seg-static[aria-pressed="true"] .md-segled { background: radial-gradient(circle at 35% 35%, #fff, #ffc94d 55%, #7a5a08); box-shadow: 0 0 9px 2px rgba(255, 201, 77, 0.8); }
+.md-prog { position: relative; flex: 1 1 160px; height: 28px; min-width: 120px; overflow: hidden; border-radius: 6px; background: #09090b; border: 1px solid #000; }
+.md-prog[hidden] { display: none; }
+.md-prog-bar { position: absolute; inset: 0; transform-origin: left center; transform: scaleX(0); background: linear-gradient(90deg, #a02c12, var(--md), #ffc94d); box-shadow: 0 0 12px rgba(255, 90, 54, 0.7); transition: transform 0.2s linear; }
+.md-prog-txt { position: relative; display: block; line-height: 28px; text-align: center; font-size: 0.72rem; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: #fff; text-shadow: 0 1px 2px #000; }
+/* schede dei pezzi: il pezzo si accende (--act) quando suona */
+.md-tabs { display: flex; gap: 6px; overflow-x: auto; padding: 2px 2px 8px; scrollbar-width: thin; }
+.md-tab {
+    position: relative; flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-width: 76px; min-height: 60px; padding: 8px 12px 6px; cursor: pointer; font: inherit; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase;
+    color: #aab0be; border-radius: 10px 10px 4px 4px; border: 1px solid #07080a; background: radial-gradient(circle at 50% 0%, #34363e, #1d1e23 70%); box-shadow: 0 3px 0 #050506, inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    --act: 0; isolation: isolate; overflow: hidden;
+}
+.md-tab::before { content: ""; position: absolute; inset: 0; z-index: -1; background: radial-gradient(circle at 50% 30%, var(--md), transparent 70%); opacity: calc(var(--act) * 0.85); transition: opacity 0.14s ease-out; }
+.md-tab[aria-selected="true"] { color: #fff; border-color: var(--md); background: radial-gradient(circle at 50% 0%, #4a3b38, #26201f 72%); box-shadow: 0 3px 0 #050506, 0 0 14px rgba(255, 90, 54, 0.4), inset 0 -3px 0 var(--md); }
+.md-tab-led { position: absolute; top: 6px; right: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--md); opacity: calc(0.15 + var(--act) * 0.85); transform: scale(calc(0.7 + var(--act) * 0.5)); transition: opacity 0.12s, transform 0.12s; box-shadow: 0 0 8px var(--md); }
+.md-tab.is-muted { opacity: 0.55; text-decoration: line-through; }
+.md-tab.is-solo::after { content: "S"; position: absolute; top: 3px; left: 6px; font-size: 0.62rem; color: #ffc94d; text-shadow: 0 0 6px rgba(255, 201, 77, 0.9); }
+.md-tab-bus { margin-left: auto; }
+/* una scheda: striscia del mixer del pezzo + gli stadi */
+.md-view { display: flex; flex-direction: column; gap: 12px; --act: 0; }
+.md-view[hidden] { display: none; }
+.md-strip { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; padding: 10px 8px; border-radius: 10px;
+    background: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.03) 0 1px, transparent 1px 3px), linear-gradient(180deg, #34363d, #1e1f24); border: 1px solid #000; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1); }
+.md-knobs { display: flex; flex-wrap: wrap; gap: 6px 14px; justify-content: center; align-items: flex-start; }
+.md-tunecell { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.md-flags { display: flex; gap: 8px; }
+.md-flag {
+    display: flex; align-items: center; gap: 6px; min-height: 48px; min-width: 76px; padding: 0 14px; justify-content: center; cursor: pointer; font: inherit; font-size: 0.78rem; font-weight: 800; letter-spacing: 1px; text-transform: uppercase;
+    color: #b8bdc9; border-radius: 8px; border: 1px solid #000; background: linear-gradient(180deg, #3a3d46, #22242a); box-shadow: 0 3px 0 #050506, inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+.md-flag[aria-pressed="true"] { color: #fff; box-shadow: 0 1px 0 #050506, inset 0 1px 6px rgba(0, 0, 0, 0.6); }
+.md-flag-mute[aria-pressed="true"] { background: linear-gradient(180deg, #c0392b, #7d1f15); box-shadow: 0 1px 0 #050506, 0 0 12px rgba(220, 60, 40, 0.6); }
+.md-flag-solo[aria-pressed="true"] { background: linear-gradient(180deg, #e8b92f, #94700a); color: #1a1200; box-shadow: 0 1px 0 #050506, 0 0 12px rgba(255, 201, 77, 0.6); }
+.md-baked { padding: 2px 8px; border-radius: 10px; font-size: 0.62rem; font-weight: 800; letter-spacing: 1.2px; text-transform: uppercase; color: #1a1200; background: linear-gradient(180deg, #ffd96a, #d9a21a); box-shadow: 0 0 8px rgba(255, 201, 77, 0.55); }
+.md-baked[hidden] { display: none; }
+/* schede degli stadi */
+.md-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; }
+.md-cards-bus { grid-template-columns: minmax(0, 1fr); }
+.md-s-eq { grid-column: 1 / -1; }
+.md-card { border-radius: 10px; border: 1px solid #000; background: linear-gradient(180deg, #25262c, #18181c); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 2px 8px rgba(0, 0, 0, 0.5); overflow: hidden; transition: opacity 0.2s; }
+.md-card.is-off .md-card-body { opacity: 0.45; }
+.md-card-head { display: flex; align-items: center; gap: 10px; padding: 6px 10px; min-height: 52px; background: linear-gradient(180deg, #34363d, #25262c); border-bottom: 1px solid #000; }
+.md-sw { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px 0 8px; cursor: pointer; font: inherit; font-size: 0.82rem; font-weight: 800; letter-spacing: 1.2px; text-transform: uppercase; color: #aeb4c2; border-radius: 22px; border: 1px solid #000; background: linear-gradient(180deg, #1a1b20, #26272d); box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.8); }
+.md-sw-led { width: 14px; height: 14px; border-radius: 50%; background: #3c3e46; box-shadow: inset 0 0 0 1px #000; transition: background 0.15s; }
+.md-sw[aria-pressed="true"] { color: #fff; }
+.md-sw[aria-pressed="true"] .md-sw-led { background: radial-gradient(circle at 35% 35%, #fff, var(--md) 55%, #7a1c08); box-shadow: 0 0 10px 2px rgba(255, 90, 54, 0.8); animation: md-breathe 2.6s ease-in-out infinite; }
+.md-card-body { display: flex; flex-direction: column; gap: 8px; padding: 10px 6px 8px; align-items: center; }
+.md-s-eq .md-card-body { align-items: stretch; padding: 8px; }
+.md-gr { position: relative; flex: 1 1 auto; max-width: 220px; margin-left: auto; height: 24px; overflow: hidden; border-radius: 4px; background: #09090b; border: 1px solid #000; box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.8); }
+.md-gr-bar { position: absolute; inset: 0; transform-origin: right center; transform: scaleX(0); background: linear-gradient(270deg, #ffc94d, var(--md)); transition: transform 0.12s linear; }
+.md-gr-txt { position: absolute; left: 6px; top: 0; line-height: 24px; font-size: 0.7rem; font-weight: 700; color: #fff; text-shadow: 0 1px 2px #000; font-variant-numeric: tabular-nums; }
+.md-models { display: flex; gap: 6px; }
+.md-model { min-height: 44px; min-width: 88px; padding: 0 14px; cursor: pointer; font: inherit; font-size: 0.78rem; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; color: #b8bdc9; border-radius: 8px; border: 1px solid #000; background: linear-gradient(180deg, #3a3d46, #22242a); box-shadow: 0 3px 0 #050506; }
+.md-model[aria-pressed="true"] { color: #fff; background: linear-gradient(180deg, #1c1a1e, #121114); box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.8), 0 0 10px rgba(255, 90, 54, 0.5); }
+/* curva dell'EQ: l'alone si accende con i colpi del pezzo (opacity su un livello a parte) */
+.md-eq { position: relative; border-radius: 8px; isolation: isolate; }
+.md-eq::before { content: ""; position: absolute; inset: -4px; z-index: -1; border-radius: 12px; background: radial-gradient(ellipse at 50% 60%, var(--md), transparent 72%); opacity: calc(var(--act) * 0.5); transition: opacity 0.14s ease-out; pointer-events: none; }
+.md-eq .peq { --pc: #ff5a36; }
+.md-eq .peq-svg { filter: drop-shadow(0 0 4px rgba(255, 90, 54, 0.55)); }
+.ep.md .kb-dial { --kc: var(--md); }
+.ep.md .kb-lbl { color: #d7dae3; }
+.ep.md .kb-dial[aria-disabled="true"] { filter: saturate(0.4); }
+@media (max-width: 640px) {
+    .ep.md .kb { min-width: 62px; }
+    .ep.md .kb-dial { --ksize: 58px; }
+    .md-tab { min-width: 66px; padding: 8px 8px 6px; }
+    .md-segbtn { min-width: 84px; padding: 0 12px; }
+    .md-mode .md-btn { flex: 1 1 90px; }
+    .md-cards { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .ep.md .ep-lamp, .md-sw[aria-pressed="true"] .md-sw-led { animation: none; }
+    .md-tab::before, .md-tab-led, .md-eq::before, .md-gr-bar, .md-prog-bar { transition: none; }
+}
+/* tasto "Console" nella striscia di Suona (si vede solo con la destinazione Matdrum) e sorgente della striscia */
+.lv-strip-src[data-src="matdrum"] { background: #2a1510; color: #fff; border: 2px solid #ff5a36; }
+.lv-md-open { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; margin: 4px 0; padding: 0 10px; cursor: pointer; font: inherit; font-size: 0.74rem; font-weight: 800; letter-spacing: 1px; text-transform: uppercase;
+    color: #fff; border-radius: 8px; border: 1px solid #000; background: linear-gradient(180deg, #ff7a58, #b8361a); box-shadow: 0 2px 0 #3a0e04, 0 0 10px rgba(255, 90, 54, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.3); }
+.lv-md-open[hidden] { display: none; }
+.lv-md-open:focus-visible { outline: 2px solid #ffb09c; outline-offset: 2px; }

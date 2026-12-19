@@ -23,6 +23,7 @@ import solina_params
 import amsynth_params
 import guitar_params
 import dx7_params
+import matdrum_params
 import errno
 import json
 import math
@@ -331,6 +332,15 @@ def validate_dx7(o, path='dx7'):
             _fail(_join(path, k), 'comando o valore non valido')
 
 
+def validate_matdrum(o, path='matdrum'):
+    """Stato della Matdrum (kit, modalita', pezzi, bus: matdrum_params) dentro una scena o un brano. Facoltativo."""
+    if not isinstance(o, dict) or not o:
+        _fail(path, 'oggetto {kit, mode, pieces, bus} atteso')
+    bad = matdrum_params.check_changes(o)
+    if bad:
+        _fail(path, bad)
+
+
 def validate_fx(fx, path):
     """Effetti dell'uscita principale nel progetto (`sound.fx`). Formato attuale: {"v": 2, "instances": [...]} con le
     istanze di fx_link.py (tutte valide: una rotta fa rifiutare il file). Formato dei progetti precedenti: {"eq": {...},
@@ -380,6 +390,8 @@ def _validate_sound_body(doc, path):
         validate_solina(doc['solina'], _join(path, 'solina'))
     if 'dx7' in doc:
         validate_dx7(doc['dx7'], _join(path, 'dx7'))
+    if 'matdrum' in doc:
+        validate_matdrum(doc['matdrum'], _join(path, 'matdrum'))
     if 'amsynth' in doc:
         validate_amsynth(doc['amsynth'], _join(path, 'amsynth'))
     for key in guitar_params.KEYS:
@@ -425,7 +437,7 @@ SCENE_KEYS = ('format', 'schema_version', 'id', 'name', 'created', 'modified',
               'soundfont', 'globals', 'parts')
 # Assenti nelle scene salvate prima: il richiamo allora non tocca Mug-73, mixer e tempo. `drum_kit` assente
 # invece vale "batteria dal SoundFont" (com'era quando la scena e' stata salvata): il richiamo la rimette.
-SCENE_OPTIONAL_KEYS = ('mug73', 'organ', 'epiano', 'solina', 'dx7', 'amsynth', 'cguitar', 'mix', 'transport', 'drum_kit')
+SCENE_OPTIONAL_KEYS = ('mug73', 'organ', 'epiano', 'solina', 'dx7', 'matdrum', 'amsynth', 'cguitar', 'mix', 'transport', 'drum_kit')
 MIX_KEYS = ('active', 'mute', 'solo', 'name', 'color')
 
 
@@ -693,7 +705,7 @@ def validate_project(doc):
     if lp['enabled'] and lp['end_beat'] <= lp['start_beat']:
         _fail('transport.loop.end_beat', 'end_beat > start_beat con loop attivo')
 
-    _keys(doc['sound'], 'sound', ('soundfont', 'globals', 'parts'), ('mug73', 'organ', 'epiano', 'solina', 'dx7', 'amsynth', 'cguitar', 'drum_kit', 'fx'))
+    _keys(doc['sound'], 'sound', ('soundfont', 'globals', 'parts'), ('mug73', 'organ', 'epiano', 'solina', 'dx7', 'matdrum', 'amsynth', 'cguitar', 'drum_kit', 'fx'))
     _validate_sound_body(doc['sound'], 'sound')
 
     src = doc.get('source_scene')

@@ -36,7 +36,7 @@
         '#ff4488', '#4488ff', '#ffff44', '#aa44ff', '#44ffaa', '#ff8888', '#88ccff', '#cccccc'];
     var RETURNS = S.RETURNS;
     var ENGINE_ICON = { pi: 'fa-music', mug73: 'fa-wave-square', organ: 'fa-church', epiano: 'fa-keyboard', solina: 'fa-stream',
-        dx7: 'fa-atom', amsynth: 'fa-chart-line', cguitar: 'fa-guitar', keyboard: 'fa-keyboard', external: 'fa-plug', audio: 'fa-microphone-alt' };
+        dx7: 'fa-atom', amsynth: 'fa-chart-line', matdrum: 'fa-drum', cguitar: 'fa-guitar', keyboard: 'fa-keyboard', external: 'fa-plug', audio: 'fa-microphone-alt' };
 
     // EQ della traccia audio piatto? Vale l'EQ parametrico (peq) se c'e', altrimenti le tre bande in dB.
     function eqFlat(s) {

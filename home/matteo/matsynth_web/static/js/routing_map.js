@@ -27,7 +27,7 @@
 
     /* ══════════════════ Parte pura ══════════════════ */
 
-    var MUG73_ALIAS = 'mug73', ORGAN_ALIAS = 'organ', EPIANO_ALIAS = 'epiano', SOLINA_ALIAS = 'solina', DX7_ALIAS = 'dx7', AMSYNTH_ALIAS = 'amsynth';
+    var MUG73_ALIAS = 'mug73', ORGAN_ALIAS = 'organ', EPIANO_ALIAS = 'epiano', SOLINA_ALIAS = 'solina', DX7_ALIAS = 'dx7', AMSYNTH_ALIAS = 'amsynth', MATDRUM_ALIAS = 'matdrum';
     var NODE_W = 170, NODE_H = 46, STEP = 58, HEAD = 34, PAD = 20, GAP_MIN = 70;
     var COLS = ['input', 'track', 'dest', 'fx', 'out'];
 
@@ -139,6 +139,8 @@
                 dn = node('d:solina', 2, 'solina', 'Solina', { off: inp.solinaOn === false, open: { type: 'settings', section: 'audio' } });
             } else if (d.kind === 'external' && d.device_alias === DX7_ALIAS) {
                 dn = node('d:dx7', 2, 'dx7', 'DX7', { off: inp.dx7On === false, open: { type: 'settings', section: 'audio' } });
+            } else if (d.kind === 'external' && d.device_alias === MATDRUM_ALIAS) {
+                dn = node('d:matdrum', 2, 'matdrum', 'Matdrum', { off: inp.matdrumOn === false, open: { type: 'settings', section: 'audio' } });
             } else if (d.kind === 'external' && d.device_alias === AMSYNTH_ALIAS) {
                 dn = node('d:amsynth', 2, 'amsynth', 'Amsynth', { off: inp.amsynthOn === false, open: { type: 'settings', section: 'audio' } });
             } else if (d.kind === 'external' && d.device_alias === 'cguitar') {
@@ -189,7 +191,7 @@
                     off: !live, fxId: i.id, fxType: i.type, open: { type: 'fx', id: i.id }
                 });
             });
-            [['d:pi', 'fluidsynth'], ['d:mug73', 'mug73'], ['d:organ', 'organ'], ['d:epiano', 'epiano'], ['d:solina', 'solina'], ['d:dx7', 'dx7'], ['d:amsynth', 'amsynth'], ['d:cguitar', 'cguitar'], ['d:matape', 'matape']].forEach(function (pair) {
+            [['d:pi', 'fluidsynth'], ['d:mug73', 'mug73'], ['d:organ', 'organ'], ['d:epiano', 'epiano'], ['d:solina', 'solina'], ['d:dx7', 'dx7'], ['d:matdrum', 'matdrum'], ['d:amsynth', 'amsynth'], ['d:cguitar', 'cguitar'], ['d:matape', 'matape']].forEach(function (pair) {
                 var src = byId[pair[0]];
                 if (!src || src.off) return;
                 var list = Array.isArray(routes[pair[1]]) ? routes[pair[1]] : [];
@@ -322,7 +324,7 @@
      * coppia). Un cavo va da un'uscita a un ingresso; il server (POST /api/audio_graph, fx_link.graph_edit) lo traduce
      * in collegamenti JACK ed effetti. Qui: modello dei nodi e dei cavi, disposizione e forma dei cavi. */
 
-    var SRC_COLORS = { fluidsynth: '#29b6f6', mug73: '#ff9f43', organ: '#e8c547', epiano: '#ff6b9d', solina: '#4cd99a', dx7: '#3fd0c0', amsynth: '#5b8cff', cguitar: '#e0a95a', matape: '#9aa4b8' };
+    var SRC_COLORS = { fluidsynth: '#29b6f6', mug73: '#ff9f43', organ: '#e8c547', epiano: '#ff6b9d', solina: '#4cd99a', dx7: '#3fd0c0', amsynth: '#5b8cff', matdrum: '#ff5a36', matdrum_rev: '#ff8a6b', cguitar: '#e0a95a', matape: '#9aa4b8' };
     var FX_COLORS = P.COLORS;
     var SYS_COLOR = '#8892a6';
     var PB = { W: 200, HEAD: 38, ROW: 28, PAD: 40, GAPX: 120, GAPY: 28, VIZ: 40 };
@@ -560,7 +562,7 @@
         function graph() {
             var ps = state.get('parts') || {};
             return buildGraph({
-                parts: ps.items, daw: state.get('daw'), devices: data.devices, routes: data.routes, mug73On: data.mug73On, organOn: data.organOn, epianoOn: data.epianoOn, solinaOn: data.solinaOn, dx7On: data.dx7On, amsynthOn: data.amsynthOn,
+                parts: ps.items, daw: state.get('daw'), devices: data.devices, routes: data.routes, mug73On: data.mug73On, organOn: data.organOn, epianoOn: data.epianoOn, solinaOn: data.solinaOn, dx7On: data.dx7On, amsynthOn: data.amsynthOn, matdrumOn: data.matdrumOn,
                 cguitarOn: data.cguitarOn, fx: data.fx,
                 jack: data.jack, conflicts: ps.conflicts, nameOf: nameOf
             });
@@ -627,7 +629,7 @@
             if (Array.isArray(b.sources)) data.sources = b.sources;
             if (Array.isArray(b.running)) data.running = b.running;
             if (isObj(b.jack)) data.jack = { running: b.jack.running === true, outputs: +b.jack.outputs || 0 };
-            ['mug73', 'organ', 'epiano', 'solina', 'dx7', 'amsynth', 'cguitar'].forEach(function (k) { if (typeof b[k] === 'boolean') data[k + 'On'] = b[k]; });
+            ['mug73', 'organ', 'epiano', 'solina', 'dx7', 'matdrum', 'amsynth', 'cguitar'].forEach(function (k) { if (typeof b[k] === 'boolean') data[k + 'On'] = b[k]; });
         }
         function refreshStatus() {
             var my = gen;
@@ -1530,6 +1532,7 @@
                 data.solinaOn = r.body.solina === true;
                 data.dx7On = r.body.dx7 === true;
                 data.amsynthOn = r.body.amsynth === true;
+                data.matdrumOn = r.body.matdrum === true;
                 data.cguitarOn = r.body.cguitar === true;
                 data.fx = isObj(r.body.fx) && Array.isArray(r.body.fx.instances) ? r.body.fx : null;
                 data.sources = Array.isArray(r.body.sources) ? r.body.sources : [];

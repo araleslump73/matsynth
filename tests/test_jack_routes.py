@@ -90,6 +90,36 @@ class FakeJack:
         return 'matfx:alive' in self.ports
 
 
+class MatdrumRevTest(unittest.TestCase):
+    """Matdrum:rev_l/rev_r vanno al ritorno riverbero (sorgente virtuale matdrum_rev), non all'uscita principale."""
+
+    class Jack(FakeJack):
+        def port_exists(self, port):
+            return port in self.conn
+
+    def setUp(self):
+        self.j = self.Jack(matfx=True, clients={'Matdrum': ['Matdrum:out_l', 'Matdrum:out_r', 'Matdrum:rev_l', 'Matdrum:rev_r']})
+        self.rev = fx_link.make('rev1', 'rev', mode='send', sends={'matdrum': 0.5, 'matdrum_rev': 1.0})
+
+    def test_aux_pattern_skips_the_send_ports(self):
+        self.assertTrue(jr.AUX_PORT.match('Matdrum:rev_l'))
+        self.assertFalse(jr.AUX_PORT.match('Matdrum:out_l'))
+
+    def test_main_out_to_playback_and_rev_to_the_return(self):
+        res = apply({'matdrum': ['1,2']}, self.j, fx=[self.rev])
+        self.assertEqual(res['errors'], [])
+        self.assertIn('matfx:rev1_matdrum_rev_L', self.j.conn['Matdrum:rev_l'])
+        self.assertIn('matfx:rev1_matdrum_rev_R', self.j.conn['Matdrum:rev_r'])
+        self.assertNotIn(P(1), self.j.conn['Matdrum:rev_l'])
+        self.assertIn(P(1), self.j.conn['Matdrum:out_l'])
+        self.assertIn('matfx:rev1_matdrum_L', self.j.conn['Matdrum:out_l'])
+        # il ritorno non riceve piu' la mandata: i cavi si tolgono
+        apply({'matdrum': ['1,2']}, self.j, fx=[dict(self.rev, sends={'matdrum': 0.5})])
+        self.assertFalse({n for n in self.j.conn['Matdrum:rev_l'] if n.startswith('matfx:')})
+        self.assertEqual(jr.SOURCES['matdrum'], ('Matdrum', 'Matdrum'))
+        self.assertIn('matdrum', jr.ON_DEMAND)
+
+
 def down():
     raise jr.JackUnavailable('JACK non attivo')
 
@@ -107,10 +137,10 @@ class PureTest(unittest.TestCase):
             self.assertFalse(jr.valid_pair(p), p)
 
     def test_view_migrates_old_key_and_keeps_saved(self):
-        self.assertEqual(jr.routes_view({}), {'fluidsynth': ['1,2'], 'mug73': ['1,2'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'dx7': ['1,2'], 'amsynth': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']})
-        self.assertEqual(jr.routes_view({'mug73_outputs': '3,4'}), {'fluidsynth': ['1,2'], 'mug73': ['3,4'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'dx7': ['1,2'], 'amsynth': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']})
+        self.assertEqual(jr.routes_view({}), {'fluidsynth': ['1,2'], 'mug73': ['1,2'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'dx7': ['1,2'], 'matdrum': ['1,2'], 'amsynth': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']})
+        self.assertEqual(jr.routes_view({'mug73_outputs': '3,4'}), {'fluidsynth': ['1,2'], 'mug73': ['3,4'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'dx7': ['1,2'], 'matdrum': ['1,2'], 'amsynth': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']})
         v = jr.routes_view({'mug73_outputs': '3,4', 'audio_routes': {'fluidsynth': ['5,6', '1,2', '1,2'], 'mug73': ['bad']}})
-        self.assertEqual(v, {'fluidsynth': ['1,2', '5,6'], 'mug73': ['3,4'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'dx7': ['1,2'], 'amsynth': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']})
+        self.assertEqual(v, {'fluidsynth': ['1,2', '5,6'], 'mug73': ['3,4'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'dx7': ['1,2'], 'matdrum': ['1,2'], 'amsynth': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']})
         self.assertEqual(jr.routes_view({'audio_routes': {'mug73': []}})['mug73'], [])
 
     def test_on_demand_source_absent_is_not_missing(self):

@@ -62,7 +62,7 @@
     function engineOf(part) {
         var d = part && part.destination;
         if (!d || d.kind !== 'external') return 'pi';
-        var known = ['mug73', 'organ', 'epiano', 'solina', 'dx7', 'amsynth', 'cguitar'];
+        var known = ['mug73', 'organ', 'epiano', 'solina', 'dx7', 'matdrum', 'amsynth', 'cguitar'];
         if (known.indexOf(d.device_alias) >= 0) return d.device_alias;
         var inAlias = part.input ? part.input.device_alias : null;
         return inAlias && d.device_alias === inAlias ? 'keyboard' : 'external';

@@ -13,6 +13,7 @@
         solina: { icon: 'fa-water', color: '#a78bfa' },
         dx7: { icon: 'fa-wave-square', color: '#2ee6b6' },
         amsynth: { icon: 'fa-chart-line', color: '#5b8cff' },
+        matdrum: { icon: 'fa-drum', color: '#ff5a36' },
         cguitar: { icon: 'fa-guitar', color: '#ff7a8a' }
     };
     var TEXT = { loading: 'engines.loading', ready: 'engines.ready', failed: 'engines.failed' };
@@ -20,7 +21,7 @@
 
     function name(key) {
         return key === 'mug73' ? 'Mug-73' : key === 'organ' ? tx('live.organo') : key === 'epiano' ? tx('live.piano_elettrico')
-            : key === 'solina' ? 'Solina' : key === 'dx7' ? 'DX7' : key === 'amsynth' ? 'Amsynth' : tx('guitar.classica');
+            : key === 'solina' ? 'Solina' : key === 'dx7' ? 'DX7' : key === 'amsynth' ? 'Amsynth' : key === 'matdrum' ? 'Matdrum' : tx('guitar.classica');
     }
 
     // Cosa mostrare per un evento, dato se quel motore ha gia' il suo segnale: null = niente (tolto, se c'era).

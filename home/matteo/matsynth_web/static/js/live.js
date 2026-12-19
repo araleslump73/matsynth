@@ -114,7 +114,7 @@
     // Sorgente del suono di una parte: 'pi' (FluidSynth), 'keyboard' (la stessa tastiera da cui suona: destinazione =
     // alias d'ingresso), 'mug73' (il synth Mug-73 sul Pi, alias MUG73_ALIAS), 'external' (altro strumento esterno).
     // `label` e' il testo breve della strip.
-    var MUG73_ALIAS = 'mug73', ORGAN_ALIAS = 'organ', EPIANO_ALIAS = 'epiano', SOLINA_ALIAS = 'solina', DX7_ALIAS = 'dx7', AMSYNTH_ALIAS = 'amsynth';
+    var MUG73_ALIAS = 'mug73', ORGAN_ALIAS = 'organ', EPIANO_ALIAS = 'epiano', SOLINA_ALIAS = 'solina', DX7_ALIAS = 'dx7', AMSYNTH_ALIAS = 'amsynth', MATDRUM_ALIAS = 'matdrum';
     var CGUITAR_ALIAS = 'cguitar';
     function sourceOf(part) {
         if (!part || !part.destination) return { kind: 'pi', label: 'Pi' };
@@ -124,6 +124,7 @@
         if (d.device_alias === EPIANO_ALIAS) return { kind: 'epiano', label: tx('live.piano_elettrico') };
         if (d.device_alias === SOLINA_ALIAS) return { kind: 'solina', label: 'Solina' };
         if (d.device_alias === DX7_ALIAS) return { kind: 'dx7', label: 'DX7' };
+        if (d.device_alias === MATDRUM_ALIAS) return { kind: 'matdrum', label: 'Matdrum' };
         if (d.device_alias === AMSYNTH_ALIAS) return { kind: 'amsynth', label: 'Amsynth' };
         if (d.device_alias === CGUITAR_ALIAS) return { kind: 'cguitar', label: tx('guitar.classica_breve') };
         if (d.device_alias === ORGAN_ALIAS) {
@@ -174,6 +175,7 @@
         if (target === 'mug73') return { patch: { destination: { kind: 'external', device_alias: MUG73_ALIAS, channel: ch }, monitor: true } };
         if (target === 'epiano') return { patch: { destination: { kind: 'external', device_alias: EPIANO_ALIAS, channel: ch }, monitor: true } };
         if (target === 'solina') return { patch: { destination: { kind: 'external', device_alias: SOLINA_ALIAS, channel: ch }, monitor: true } };
+        if (target === 'matdrum') return { patch: { destination: { kind: 'external', device_alias: MATDRUM_ALIAS, channel: ch }, monitor: true } };
         if (target === 'amsynth') return { patch: { destination: { kind: 'external', device_alias: AMSYNTH_ALIAS, channel: ch }, monitor: true } };
         if (target === 'dx7') return { patch: { destination: { kind: 'external', device_alias: DX7_ALIAS, channel: ch }, monitor: true } };
         if (target === 'cguitar') return { patch: { destination: { kind: 'external', device_alias: target, channel: ch }, monitor: true } };
@@ -198,7 +200,7 @@
     // Prossima sorgente al tocco: Pi -> Tastiera -> Mug-73 -> Pi, saltando quelle non disponibili. Se oltre al Pi non
     // c'e' nulla si propone la tastiera, cosi' sourcePatch spiega cosa manca.
     function nextSource(cur, ok) {
-        var order = ['pi', 'keyboard', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'amsynth', 'cguitar'];
+        var order = ['pi', 'keyboard', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'matdrum', 'amsynth', 'cguitar'];
         var i = order.indexOf(cur);
         if (i < 0) i = order.length - 1;       // da un altro strumento esterno si torna al Pi
         for (var k = 1; k <= order.length; k++) {
@@ -594,10 +596,13 @@
             var dxLcd = h('span', { class: 'lv-dx-lcd', 'aria-hidden': 'true' });
             var dxPlate = h('button', { type: 'button', class: 'lv-dx-plate', 'data-act': 'dx7', tabindex: '-1', 'aria-label': 'DX7' }, [
                 dxLed, h('span', { class: 'lv-dx-mark', 'aria-hidden': 'true', text: 'DX7' }), dxLcd]);
-            var li = h('li', { class: 'lv-strip', 'data-part': i }, [sel, src, pan.el, h('div', { class: 'lv-fader-wrap' }, [fader, val]),
+            // Matdrum: tasto che apre la console batteria (scheda Suono della parte), visibile solo se la destinazione e' lei
+            var mdBtn = h('button', { type: 'button', class: 'lv-md-open', 'data-act': 'matdrum', hidden: true, title: tx('live.console_batteria'),
+                'aria-label': tx('live.console_batteria') }, [h('i', { class: 'fas fa-drum', 'aria-hidden': 'true' }), h('span', { text: tx('matdrum.console_breve') })]);
+            var li = h('li', { class: 'lv-strip', 'data-part': i }, [sel, src, mdBtn, pan.el, h('div', { class: 'lv-fader-wrap' }, [fader, val]),
                 h('div', { class: 'lv-strip-ms' }, [mute, solo]), arm, h('div', { class: 'lv-og-bars', 'aria-hidden': 'true' }, ogBars), ogPlate, mgPlate, epPlate, dxPlate]);
             stripList.appendChild(li);
-            strips.push({ li: li, sel: sel, name: sName, flag: sFlag, led: sLed, src: src, fader: fader, val: val, mute: mute, solo: solo, arm: arm, pan: pan,
+            strips.push({ li: li, md: mdBtn, sel: sel, name: sName, flag: sFlag, led: sLed, src: src, fader: fader, val: val, mute: mute, solo: solo, arm: arm, pan: pan,
                 v: -1, srcKey: '', ledTimer: null, ogBars: ogBars, ogPlate: ogPlate, ogState: ogState,
                 mgPlate: mgPlate, trace: mgPlate.querySelector('.lv-mg-trace'), env: 0, epPlate: epPlate, dxPlate: dxPlate, dxLed: dxLed, dxLcd: dxLcd,
                 horn: ogPlate.querySelector('.lv-rotor-horn'), drum: ogPlate.querySelector('.lv-rotor-drum') });
@@ -945,6 +950,7 @@
                     r.src.title = tx('live.suona_con_2') + (so.kind === 'pi' ? tx('live.il_pi_fluidsynth') : so.label) + '. ' + tx('ipk.tocca_per_scegliere');
                 }
                 r.src.disabled = !part || !!srcBusy[k];
+                if (r.md.hidden !== (so.kind !== 'matdrum')) r.md.hidden = so.kind !== 'matdrum';
                 var dev = pp.isExternal(part) ? pp.devices.get(part.destination.device_alias) : null;
                 var okCC = part ? pp.allowedControls(part, dev) : [];
                 var allowed = okCC.indexOf(7) >= 0;
@@ -1170,6 +1176,12 @@
                 return;
             }
             // il listello porta al pannello del piano elettrico, nella scheda Sound della parte
+            if (act === 'matdrum') {                                 // la console batteria sta nella scheda Suono della parte
+                if (sourceOf(state.getPart(selected)).kind !== 'matdrum' || (audio && audio.selected() !== null) || selected !== t) selectPart(t);
+                var mdEl = $('lv-part-panel');
+                if (mdEl && mdEl.scrollIntoView) mdEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                return;
+            }
             if (act === 'epiano' || act === 'dx7') {                // anche il pannello del DX7 sta nella scheda Sound
                 if (!(act === 'dx7' ? isDx7Track : isEpianoTrack)(state.get('daw'), selected) || (audio && audio.selected() !== null)) selectPart(t);
                 var ppEl = $('lv-part-panel');

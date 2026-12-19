@@ -28,13 +28,16 @@ UDP_HOST = '127.0.0.1'
 UDP_PORT = 7393
 MAX_INSTANCES = 16
 MAX_REV = fx_types.max_of('rev')  # il riverbero e' la parte pesante: al massimo quattro
-SOURCE_KEYS = ('fluidsynth', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'amsynth', 'cguitar', 'matape')    # come jack_routes.SOURCES
+SOURCE_KEYS = ('fluidsynth', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'matdrum', 'amsynth', 'cguitar', 'matape')    # come jack_routes.SOURCES
 # Sorgenti "virtuali": i bus ausiliari di matape (porte matape:aux<k>_L/R, send per traccia audio). Nei send di un
 # ritorno stanno a livello 1: il livello vero e' quello della traccia dentro matape. Nome valido per matfx
 # (minuscole, cifre, '_'; fino a 15 caratteri).
 MAX_AUX = 4
 AUX_KEYS = tuple(f'matape_aux{k}' for k in range(MAX_AUX))
-SEND_KEYS = SOURCE_KEYS + AUX_KEYS      # chiavi ammesse in `sends` di un'istanza
+# Sorgente "virtuale" della Matdrum: la mandata al riverbero dei suoi pezzi (porte Matdrum:rev_l/rev_r). Sta a livello 1
+# nel ritorno riverbero predefinito (mixer_link.compile_sends); il livello vero e' il send di ogni pezzo dentro matdrumd.
+REV_KEYS = ('matdrum_rev',)
+SEND_KEYS = SOURCE_KEYS + AUX_KEYS + REV_KEYS      # chiavi ammesse in `sends` di un'istanza
 # Sorgenti "virtuali" per traccia audio: `matape_t<id>` = la traccia con quell'id su una porta tutta sua (matape:t<id>_L/R,
 # comando `direct`), cosi' un insert puo' prendere una traccia sola. Stanno solo in `sources` (mai in `routes`: l'uscita e'
 # quella della matrice di `matape`, vedi track_plan). Una traccia che non e' in nessun insert resta nel mix di matape.

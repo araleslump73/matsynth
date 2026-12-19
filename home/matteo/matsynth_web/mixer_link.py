@@ -7,9 +7,13 @@ richiesta al primo send > 0: Riverbero (rev) ed Eco (delay); a zero si spengono 
 grafo, quindi non costano CPU) e restano con le loro manopole.
 
 Cosa matfx capisce. I livelli di un ritorno sono per SORGENTE (`sends` dell'istanza, fx_link):
-  - traccia su un motore (mug73, organ, epiano, solina, dx7, amsynth, cguitar): livello della sorgente = send della traccia.
+  - traccia su un motore (mug73, organ, epiano, solina, dx7, matdrum, amsynth, cguitar): livello della sorgente = send della traccia.
     Piu' tracce sullo stesso motore condividono il livello (il motore e' un'unica uscita audio): si scrive su tutte,
     nel caso si siano disallineate vale il massimo;
+  - Matdrum: oltre al suo livello di sorgente (uscita principale), la mandata al riverbero dei pezzi (porte rev_l/rev_r)
+    entra come sorgente virtuale `matdrum_rev` a livello 1 nel ritorno riverbero predefinito, finche' una traccia
+    usa la Matdrum; il livello vero e' il send di ogni pezzo dentro matdrumd (fx_link.REV_KEYS). Se quel ritorno e'
+    spento (nessun send acceso) la mandata non si sente: lo si accende da una traccia o dal pannello Effetti;
   - traccia audio (matape): un bus ausiliare stabile per ritorno (matape:aux<k>_L/R, k = 0..3), sorgente virtuale
     `matape_aux<k>` a livello 1 nel ritorno; il livello per traccia sta dentro matape (`send <traccia> <k> <livello>`);
   - traccia FluidSynth (parti interne, un'unica uscita audio): `send_mode` 'fluid'. Verso un ritorno 'rev' il send e'
@@ -21,7 +25,7 @@ Cosa matfx capisce. I livelli di un ritorno sono per SORGENTE (`sends` dell'ista
 import fx_link
 import fx_types
 
-ENGINE_KEYS = ('mug73', 'organ', 'epiano', 'solina', 'dx7', 'amsynth', 'cguitar')
+ENGINE_KEYS = ('mug73', 'organ', 'epiano', 'solina', 'dx7', 'matdrum', 'amsynth', 'cguitar')
 MAX_BUSES = fx_link.MAX_AUX
 
 # Ritorni predefiniti: tipo -> nome e colore suggerito (esadecimale).
@@ -238,13 +242,17 @@ def compile_sends(insts, tracks, prev_buses=None, touch=()):
     used_audio = [i['id'] for i in sendi if any(t['kind'] == 'audio' and t['sends'].get(i['id'], 0) > 0 for t in tracks)]
     buses, over = assign_buses(prev_buses, used_audio)
     engines = {t['source'] for t in tracks if t['source'] in SHARED_KEYS}
+    rev_ret = find_return(insts, 'rev')
+    rev_id = rev_ret['id'] if rev_ret else None
     new, structural, levels = [], False, []
     for inst in insts:
         if inst['mode'] != 'send':
             new.append(inst)
             continue
         iid = inst['id']
-        managed = iid in named or iid in touch or iid in buses or any(k in inst['sends'] for k in fx_link.AUX_KEYS)
+        feed = iid == rev_id and 'matdrum' in engines          # la mandata al riverbero della Matdrum entra qui
+        managed = (iid in named or iid in touch or iid in buses or feed
+                   or any(k in inst['sends'] for k in fx_link.AUX_KEYS + fx_link.REV_KEYS))
         if not managed:
             new.append(inst)
             continue
@@ -269,6 +277,13 @@ def compile_sends(insts, tracks, prev_buses=None, touch=()):
                 sends[key] = 1.0
             else:
                 sends.pop(key, None)
+        rv = fx_link.REV_KEYS[0]
+        if feed != (sends.get(rv, 0) > 0):
+            structural = True
+        if feed:
+            sends[rv] = 1.0
+        else:
+            sends.pop(rv, None)
         if iid in buses:
             sends.pop('matape', None)           # il vecchio send per sorgente tace: ora si manda per traccia
         wanted = any(t['sends'].get(iid, 0) > 0 for t in tracks)         # anche FluidSynth (ancora non compilata)

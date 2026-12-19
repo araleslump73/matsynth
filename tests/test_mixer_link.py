@@ -97,6 +97,22 @@ class CompileTest(unittest.TestCase):
         self.assertEqual((len(got), over), (4, ['e1']))
         self.assertEqual((ml.aux_count({}), ml.aux_count({'delay1': 1})), (0, 2))
 
+    def test_matdrum_feeds_the_default_reverb_return_with_its_rev_ports(self):
+        d = track('m9', 'matdrum', {'rev1': 0.3}, n=9)
+        res = ml.compile_sends(self.insts, [d])
+        rev = res['insts'][1]
+        self.assertEqual(rev['sends'], {'matdrum': 0.3, 'matdrum_rev': 1.0})
+        self.assertTrue(res['structural'])
+        self.assertIn('matfx:rev1_matdrum_rev_L', fx_link.expected_ports([rev]))
+        # la batteria senza send: la mandata dei pezzi entra comunque nel ritorno (e' del daemon, per pezzo)
+        d['sends'] = {}
+        res = ml.compile_sends(res['insts'], [d], touch={'rev1'})
+        self.assertEqual(res['insts'][1]['sends'], {'matdrum_rev': 1.0})
+        # nessuna traccia sulla Matdrum: la chiave sparisce
+        res = ml.compile_sends(res['insts'], [track('m0', 'mug73')], touch={'rev1'})
+        self.assertNotIn('matdrum_rev', res['insts'][1]['sends'])
+        self.assertIn('matdrum', ml.ENGINE_KEYS)
+
     def test_audio_track_goes_through_aux_bus(self):
         a = track('a0', 'matape', {'rev1': 0.6}, kind='audio', n=16)
         res = ml.compile_sends(self.insts, [a])

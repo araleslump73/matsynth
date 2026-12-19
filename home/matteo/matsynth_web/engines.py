@@ -1,4 +1,4 @@
-"""Motori audio a richiesta: Mug-73, organo, piano elettrico, Solina, DX7, Amsynth e chitarra classica.
+"""Motori audio a richiesta: Mug-73, organo, piano elettrico, Solina, DX7, Matdrum (batteria), Amsynth e chitarra classica.
 
 Un motore parte quando una traccia attiva lo usa come destinazione e si ferma LINGER_S secondi dopo che nessuna
 traccia lo usa piu'. JACK, FluidSynth e matfx restano di startfluid.sh. Cosa mandare a un motore appena partito
@@ -30,20 +30,22 @@ BINARIES = {
     'epiano': '/home/matteo/epiano/epianod',
     'solina': '/home/matteo/solina/solinad',
     'dx7': '/home/matteo/dx7/dx7d',
+    'matdrum': '/home/matteo/matdrum/matdrumd',
     'amsynth': '/home/matteo/amsynth/amsynth',
     'cguitar': guitar_link.GUITAR_BIN,
 }
 # nomi dei processi (/proc/<pid>/comm), nell'ordine in cui si fermano
 PROCESSES = {
-    'mug73': ('mug73d',), 'epiano': ('epianod',), 'solina': ('solinad',), 'dx7': ('dx7d',), 'amsynth': ('amsynth',),
+    'mug73': ('mug73d',), 'epiano': ('epianod',), 'solina': ('solinad',), 'dx7': ('dx7d',), 'matdrum': ('matdrumd',), 'amsynth': ('amsynth',),
     'cguitar': ('guitard',), 'organ': ('setBfree', 'a2jmidid'),
 }
 LOGS = {
     'mug73': '/tmp/mug73d.log', 'epiano': '/tmp/epianod.log', 'solina': '/tmp/solinad.log',
-    'dx7': '/tmp/dx7d.log', 'amsynth': '/tmp/amsynth.log', 'cguitar': '/tmp/guitard-classical.log', 'organ': organ_link.LOG_PATH,
+    'dx7': '/tmp/dx7d.log', 'matdrum': '/tmp/matdrumd.log', 'amsynth': '/tmp/amsynth.log', 'cguitar': '/tmp/guitard-classical.log', 'organ': organ_link.LOG_PATH,
 }
 KEYS = tuple(PROCESSES)
 _OUT_1_2 = 'system:playback_1,system:playback_2'
+MATDRUM_KITS = '/home/matteo/matdrum/kits'      # una cartella per kit (matdrum_link.KITS_DIR)
 AMSYNTH_HOME = '/home/matteo/amsynth/home'        # HOME di amsynth: config, controllers e banco stanno qui, non in ~
 AMSYNTH_POLYPHONY = 8
 # un solo preset "vuoto": amsynth carica il preset 0 all'avvio, e quello di fabbrica avrebbe riverbero e volume suoi
@@ -104,6 +106,11 @@ def commands(key, state):
                 ([organ_link.binary()] + organ_link.DEFAULT_ARGV[1:], log, 0)]
     if key == 'amsynth':
         return [(_amsynth_argv(), log, 0)]
+    if key == 'matdrum':
+        saved = state.get('matdrum_settings') if isinstance(state, dict) else None
+        kit = saved.get('kit') if isinstance(saved, dict) and isinstance(saved.get('kit'), int) else 0
+        return [([BINARIES[key], '--kits', MATDRUM_KITS, '--client', 'Matdrum', '--program', str(max(0, kit)),
+                  '--jack-connect', _OUT_1_2], log, 0)]
     argv = [BINARIES[key], '--jack-connect', _OUT_1_2]
     if key == 'cguitar':
         argv[1:1] = ['--model', 'classical']
