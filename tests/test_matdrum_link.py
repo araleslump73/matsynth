@@ -66,7 +66,7 @@ class MatdrumParamsTest(unittest.TestCase):
 
     def test_factory_presets(self):
         ids = [p['id'] for p in matdrum_params.PRESETS]
-        self.assertEqual(ids, ['naturale', 'rock', 'jazz', 'pop_secco', 'parallela_ny'])
+        self.assertEqual(ids, ['naturale', 'rock', 'jazz', 'pop_secco', 'scavato', 'parallela_ny'])
         for p in matdrum_params.PRESETS:
             self.assertEqual(set(p['values']), {'pieces', 'bus'})
             self.assertIsNone(matdrum_params.check_changes(matdrum_params.preset_changes(p['values'])), p['id'])

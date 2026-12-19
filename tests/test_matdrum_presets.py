@@ -57,7 +57,7 @@ class MatdrumPresetsPureTest(unittest.TestCase):
     def test_listing_resolve_and_current(self):
         items, nxt, _e, _b = matdrum_presets.save_user([], 1, 'mio', KNOBS)
         lst = matdrum_presets.listing(items)
-        self.assertEqual([p['id'] for p in lst][:5], ['naturale', 'rock', 'jazz', 'pop_secco', 'parallela_ny'])
+        self.assertEqual([p['id'] for p in lst][:6], ['naturale', 'rock', 'jazz', 'pop_secco', 'scavato', 'parallela_ny'])
         self.assertEqual(lst[-1], {'id': 'u:1', 'name': 'mio', 'values': SOUND, 'user': True})
         self.assertFalse(lst[0]['user'])
         self.assertEqual(matdrum_presets.resolve('u:1', items)['values'], SOUND)

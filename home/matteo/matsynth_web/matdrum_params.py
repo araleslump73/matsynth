@@ -289,7 +289,7 @@ _FACTORY_DELTAS = (
                      'comp': _stage('comp', comp_params(-20, 4, 20, 120, 3))},
             'snare': {'eq': _stage('eq', _SNARE_BODY), 'comp': _stage('comp', comp_params(-18, 4, 10, 120, 2)),
                       'trans': _stage('trans', [0.62, 0.5])},
-            'hihat': {'eq': _stage('eq', eq_params(400, [('hshelf', 9000, 2, 0.7)]))},
+            'hihat': {'eq': _stage('eq', eq_params(400, [('bell', 750, -2, 1.2), ('hshelf', 9000, 2, 0.7)]))},
             'toms': {'eq': _stage('eq', eq_params(60, [('bell', 100, 3, 1.0), ('bell', 400, -4, 1.2)])),
                      'gate': _stage('gate', gate_params(-45, 1, 60, 150, 30))},
             'cymbals': {'eq': _stage('eq', eq_params(250, [('hshelf', 10000, 2, 0.7)])), 'send': 0.12}},
@@ -313,27 +313,60 @@ _FACTORY_DELTAS = (
             'toms': {'trans': _stage('trans', [0.55, 0.3]), 'gate': _stage('gate', gate_params(-40, 1, 40, 100, 40))},
             'cymbals': {'eq': _stage('eq', eq_params(300, [])), 'vol': 0.84}},
         'bus': {'comp': _stage('comp', comp_params(-12, 3, 25, 150, 1))}}),
-    ('parallela_ny', 'Parallela NY', {
+    ('scavato', 'Scavato', {
+        # suono moderno a medi scavati: scatola (450-550 Hz) tolta su tutti i pezzi, code accorciate col transient,
+        # ma la cassa tiene il click (3,5 kHz) e il rullante lo schiocco (5 kHz), che in un mix la fanno sentire
         'pieces': {
-            'kick': {'comp': _stage('comp', comp_params(-30, 10, 3, 80, 8, 0.5)),
-                     'eq': _stage('eq', eq_params(30, [('bell', 60, 3, 1.0), ('bell', 400, -3, 1.2)]))},
-            'snare': {'comp': _stage('comp', comp_params(-30, 12, 2, 70, 9, 0.5)),
-                      'eq': _stage('eq', eq_params(None, [('bell', 200, 2, 1.2), ('bell', 6000, 3, 1.0)])), 'send': 0.1},
-            'toms': {'comp': _stage('comp', comp_params(-30, 8, 3, 90, 6, 0.5))},
-            'cymbals': {'send': 0.1}},
-        'bus': {'comp': _stage('comp', comp_params(-28, 8, 5, 120, 8, 0.5))}}),
+            'kick': {'eq': _stage('eq', eq_params(30, [('lshelf', 80, 4, 0.7), ('bell', 450, -6, 1.2), ('bell', 3500, 3, 1.2),
+                                                        ('hshelf', 9000, -4, 0.7)])),
+                     'trans': _stage('trans', [0.6, 0.38]), 'comp': _stage('comp', comp_params(-18, 4, 20, 120, 2))},
+            'snare': {'eq': _stage('eq', eq_params(70, [('bell', 200, 2, 1.2), ('bell', 520, -5, 1.4), ('bell', 5000, 3, 1.0),
+                                                         ('hshelf', 9000, 1.5, 0.7)])),
+                      'trans': _stage('trans', [0.58, 0.35]), 'comp': _stage('comp', comp_params(-20, 3, 15, 150, 2))},
+            'hihat': {'eq': _stage('eq', eq_params(300, [('bell', 750, -4, 1.2)])), 'trans': _stage('trans', [0.5, 0.35])},
+            'toms': {'eq': _stage('eq', eq_params(50, [('lshelf', 100, 4, 0.7), ('bell', 520, -5, 1.2), ('bell', 4000, 2, 1.0)])),
+                     'trans': _stage('trans', [0.55, 0.3]), 'comp': _stage('comp', comp_params(-18, 3, 15, 250, 1))},
+            'cymbals': {'eq': _stage('eq', eq_params(230, [('bell', 1000, -3, 1.2), ('hshelf', 7500, 2, 0.7)]))}},
+        'bus': {'comp': _stage('comp', comp_params(-14, 2, 30, 200, 1))}}),
+    ('parallela_ny', 'Parallela NY', {
+        # compressione "New York": il kit secco quasi intero + un ramo schiacciato e rialzato sotto (blend 0,35;
+        # blend e' una dissolvenza secco/compresso, quindi il makeup riporta il ramo compresso al livello del secco)
+        'pieces': {
+            'kick': {'eq': _stage('eq', eq_params(30, [('bell', 60, 3, 1.0), ('bell', 400, -3, 1.2), ('bell', 3500, 2, 1.0)]))},
+            'snare': {'eq': _stage('eq', eq_params(None, [('bell', 200, 2, 1.2), ('bell', 500, -2, 1.5), ('bell', 6000, 3, 1.0)])),
+                      'send': 0.1},
+            'toms': {'eq': _stage('eq', eq_params(60, [('bell', 400, -3, 1.2)]))},
+            'cymbals': {'eq': _stage('eq', eq_params(250, [])), 'send': 0.1}},
+        'bus': {'comp': _stage('comp', comp_params(-35, 10, 2, 100, 16, 0.35))}}),
 )
 
 
-def _build(delta):
-    return _merge(defaults(), delta)
+# Volumi per pezzo tarati con tools/matdrum_render.py (kit Pearl, groove del daemon offline): ogni preset ha un
+# bilanciamento voluto rispetto a Naturale (Rock: cassa +1, rullante +1,5, tom +1 dB; Jazz: cassa -4, rullante -2,
+# charlie +1, piatti +2; Pop secco: cassa e rullante +1, charlie -1, piatti -3; Scavato: cassa e rullante +1; NY:
+# pelli +1,5) e il kit intero entro +-1 LU da Naturale, cosi' il confronto fra preset non premia quello piu' forte.
+# Con il trim d'ingresso del daemon gli altri kit restano entro ~1 dB, salvo il rullante DRS/Zeppelin in Rock e Pop
+# secco (+2..3 dB: i loro strati forti comprimono meno).
+_FACTORY_VOLS = {
+    'scavato': {'kick': 0.8760, 'snare': 0.9103, 'hihat': 0.9118, 'toms': 0.9057, 'cymbals': 0.9037},
+    'rock': {'kick': 0.8609, 'snare': 0.8923, 'hihat': 0.8584, 'toms': 0.8787, 'cymbals': 0.8806},
+    'jazz': {'kick': 0.8587, 'snare': 0.8839, 'hihat': 0.9280, 'toms': 0.9097, 'cymbals': 0.9398},
+    'pop_secco': {'kick': 0.8849, 'snare': 0.9024, 'hihat': 0.8795, 'toms': 0.9035, 'cymbals': 0.8515},
+    'parallela_ny': {'kick': 0.9495, 'snare': 0.9517, 'hihat': 0.7836, 'toms': 0.9669, 'cymbals': 0.9274},
+}
+
+def _build(delta, pid=None):
+    out = _merge(defaults(), delta)
+    for piece, vol in _FACTORY_VOLS.get(pid, {}).items():
+        out['pieces'][piece]['vol'] = vol
+    return out
 
 
 def _only_sound(state):
     return {'pieces': state['pieces'], 'bus': state['bus']}
 
 
-PRESETS = [{'id': pid, 'name': name, 'values': _only_sound(_build(delta))} for pid, name, delta in _FACTORY_DELTAS]
+PRESETS = [{'id': pid, 'name': name, 'values': _only_sound(_build(delta, pid))} for pid, name, delta in _FACTORY_DELTAS]
 PRESET_KEYS = ('pieces', 'bus')
 
 

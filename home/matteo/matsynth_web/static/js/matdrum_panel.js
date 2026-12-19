@@ -172,7 +172,7 @@
     function driveModelOf(v) { return Number(v) >= 0.125 ? 'ts' : 'od'; }
 
     var PRESET_KEYS = { naturale: 'matdrum.preset_naturale', rock: 'matdrum.preset_rock', jazz: 'matdrum.preset_jazz',
-        pop_secco: 'matdrum.preset_pop_secco', parallela_ny: 'matdrum.preset_parallela_ny' };
+        pop_secco: 'matdrum.preset_pop_secco', scavato: 'matdrum.preset_scavato', parallela_ny: 'matdrum.preset_parallela_ny' };
     function presetLabel(p) { return PRESET_KEYS[p.id] ? tx(PRESET_KEYS[p.id]) : String(p.name || p.id); }
     function isUserPreset(p) { return !!(p && (p.user || /^u:/.test(String(p.id)))); }
 
