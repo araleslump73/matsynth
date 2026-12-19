@@ -114,6 +114,16 @@ class MatdrumParamsTest(unittest.TestCase):
         s.update(block)
         self.assertEqual(s.values(), block)
 
+    def test_preset_keeps_kit_and_mode(self):
+        # bug 12-19: un preset (tutti i pezzi, senza kit) riportava il kit a 0 nello stato ma non nel daemon
+        s = matdrum_link.MatdrumState()
+        s.update({'kit': 2})
+        changes = matdrum_params.preset_changes(matdrum_params.preset('jazz')['values'])
+        self.assertNotIn('kit', s.plan(changes))
+        s.update(changes)
+        self.assertEqual(s.values()['kit'], 2)
+        self.assertEqual(s.values()['mode'], 'live')
+
 
 class MatdrumMessagesTest(unittest.TestCase):
     def test_v14(self):
@@ -218,6 +228,9 @@ class MatdrumAppTest(_AppCase):
         self.assertTrue(all(m.type == 'sysex' for _a, m in self.sent))
         r = self.client.post('/api/matdrum', json={'reset': True})
         self.assertEqual(r.get_json()['preset'], 'naturale')
+        self.client.post('/api/matdrum', json={'changes': {'kit': 1}})
+        r = self.client.post('/api/matdrum', json={'preset': 'jazz'})
+        self.assertEqual(r.get_json()['values']['kit'], 1)
 
     def test_mode_endpoint_and_live_mirror(self):
         r = self.client.post('/api/matdrum/mode', json={'mode': 'static'})

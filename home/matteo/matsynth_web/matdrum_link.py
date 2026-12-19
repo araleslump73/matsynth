@@ -52,7 +52,7 @@ class MatdrumState:
         """`changes` (anche parziale, gia' validato o da un salvataggio) -> solo quel che e' davvero cambiato, con
         'mode': 'live' se EQ o intonazione hanno riportato in Live. Un blocco completo (scena) va benissimo."""
         with self._lock:
-            new, changed = P.apply(self._values, P.normalize(changes) if _is_full(changes) else changes)
+            new, changed = P.apply(self._values, self._prep(changes))
             self._values = new
             return changed
 
@@ -60,7 +60,18 @@ class MatdrumState:
         """Cosa cambierebbe `update(changes)`, senza farlo: serve a mandare i messaggi al daemon prima di cambiare lo stato
         (se non risponde, lo stato resta com'era)."""
         with self._lock:
-            return P.apply(self._values, changes)[1]
+            return P.apply(self._values, self._prep(changes))[1]
+
+    def _prep(self, changes):
+        """Un blocco completo (scena, preset) si rilegge con normalize, ma kit e modalita' che non contiene restano quelli
+        attuali: un preset non deve riportare il kit al primo (era il bug "scelgo un preset e torna DRS")."""
+        if not _is_full(changes):
+            return changes
+        full = P.normalize(changes)
+        for key in ('kit', 'mode'):
+            if key not in changes:
+                full[key] = self._values[key]
+        return full
 
     def set_mode(self, mode):
         with self._lock:
