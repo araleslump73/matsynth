@@ -157,3 +157,4 @@ graphify-out/
 
 # impronta dei sorgenti dell'ultima compilazione (deploy-pi.sh)
 .build-src.sha256
+home/matteo/matdrum/matdrumd
