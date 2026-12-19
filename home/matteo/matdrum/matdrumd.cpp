@@ -37,7 +37,6 @@
 //   05                tutto ai valori di fabbrica
 // Stato (per il pannello): /dev/shm/matdrum.state, riscritto dal thread principale ogni 100 ms (modalita', avanzamento
 // di Applica, riduzione di guadagno di gate e compressori, attivita' dei pezzi).
-#include <cctype>
 #include <cerrno>
 #include <cmath>
 #include <cstdint>
@@ -72,12 +71,6 @@ constexpr float kBusHold = 0.5f;     // un bus senza voci continua la catena per
 constexpr float kBakeTailS = 0.03f;  // coda aggiunta ai colpi applicati (risonanza dei filtri)
 constexpr float kOutTrim = 1.0f;     // taratura contro FluidSynth (tools/engine_levels.py)
 constexpr int kTuneBit = 1 << 7;     // nella maschera "applicati": intonazione
-// Gain staging: ogni pezzo entra nella catena con i colpi a velocity 100 a kTrimRefDb (trim per pezzo calcolato al
-// caricamento del kit) e il trim si toglie all'uscita del bus. Cosi' soglie di gate e compressori e la saturazione
-// lavorano uguali su tutti i kit (il rullante DRS e' registrato ~8 dB sotto quello Pearl), e il bilanciamento
-// naturale del kit non cambia.
-constexpr float kTrimRefDb = -12.f;   // RMS su 30 ms a velocity 100
-constexpr float kTrimMaxDb = 18.f;
 
 struct Hit { const int16_t *p; uint32_t len; uint8_t ch; float scale; };
 // atten: attenuazione dello strato in dB (generatori SF2, puo' essere negativa); velk: quanto pesa la velocity (1 =
@@ -94,7 +87,6 @@ struct Kit {
     std::vector<Hit> hits;
     std::vector<uint32_t> rrLast;
     int baked = 0;                   // stadi gia' applicati ai campioni (MD_* e kTuneBit)
-    float trim[kPieces];   // guadagno d'ingresso della catena per pezzo (vedi kTrimRefDb)
     const int16_t *pcm = nullptr;    // mmap (kit originale)
     size_t bytes = 0;
     bool locked = false;
@@ -104,44 +96,6 @@ struct Kit {
 
     ~Kit() {
         if (pcm) { if (locked) munlock(pcm, bytes); munmap((void *)pcm, bytes); }
-    }
-
-    // livello di ogni pezzo come lo "vede" un compressore: RMS massimo su 30 ms dei colpi a velocity 100 (media dei giri,
-    // nota piu' forte del pezzo, CC7 al massimo)
-    void computeTrim() {
-        float lev[kPieces] = {0};
-        const int w = std::max(1, (int)(0.03f * rate));
-        const float curve100 = 40.f * std::log10(127.f / 100.f);
-        for (int n = 0; n < 128; n++) {
-            const Note &no = notes[n];
-            if (no.piece < 0 || !no.nLayers) continue;
-            const Layer *L = nullptr;
-            for (uint32_t i = 0; i < no.nLayers; i++) {
-                const Layer &c = layers[no.firstLayer + i];
-                if (c.vmin <= 100 && c.vmax >= 100) { L = &c; break; }
-            }
-            if (!L || !L->count) continue;
-            float g = std::pow(10.f, -std::max(0.f, L->atten + L->velk * curve100) / 20.f) * std::max(no.gl, no.gr) / 32768.f;
-            double sum = 0;
-            for (uint32_t h = 0; h < L->count; h++) {
-                const Hit &hit = hits[L->first + h];
-                double acc = 0, best = 0;
-                for (uint32_t i = 0; i < hit.len; i++) {
-                    double x = hit.p[(size_t)i * hit.ch], y = hit.ch > 1 ? hit.p[(size_t)i * hit.ch + 1] : x;
-                    acc += (x + y) * (x + y) * .25;
-                    if (i >= (uint32_t)w) { double z = hit.p[(size_t)(i - w) * hit.ch], q = hit.ch > 1 ? hit.p[(size_t)(i - w) * hit.ch + 1] : z; acc -= (z + q) * (z + q) * .25; }
-                    if (acc > best) best = acc;
-                }
-                sum += std::sqrt(best / w) * hit.scale;
-            }
-            lev[(int)no.piece] = std::max(lev[(int)no.piece], (float)(sum / L->count) * g);
-        }
-        for (int p = 0; p < kPieces; p++) {
-            trim[p] = 1.f;
-            if (lev[p] <= 0.f) continue;
-            float db = std::min(kTrimMaxDb, std::max(-kTrimMaxDb, kTrimRefDb - 20.f * std::log10(lev[p])));
-            trim[p] = std::pow(10.f, db / 20.f);
-        }
     }
 
     bool load(const std::string &d, std::string &err) {
@@ -210,11 +164,8 @@ struct Kit {
             hits[i].p = pcm + offs[i];
         }
         locked = mlock(pcm, bytes) == 0;       // legge tutto adesso, fuori dal callback
-        computeTrim();
-        fprintf(stderr, "matdrumd: kit %s: %zu strati, %zu colpi, %.1f MB%s, trim", name.c_str(), layers.size(),
+        fprintf(stderr, "matdrumd: kit %s: %zu strati, %zu colpi, %.1f MB%s\n", name.c_str(), layers.size(),
                 hits.size(), bytes / 1048576.0, locked ? " in RAM" : " (mlock non riuscita: limite memlock)");
-        for (int p = 0; p < kPieces; p++) fprintf(stderr, " %+.1f", 20.f * std::log10(trim[p]));
-        fprintf(stderr, " dB\n");
         return true;
     }
 };
@@ -424,12 +375,10 @@ private:
             for (const auto &v : voices_) if (v.active && v.piece == p) { voices = true; break; }
             if (voices) busLeft_[p] = (int)(kBusHold * sr_); else busLeft_[p] -= n;
             float *bl = busL_[p], *br = busR_[p];
-            const float tr = kit_ ? kit_->trim[p] : 1.f;
-            if (tr != 1.f) for (int i = 0; i < n; i++) { bl[i] *= tr; br[i] *= tr; }
             md_chain_process(chain_[p], bl, br, (uint32_t)n, skip);
             const Strip &s = strip_[p];
             bool on = !s.mute.load(std::memory_order_relaxed) && (!anySolo || s.solo.load(std::memory_order_relaxed));
-            float v = on ? s.vol.load(std::memory_order_relaxed) / tr : 0.f;
+            float v = on ? s.vol.load(std::memory_order_relaxed) : 0.f;
             float gL = v * s.panL.load(std::memory_order_relaxed), gR = v * s.panR.load(std::memory_order_relaxed);
             float snd = s.send.load(std::memory_order_relaxed) * v;
             float pk = 0.f;
@@ -525,7 +474,6 @@ Kit *bakeKit(const Kit *src, std::atomic<float> &progress) {
     k->hits = src->hits;
     k->rrLast.assign(k->layers.size(), UINT32_MAX);
     k->baked = MD_BAKEABLE | kTuneBit;
-    for (int p = 0; p < kPieces; p++) k->trim[p] = src->trim[p];
     // pezzo di ogni colpo (i colpi condivisi fra note dello stesso pezzo si rifanno una volta)
     std::vector<int> pieceOf(src->hits.size(), -1);
     for (int n = 0; n < 128; n++) {
@@ -600,59 +548,15 @@ Kit *bakeKit(const Kit *src, std::atomic<float> &progress) {
 
 }  // namespace
 
-// Comandi SysEx 01-03 (stadi, interruttori, mixer), comuni al daemon e alla prova offline. a = argomenti senza F7.
-// Restituisce true se tocca qualcosa che la Statica applica ai campioni (EQ, intonazione): si deve tornare in Live.
-static float v14(const uint8_t *p) { return ((p[0] & 0x7F) << 7 | (p[1] & 0x7F)) / 16383.f; }
-
-static bool applyCmd(uint8_t cmd, const uint8_t *a, unsigned left) {
-    if (cmd == 1 && left >= 3) {
-        int p = a[0], s = a[1], np = a[2];
-        md_chain *c = g_synth.chain(p);
-        if (!c || s >= MD_STAGES || np > MD_MAXP || left < 3u + 2u * np) return false;
-        double v[MD_MAXP];
-        for (int i = 0; i < np; i++) v[i] = v14(a + 3 + 2 * i);
-        md_chain_set(c, s, v, np);
-        return p < kPieces && ((MD_BAKEABLE >> s) & 1);     // toccare uno stadio applicato torna in Live
-    } else if (cmd == 2 && left >= 3) {
-        md_chain *c = g_synth.chain(a[0]);
-        if (!c || a[1] >= MD_STAGES) return false;
-        md_chain_enable(c, a[1], a[2]);
-        return a[0] < kPieces && ((MD_BAKEABLE >> a[1]) & 1);
-    } else if (cmd == 3 && left >= 4) {
-        int p = a[0], k = a[1];
-        if (p >= kPieces) return false;
-        float v = v14(a + 2);
-        Strip &s = g_synth.strip(p);
-        switch (k) {
-        case 0: s.vol = v <= 0.f ? 0.f : std::pow(10.f, (v * 66.f - 60.f) / 20.f); break;   // -60..+6 dB, 0 = muto
-        case 1: {
-            float th = v * 1.5707963f;
-            bool mid = std::fabs(v - .5f) < 1e-3f;
-            s.panL = mid ? 1.f : std::cos(th) * 1.4142135f;
-            s.panR = mid ? 1.f : std::sin(th) * 1.4142135f;
-            break;
-        }
-        case 2: s.send = v; break;
-        case 3: s.mute = v >= .5f; break;
-        case 4: s.solo = v >= .5f; break;
-        case 5: s.tune = std::exp2((v - .5f) * 2.f); return true;   // +-12 semitoni (si applica ai campioni)
-        }
-    }
-    return false;
-}
-
 #ifdef MATDRUM_OFFLINE
 // Prova senza JACK: 4 battute di rock a 120 BPM con sedicesimi di charlie, fill di tom e crash, piu' una raffica di
 // 32 colpi in un blocco (furto di voci). Scrive un WAV stereo a 16 bit; stampa picco, NaN e CPU.
 //   g++ -O2 -DMATDRUM_OFFLINE -I../mateq matdrumd.cpp matdrum_fx.c -o matdrum_test
-//   ./matdrum_test KIT_DIR out.wav [frequenza] [preset|file]     preset: 0 niente, 1 catena completa Live, 2 Statica, 3 solo EQ Live, 4 solo EQ Statica
+//   ./matdrum_test KIT_DIR out.wav [frequenza] [preset]     preset: 0 niente, 1 catena completa Live, 2 Statica, 3 solo EQ Live, 4 solo EQ Statica
 #include <chrono>
 int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "uso: matdrum_test KIT_DIR out.wav [frequenza] [preset]\n"); return 2; }
-    // preset puo' essere anche un file: una riga per SysEx in esadecimale senza F0/F7 (7D 4D 44 cmd ...), come quelli
-    // del server (tools/matdrum_render.py). 04 01 = Statica.
-    const char *pfile = argc > 4 && !isdigit((unsigned char)argv[4][0]) ? argv[4] : nullptr;
-    const int sr = argc > 3 ? atoi(argv[3]) : 48000, secs = 10, preset = argc > 4 && !pfile ? atoi(argv[4]) : 0;
+    const int sr = argc > 3 ? atoi(argv[3]) : 48000, secs = 10, preset = argc > 4 ? atoi(argv[4]) : 0;
     flushDenormals();
     g_synth.init((float)sr);
     Kit *k = loadKit(argv[1]);
@@ -670,21 +574,7 @@ int main(int argc, char **argv) {
         }
         md_chain_set(g_synth.chain(kBus), MD_COMP, glue, 6); md_chain_enable(g_synth.chain(kBus), MD_COMP, preset < 3);
     }
-    bool fileStatic = false;
-    if (pfile) {
-        FILE *pf = fopen(pfile, "r");
-        if (!pf) { fprintf(stderr, "non leggo %s\n", pfile); return 1; }
-        char line[4096];
-        while (fgets(line, sizeof line, pf)) {
-            uint8_t m[1024]; unsigned n = 0; char *q = line, *end;
-            for (long v; n < sizeof m && (v = strtol(q, &end, 16), end != q); q = end) m[n++] = (uint8_t)v;
-            if (n < 4 || m[0] != 0x7D || m[1] != 0x4D || m[2] != 0x44) continue;
-            if (m[3] == 4 && n > 4) fileStatic = m[4] != 0;
-            else applyCmd(m[3], m + 4, n - 4);
-        }
-        fclose(pf);
-    }
-    if (preset == 2 || preset == 4 || fileStatic) {
+    if (preset == 2 || preset == 4) {
         std::atomic<float> prog{0.f};
         auto t0 = std::chrono::steady_clock::now();
         Kit *b = bakeKit(k, prog);
@@ -731,8 +621,8 @@ int main(int argc, char **argv) {
     v16 = 16; fwrite(&v16, 2, 1, f); fwrite("data", 1, 4, f); fwrite(&nb, 4, 1, f);
     fwrite(out.data(), 2, out.size(), f);
     fclose(f);
-    printf("picco %.3f, NaN/inf: %s, CPU: %.2f%% di un core (%d Hz, preset %s)\n", peak, bad ? "SI" : "no",
-           100.0 * busy / secs, sr, pfile ? pfile : std::to_string(preset).c_str());
+    printf("picco %.3f, NaN/inf: %s, CPU: %.2f%% di un core (%d Hz, preset %d)\n", peak, bad ? "SI" : "no",
+           100.0 * busy / secs, sr, preset);
     return bad ? 1 : 0;
 }
 #else
@@ -825,14 +715,46 @@ static void goStatic() {
     unref(old);
 }
 
+static float v14(const uint8_t *p) { return ((p[0] & 0x7F) << 7 | (p[1] & 0x7F)) / 16383.f; }
+
 static void handleSysex(const uint8_t *m, unsigned n) {
     if (n < 6 || m[0] != 0xF0 || m[1] != 0x7D || m[2] != 0x4D || m[3] != 0x44) return;
     const uint8_t cmd = m[4];
     const uint8_t *a = m + 5;
     unsigned left = n - 5;
     if (left && a[left - 1] == 0xF7) left--;
-    if (cmd >= 1 && cmd <= 3) {
-        if (applyCmd(cmd, a, left)) goLive();
+    if (cmd == 1 && left >= 3) {
+        int p = a[0], s = a[1], np = a[2];
+        md_chain *c = g_synth.chain(p);
+        if (!c || s >= MD_STAGES || np > MD_MAXP || left < 3u + 2u * np) return;
+        double v[MD_MAXP];
+        for (int i = 0; i < np; i++) v[i] = v14(a + 3 + 2 * i);
+        if (p < kPieces && ((MD_BAKEABLE >> s) & 1)) goLive();     // toccare uno stadio applicato torna in Live
+        md_chain_set(c, s, v, np);
+    } else if (cmd == 2 && left >= 3) {
+        md_chain *c = g_synth.chain(a[0]);
+        if (!c || a[1] >= MD_STAGES) return;
+        if (a[0] < kPieces && ((MD_BAKEABLE >> a[1]) & 1)) goLive();
+        md_chain_enable(c, a[1], a[2]);
+    } else if (cmd == 3 && left >= 4) {
+        int p = a[0], k = a[1];
+        if (p >= kPieces) return;
+        float v = v14(a + 2);
+        Strip &s = g_synth.strip(p);
+        switch (k) {
+        case 0: s.vol = v <= 0.f ? 0.f : std::pow(10.f, (v * 66.f - 60.f) / 20.f); break;   // -60..+6 dB, 0 = muto
+        case 1: {
+            float th = v * 1.5707963f;
+            bool mid = std::fabs(v - .5f) < 1e-3f;
+            s.panL = mid ? 1.f : std::cos(th) * 1.4142135f;
+            s.panR = mid ? 1.f : std::sin(th) * 1.4142135f;
+            break;
+        }
+        case 2: s.send = v; break;
+        case 3: s.mute = v >= .5f; break;
+        case 4: s.solo = v >= .5f; break;
+        case 5: goLive(); s.tune = std::exp2((v - .5f) * 2.f); break;   // +-12 semitoni
+        }
     } else if (cmd == 4 && left >= 1) {
         if (a[0]) goStatic(); else goLive();
     } else if (cmd == 5) {
