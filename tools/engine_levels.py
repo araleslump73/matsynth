@@ -352,7 +352,31 @@ def rec_organ(outdir):
         stop(procs)
 
 
-RECORDERS = {'fluid': rec_fluid, 'kits': rec_kits, 'amsynth': rec_amsynth, 'mug73': rec_mug73, 'epiano': rec_epiano,
+def rec_matdrum(outdir):
+    """Matdrum, kit per kit, suono Naturale (nessun effetto): da confrontare con drums_<kit> (lo stesso kit su
+    FluidSynth). Istanza a parte (client MatdrumMeas) non collegata alle uscite."""
+    import engines, matdrum_link, matdrum_params, mido
+    for k in matdrum_link.kits():
+        procs = [start([engines.BINARIES['matdrum'], '--kits', matdrum_link.KITS_DIR, '--client', 'MatdrumMeas',
+                        '--program', str(k['index'])], 'matdrum-' + k['id'])]
+        try:
+            ports = wait_ports('MatdrumMeas', procs)
+            port = midi_out('MatdrumMeas', 'MatdrumMeas')
+            values = dict(matdrum_params.defaults(), kit=k['index'])
+            for kind, data in matdrum_link.all_messages(values):
+                port.send(mido.Message('program_change', program=data) if kind == 'program'
+                          else mido.Message('sysex', data=data))
+                time.sleep(0.005)
+            port.send(mido.Message('control_change', control=7, value=VOL))
+            time.sleep(2.0)                     # il kit nuovo arriva dal thread principale
+            on, off = midi_player(port)
+            take(outdir, 'matdrum_%s' % k['id'], ports, on, off, seq=DRUM_SEQ, hold=DRUM_HOLD_S, gap=DRUM_GAP_S)
+            port.close()
+        finally:
+            stop(procs)
+
+
+RECORDERS = {'fluid': rec_fluid, 'matdrum': rec_matdrum, 'kits': rec_kits, 'amsynth': rec_amsynth, 'mug73': rec_mug73, 'epiano': rec_epiano,
              'solina': rec_solina, 'dx7': rec_dx7, 'cguitar': rec_cguitar, 'organ': rec_organ}
 BUSY = {'mug73': 'mug73d', 'epiano': 'epianod', 'solina': 'solinad', 'dx7': 'dx7d', 'cguitar': 'guitard'}
 

@@ -4636,14 +4636,44 @@ def api_solina_preset_delete(pid):
 
 
 MATDRUM_PRESETS_FILE = '/home/matteo/matsynth_web/matdrum_presets.json'   # i tuoi preset della Matdrum
+MATDRUM_KIT_SOUNDS_FILE = '/home/matteo/matsynth_web/matdrum_kit_sounds.json'   # l'ultimo suono di ogni kit
 _matdrum_presets_lock = threading.Lock()
 
 
+def _matdrum_kit(values=None):
+    """id (cartella) del kit in uso, o None."""
+    return matdrum_link.kit_id((values or matdrum_state.values())['kit'])
+
+
 def _matdrum_presets_body(user=None):
-    """Elenco (di fabbrica e tuoi) e preset in uso."""
+    """Elenco (di fabbrica e tuoi, del kit in uso) e preset in uso."""
     if user is None:
         user, _n = matdrum_presets.read_user(MATDRUM_PRESETS_FILE)
-    return dict(presets=matdrum_presets.listing(user), preset=matdrum_presets.current(matdrum_state.values(), user))
+    values = matdrum_state.values()
+    kit = _matdrum_kit(values)
+    return dict(presets=matdrum_presets.listing(user, kit), preset=matdrum_presets.current(values, user, kit))
+
+
+def _matdrum_remember_kit_sound(values):
+    """Si lascia un kit: il suo suono si ricorda per quando ci si torna."""
+    kit = _matdrum_kit(values)
+    if not kit:
+        return
+    with _matdrum_presets_lock:
+        sounds = matdrum_presets.read_kit_sounds(MATDRUM_KIT_SOUNDS_FILE)
+        sounds[kit] = matdrum_params.snapshot(values)
+        try:
+            matdrum_presets.write_kit_sounds(MATDRUM_KIT_SOUNDS_FILE, sounds)
+        except OSError as e:
+            print('[Matdrum] suono del kit non salvato: %s' % e)
+
+
+def _matdrum_kit_sound(index):
+    """Suono con cui riprende il kit `index`: l'ultimo usato con lui, altrimenti Naturale."""
+    kit = matdrum_link.kit_id(index)
+    with _matdrum_presets_lock:
+        sound = matdrum_presets.read_kit_sounds(MATDRUM_KIT_SOUNDS_FILE).get(kit)
+    return matdrum_params.preset_changes(sound or matdrum_params.preset('naturale', kit)['values'])
 
 
 def _matdrum_body():
@@ -4674,12 +4704,16 @@ def api_matdrum_set():
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return _respond(err('BAD_REQUEST', 'corpo JSON atteso', {'field': ''}))
+    cur = matdrum_state.values()
     if 'preset' in data:
         user, _n = matdrum_presets.read_user(MATDRUM_PRESETS_FILE)
-        p = matdrum_presets.resolve(data['preset'], user)
+        p = matdrum_presets.resolve(data['preset'], user, _matdrum_kit(cur))
         if p is None:
             return _respond(err('BAD_REQUEST', 'preset sconosciuto', {'field': 'preset'}))
         changes = matdrum_params.preset_changes(p['values'])
+        idx = matdrum_link.kit_index(p['kit']) if p.get('kit') else None
+        if idx is not None:
+            changes['kit'] = idx                 # un preset tuo suona sul kit per cui l'hai fatto
     elif data.get('reset') is True:
         changes = matdrum_params.preset_changes(matdrum_params.defaults())    # kit e modalita' restano; EQ e intonazione tornano Live
     else:
@@ -4687,7 +4721,14 @@ def api_matdrum_set():
         bad = matdrum_params.check_changes(changes)
         if bad:
             return _respond(err('BAD_REQUEST', bad, {'field': 'changes'}))
+        if 'kit' in changes and changes['kit'] != cur['kit'] and 'pieces' not in changes:
+            changes = dict(_matdrum_kit_sound(changes['kit']), **changes)     # ogni kit ha il suo suono
+    kit_moved = 'kit' in changes and changes['kit'] != cur['kit']
+    if kit_moved:
+        _matdrum_remember_kit_sound(cur)
     failed = _matdrum_apply(changes, data.get('origin'))
+    if not failed and kit_moved:
+        socketio.emit('matdrum_presets', _matdrum_presets_body())     # l'elenco dipende dal kit
     return failed or jsonify(ok(**_matdrum_body()))
 
 
@@ -4711,7 +4752,7 @@ def api_matdrum_preset_save():
     name = data.get('name') if isinstance(data, dict) else None
     with _matdrum_presets_lock:
         user, nxt = matdrum_presets.read_user(MATDRUM_PRESETS_FILE)
-        user, nxt, entry, bad = matdrum_presets.save_user(user, nxt, name, matdrum_state.values())
+        user, nxt, entry, bad = matdrum_presets.save_user(user, nxt, name, matdrum_state.values(), _matdrum_kit())
         if bad:
             return _respond(err('BAD_REQUEST', bad, {'field': 'name'}))
         try:

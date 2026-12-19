@@ -2,7 +2,10 @@
 
 Due famiglie, nell'elenco dello strumento: quelli di fabbrica (matdrum_params.PRESETS, sola lettura) e i tuoi
 ("u:<n>"), salvati con un nome in un file a parte. Un preset e' il suono dei pezzi e del bus (`pieces` e `bus`, come
-nello stato): non il kit ne' la modalita'. Applicarlo manda i SysEx della differenza, mai un Program Change.
+nello stato), non la modalita'. I kit suonano diversi, quindi un preset appartiene a un kit: i tuoi portano il kit su
+cui li hai salvati (`kit`, id della cartella: nell'elenco compaiono solo con quel kit; un preset vecchio senza kit
+compare con tutti), quelli di fabbrica hanno i volumi tarati per ogni kit (matdrum_params.FACTORY_VOLS).
+Anche l'ultimo suono usato con ogni kit si ricorda (read_kit_sounds/write_kit_sounds): cambiando kit torna il suo.
 Solo funzioni pure, tranne lettura e scrittura del file dei tuoi.
 """
 
@@ -30,8 +33,9 @@ def clean_user(entry):
         return None
     if set(vals['pieces']) != set(matdrum_params.PIECES):
         return None
-    return {'id': entry['id'], 'name': name.strip()[:MAX_NAME], 'values': matdrum_params.snapshot(
-        matdrum_params.normalize(vals))}
+    kit = entry.get('kit')
+    return {'id': entry['id'], 'name': name.strip()[:MAX_NAME], 'kit': kit if isinstance(kit, str) and kit else None,
+            'values': matdrum_params.snapshot(matdrum_params.normalize(vals))}
 
 
 def read_user(path):
@@ -57,9 +61,9 @@ def write_user(path, items, nxt):
     os.replace(tmp, path)
 
 
-def save_user(items, nxt, name, values):
-    """Aggiunge il preset, o sostituisce quello con lo stesso nome (maiuscole a parte, stesso numero).
-    -> (voci, prossimo, voce, errore)."""
+def save_user(items, nxt, name, values, kit=None):
+    """Aggiunge il preset del kit `kit`, o sostituisce quello con lo stesso nome dello stesso kit (maiuscole a parte,
+    stesso numero). -> (voci, prossimo, voce, errore)."""
     if not isinstance(name, str) or not name.strip():
         return items, nxt, None, 'name: nome del preset atteso'
     name = re.sub(r'\s+', ' ', name.strip())[:MAX_NAME]
@@ -68,10 +72,10 @@ def save_user(items, nxt, name, values):
     if bad:
         return items, nxt, None, bad
     snap = matdrum_params.snapshot(matdrum_params.normalize(snap))
-    old = next((e for e in items if e['name'].lower() == name.lower()), None)
+    old = next((e for e in items if e['name'].lower() == name.lower() and e.get('kit') == kit), None)
     if old is None and len(items) >= MAX_USER:
         return items, nxt, None, 'troppi preset (massimo %d)' % MAX_USER
-    entry = {'id': old['id'] if old else nxt, 'name': name, 'values': snap}
+    entry = {'id': old['id'] if old else nxt, 'name': name, 'kit': kit, 'values': snap}
     out = [entry if e is old else e for e in items] if old else items + [entry]
     return out, nxt if old else nxt + 1, entry, None
 
@@ -82,26 +86,57 @@ def delete_user(items, pid):
     return keep if len(keep) != len(items) else None
 
 
-def listing(user):
-    """Elenco per il pannello: quelli di fabbrica, poi i tuoi."""
-    out = [dict(p, user=False) for p in matdrum_params.PRESETS]
-    out += [{'id': 'u:%d' % e['id'], 'name': e['name'], 'values': copy.deepcopy(e['values']), 'user': True} for e in user]
+def _mine(e, kit):
+    return e.get('kit') is None or kit is None or e.get('kit') == kit
+
+
+def listing(user, kit=None):
+    """Elenco per il pannello, per il kit in uso: quelli di fabbrica (volumi di quel kit), poi i tuoi di quel kit."""
+    out = [dict(p, user=False) for p in matdrum_params.presets_for(kit)]
+    out += [{'id': 'u:%d' % e['id'], 'name': e['name'], 'kit': e.get('kit'), 'values': copy.deepcopy(e['values']),
+             'user': True} for e in user if _mine(e, kit)]
     return out
 
 
-def resolve(pid, user):
-    """Preset per id ("naturale", ... oppure "u:<n>") o None."""
+def resolve(pid, user, kit=None):
+    """Preset per id ("naturale", ... oppure "u:<n>") o None; quelli di fabbrica con i volumi di `kit`. Un preset tuo
+    porta il suo kit (`kit`, None se vale per tutti)."""
     if isinstance(pid, str) and pid.startswith('u:'):
         m = re.fullmatch(r'u:(\d+)', pid)
         e = next((e for e in user if m and e['id'] == int(m.group(1))), None)
-        return {'id': pid, 'name': e['name'], 'values': copy.deepcopy(e['values'])} if e else None
-    return matdrum_params.preset(pid)
+        return {'id': pid, 'name': e['name'], 'kit': e.get('kit'), 'values': copy.deepcopy(e['values'])} if e else None
+    return matdrum_params.preset(pid, kit)
 
 
-def current(values, user):
-    """id del preset (di fabbrica o tuo) che coincide coi valori, o None se sono stati modificati."""
-    pid = matdrum_params.current_preset(values)
+def current(values, user, kit=None):
+    """id del preset (di fabbrica o tuo, del kit `kit`) che coincide coi valori, o None se sono stati modificati."""
+    pid = matdrum_params.current_preset(values, kit)
     if pid is not None:
         return pid
     snap = matdrum_params.snapshot(values)
-    return next(('u:%d' % e['id'] for e in user if e['values'] == snap), None)
+    return next(('u:%d' % e['id'] for e in user if _mine(e, kit) and e['values'] == snap), None)
+
+
+# ── Ultimo suono di ogni kit ──
+
+def read_kit_sounds(path):
+    """-> {kit id: {pieces, bus}} (voci non valide scartate; file assente o rovinato: {})."""
+    try:
+        with open(path, encoding='utf-8') as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    kits = doc.get('kits') if isinstance(doc, dict) else None
+    out = {}
+    for kit, vals in (kits.items() if isinstance(kits, dict) else ()):
+        if (isinstance(kit, str) and isinstance(vals, dict) and set(vals) == set(matdrum_params.PRESET_KEYS)
+                and not matdrum_params.check_changes(vals, with_kit=False)):
+            out[kit] = matdrum_params.snapshot(matdrum_params.normalize(vals))
+    return out
+
+
+def write_kit_sounds(path, sounds):
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump({'format': 'matsynth-matdrum-kit-sounds', 'version': 1, 'kits': sounds}, f, ensure_ascii=False)
+    os.replace(tmp, path)

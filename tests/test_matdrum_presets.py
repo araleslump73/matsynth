@@ -58,7 +58,7 @@ class MatdrumPresetsPureTest(unittest.TestCase):
         items, nxt, _e, _b = matdrum_presets.save_user([], 1, 'mio', KNOBS)
         lst = matdrum_presets.listing(items)
         self.assertEqual([p['id'] for p in lst][:5], ['naturale', 'rock', 'jazz', 'pop_secco', 'parallela_ny'])
-        self.assertEqual(lst[-1], {'id': 'u:1', 'name': 'mio', 'values': SOUND, 'user': True})
+        self.assertEqual(lst[-1], {'id': 'u:1', 'name': 'mio', 'kit': None, 'values': SOUND, 'user': True})
         self.assertFalse(lst[0]['user'])
         self.assertEqual(matdrum_presets.resolve('u:1', items)['values'], SOUND)
         self.assertIsNone(matdrum_presets.resolve('u:9', items))
@@ -148,3 +148,88 @@ class MatdrumPresetsAppTest(_AppCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class MatdrumPerKitTest(unittest.TestCase):
+    """Ogni kit ha il suo suono: preset tuoi legati al kit, preset di fabbrica con i volumi del kit."""
+
+    def test_user_presets_belong_to_their_kit(self):
+        vals = matdrum_params.defaults()
+        vals['pieces']['kick']['vol'] = 0.5
+        user, nxt, a, _ = matdrum_presets.save_user([], 1, 'Mia', vals, 'pearl')
+        user, nxt, b, _ = matdrum_presets.save_user(user, nxt, 'Mia', vals, 'drs')     # stesso nome, altro kit
+        self.assertEqual((a['id'], b['id'], len(user)), (1, 2, 2))
+        old = {'id': 9, 'name': 'Vecchio', 'values': matdrum_params.snapshot(vals)}          # senza kit: vale per tutti
+        user = user + [matdrum_presets.clean_user(old)]
+        ids = lambda kit: [p['id'] for p in matdrum_presets.listing(user, kit) if p['user']]
+        self.assertEqual(ids('pearl'), ['u:1', 'u:9'])
+        self.assertEqual(ids('zeppelin'), ['u:9'])
+        self.assertEqual(matdrum_presets.resolve('u:2', user)['kit'], 'drs')
+        self.assertEqual(matdrum_presets.current(vals, user, 'drs'), 'u:2')
+        self.assertEqual(matdrum_presets.clean_user(dict(old, kit='pearl'))['kit'], 'pearl')
+
+    def test_factory_volumes_per_kit(self):
+        with mock.patch.dict(matdrum_params.FACTORY_VOLS, {'k1': {'rock': {'kick': 0.7}}}):
+            self.assertEqual(matdrum_params.preset('rock', 'k1')['values']['pieces']['kick']['vol'], 0.7)
+            base = matdrum_params.preset('rock')['values']['pieces']['kick']['vol']
+            self.assertEqual(matdrum_params.preset('rock', 'k2')['values']['pieces']['kick']['vol'], base)
+            v = matdrum_params.defaults()
+            v.update(matdrum_params.preset('rock', 'k1')['values'])
+            self.assertEqual(matdrum_params.current_preset(v, 'k1'), 'rock')
+            self.assertIsNone(matdrum_params.current_preset(v, 'k2'))
+        for kit in ('pearl', 'drs', 'zeppelin'):     # tutti i kit nostri hanno i volumi tarati di ogni preset
+            self.assertEqual(set(matdrum_params.FACTORY_VOLS[kit]), set(matdrum_params.FACTORY_TARGETS))
+
+    def test_kit_sounds_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 's.json')
+            self.assertEqual(matdrum_presets.read_kit_sounds(path), {})
+            snap = matdrum_params.snapshot(matdrum_params.defaults())
+            matdrum_presets.write_kit_sounds(path, {'pearl': snap, 'rotto': {'pieces': 3}})
+            self.assertEqual(matdrum_presets.read_kit_sounds(path), {'pearl': snap})
+
+
+class MatdrumPerKitAppTest(_AppCase):
+    def setUp(self):
+        super().setUp()
+        a = self.app
+        a.matdrum_state = matdrum_link.MatdrumState()
+        p = mock.patch.object(a.router, 'send_device', lambda alias, msg: True)
+        p.start()
+        self.addCleanup(p.stop)
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        for kit in ('drs', 'pearl'):
+            os.makedirs(os.path.join(d.name, 'kits', kit))
+        for patch in (mock.patch.object(a, 'MATDRUM_PRESETS_FILE', os.path.join(d.name, 'p.json')),
+                      mock.patch.object(a, 'MATDRUM_KIT_SOUNDS_FILE', os.path.join(d.name, 's.json')),
+                      mock.patch.object(matdrum_link, 'KITS_DIR', os.path.join(d.name, 'kits'))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def vals(self):
+        return self.client.get('/api/matdrum').get_json()['values']
+
+    def test_each_kit_keeps_its_sound(self):
+        self.client.post('/api/matdrum', json={'changes': {'pieces': {'kick': {'vol': 0.5}}}})
+        self.client.post('/api/matdrum', json={'changes': {'kit': 1}})
+        v = self.vals()
+        self.assertEqual((v['kit'], v['pieces']['kick']['vol']), (1, matdrum_params.defaults()['pieces']['kick']['vol']))
+        self.client.post('/api/matdrum', json={'changes': {'pieces': {'snare': {'vol': 0.6}}}})
+        self.client.post('/api/matdrum', json={'changes': {'kit': 0}})
+        v = self.vals()
+        self.assertEqual((v['pieces']['kick']['vol'], v['pieces']['snare']['vol']),
+                         (0.5, matdrum_params.defaults()['pieces']['snare']['vol']))
+        self.client.post('/api/matdrum', json={'changes': {'kit': 1}})
+        self.assertEqual(self.vals()['pieces']['snare']['vol'], 0.6)
+
+    def test_user_preset_lists_with_its_kit_and_brings_it(self):
+        self.client.post('/api/matdrum', json={'changes': {'kit': 1}})
+        self.client.post('/api/matdrum', json={'changes': {'pieces': {'kick': {'vol': 0.5}}}})
+        r = self.client.post('/api/matdrum/presets', json={'name': 'Mia'}).get_json()
+        self.assertEqual(r['presets'][-1]['kit'], 'pearl')
+        self.client.post('/api/matdrum', json={'changes': {'kit': 0}})
+        body = self.client.get('/api/matdrum').get_json()
+        self.assertNotIn('u:1', [p['id'] for p in body['presets']])
+        body = self.client.post('/api/matdrum', json={'preset': 'u:1'}).get_json()
+        self.assertEqual((body['values']['kit'], body['preset']), (1, 'u:1'))

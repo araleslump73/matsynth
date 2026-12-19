@@ -224,3 +224,13 @@ def read_state(path=STATE_FILE, now=None, max_age=STATE_MAX_AGE_S):
             return parse_state(f.read(2048))
     except OSError:
         return None
+
+
+def kit_id(index, root=None):
+    """id (cartella) del kit numero `index`, o None se non c'e'."""
+    return next((k['id'] for k in kits(root or KITS_DIR) if k['index'] == index), None)
+
+
+def kit_index(kid, root=None):
+    """Numero del kit con id `kid`, o None."""
+    return next((k['index'] for k in kits(root or KITS_DIR) if k['id'] == kid), None)

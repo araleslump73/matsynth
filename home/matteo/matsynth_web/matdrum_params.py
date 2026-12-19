@@ -314,15 +314,48 @@ _FACTORY_DELTAS = (
             'cymbals': {'eq': _stage('eq', eq_params(300, [])), 'vol': 0.84}},
         'bus': {'comp': _stage('comp', comp_params(-12, 3, 25, 150, 1))}}),
     ('parallela_ny', 'Parallela NY', {
+        # compressione "New York": il kit secco quasi intero + un ramo schiacciato e rialzato sotto (blend 0,35;
+        # blend e' una dissolvenza secco/compresso, quindi il makeup riporta il ramo compresso al livello del secco)
         'pieces': {
-            'kick': {'comp': _stage('comp', comp_params(-30, 10, 3, 80, 8, 0.5)),
-                     'eq': _stage('eq', eq_params(30, [('bell', 60, 3, 1.0), ('bell', 400, -3, 1.2)]))},
-            'snare': {'comp': _stage('comp', comp_params(-30, 12, 2, 70, 9, 0.5)),
-                      'eq': _stage('eq', eq_params(None, [('bell', 200, 2, 1.2), ('bell', 6000, 3, 1.0)])), 'send': 0.1},
-            'toms': {'comp': _stage('comp', comp_params(-30, 8, 3, 90, 6, 0.5))},
-            'cymbals': {'send': 0.1}},
-        'bus': {'comp': _stage('comp', comp_params(-28, 8, 5, 120, 8, 0.5))}}),
+            'kick': {'eq': _stage('eq', eq_params(30, [('bell', 60, 3, 1.0), ('bell', 400, -3, 1.2), ('bell', 3500, 2, 1.0)]))},
+            'snare': {'eq': _stage('eq', eq_params(None, [('bell', 200, 2, 1.2), ('bell', 500, -2, 1.5), ('bell', 6000, 3, 1.0)])),
+                      'send': 0.1},
+            'toms': {'eq': _stage('eq', eq_params(60, [('bell', 400, -3, 1.2)]))},
+            'cymbals': {'eq': _stage('eq', eq_params(250, [])), 'send': 0.1}},
+        'bus': {'comp': _stage('comp', comp_params(-35, 10, 2, 100, 16, 0.35))}}),
 )
+
+
+# Volumi per pezzo di ogni preset, kit per kit (i kit suonano diversi: lo stesso compressore schiaccia di piu' il
+# rullante Pearl di quello DRS). Tarati con tools/matdrum_render.py sul groove del daemon offline: ogni preset ha un
+# bilanciamento voluto rispetto a Naturale dello stesso kit (vedi FACTORY_TARGETS) e il kit intero entro ~1 LU, cosi'
+# il confronto fra preset non premia il piu' forte. Un kit non in tabella usa i volumi dei preset cosi' come sono.
+FACTORY_TARGETS = {
+    'rock': {'kick': 1, 'snare': 1.5, 'hihat': 0, 'toms': 1, 'cymbals': 0},
+    'jazz': {'kick': -4, 'snare': -2, 'hihat': 1, 'toms': 0, 'cymbals': 2},
+    'pop_secco': {'kick': 1, 'snare': 1, 'hihat': -1, 'toms': 0, 'cymbals': -3},
+    'parallela_ny': {'kick': 1.5, 'snare': 1.5, 'hihat': 0.5, 'toms': 1.5, 'cymbals': 0},
+}
+FACTORY_VOLS = {
+    'pearl': {
+        'rock': {'kick': 0.8963, 'snare': 0.9050, 'hihat': 0.8578, 'toms': 0.8792, 'cymbals': 0.8807},
+        'jazz': {'kick': 0.8587, 'snare': 0.8839, 'hihat': 0.9280, 'toms': 0.9097, 'cymbals': 0.9398},
+        'pop_secco': {'kick': 0.9174, 'snare': 0.9142, 'hihat': 0.8795, 'toms': 0.9037, 'cymbals': 0.8513},
+        'parallela_ny': {'kick': 0.9495, 'snare': 0.9517, 'hihat': 0.7836, 'toms': 0.9669, 'cymbals': 0.9274},
+    },
+    'drs': {
+        'rock': {'kick': 0.8593, 'snare': 0.8265, 'hihat': 0.8689, 'toms': 0.8790, 'cymbals': 0.8757},
+        'jazz': {'kick': 0.8588, 'snare': 0.8916, 'hihat': 0.9332, 'toms': 0.9063, 'cymbals': 0.9361},
+        'pop_secco': {'kick': 0.8745, 'snare': 0.8371, 'hihat': 0.8821, 'toms': 0.9119, 'cymbals': 0.8487},
+        'parallela_ny': {'kick': 0.9440, 'snare': 0.9203, 'hihat': 0.8290, 'toms': 0.9704, 'cymbals': 0.9191},
+    },
+    'zeppelin': {
+        'rock': {'kick': 0.8964, 'snare': 0.8600, 'hihat': 0.8578, 'toms': 0.8755, 'cymbals': 0.8839},
+        'jazz': {'kick': 0.8562, 'snare': 0.8818, 'hihat': 0.9280, 'toms': 0.9080, 'cymbals': 0.9413},
+        'pop_secco': {'kick': 0.9200, 'snare': 0.8762, 'hihat': 0.8795, 'toms': 0.9080, 'cymbals': 0.8564},
+        'parallela_ny': {'kick': 0.9472, 'snare': 0.9396, 'hihat': 0.7836, 'toms': 0.9671, 'cymbals': 0.9206},
+    },
+}
 
 
 def _build(delta):
@@ -337,11 +370,19 @@ PRESETS = [{'id': pid, 'name': name, 'values': _only_sound(_build(delta))} for p
 PRESET_KEYS = ('pieces', 'bus')
 
 
-def preset(pid):
+def preset(pid, kit=None):
+    """Preset di fabbrica per id, con i volumi tarati per `kit` (id della cartella, es. "pearl"), o None."""
     for p in PRESETS:
         if p['id'] == pid:
-            return p
+            out = copy.deepcopy(p)
+            for piece, vol in FACTORY_VOLS.get(kit, {}).get(pid, {}).items():
+                out['values']['pieces'][piece]['vol'] = vol
+            return out
     return None
+
+
+def presets_for(kit=None):
+    return [preset(p['id'], kit) for p in PRESETS]
 
 
 def preset_changes(values):
@@ -355,10 +396,10 @@ def snapshot(state):
     return copy.deepcopy({k: state[k] for k in PRESET_KEYS})
 
 
-def current_preset(state):
-    """id del preset di fabbrica che coincide con lo stato, o None se e' stato modificato."""
+def current_preset(state, kit=None):
+    """id del preset di fabbrica (per `kit`) che coincide con lo stato, o None se e' stato modificato."""
     snap = snapshot(state)
-    for p in PRESETS:
+    for p in presets_for(kit):
         if p['values'] == snap:
             return p['id']
     return None
