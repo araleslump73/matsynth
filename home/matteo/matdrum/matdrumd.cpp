@@ -210,6 +210,8 @@ public:
     // preso torna al chiamante. retired(): kit che il callback non usa piu' (nessuna voce), da liberare.
     Kit *setKit(Kit *k) { return pending_.exchange(k, std::memory_order_acq_rel); }
     Kit *retired() { return retired_.exchange(nullptr, std::memory_order_acq_rel); }
+    // c'e' ancora un cambio di kit in corso (da prendere o da lasciare)? Lettura approssimata, solo per attendere.
+    bool busy() const { return pending_.load(std::memory_order_acquire) || retired_.load(std::memory_order_acquire); }
     float activity(int p) { return act_[p].exchange(0.f, std::memory_order_relaxed); }
 
     void cc(int c, int v) {
@@ -690,6 +692,7 @@ int main(int argc, char **argv) {
 #include <jack/jack.h>
 
 #include <csignal>
+#include <malloc.h>
 
 static std::atomic<bool> g_run{true};
 static std::atomic<int> g_wantProgram{-1};
@@ -819,6 +822,9 @@ int main(int argc, char **argv) {
     g_k.dirs = listKits(root);
     if (g_k.dirs.empty()) { fprintf(stderr, "matdrumd: nessun kit in %s\n", root.c_str()); return 1; }
 
+    // Blocchi grandi (kit applicati, decine di MB) sempre con mmap: liberati tornano al sistema. Con la soglia dinamica
+    // di glibc dopo il primo finirebbero nello heap e, bloccati da mlockall, resterebbero in RAM per sempre.
+    mallopt(M_MMAP_THRESHOLD, 256 * 1024);
     if (mlockall(MCL_CURRENT | MCL_FUTURE))
         fprintf(stderr, "matdrumd: mlockall non riuscita (%s): possibili xrun\n", strerror(errno));
     g_client = jack_client_open(name.c_str(), JackNoStartServer, nullptr);
@@ -863,18 +869,32 @@ int main(int argc, char **argv) {
             handleSysex(g_q[t % kQ], g_qLen[t % kQ]);
             g_qTail.store(++t, std::memory_order_release);
         }
-        while (Kit *r = g_synth.retired()) unref(r);
+        bool freed = false;
+        while (Kit *r = g_synth.retired()) { unref(r); freed = true; }
+        if (freed) malloc_trim(0);
         int want = g_wantProgram.exchange(-1);
         if (want >= 0 && want < (int)g_k.dirs.size() && want != g_k.current) {
             if (Kit *k = loadKit(g_k.dirs[want])) {
+                // In Statica prima si passa al kit nuovo cosi' com'e' e si aspetta che il callback lasci il vecchio
+                // (e la sua copia applicata), poi si applica: altrimenti per un attimo stanno in RAM due kit e due
+                // copie (fino a ~100 MB bloccati) e il Pi va nello swap (xrun di tutti gli altri motori).
                 bool wasStatic = g_k.statica;
                 Kit *oldOrig = g_k.orig, *oldBaked = g_k.baked;
                 k->refs = 1;
                 g_k.orig = k; g_k.baked = nullptr; g_k.current = want; g_k.statica = false;
-                if (wasStatic) goStatic(); else play(k);     // la modalita' resta: si riapplica sul kit nuovo
+                play(k);
                 unref(oldBaked);
                 unref(oldOrig);
+                for (int i = 0; i < 50 && (oldOrig || oldBaked); i++) {      // al piu' ~0,5 s (dissolvenza: 30 ms)
+                    usleep(10000);
+                    bool freed = false;
+                    while (Kit *r = g_synth.retired()) { unref(r); freed = true; }
+                    if (freed && !g_synth.busy()) break;
+                }
+                malloc_trim(0);
+                if (wasStatic) { g_k.statica = false; goStatic(); }   // la modalita' resta: si riapplica sul kit nuovo
             }
+            malloc_trim(0);
         }
         if (++tick % 10 == 0) writeState();
     }
