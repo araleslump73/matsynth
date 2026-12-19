@@ -8,9 +8,14 @@ GROOVE. Ogni groove e' un dict {corsia: stringa}. Una stringa ha un carattere
 per passo della griglia dello stile (4 per movimento = sedicesimi, 3 = terzine);
 spazi e '|' servono solo a leggere. Lunga una battuta o due (le due battute si
 alternano). Caratteri: '.' pausa, '1'..'9' colpo con quella dinamica
-(1 = ghost appena sfiorato, 9 = pieno). Una corsia con '_' in fondo (es. 's_')
-e' un ornamento: suona solo se la complessita' (e, per il rullante, il gusto del
-batterista per le ghost notes) lo chiede.
+(1-3 sul rullante = ghost, 9 = pieno).
+
+SCALA. Ogni stile ha `ladder`: 6 gradini di complessita' (R(etichetta, corsie)),
+uno per colonna del pad, dal piu' semplice al piu' pieno. La complessita' e' il
+ritmo (suddivisione, ghost, sincopi); la forza (pp..ff) la decide drummer.py
+cambiando pezzi e livello, mai il ritmo. `soft` e' la corsia del backbeat piano
+('x' cross-stick, 's' rullante, 'cl' clap). L'etichetta del gradino e' la chiave
+drummer.lab.<etichetta> in static/lang.
 
 Corsie: k cassa, s rullante, x cross-stick, cl clap, h hi-hat chiuso, o hi-hat
 aperto, p hi-hat col pedale, r ride, b campana del ride, c crash, ch china,

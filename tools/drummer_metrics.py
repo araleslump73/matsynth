@@ -113,14 +113,15 @@ def sec_ghost(out):
     print('\n== 2. ghost: velocity del rullante (rock/funk/pop, ghost 0.5 e 1) ==')
     out['ghost'] = {}
     for st, d in (('rock', 'sara'), ('funk', 'luca'), ('pop', 'marco'), ('ballad', 'anna')):
-        for g in (0.5, 1.0):
+        for g in (0.5, 1.0):  # noqa: B007
             ns = notes(base(style=st, drummer=d, ghosts=g, complexity=0.8, loudness=0.6))
             sn = [v for b, n, v in ns if n == 38]
             back = [v for b, n, v in ns if n == 38 and abs(b % 1) < 0.02 and round(b) % 2 == 1]
-            gh = [v for b, n, v in ns if n == 38 and v < 60]
+            gh = [v for b, n, v in ns if n == 38 and v <= 40]
+            mid = [v for b, n, v in ns if n == 38 and 40 < v < 60]      # comping, drag, accenti medi: non ghost
             row = {'backbeat_med': statistics.median(back) if back else None,
                    'ghost_med': statistics.median(gh) if gh else None, 'ghost_n': len(gh),
-                   'ghost_max': max(gh) if gh else None, 'snare_n': len(sn)}
+                   'ghost_max': max(gh) if gh else None, 'medi_n': len(mid), 'snare_n': len(sn)}
             out['ghost'][f'{st}/{d}/g{g}'] = row
             print(f'  {st:7s} {d:6s} ghosts={g:.1f}  {row}')
 
