@@ -19,14 +19,23 @@ TYPES = fx_types.ORDER
 MAX_USER = 50                     # per tipo
 MAX_NAME = 32
 
+def _eq_db(b1=0.0, b2=0.0, b3=0.0, b4=0.0):
+    """Parametri dell'EQ multibanda: predefiniti con i guadagni delle quattro bande in dB (gain 0..1 = 0,5 + dB / 30)."""
+    p = dict(fx_types.defaults('eq'))
+    for n, db in enumerate((b1, b2, b3, b4), 1):
+        p['b%d_gain' % n] = round(0.5 + db / 30.0, 3)
+    return p
+
+
 FACTORY = {
+    # EQ multibanda (peq.h): shelf basso 100 Hz, campane 500 Hz e 2,5 kHz, shelf alto 8 kHz, guadagni in dB (+-15)
     'eq': [
-        {'id': 'flat', 'name': 'Piatto', 'params': {'low': 0, 'mid': 0, 'high': 0}},
-        {'id': 'warm', 'name': 'Caldo', 'params': {'low': 3, 'mid': -1, 'high': -3}},
-        {'id': 'bright', 'name': 'Brillante', 'params': {'low': -1, 'mid': 1, 'high': 5}},
-        {'id': 'presence', 'name': 'Presenza', 'params': {'low': -2, 'mid': 4, 'high': 2}},
-        {'id': 'smile', 'name': 'Sorriso', 'params': {'low': 4, 'mid': -3, 'high': 4}},
-        {'id': 'thin', 'name': 'Senza bassi', 'params': {'low': -10, 'mid': 0, 'high': 1}},
+        {'id': 'flat', 'name': 'Piatto', 'params': _eq_db()},
+        {'id': 'warm', 'name': 'Caldo', 'params': _eq_db(3, -1, 0, -3)},
+        {'id': 'bright', 'name': 'Brillante', 'params': _eq_db(-1, 0, 2, 5)},
+        {'id': 'presence', 'name': 'Presenza', 'params': _eq_db(-2, -1, 5, 2)},
+        {'id': 'smile', 'name': 'Sorriso', 'params': _eq_db(4, -3, -1, 4)},
+        {'id': 'thin', 'name': 'Senza bassi', 'params': dict(_eq_db(0, 0, 0, 1), lc_on=1.0, lc_freq=0.62)},
     ],
     'rev': [
         {'id': 'room', 'name': 'Stanza', 'params': {'mix': 0.18, 'decay': 0.3, 'damp': 0.5, 'pre': 0.1, 'lowcut': 0.5}},
@@ -136,14 +145,14 @@ def factory_params(type_, pid):
 def keys(type_):
     if type_ in fx_types.NEW_TYPES:
         return fx_types.keys(type_)
-    return eq_link.BANDS if type_ == 'eq' else rev_link.PARAMS
+    return rev_link.PARAMS
 
 
 def clean_params(type_, raw, fill=False):
     """Parametri completi e validi del tipo, o None. `fill`: le manopole mancanti prendono il default (file salvati prima)."""
     if type_ not in TYPES or not isinstance(raw, dict):
         return None
-    check = eq_link.db_value if type_ == 'eq' else rev_link._unit        # i tipi nuovi: manopole 0-1 come il riverbero
+    check = rev_link._unit        # i tipi nuovi: manopole 0-1 come il riverbero
     if fill and type_ in fx_types.NEW_TYPES:
         raw = {**fx_types.defaults(type_), **raw}                           # preset salvati prima di nuove manopole: le mancanti ai valori di default
     out = {}

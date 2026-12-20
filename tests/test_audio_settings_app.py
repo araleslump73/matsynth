@@ -264,3 +264,50 @@ class AudioSettingsApiTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class RecoveryTest(AudioSettingsApiTest):
+    """Recupero automatico: la sessione modificata viene tenuta da parte e si ripristina dopo un riavvio."""
+
+    def setUp(self):
+        super().setUp()
+        a = self.app
+        os.makedirs(a.PROJECTS_DIR, exist_ok=True)
+        a.AUTOSAVE_FILE = os.path.join(a.PROJECTS_DIR, '.recupero' + a.ps.PROJECT_SUFFIX)
+        a.AUTOSAVE_META = os.path.join(a.PROJECTS_DIR, '.recupero.meta.json')
+        a._autosave.update(gen=None, wrote=False, pending=False)
+
+    def test_write_restore_and_cleanup(self):
+        a = self.app
+        self.client.post('/api/projects/new', json={'discard_changes': True})
+        self.assertFalse(a._autosave_once())                       # pulito: niente da salvare
+        a.daw.add_note(5, 70, 100, 0.0, 1.0)
+        a.project_state.mark_dirty()
+        self.assertTrue(a._autosave_once())
+        self.assertFalse(a._autosave_once())                       # nulla di nuovo
+        self.assertTrue(os.path.isfile(a.AUTOSAVE_FILE))
+        # riavvio simulato: il recupero resta, la pagina lo propone
+        a._autosave.update(wrote=False, pending=True)
+        self.client.post('/api/projects/new', json={'discard_changes': True, 'reset_parts': True})
+        self.assertTrue(self.client.get('/api/recovery').get_json()['available'])
+        self.assertFalse(a._autosave_once())                       # in attesa di scelta: non lo copre
+        with mock.patch.object(a, '_apply_sound', lambda *x, **k: ([], True, None, [])):   # niente FluidSynth nei test
+            r = self.client.post('/api/recovery/restore', json={})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertGreater(len(a.daw.tracks[5]), 0)                # la nota e' tornata
+        self.assertTrue(a.project_state.public()['dirty'])
+        self.assertFalse(self.client.get('/api/recovery').get_json()['available'])
+        # salvato/chiuso: il recupero sparisce
+        self.client.post('/api/projects/new', json={'discard_changes': True})
+        self.assertFalse(a._autosave_once())
+        self.assertFalse(os.path.exists(a.AUTOSAVE_FILE))
+
+    def test_discard_and_restart_endpoint(self):
+        a = self.app
+        a.project_state.mark_dirty()
+        a._autosave_once()
+        a._autosave.update(wrote=False, pending=True)
+        self.assertEqual(self.client.post('/api/recovery/discard').status_code, 200)
+        self.assertFalse(os.path.exists(a.AUTOSAVE_FILE))
+        self.assertEqual(self.client.post('/api/recovery/restore', json={}).status_code, 404)
+        self.assertEqual(self.client.post('/api/audio/restart').status_code, 200)

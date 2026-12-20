@@ -75,9 +75,9 @@ class ModelTest(unittest.TestCase):
 
     def test_update_validation(self):
         insts = [fx_link.make('eq1', 'eq'), fx_link.make('rev1', 'rev')]
-        new, inst, bad = fx_link.update(insts, 'eq1', {'params': {'mid': 6}, 'save': False})
-        self.assertEqual((bad, inst['params']['mid']), (None, 6))
-        self.assertEqual(insts[0]['params']['mid'], 0)                  # la lista di partenza non cambia
+        new, inst, bad = fx_link.update(insts, 'eq1', {'params': {'b2_gain': 0.8}, 'save': False})
+        self.assertEqual((bad, inst['params']['b2_gain']), (None, 0.8))
+        self.assertEqual(insts[0]['params']['b2_gain'], 0.5)                  # la lista di partenza non cambia
         new, inst, bad = fx_link.update(insts, 'rev1', {'mode': 'send', 'sends': {'mug73': 0.4}, 'on': False})
         self.assertEqual((inst['mode'], inst['sends'], inst['on']), ('send', {'mug73': 0.4}, False))
         for body in ({}, [], {'params': {'mid': 13}}, {'params': {'enabled': True}}, {'on': 1}, {'mode': 'x'},
@@ -118,7 +118,7 @@ class LegacyTest(unittest.TestCase):
                  'reverb_pair': '5,6'}
         routes = dict(self.ROUTES, mug73=['3,4', '5,6'], fluidsynth=['5,6'])
         eq, rev = fx_link.instances(state, routes)
-        self.assertEqual((eq['on'], eq['params']['low'], eq['out'], eq['sources']), (False, 4, '3,4', ['mug73']))
+        self.assertEqual((eq['on'], eq['params']['b1_gain'], eq['out'], eq['sources']), (False, 0.5, '3,4', ['mug73']))
         self.assertEqual((rev['on'], rev['params']['mix'], rev['out'], rev['sources']), (True, 0.4, '5,6', ['fluidsynth', 'mug73']))
 
     def test_fx_key_wins_over_legacy_keys(self):
@@ -154,7 +154,7 @@ class PlanTest(unittest.TestCase):
 
 class WireTest(unittest.TestCase):
     def test_graph_message(self):
-        fx = [fx_link.make('eq1', 'eq', params={'mid': -2.5}, out='fx:rev1'),
+        fx = [fx_link.make('eq1', 'eq', params={'b2_gain': 0.25}, out='fx:rev1'),
               fx_link.make('rev1', 'rev', params={'mix': 0.5}, out='1,2'),
               fx_link.make('rev2', 'rev', mode='send', sends={'mug73': 0.4, 'organ': 0}),
               fx_link.make('rev3', 'rev', on=False)]
@@ -162,7 +162,7 @@ class WireTest(unittest.TestCase):
         self.assertEqual(text.splitlines(), ['G', 'S eq1 eq insert 1 rev1', 'S rev1 rev insert 1 -',
                                               'S rev2 rev send 1 -', 'N rev2 mug73 0.4'])
         full = fx_link.graph_message(fx, with_params=True).decode()
-        self.assertIn('P eq1 0 -2.5 0', full)
+        self.assertIn('P eq1 0 0.463 0.25 0.231 0.5 0.333 0.5 0.466 0.25 0.4 0.5 0.699 0.5 0.4 0.75 0.8 0.5 0.333', full)
         self.assertIn('P rev1 0.5 0.5 0.5 0.25 0.55', full)
         self.assertEqual(fx_link.graph_message([]), b'G\n')
 

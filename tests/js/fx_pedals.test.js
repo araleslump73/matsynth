@@ -103,7 +103,7 @@ test('ogni visualizzazione e\' un SVG valido, senza NaN, anche con parametri man
             assert.ok(!/NaN|undefined|Infinity/.test(svg), type + ': ' + (svg.match(/.{20}(NaN|undefined|Infinity).{20}/) || [''])[0]);
         }
     }
-    assert.equal(P.viz('eq', {}), '');
+    assert.match(P.viz('eq', {}), /^<svg class="fxv"/);                  // l'eq e' il multibanda: ha la sua curva
     assert.equal(P.viz('rev', {}), '');
 });
 
@@ -147,7 +147,8 @@ test('drive a 6 comandi, amp a 8 e peq fuori dai pedali', () => {
     assert.deepEqual(P.PARAMS.drive[0].choice.map(c => c[0]), [0, 25, 50, 75, 100]);
     assert.equal(P.PARAMS.amp.length, 8);
     assert.equal(P.isPedal('peq'), false);
-    assert.ok(P.ORDER.includes('peq') && P.ORDER.indexOf('peq') === P.ORDER.length - 1);
+    assert.ok(P.ORDER.includes('eq') && !P.ORDER.includes('peq'));       // peq e' solo un sinonimo storico di eq
+    assert.equal(P.isPedal('eq'), false);
     assert.equal(P.PEDALS.includes('peq'), false);
     assert.ok(P.viz('peq', {}).includes('<svg'));
 });

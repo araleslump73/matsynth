@@ -31,7 +31,7 @@ class TableTest(unittest.TestCase):
             d = fx_types.defaults(t)
             self.assertEqual(tuple(d), fx_types.keys(t))
             self.assertTrue(all(0 <= v <= 1 for v in d.values()), t)
-            self.assertLessEqual(len(d), 18 if t == 'peq' else 8)
+            self.assertLessEqual(len(d), 18 if t in ('eq', 'peq') else 8)
 
     def test_update_and_clean(self):
         self.assertEqual(fx_types.update('drive', {'gain': 0.7}), ({'gain': 0.7}, None))

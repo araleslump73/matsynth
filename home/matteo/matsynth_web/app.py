@@ -7074,6 +7074,12 @@ def api_project_open():
         content = ps.project_to_session(doc)
     except (ps.ContractError, ps.StoreError) as e:
         return _respond(_store_error(e, doc))
+    return _apply_project_doc(doc, content, warnings, allow_partial, sf_mode, pid)
+
+
+def _apply_project_doc(doc, content, warnings, allow_partial, sf_mode, pid, restored=False):
+    """Passi 3-6 di Apri progetto, comuni al recupero automatico. `restored`: il documento viene dal
+    recupero (nessun file di progetto dietro `pid`): resta "modificato" e, se mai salvato, senza id."""
     # 3. Preflight del suono (nessun effetto collaterale).
     pre, sw, error = _sound_preflight(doc['sound'], allow_partial, sf_mode)
     if error:
@@ -7100,8 +7106,12 @@ def api_project_open():
     warnings += applied_warnings
     partial = _partial_error(results, globals_ok, 'Suono del progetto') or disk
     # 6. Stato del progetto e della scena.
-    project_state.set(pid, doc['name'], bool(partial), ps.file_stat(_project_file(pid)),
-                      created=doc['created'], source_scene=doc.get('source_scene'))
+    if restored:
+        project_state.set(pid, doc['name'], True, ps.file_stat(_project_file(pid)) if pid else None,
+                          created=doc['created'], source_scene=doc.get('source_scene'))
+    else:
+        project_state.set(pid, doc['name'], bool(partial), ps.file_stat(_project_file(pid)),
+                          created=doc['created'], source_scene=doc.get('source_scene'))
     scene_state.set(None, None, False)
     _audio_cleanup()
     if partial:
@@ -8310,9 +8320,136 @@ router.set_engine_status(engine_hub.status)
 engine_hub.start_thread()
 
 
+# ── Recupero automatico della sessione ──────────────────────────────────
+# Il servizio puo' riavviarsi (scheda USB che si stacca, deploy, riavvio del Pi) e la sessione vive solo in
+# memoria. Ogni AUTOSAVE_EVERY_S secondi, SE e' cambiato qualcosa, la sessione corrente viene scritta come
+# progetto nascosto (.recupero.matsynth.json: l'elenco dei progetti salta i file col punto) + un file con
+# l'id del progetto di partenza. Salva / Nuovo / Apri lo cancellano; dopo un riavvio la pagina propone
+# "Ripristina". Non tocca il progetto vero ne' lo stato "modificato".
+AUTOSAVE_EVERY_S = 20
+AUTOSAVE_ID = 'recupero'
+AUTOSAVE_FILE = os.path.join(PROJECTS_DIR, '.' + AUTOSAVE_ID + ps.PROJECT_SUFFIX)
+AUTOSAVE_META = os.path.join(PROJECTS_DIR, '.' + AUTOSAVE_ID + '.meta.json')
+_autosave = {'gen': None, 'wrote': False,
+             'pending': os.path.isfile(AUTOSAVE_FILE)}   # c'e' un recupero dal giro di prima: non va coperto
+
+
+def _autosave_clear():
+    for p in (AUTOSAVE_FILE, AUTOSAVE_META):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+
+
+def _autosave_info():
+    """-> {name, modified, project_id} del recupero disponibile, o None."""
+    try:
+        doc = ps.read_json_file(AUTOSAVE_FILE, ps.MAX_PROJECT_BYTES)
+        ps.validate_project(doc)
+        with open(AUTOSAVE_META, encoding='utf-8') as f:
+            meta = json.load(f)
+        pid = meta.get('project_id')
+        return {'name': doc['name'], 'modified': doc['modified'], 'project_id': pid if _project_exists(pid) else None}
+    except (ps.ContractError, ps.StoreError, OSError, ValueError, KeyError, AttributeError):
+        return None
+
+
+def _autosave_once():
+    """Un giro: scrive il recupero se la sessione e' cambiata dall'ultima volta. True se ha scritto."""
+    snap = project_state.snapshot()
+    if not snap['dirty']:
+        if _autosave['wrote']:                     # salvata o chiusa: il recupero non serve piu'
+            _autosave_clear()
+            _autosave['wrote'] = False
+            _autosave['gen'] = None
+        return False
+    if _autosave['pending'] or snap['gen'] == _autosave['gen'] or _transport_busy():
+        return False                               # niente di nuovo, o si sta suonando/registrando
+    if not _session_op_lock.acquire(blocking=False):
+        return False
+    try:
+        doc, _warnings = _build_current_project_doc(AUTOSAVE_ID, snap['name'][:64] or ps.UNTITLED_PROJECT, snap['created'],
+                                                    snap['source_scene'], previous_pid=snap['id'])
+        os.makedirs(PROJECTS_DIR, exist_ok=True)
+        ps.atomic_write_json(AUTOSAVE_META, {'project_id': snap['id']})
+        ps.atomic_write_json(AUTOSAVE_FILE, doc)
+    except Exception as e:                         # il recupero non deve mai dare fastidio
+        print(f'[Recupero] non scritto: {e}')
+        return False
+    finally:
+        _session_op_lock.release()
+    _autosave['gen'] = snap['gen']
+    _autosave['wrote'] = True
+    return True
+
+
+def _autosave_loop():
+    while True:
+        time.sleep(AUTOSAVE_EVERY_S)
+        try:
+            _autosave_once()
+        except Exception as e:
+            print(f'[Recupero] errore: {e}')
+
+
+@app.route('/api/recovery')
+def api_recovery():
+    info = _autosave_info()
+    return jsonify({'status': 'ok', 'available': bool(info and _autosave['pending']), 'recovery': info})
+
+
+@app.route('/api/recovery/restore', methods=['POST'])
+@_session_op
+def api_recovery_restore():
+    busy = _transport_busy()
+    if busy:
+        return _respond(busy)
+    info = _autosave_info()
+    if not info:
+        return _respond(err('NOT_FOUND', 'Nessuna sessione da ripristinare', {'kind': 'recovery'}))
+    doc = None
+    try:
+        doc = ps.read_json_file(AUTOSAVE_FILE, ps.MAX_PROJECT_BYTES)
+        warnings = ps.validate_project(doc)
+        content = ps.project_to_session(doc)
+    except (ps.ContractError, ps.StoreError) as e:
+        return _respond(_store_error(e, doc))
+    response = _apply_project_doc(doc, content, list(warnings), True, 'keep_current', info['project_id'], restored=True)
+    _autosave['pending'] = False
+    _autosave['wrote'] = True                      # da qui in poi lo gestisce il giro normale
+    _autosave['gen'] = None
+    return response
+
+
+@app.route('/api/recovery/discard', methods=['POST'])
+def api_recovery_discard():
+    _autosave_clear()
+    _autosave['pending'] = False
+    _autosave['wrote'] = False
+    return jsonify({'status': 'ok'})
+
+
+@app.route('/api/audio/restart', methods=['POST'])
+def api_audio_restart():
+    """Riavvia il servizio (jackd riparte sulla scheda audio ricollegata). Lo chiede l'utente col bottone
+    dell'avviso: il riavvio cancella la sessione non salvata (il recupero automatico la tiene da parte)."""
+    _autosave['gen'] = None                        # ultima copia subito prima del riavvio
+    try:
+        _autosave_once()
+    except Exception as e:
+        print(f'[Recupero] errore: {e}')
+    def delayed_restart():
+        time.sleep(1)
+        subprocess.run(["sudo", "systemctl", "restart", "matsynth.service"])
+    threading.Thread(target=delayed_restart, daemon=True).start()
+    return jsonify({'status': 'ok'})
+
+
 if __name__ == '__main__':
     audio_import.remove_leftovers(AUDIO_TRACKS_DIR)
     _audio_cleanup()
+    threading.Thread(target=_autosave_loop, daemon=True).start()
     gc.collect()
     gc.freeze()                       # moduli e tabelle fuori dalle raccolte: pause del GC piu' corte durante il Play
     print("Starting server with WebSocket support...")

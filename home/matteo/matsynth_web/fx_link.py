@@ -62,8 +62,6 @@ def valid_pair(p):
 
 
 def default_params(type_):
-    if type_ == 'eq':
-        return {b: 0 for b in eq_link.BANDS}
     if type_ in fx_types.NEW_TYPES:
         return fx_types.defaults(type_)
     return {k: rev_link.DEFAULT[k] for k in rev_link.PARAMS}
@@ -75,8 +73,8 @@ def _params(type_, raw):
         return fx_types.clean(type_, raw)
     out = default_params(type_)
     if isinstance(raw, dict):
-        keys = eq_link.BANDS if type_ == 'eq' else rev_link.PARAMS
-        check = eq_link.db_value if type_ == 'eq' else rev_link._unit
+        keys = rev_link.PARAMS
+        check = rev_link._unit
         for k in keys:
             v = check(raw.get(k))
             if v is not None:
@@ -344,8 +342,7 @@ def update(instances_, id_, body):
                 if bad:
                     return None, None, bad
             else:
-                mod = eq_link if cur['type'] == 'eq' else rev_link
-                ch, bad = mod.update(v)
+                ch, bad = rev_link.update(v)
                 if bad or 'enabled' in ch:
                     return None, None, bad or 'params: usa "on" per accendere o spegnere'
             new['params'].update(ch)
@@ -561,7 +558,7 @@ def synced(instances_):
 
 def params_text(inst):
     keys = fx_types.keys(inst['type']) if inst['type'] in fx_types.NEW_TYPES else (
-        eq_link.BANDS if inst['type'] == 'eq' else rev_link.PARAMS)
+        rev_link.PARAMS)
     params = send_params_of(inst)
     return ' '.join(_num(params[k]) for k in keys)
 

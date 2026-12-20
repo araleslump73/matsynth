@@ -2,7 +2,7 @@
 dalla pagina). Aggiungere un tipo: header DSP in home/matteo/mateq, riga in FX_TYPES (fxgraph.h) e in FX_DSP
 (fxtypes.h), una voce qui, le stringhe in static/lang e la scheda in static/js/fx_card.js.
 
-Due tipi storici hanno parametri propri (eq: tre bande in dB, eq_link; rev: cinque manopole 0-1, rev_link). Tutti gli
+Un tipo storico ha parametri propri (rev: cinque manopole 0-1, rev_link). L'eq e' il multibanda di peq.h (peq e' un sinonimo). Tutti gli
 altri hanno solo manopole da 0 a 1 nell'ordine che matfx si aspetta (`P <id> v1 v2 ...`); l'unita' vera (dB, ms, Hz)
 la scelgono il DSP in C e la scheda in JavaScript con la stessa formula.
 Parte pura, provata in tests/test_fx_types.py.
@@ -19,7 +19,7 @@ _PEQ = tuple(zip(_PEQ_KEYS, (round(v, 3) for v in _PEQ_DEF)))       # il server 
 # al riverbero (= 1) dal benchmark di mateq/fxnew_selftest.c sul Pi (arrotondato per eccesso; il riverbero e' il 4,5% di
 # un core).
 FX_TYPES = {
-    'eq':     {'params': (), 'send': False, 'max': 8, 'cost': 0.3},
+    'eq':     {'params': _PEQ, 'send': False, 'max': 8, 'cost': 0.5},     # EQ multibanda (peq.h); il vecchio a 3 bande non c'e' piu'
     'rev':    {'params': (), 'send': True, 'max': 4, 'cost': 1.0},
     'comp':   {'params': (('thresh', 0.5), ('ratio', 0.45), ('attack', 0.25), ('release', 0.45), ('makeup', 0.15),
                          ('blend', 1.0)),
@@ -39,7 +39,7 @@ FX_TYPES = {
     'amp':    {'params': (('gain', 0.4), ('bass', 0.5), ('mid', 0.5), ('treble', 0.5), ('presence', 0.5), ('master', 0.5),
                           ('voice', 0.5), ('cab', 0.0)),
                'send': False, 'max': 2, 'cost': 1.2},
-    'peq':    {'params': _PEQ, 'send': False, 'max': 8, 'cost': 0.5},
+    'peq':    {'params': _PEQ, 'send': False, 'max': 8, 'cost': 0.5},     # sinonimo storico di eq (stesso DSP): non si offre piu', si legge ancora
     # noise gate: soglia -80..-20 dB, attacco/rilascio in ms, hold, range (0 = nessun effetto, 1 = -80 dB)
     'gate':   {'params': (('thresh', 0.5), ('attack', 0.3), ('hold', 0.3), ('release', 0.4), ('range', 0.8)),
                'send': False, 'max': 2, 'cost': 0.05},
@@ -137,6 +137,6 @@ def update(type_, data):
 
 
 def schema():
-    """Per la pagina: {tipo: {params: [{key, def}], send, max, cost}} (eq e rev hanno params vuoti: li conosce la scheda)."""
+    """Per la pagina: {tipo: {params: [{key, def}], send, max, cost}} (rev ha params vuoti: li conosce la scheda)."""
     return {t: {'params': [{'key': k, 'def': d} for k, d in v['params']], 'send': v['send'], 'max': v['max'],
                 'cost': v['cost']} for t, v in FX_TYPES.items()}

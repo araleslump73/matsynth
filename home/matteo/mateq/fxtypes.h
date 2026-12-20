@@ -34,9 +34,6 @@ typedef struct {
 
 #define P_(i, d) (np > (i) ? p[i] : (d))
 
-static int t_eq_init(void *s, double fs) { (void)fs; eq_init(s); return 0; }
-static void t_eq_set(void *s, double fs, const double *p, int np) { (void)np; eq_set(s, fs, p[0], p[1], p[2]); }
-static void t_eq_proc(void *s, const float *a, const float *b, float *c, float *d, uint32_t n) { eq_process(s, a, b, c, d, n); }
 
 static int t_rev_init(void *s, double fs) { return rev_init(s, fs, 0.0, 0.5, 0.5, 0.25); }
 static void t_rev_set(void *s, double fs, const double *p, int np) {
@@ -108,7 +105,7 @@ static void t_wah_proc(void *s, const float *a, const float *b, float *c, float 
 
 /* stesso ordine di FX_TYPES (fxgraph.h) */
 static const fxdsp_t FX_DSP[FX_NTYPES] = {
-    /* eq     */ { sizeof(eq_t), t_eq_init, t_eq_set, t_eq_proc, NULL, NULL },
+    /* eq     */ { sizeof(peq_t), t_peq_init, t_peq_set, t_peq_proc, NULL, NULL },      /* multibanda: lo stesso DSP di peq */
     /* rev    */ { sizeof(rev_t), t_rev_init, t_rev_set, t_rev_proc, t_rev_wet, t_rev_done },
     /* comp   */ { sizeof(comp_t), t_comp_init, t_comp_set, t_comp_proc, NULL, NULL },
     /* drive  */ { sizeof(drive_t), t_drive_init, t_drive_set, t_drive_proc, NULL, NULL },

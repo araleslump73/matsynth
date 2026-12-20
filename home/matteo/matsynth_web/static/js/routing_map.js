@@ -799,7 +799,7 @@
                 // Chiavi scritte per esteso: i testi non si compongono a pezzi (cosi' si trovano e si traducono).
                 [['eq', tx('routing.fx_aggiungi_eq')], ['rev', tx('routing.fx_aggiungi_rev')], ['comp', tx('fxp.aggiungi_comp')], ['drive', tx('fxp.aggiungi_drive')],
                     ['cab', tx('fxp.aggiungi_cab')], ['chorus', tx('fxp.aggiungi_chorus')], ['phaser', tx('fxp.aggiungi_phaser')],
-                    ['trem', tx('fxp.aggiungi_trem')], ['delay', tx('fxp.aggiungi_delay')], ['amp', tx('fxp.aggiungi_amp')], ['peq', tx('fxp.aggiungi_peq')],
+                    ['trem', tx('fxp.aggiungi_trem')], ['delay', tx('fxp.aggiungi_delay')], ['amp', tx('fxp.aggiungi_amp')],
                     ['gate', tx('fxp.aggiungi_gate')], ['flanger', tx('fxp.aggiungi_flanger')], ['wah', tx('fxp.aggiungi_wah')]].forEach(function (d) {
                     var info = types[d[0]] || {}, n = list.filter(function (i) { return i.type === d[0]; }).length;
                     var heavy = budget && load + (info.cost || 0) > budget;
@@ -935,18 +935,6 @@
                 gEl.appendChild(pg);
                 if (label) gEl.appendChild(s('text', { x: dir === 'in' ? p.x + 16 : p.x - 16, y: p.y + 4, class: 'pb-port-t' + (warn ? ' is-warn' : ''), 'text-anchor': dir === 'in' ? 'start' : 'end' }, label));
             }
-            function vizEq(gEl, n) {
-                var p = n.params || {}, x0 = n.x + 16, y0 = n.y + PB.HEAD + PB.ROW + 4, w = PB.W - 32, hh = PB.VIZ - 8;
-                gEl.appendChild(s('rect', { x: x0, y: y0, width: w, height: hh, rx: 6, class: 'pb-viz-bg' }));
-                gEl.appendChild(s('line', { x1: x0 + 4, x2: x0 + w - 4, y1: y0 + hh / 2, y2: y0 + hh / 2, class: 'pb-viz-zero' }));
-                var sa = MS.studioAudio, vals = { low: +p.low || 0, mid: +p.mid || 0, high: +p.high || 0 };
-                if (!sa || !sa.eqPath) return;
-                var d = sa.eqPath(vals, w - 8, hh - 4, 48);
-                var gg = s('g', { transform: 'translate(' + (x0 + 4) + ' ' + (y0 + 2) + ')' });
-                gg.appendChild(s('path', { d: d + ' L' + (w - 8) + ' ' + (hh - 4) / 2 + ' L0 ' + (hh - 4) / 2 + ' Z', class: 'pb-viz-eqa' }));
-                gg.appendChild(s('path', { d: d, class: 'pb-viz-eq' }));
-                gEl.appendChild(gg);
-            }
             function vizPedal(gEl, n) {                  // la stessa visualizzazione della scheda, ridotta: SVG annidato
                 var x0 = n.x + 16, y0 = n.y + PB.HEAD + PB.ROW + 4, w = PB.W - 32, hh = PB.VIZ - 8;
                 gEl.appendChild(s('rect', { x: x0, y: y0, width: w, height: hh, rx: 6, class: 'pb-viz-bg' }));
@@ -982,7 +970,7 @@
                 if (n.warn) gEl.appendChild(s('text', { x: n.x + PB.W - 14, y: n.y + 24, class: 'pb-flag', 'text-anchor': 'end' }, '⚠'));
                 n.ins.forEach(function (id, i) { port(gEl, n, id, 'in', i, n.kind === 'sys' ? n.portLabels[i] : n.kind === 'fx' ? 'in' : '', n.portWarn && n.portWarn[i]); });
                 n.outs.forEach(function (id, i) { port(gEl, n, id, 'out', i, n.kind === 'fx' ? 'out' : '', false); });
-                if (n.kind === 'fx') (n.type === 'eq' ? vizEq : (P.isPedal(n.type) || n.type === 'peq') ? vizPedal : vizRev)(gEl, n);
+                if (n.kind === 'fx') ((P.isPedal(n.type) || n.type === 'eq' || n.type === 'peq') ? vizPedal : vizRev)(gEl, n);
                 gEl.appendChild(s('title', {}, n.label + ' · ' + n.sub));
                 nodesG.appendChild(gEl);
             });

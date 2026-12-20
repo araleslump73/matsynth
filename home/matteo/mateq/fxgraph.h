@@ -8,7 +8,7 @@
  *                                                       uscita = "-" (le uscite fisiche le collega
  *                                                       jack_routes.py) oppure l'id di un'altra istanza
  *   N <id> <sorgente> <livello>                       send: una riga per sorgente, livello 0..1
- *   P <id> v1 v2 ...                                  da np_min a FX_MAXP numeri; eq: basso medio alto (dB); gli altri 0..1,
+ *   P <id> v1 v2 ...                                  da np_min a FX_MAXP numeri; eq e peq: 18 valori 0..1 (peq.h); gli altri 0..1,
  *                                                       nell'ordine di FX_TYPES.par (rev: mix decay damp pre lowcut; comp: thresh
  *                                                       ratio attack release makeup; drive: gain tone level type; cab: model low
  *                                                       presence mix; chorus: rate depth mix voices; phaser: rate depth feedback
@@ -36,7 +36,7 @@
  * parametri in una riga P (e in un "p"); send_ok = puo' essere un send. */
 typedef struct { const char *name; int np_min, np_max, send_ok; } fx_typemeta_t;
 static const fx_typemeta_t FX_TYPES[] = {
-    { "eq", 3, 3, 0 }, { "rev", 3, 5, 1 }, { "comp", 1, 6, 0 }, { "drive", 1, 6, 0 }, { "cab", 1, 4, 0 },
+    { "eq", 1, 18, 0 }, { "rev", 3, 5, 1 }, { "comp", 1, 6, 0 }, { "drive", 1, 6, 0 }, { "cab", 1, 4, 0 },
     { "chorus", 1, 4, 1 }, { "phaser", 1, 5, 0 }, { "trem", 1, 4, 0 }, { "delay", 1, 5, 1 },
     { "amp", 1, 8, 0 }, { "peq", 1, 18, 0 }, { "gate", 1, 5, 0 }, { "flanger", 1, 5, 0 }, { "wah", 1, 5, 0 },
 };

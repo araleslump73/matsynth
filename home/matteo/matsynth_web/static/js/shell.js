@@ -452,6 +452,21 @@
         });
     }
 
+    // Dopo un riavvio imprevisto: la sessione tenuta da parte dal recupero automatico si ripristina con un tocco.
+    function offerRecovery() {
+        api.request('GET', '/api/recovery').then(function (r) {
+            if (!(r.ok && r.body && r.body.available && r.body.recovery)) return;
+            toast(tx('shell.recupero_disponibile', { name: r.body.recovery.name }), 'ok', 600000, {
+                action: { label: tx('shell.ripristina'), fn: function () {
+                    api.request('POST', '/api/recovery/restore', {}).then(function (rr) {
+                        toast(tx(rr.ok ? 'shell.sessione_ripristinata' : 'shell.ripristino_fallito'), rr.ok ? 'ok' : 'error', 6000);
+                        if (rr.ok) loadSnapshot();
+                    });
+                } }
+            });
+        });
+    }
+
     function loadSnapshot() {
         warnNoJack();
         var gen = ++snapshotGen;
@@ -472,8 +487,10 @@
     /* ── Cablaggio eventi (una volta sola) ─────────────────────────────── */
     function wireSocket() {
         api.on('connect', function () {
+            var first = !state.get('connection').ever_connected;
             state.set('connection', { connected: true, ever_connected: true, since: Date.now(), last_error: null });
             loadSnapshot();
+            if (first) offerRecovery();
         });
         api.on('disconnect', function (reason) {
             var c = state.get('connection');
@@ -493,7 +510,13 @@
         api.on('ports_status', function (p) { state.set('ports', p); });
         api.on('engine_status', function (p) { if (MS.engineStatus) MS.engineStatus.show(p); });
         api.on('audio_card_added', function (p) {
-            toast(tx(p.selected ? 'shell.scheda_audio_ricollegata' : 'shell.scheda_audio_rilevata', { name: p.name }), 'ok', 10000);
+            if (!p.selected) { toast(tx('shell.scheda_audio_rilevata', { name: p.name }), 'ok', 10000); return; }
+            // Il servizio NON si riavvia da solo (cancellerebbe la sessione): lo decide chi suona.
+            toast(tx('shell.scheda_audio_ricollegata', { name: p.name }), 'error', 120000, {
+                action: { label: tx('shell.riavvia_audio'), fn: function () {
+                    api.request('POST', '/api/audio/restart', {}).then(function () { toast(tx('shell.riavvio_in_corso'), 'ok', 8000); });
+                } }
+            });
         });
         // Se il socket era gia' connesso prima di iscriversi (script caricati dopo), allinea subito.
         if (api.connected()) {

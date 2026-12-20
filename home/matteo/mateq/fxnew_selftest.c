@@ -413,7 +413,7 @@ static double bench_ns(int type, const double *p, int np, double fs, int stereo_
 static void bench(double fs) {
     static const struct { const char *n; int type; double p[18]; int np; } B[] = {
         { "rev (riferimento)", T_REV, { 0.3, 0.5, 0.5, 0.25, 0.55 }, 5 },
-        { "eq", T_EQ, { 3, -2, 4 }, 3 },
+        { "eq (multibanda)", T_EQ, { 1, 0.4, 0.25, 0.23, 0.6, 0.33, 0.5, 0.47, 0.35, 0.6, 0.5, 0.7, 0.62, 0.4, 0.75, 0.8, 0.45, 0.33 }, 18 },
         { "comp", T_COMP, { 0.4, 0.5, 0.2, 0.4, 0.2 }, 5 },
         { "drive overdrive", T_DRIVE, { 0.6, 0.5, 0.5, 0.0 }, 4 },
         { "drive distorsione (2x)", T_DRIVE, { 0.6, 0.5, 0.5, 0.5 }, 4 },

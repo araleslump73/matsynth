@@ -90,22 +90,7 @@
 
         function h(tag, cls, text) { var n = doc.createElement(tag); if (cls) n.className = cls; if (text) n.textContent = text; return n; }
         var coreUpdate;
-        if (inst.type === 'eq') {
-            var ui = root.MatSynth.studioAudio.eqCard({ compact: opts.compact !== false, title: title, help: tx('live.eq_aiuto'), onBlocked: opts.onBlocked,
-                send: function (slot, body, final) {          // eqCard ha gia' la sua coda per banda
-                    return opts.api.request('POST', '/api/fx/' + slot, { params: body.eq, save: !!final }).then(function (r) {
-                        if (!r.ok) say(title + ': ' + errText(r), 'error');
-                        return r;
-                    });
-                } });
-            card.el = ui.el;
-            power(card.el.querySelector('.au-eq-head'));
-            coreUpdate = function (i, enabled) {
-                var eq = {};
-                ['low', 'mid', 'high'].forEach(function (k) { eq[k] = Math.max(-12, Math.min(12, Number(i.params[k]) || 0)); });
-                ui.update({ id: i.id, eq: eq }, !enabled);
-            };
-        } else if (inst.type === 'peq') buildPeq();
+        if (inst.type === 'eq' || inst.type === 'peq') buildPeq();
         else if (P.isPedal(inst.type)) buildPedal();
         else buildRev();
         return finish();
@@ -113,7 +98,7 @@
         /* EQ parametrico (peq): custodia come i pedali, ma al posto delle manopole l'editor a curva (peq_editor.js). In una
          * strip stretta (compact) resta la sola miniatura della curva. Manda solo le chiavi cambiate (lc_on, b1_freq...). */
         function buildPeq() {
-            var type = 'peq', color = P.color(type), wide = opts.compact === false;
+            var type = inst.type, color = P.color(type), wide = opts.compact === false;
             var el = h('div', 'au-eq fx-pedal fx-pedal-peq' + (wide ? ' fx-wide' : ' fx-pedal-compact'));
             el.style.setProperty('--pc', color);
             el.setAttribute('role', 'group');

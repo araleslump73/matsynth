@@ -50,7 +50,7 @@ class FxApiTest(unittest.TestCase):
         self.assertEqual((b['available'], b['max'], b['max_db']), (True, 16, 12))
         self._write({'eq': {'low': 4}, 'reverb': {'enabled': True}})
         b = self.client.get('/api/fx').get_json()
-        self.assertEqual((b['instances'][0]['params']['low'], b['instances'][1]['on']), (4, True))
+        self.assertEqual((b['instances'][0]['params']['b1_gain'], b['instances'][1]['on']), (0.5, True))      # l'EQ multibanda parte piatto: i vecchi dB non passano
         self.assertNotIn('fx', self._state())                            # leggere non scrive
 
     def test_pedals_add_update_and_types_in_body(self):
@@ -140,14 +140,16 @@ class FxApiTest(unittest.TestCase):
 
     def test_drag_sends_but_does_not_write_then_final_saves(self):
         self._write({'mug73': False})
-        r = self.client.post('/api/fx/eq1', json={'params': {'low': 5}, 'save': False})
+        r = self.client.post('/api/fx/eq1', json={'params': {'b1_gain': 0.7}, 'save': False})
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(self.params[-1], ('eq1', {'low': 5, 'mid': 0, 'high': 0}))
+        self.assertEqual(self.params[-1][0], 'eq1')
+        self.assertEqual(self.params[-1][1]['b1_gain'], 0.7)
+        self.assertEqual(len(self.params[-1][1]), 18)
         self.assertNotIn('fx', self._state())                            # nessuna scrittura durante il trascinamento
         self.assertNotIn('available', r.get_json())                      # e nessun client JACK aperto a ogni passo
-        self.client.post('/api/fx/eq1', json={'params': {'mid': -3}})
+        self.client.post('/api/fx/eq1', json={'params': {'b2_gain': 0.4}})
         saved = self._state()['fx']['instances'][0]['params']
-        self.assertEqual(saved, {'low': 5, 'mid': -3, 'high': 0})        # il valore finale salva tutto
+        self.assertEqual((saved['b1_gain'], saved['b2_gain'], saved['b3_gain']), (0.7, 0.4, 0.5))        # il valore finale salva tutto
         self.assertEqual(self.applied, [])                               # collegamenti JACK intatti
 
     def test_structural_changes_save_and_reroute_with_params(self):
@@ -275,7 +277,7 @@ class FxApiTest(unittest.TestCase):
         self.app._apply_fx({'eq': {'enabled': False, 'low': 2, 'mid': 0, 'high': 0},
                             'reverb': {'enabled': True, 'mix': 0.3, 'decay': 0.5, 'damp': 0.5, 'pre': 0.1, 'lowcut': 0.55}})
         eq, rev = self._state()['fx']['instances']
-        self.assertEqual((eq['on'], eq['params']['low'], eq['out']), (False, 2, '3,4'))
+        self.assertEqual((eq['on'], eq['params']['b1_gain'], eq['out']), (False, 0.5, '3,4'))
         self.assertEqual((rev['on'], rev['params']['mix']), (True, 0.3))
         before = self._state()
         self.app._apply_fx(None)                                                 # progetto senza `fx`: nessun cambio

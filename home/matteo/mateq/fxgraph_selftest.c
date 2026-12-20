@@ -96,7 +96,7 @@ int main(void) {
     CHECK(parse("G\nS a cab send 1 -\n", &g, err) == -1, "cab send accettato");
     CHECK(parse("G\nS a phaser send 1 -\n", &g, err) == -1, "phaser send accettato");
     CHECK(parse("G\nS a trem send 1 -\n", &g, err) == -1, "trem send accettato");
-    CHECK(parse("G\nS a eq insert 1 -\nP a 1 2 3 4\n", &g, err) == -1, "EQ con 4 numeri accettato");
+    CHECK(parse("G\nS a eq insert 1 -\nP a 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19\n", &g, err) == -1, "EQ con 19 numeri accettato");
     CHECK(parse("G\nS a delay insert 1 -\nP a 1 2 3 4 5 6\n", &g, err) == -1, "delay con 6 numeri accettato");
     CHECK(parse("G\nS a delay insert 1 -\nP a\n", &g, err) == -1, "P senza numeri accettato");
     CHECK(parse("G\nS a octaver insert 1 -\n", &g, err) == -1, "tipo sconosciuto accettato");

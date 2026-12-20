@@ -25,7 +25,11 @@
     function requestFor(state, bar, meter, from) {
         var s = state || {}, b = Math.max(1, Math.floor(Number(bar) || 1));
         var f = Math.floor(Number(from) || 0);
-        if (f >= 2 && f !== b && b >= 2) {
+        // Si SPOSTA il cambio solo se si sceglie lo stesso metro che ha (tocco sul chip evidenziato): un metro diverso
+        // alla nuova battuta e' un cambio in piu' (4/4 dalla 6, poi 7/8 dalla 7: il 4/4 resta).
+        var fromChange = f >= 2 ? meterMap.of(state || {}).changes().filter(function (c) { return c.bar === f; })[0] : null;
+        var sameAsFrom = !!(fromChange && meter && fromChange.beats_per_measure === meter.num && (fromChange.beat_unit || 4) === meter.den);
+        if (f >= 2 && f !== b && b >= 2 && (sameAsFrom || !meter)) {
             s = Object.assign({}, s, { meter_changes: (s.meter_changes || []).filter(function (c) { return c.bar !== f; }) });
             if (!meter) return null;
             var moved = requestFor(s, b, meter);

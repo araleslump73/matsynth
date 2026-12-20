@@ -32,10 +32,10 @@
         chorus: 'fxp.name_chorus', phaser: 'fxp.name_phaser', trem: 'fxp.name_trem', delay: 'fxp.name_delay', amp: 'fxp.name_amp', peq: 'fxp.name_peq',
         gate: 'fxp.name_gate', flanger: 'fxp.name_flanger', wah: 'fxp.name_wah' };
     var HELP = { comp: 'fxp.aiuto_comp', drive: 'fxp.aiuto_drive', cab: 'fxp.aiuto_cab', chorus: 'fxp.aiuto_chorus', phaser: 'fxp.aiuto_phaser',
-        trem: 'fxp.aiuto_trem', delay: 'fxp.aiuto_delay', amp: 'fxp.aiuto_amp', peq: 'fxp.aiuto_peq',
+        trem: 'fxp.aiuto_trem', delay: 'fxp.aiuto_delay', amp: 'fxp.aiuto_amp', eq: 'fxp.aiuto_peq', peq: 'fxp.aiuto_peq',
         gate: 'fxp.aiuto_gate', flanger: 'fxp.aiuto_flanger', wah: 'fxp.aiuto_wah' };
-    // Ordine in cui si offrono (griglia "aggiungi" del mixer): lungo la catena tipica di una chitarra; peq (scheda sua) in fondo.
-    var ORDER = ['eq', 'rev', 'gate', 'comp', 'drive', 'cab', 'chorus', 'phaser', 'flanger', 'trem', 'delay', 'wah', 'amp', 'peq'];
+    // Ordine in cui si offrono (griglia "aggiungi" del mixer): lungo la catena tipica di una chitarra; eq e' il multibanda (peq.h, scheda sua; peq e' un sinonimo storico che non si offre piu').
+    var ORDER = ['eq', 'rev', 'gate', 'comp', 'drive', 'cab', 'chorus', 'phaser', 'flanger', 'trem', 'delay', 'wah', 'amp'];
     var SEND = { rev: true, chorus: true, delay: true };            // tipi che possono stare in send (come fx_types.py)
     var PEDALS = ['gate', 'comp', 'drive', 'cab', 'chorus', 'phaser', 'flanger', 'trem', 'delay', 'wah', 'amp'];      // peq come eq: scheda sua, non un pedale
 
@@ -482,7 +482,7 @@
             '<path class="fxv-fill" d="' + ar + '"/><path class="fxv-glow" d="' + d + '"/><path class="fxv-line" d="' + d + '"/></g>';
     }
 
-    var VIZ = { gate: vizGate, flanger: vizFlanger, wah: vizWah, amp: vizAmp, peq: vizPeq, comp: vizComp, drive: vizDrive, cab: vizCab, chorus: vizChorus, phaser: vizPhaser, trem: vizTrem, delay: vizDelay };
+    var VIZ = { gate: vizGate, flanger: vizFlanger, wah: vizWah, amp: vizAmp, eq: vizPeq, peq: vizPeq, comp: vizComp, drive: vizDrive, cab: vizCab, chorus: vizChorus, phaser: vizPhaser, trem: vizTrem, delay: vizDelay };
 
     // SVG (stringa) della visualizzazione di un pedale, `params` = parametri 0..1 dell'istanza.
     function viz(type, params) {
