@@ -1,6 +1,10 @@
 #!/bin/bash
+# Pagina di servizio (matsynth_web/boot_page.py): occupa la porta 5000 finche' app.py non e' pronto e mostra
+# le fasi scritte qui sotto con boot_step (una riga "<epoch> <fase> <dettaglio>" in BOOT_LOG).
+BOOT_LOG="/tmp/matsynth_boot.log"
+boot_step() { printf '%s\t%s\t%s\n' "$(date +%s.%N)" "$1" "${2:-}" >> "$BOOT_LOG" 2>/dev/null; }
+printf '%s\tstart\t\n' "$(date +%s.%N)" > "$BOOT_LOG" 2>/dev/null
 
-#!/bin/bash
 SF2_PATH="/usr/share/sounds/sf2"
 STATE_FILE="/home/matteo/matsynth_web/last_state.json"
 
@@ -81,6 +85,8 @@ rm -f "$NO_JACK_FLAG"
 # Pulizia preventiva
 sudo killall -9 fluidsynth 2>/dev/null
 sudo killall -9 python3 2>/dev/null
+# subito dopo la pulizia (che uccide ogni python3): la pagina di servizio, a priorita' normale (vedi boot_page.py)
+/usr/bin/python3 /home/matteo/matsynth_web/boot_page.py > /tmp/boot_page.log 2>&1 &
 pkill -f mateq_run.sh 2>/dev/null
 pkill -f matrev_run.sh 2>/dev/null
 killall -9 mug73d epianod solinad dx7d matdrumd amsynth guitard mateq matrev matfx matape setBfree a2jmidid jackd 2>/dev/null
@@ -108,6 +114,7 @@ if command -v jackd >/dev/null; then
         esac
         for RATE in "$JACK_RATE" "$OTHER_RATE"; do
             rm -f "$JACK_SOCK"               # resto di un jackd terminato con kill -9
+            boot_step jack "${JACK_DEV#hw:CARD=} · $RATE Hz"
             jackd -R -P 75 -p "$PORTS" -d alsa -d "$JACK_DEV" -r "$RATE" -p "$JACK_PERIOD" -n "$JACK_PERIODS" \
                 "${DIR_OPTS[@]}" > /tmp/jackd.log 2>&1 &
             JACK_PID=$!
@@ -131,6 +138,7 @@ if command -v jackd >/dev/null; then
     fi
     if [ "$USE_JACK" != 1 ]; then
         touch "$NO_JACK_FLAG"
+        boot_step warn nojack
         echo "JACK non partito su $JACK_DEV: FluidSynth da solo su ALSA, gli altri strumenti non ci sono (vedi /tmp/jackd.log)"
     fi
 fi
@@ -158,6 +166,7 @@ fi
 echo "=========================================="
 
 # Avvio FluidSynth con parametri dinamici
+boot_step fluid "$LAST_FONT"
 fluidsynth -i -s \
   -g "$GAIN" \
   -o shell.prompt="" \
@@ -186,17 +195,20 @@ sleep 2
 # dritto come prima.
 MATFX_DIR="/home/matteo/mateq"
 if [ "$USE_JACK" = 1 ] && [ -x "$MATFX_DIR/matfx" ]; then
+    boot_step fx
     bash "$MATFX_DIR/matfx_run.sh" "$STATE_FILE" > /dev/null 2>&1 &
     sleep 1
 fi
 if [ "$USE_JACK" = 1 ]; then
+    boot_step routes
     # Collegamenti della matrice di Impostazioni (audio_routes) e grafo degli effetti. Se non riesce restano quelli qui
     # sopra: FluidSynth su 1-2 (autoconnect).
     /usr/bin/python3 /home/matteo/matsynth_web/jack_routes.py apply "$STATE_FILE" --wait 8 \
         || echo "Collegamenti audio salvati non applicati del tutto (vedi riga [jack_routes] qui sopra)"
 fi
 
-#web server
+#web server (si prende la porta 5000 dalla pagina di servizio quando e' pronto: boot_page.handover)
+boot_step app
 /usr/bin/python3 /home/matteo/matsynth_web/app.py
 
 

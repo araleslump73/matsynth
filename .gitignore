@@ -163,3 +163,6 @@ graphify-out/
 # impronta dei sorgenti dell'ultima compilazione (deploy-pi.sh)
 .build-src.sha256
 home/matteo/matdrum/matdrumd
+
+# tempi dell'ultimo avvio (barra della pagina di servizio, boot_page.py)
+boot_times.json

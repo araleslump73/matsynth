@@ -145,13 +145,23 @@
 #ms-panel-routing.is-patch .pb-stage { flex: 1 1 auto; max-height: none; min-height: 0; }
 /* Il dettaglio (effetto, cavo) e' un pannello in overlay sopra il grafo, che resta a tutta larghezza: si chiude con la X. */
 .pb-work .pb-insp { position: absolute; z-index: 6; top: 10px; right: 10px; width: min(400px, 46%); max-height: calc(100% - 20px); min-height: 0; margin: 0;
-    overflow-y: auto; overscroll-behavior: contain; align-content: start;
+    overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; align-content: start; grid-template-columns: minmax(0, 1fr);
     padding: 10px; border-radius: 18px; border: 1px solid #34345a; background: linear-gradient(180deg, rgba(22, 22, 38, 0.95), rgba(14, 14, 25, 0.96));
     -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
     box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(183, 148, 255, 0.12), -4px 0 28px rgba(183, 148, 255, 0.1); -webkit-overflow-scrolling: touch; }
 /* lo zoom si sposta a sinistra del pannello, cosi' non ci finisce sotto */
 .pb-work.has-sel .pb-zoom { right: calc(min(400px, 46%) + 22px); }
 .pb-work .pb-insp.is-new { animation: pb-insp-in 0.16s ease-out; }
+/* spostato / ridimensionato a mano (routing_map.js movable): titolo = maniglia, angolo in basso a destra = misura */
+.pb-insp-drag { cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+.pb-work .pb-insp.is-moving { transition: none; animation: none; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(183, 148, 255, 0.45), 0 0 34px rgba(183, 148, 255, 0.22); }
+.pb-work .pb-insp.is-moving .pb-insp-drag { cursor: grabbing; }
+.pb-insp-grip { position: sticky; bottom: -6px; justify-self: end; width: 34px; height: 34px; margin: -46px -8px -8px 0; z-index: 3;
+    cursor: nwse-resize; touch-action: none; border-radius: 10px 0 14px 0;
+    background: linear-gradient(135deg, transparent 50%, rgba(183, 148, 255, 0.18) 50%),
+        repeating-linear-gradient(135deg, transparent 0 7px, rgba(183, 148, 255, 0.75) 7px 9px) right 6px bottom 6px / 14px 14px no-repeat; }
+.pb-insp-grip:hover { background-color: rgba(183, 148, 255, 0.12); }
+.pb-work.has-sel:has(.pb-insp.is-placed) .pb-zoom { right: 12px; }
 @keyframes pb-insp-in { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: none; } }
 .pb-insp-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px 0 6px; }
 .pb-insp-k { font-size: 0.68rem; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ms-text-dim); }
@@ -204,6 +214,12 @@
     .pb-insp-min:hover { color: #fff; border-color: #4a4a70; }
     .pb-insp-min:focus-visible { outline: none; box-shadow: var(--ms-focus); }
     .pb-insp-top { gap: 8px; }
+    .pb-insp-grip { display: none; }
+    /* passato da largo a stretto con il pannello spostato a mano: torna foglio (vince sugli stili scritti da applyGeom) */
+    .pb-work .pb-insp.is-placed { left: 6px !important; right: 6px !important; top: auto !important; width: auto !important; height: auto !important; max-height: 64% !important; }
+    .pb-work .pb-insp.is-placed.is-min { max-height: 64px !important; }
+    .pb-work.has-sel:has(.pb-insp.is-placed) .pb-zoom { right: 12px; bottom: auto; top: 12px; }
+    .pb-insp-drag { cursor: default; touch-action: auto; }
     @keyframes pb-insp-in { from { opacity: 0; transform: translateY(24px); } to { opacity: 1; transform: none; } }
     .pb-toast { right: 12px; bottom: 70px; }
     /* con il foglio aperto lo zoom sale in alto a destra, fuori dal foglio */

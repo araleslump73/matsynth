@@ -18,6 +18,8 @@ if os.environ.get('MATSYNTH_TRACEMALLOC'):       # prima di ogni altro import: c
 # prima dell'import risparmia ~7,5 MB di RAM sul Pi Zero 2 W.
 sys.modules['requests'] = None
 
+import boot_page                                  # pagina di servizio dell'avvio (fasi e passaggio della porta)
+
 from flask import Flask, render_template, request, jsonify, send_file, Response
 from flask_socketio import SocketIO, emit
 import socket
@@ -357,6 +359,7 @@ def _read_internal_sounds():
     return sounds
 
 
+boot_page.step('midi')
 _boot_state = get_last_state()
 router = midi_router.MidiRouter(
     backend=midi_router.MidoBackend(),
@@ -847,6 +850,7 @@ def startup_init_once():
     if _INITIALIZED:
         return
     _INITIALIZED = True
+    boot_page.step('restore', get_last_state().get('font') or '')
     # Wait for FluidSynth with progressive retry
     for attempt in range(5):
         test = send_fluid("fonts")
@@ -8430,6 +8434,12 @@ def api_recovery_discard():
     return jsonify({'status': 'ok'})
 
 
+@app.route('/__boot')
+def boot_status():
+    """La pagina di servizio dell'avvio (boot_page.py) chiede qui: risponde l'app vera, quindi e' tutto pronto."""
+    return jsonify({'booting': False})
+
+
 @app.route('/api/audio/restart', methods=['POST'])
 def api_audio_restart():
     """Riavvia il servizio (jackd riparte sulla scheda audio ricollegata). Lo chiede l'utente col bottone
@@ -8453,4 +8463,5 @@ if __name__ == '__main__':
     gc.collect()
     gc.freeze()                       # moduli e tabelle fuori dalle raccolte: pause del GC piu' corte durante il Play
     print("Starting server with WebSocket support...")
+    boot_page.handover()              # ferma la pagina di servizio e libera la porta 5000
     socketio.run(app, host='0.0.0.0', port=5000, debug=False, allow_unsafe_werkzeug=True)

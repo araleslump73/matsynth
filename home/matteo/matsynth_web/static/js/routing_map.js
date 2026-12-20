@@ -600,6 +600,11 @@
         var focus = null, focusPos = {}, focusAnim = false;          // filtro "solo collegati" (non si salva)
         var tab = 'patch', sel = null, armedPort = null, posSaved = {}, patchEls = null, inspSig = null, card = null, zoom = 1;
         var inspMin = false;                                    // dettaglio ridotto alla riga del titolo (foglio in verticale)
+        // Dettaglio spostato o ridimensionato a mano (schermo largo): { x, y, w, h } in px dentro .pb-work, null = posto
+        // normale in alto a destra. Si ricorda fra un disegno e l'altro e fra le aperture; doppio tocco sul titolo = torna a posto.
+        var INSP_KEY = 'matsynth.patchbay.insp', inspGeom = null;
+        try { inspGeom = JSON.parse(root.localStorage.getItem(INSP_KEY) || 'null'); } catch (e) { inspGeom = null; }
+        if (!inspGeom || !(inspGeom.w > 0 && inspGeom.h > 0)) inspGeom = null;
         // Vista della patchbay (scorrimento del grafo e del riquadro di dettaglio) tenuta fra un disegno e l'altro:
         // scegliere un nodo o girare una manopola non sposta piu' quello che si sta guardando.
         var view = null, revealSel = false;
@@ -991,6 +996,7 @@
                 work.appendChild(insp);
             }
             body.appendChild(work);
+            if (insp) placeInsp(insp, work);
             patchEls = { svg: svg, stage: stage, insp: insp, byId: byId, model: model, L: L, drawWires: drawWires, tempG: tempG, portAt: portAt };
             wire(stage, svg);
             restoreView();
@@ -1253,6 +1259,75 @@
             });
         }
 
+        /* ── Dettaglio spostabile e ridimensionabile (solo dove e' un pannello sopra il grafo, non il foglio in verticale) ── */
+        var INSP_MINW = 280, INSP_MINH = 160;
+        function isSheet(minBtn) { return !!(root.getComputedStyle && root.getComputedStyle(minBtn).display !== 'none'); }
+        function clampGeom(g, work) {
+            var W = work.clientWidth, H = work.clientHeight;
+            var w = Math.max(Math.min(INSP_MINW, W), Math.min(g.w, W)), hh = Math.max(Math.min(INSP_MINH, H), Math.min(g.h, H));
+            return { x: Math.max(0, Math.min(g.x, W - w)), y: Math.max(0, Math.min(g.y, H - hh)), w: w, h: hh };
+        }
+        function applyGeom(box, g) {
+            box.style.left = g.x + 'px'; box.style.top = g.y + 'px'; box.style.right = 'auto';
+            box.style.width = g.w + 'px'; box.style.height = g.h + 'px'; box.style.maxHeight = 'none';
+            box.classList.add('is-placed');
+        }
+        function placeInsp(box, work) {
+            var minBtn = box.querySelector('.pb-insp-min');
+            if (!inspGeom || (minBtn && isSheet(minBtn))) return;
+            applyGeom(box, clampGeom(inspGeom, work));
+        }
+        function saveGeom() {
+            try { if (inspGeom) root.localStorage.setItem(INSP_KEY, JSON.stringify(inspGeom)); else root.localStorage.removeItem(INSP_KEY); } catch (e) { /* niente */ }
+        }
+        function geomOf(box) {
+            return { x: box.offsetLeft, y: box.offsetTop, w: box.offsetWidth, h: box.offsetHeight };
+        }
+        // Trascina col dito o col mouse: pointer capture, soglia di 4 px (un tocco sui pulsanti resta un tocco).
+        function dragWith(handle, box, onMove) {
+            handle.addEventListener('pointerdown', function (e) {
+                if (e.button > 0 || (e.target.closest && e.target.closest('button'))) return;
+                var minBtn = box.querySelector('.pb-insp-min');
+                if (minBtn && isSheet(minBtn)) return;
+                var work = box.parentNode;
+                if (!work) return;
+                var start = geomOf(box), sx = e.clientX, sy = e.clientY, moved = false;
+                try { handle.setPointerCapture(e.pointerId); } catch (err) { /* niente */ }
+                function move(ev) {
+                    var dx = ev.clientX - sx, dy = ev.clientY - sy;
+                    if (!moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+                    moved = true;
+                    box.classList.add('is-moving');
+                    inspGeom = clampGeom(onMove(start, dx, dy), work);
+                    applyGeom(box, inspGeom);
+                }
+                function up() {
+                    handle.removeEventListener('pointermove', move);
+                    handle.removeEventListener('pointerup', up);
+                    handle.removeEventListener('pointercancel', up);
+                    box.classList.remove('is-moving');
+                    if (moved) saveGeom();
+                }
+                handle.addEventListener('pointermove', move);
+                handle.addEventListener('pointerup', up);
+                handle.addEventListener('pointercancel', up);
+            });
+        }
+        function movable(box, top, minBtn) {
+            top.classList.add('pb-insp-drag');
+            top.title = tx('patch.sposta_dettaglio');
+            dragWith(top, box, function (g, dx, dy) { return { x: g.x + dx, y: g.y + dy, w: g.w, h: g.h }; });
+            top.addEventListener('dblclick', function (e) {
+                if (e.target.closest && e.target.closest('button')) return;
+                if (isSheet(minBtn) || !inspGeom) return;
+                inspGeom = null; saveGeom();
+                box.removeAttribute('style'); box.classList.remove('is-placed');
+            });
+            var grip = h('div', { class: 'pb-insp-grip', title: tx('patch.ridimensiona_dettaglio'), 'aria-hidden': 'true' });
+            dragWith(grip, box, function (g, dx, dy) { return { x: g.x, y: g.y, w: g.w + dx, h: g.h + dy }; });
+            return grip;                       // inspector() la mette in fondo, dopo tutte le righe
+        }
+
         // Riquadro sotto il grafo: il cavo scelto (livello del send, Scollega) o l'effetto scelto (modo, manopole, Elimina).
         function inspector(model) {
             if (!sel || sel.kind === 'src' || sel.kind === 'out') {       // sorgenti e uscite: solo la barra del filtro
@@ -1284,6 +1359,7 @@
             top.appendChild(minBtn);
             top.appendChild(close);
             box.appendChild(top);
+            var grip = movable(box, top, minBtn);
             if (sel && sel.kind === 'wire') {
                 var w = model.wires.filter(function (x) { return x.from === sel.from && x.to === sel.to; })[0];
                 var row = h('div', { class: 'pb-insp-row' });
@@ -1395,6 +1471,7 @@
                 card = null;
                 inspSig = null;
             }
+            box.appendChild(grip);
             return box;
         }
 

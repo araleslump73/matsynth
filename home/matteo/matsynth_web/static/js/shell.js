@@ -377,23 +377,34 @@
     function toast(message, kind, ms, opts) {
         var el = $('ms-toast');
         if (!el) return;
-        var action = opts && opts.action;
+        // opts.action = un bottone; opts.actions = piu' bottoni. Con bottoni c'e' sempre anche la ✕ per chiuderlo.
+        var actions = (opts && (opts.actions || (opts.action ? [opts.action] : null))) || [];
+        actions = actions.filter(function (a) { return a && typeof a.fn === 'function'; });
         el.textContent = message;
         el.setAttribute('data-kind', kind || 'info');
-        el.classList.toggle('has-action', !!action);
-        if (action && typeof action.fn === 'function') {
+        el.classList.toggle('has-action', actions.length > 0);
+        function close() { clearTimeout(toastTimer); el.hidden = true; }
+        actions.forEach(function (action) {
             var btn = doc.createElement('button');
             btn.type = 'button';
-            btn.className = 'ms-toast-action';
+            btn.className = 'ms-toast-action' + (action.quiet ? ' is-quiet' : '');
             btn.textContent = action.label || '';
             btn.addEventListener('click', function () {
                 if (btn.disabled) return;
                 btn.disabled = true;
-                clearTimeout(toastTimer);
-                el.hidden = true;
+                close();
                 action.fn();
             });
             el.appendChild(btn);
+        });
+        if (actions.length) {
+            var x = doc.createElement('button');
+            x.type = 'button';
+            x.className = 'ms-toast-close';
+            x.setAttribute('aria-label', tx('shell.chiudi_avviso'));
+            x.textContent = '\u2715';
+            x.addEventListener('click', function () { close(); if (opts.onClose) opts.onClose(); });
+            el.appendChild(x);
         }
         el.hidden = false;
         clearTimeout(toastTimer);
@@ -456,13 +467,18 @@
     function offerRecovery() {
         api.request('GET', '/api/recovery').then(function (r) {
             if (!(r.ok && r.body && r.body.available && r.body.recovery)) return;
+            // ✕ = chiude solo l'avviso (la copia resta, riappare al prossimo avvio); Scarta = la butta via.
             toast(tx('shell.recupero_disponibile', { name: r.body.recovery.name }), 'ok', 600000, {
-                action: { label: tx('shell.ripristina'), fn: function () {
+                actions: [{ label: tx('shell.ripristina'), fn: function () {
                     api.request('POST', '/api/recovery/restore', {}).then(function (rr) {
                         toast(tx(rr.ok ? 'shell.sessione_ripristinata' : 'shell.ripristino_fallito'), rr.ok ? 'ok' : 'error', 6000);
                         if (rr.ok) loadSnapshot();
                     });
-                } }
+                } }, { label: tx('shell.scarta'), quiet: true, fn: function () {
+                    api.request('POST', '/api/recovery/discard', {}).then(function (rr) {
+                        if (rr.ok) toast(tx('shell.recupero_scartato'), 'info', 4000);
+                    });
+                } }]
             });
         });
     }
@@ -484,9 +500,23 @@
         });
     }
 
+    /* Servizio che riparte (riavvio, deploy, Pi riacceso): finche' il socket e' giu' chiede /__boot ogni 1,5 s; se
+       risponde la pagina di servizio (boot_page.py, booting: true) ricarica, cosi' si vedono le fasi dell'avvio. */
+    var bootProbe = null;     // timer della prossima domanda: c'e' solo mentre il socket e' giu'
+    function watchBoot(on) {
+        if (!on) { clearTimeout(bootProbe); bootProbe = null; return; }
+        if (bootProbe || typeof fetch !== 'function') return;
+        bootProbe = setTimeout(function ask() {
+            fetch('/__boot', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; })
+                .then(function (b) { if (b && b.booting) location.reload(); }).catch(function () {})
+                .then(function () { if (bootProbe) bootProbe = setTimeout(ask, 1500); });
+        }, 1500);
+    }
+
     /* ── Cablaggio eventi (una volta sola) ─────────────────────────────── */
     function wireSocket() {
         api.on('connect', function () {
+            watchBoot(false);
             var first = !state.get('connection').ever_connected;
             state.set('connection', { connected: true, ever_connected: true, since: Date.now(), last_error: null });
             loadSnapshot();
@@ -495,6 +525,7 @@
         api.on('disconnect', function (reason) {
             var c = state.get('connection');
             state.set('connection', { connected: false, ever_connected: c.ever_connected, since: Date.now(), last_error: reason || null });
+            watchBoot(true);
         });
         api.on('connect_error', function (err) {
             var c = state.get('connection');

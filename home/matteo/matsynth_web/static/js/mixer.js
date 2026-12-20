@@ -197,7 +197,7 @@
             if (!patchHost || patchHost.hidden || view.hidden) return;
             if (scroll) view.scrollTop += card.getBoundingClientRect().top - view.getBoundingClientRect().top - 6;
             var above = patchHost.getBoundingClientRect().top - card.getBoundingClientRect().top;
-            var px = Math.max(460, Math.round(view.clientHeight - above - 18)) + 'px';
+            var px = Math.max(320, Math.round(view.clientHeight - above - 18)) + 'px';
             if (patchHost.style.height !== px) patchHost.style.height = px;
         }
         var fitTimer = 0;

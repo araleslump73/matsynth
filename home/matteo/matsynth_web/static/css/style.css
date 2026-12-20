@@ -225,6 +225,12 @@ body.ms-panel-open { overflow: hidden; }
     min-height: var(--ms-touch); padding: 0 14px; border-radius: var(--ms-radius); cursor: pointer; touch-action: manipulation;
     background: transparent; border: 1px solid var(--ms-accent); color: var(--ms-accent); font-weight: 700; font-size: 0.9rem;
 }
+.ms-toast-action.is-quiet { border-color: var(--ms-border); color: var(--ms-text-dim); }
+.ms-toast-close {
+    min-width: var(--ms-touch); min-height: var(--ms-touch); margin-right: -8px; border-radius: var(--ms-radius); cursor: pointer;
+    touch-action: manipulation; background: transparent; border: 0; color: var(--ms-text-dim); font-size: 1.1rem;
+}
+.ms-toast-close:hover { color: #fff; background: rgba(255, 255, 255, 0.06); }
 
 /* ── Pannello sonoro moderno (part_panel.js, modalita' non legacy) ── */
 .pp-tabs { display: flex; gap: 6px; margin-bottom: 10px; }
