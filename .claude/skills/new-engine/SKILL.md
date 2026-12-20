@@ -48,7 +48,7 @@ Regole obbligatorie (tutte presenti in solinad.cpp, verificale):
 - Limitatore morbido razionale in uscita; `CC120/123` = all off; `CC64` = sustain; `CC7` = volume (`pow(v/127,1.5)`).
 - Modalita' `-D<X>_OFFLINE`: accordo di 8 note + rilascio -> WAV mono/stereo, stampa picco, NaN/inf e CPU %.
   **Lancia sempre questo prima di compilare per il Pi** e ascolta il WAV (preset per preset: `./test out.wav N`).
-- `build.sh`: Docker `arm64v8/debian:trixie`, `g++ -O3 -mcpu=cortex-a53 -ffast-math -fomit-frame-pointer`, `strip`,
+- `build.sh`: Docker CROSS-compilazione (immagine `debian:trixie` amd64 con `aarch64-linux-gnu-g++` e le librerie `:arm64`, niente qemu: 4 s contro 50 s), `aarch64-linux-gnu-g++ -O3 -mcpu=cortex-a53 -ffast-math -fomit-frame-pointer`, `aarch64-linux-gnu-strip`,
   `chown "$UID_GID"`. Aggiungi `home/matteo/<x>/<X>d` a `.gitignore`.
 
 Verifica: `bash home/matteo/<x>/build.sh`, copia sul Pi in `/home/matteo/<x>/` con `.new` + `mv`.

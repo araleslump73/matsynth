@@ -139,6 +139,11 @@ home/matteo/mateq/matrec
 home/matteo/mateq/matrec_selftest
 home/matteo/mateq/matape
 home/matteo/mateq/matape_selftest
+home/matteo/mateq/fxnew_selftest
+home/matteo/mateq/master_selftest
+home/matteo/mateq/matfx_selftest
+home/matteo/mateq/listen_ogg_selftest
+home/matteo/mateq/matlisten
 home/matteo/setbfree/setBfree
 home/matteo/setbfree/bench-*
 home/matteo/epiano/epianod

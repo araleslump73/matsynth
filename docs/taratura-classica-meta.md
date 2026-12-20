@@ -19,7 +19,7 @@ Non committato (al 2026-12-13). Gli altri file modificati nel repo (es. `audio_e
   (la sorgente era `.../scratchpad/shootout/meta/nylon`, 135 file = 45 note x 3 strati; lo scratchpad non e' durevole, rimetterla
   da Meta-open-sound se sparisce).
 - Python con numpy, scipy, matplotlib (**senza `python -I`**: scipy e' nel site utente); `ffmpeg` per leggere gli ogg; `g++`.
-- Per la build del Pi: Docker con qemu (`bash home/matteo/guitar/build.sh`).
+- Per la build del Pi: Docker, cross-compilazione senza qemu (`bash home/matteo/guitar/build.sh`).
 
 ## Come si rifa
 
