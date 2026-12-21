@@ -176,7 +176,7 @@ class GenerateInTest(unittest.TestCase):
 
     def test_twelve_eight_shuffle_is_on_eighths(self):
         sh = drummer.drum_meter(12, 8)
-        ev = drummer.generate_in(sh, dict(SIMPLE, style='blues'), 0, 24, 90)
+        ev = drummer.generate_in(sh, dict(SIMPLE, style='blues', rolls=0.0), 0, 24, 90)
         self.assertTrue(all(abs(b * 2 - round(b * 2)) < 0.03 for b in onsets(ev)))
 
     def test_humanizer_is_in_milliseconds_of_the_song(self):

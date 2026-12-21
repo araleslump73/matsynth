@@ -52,7 +52,7 @@ class FeelTest(unittest.TestCase):
 
     def test_ghost_slider(self):
         ghosts = lambda g: sum(1 for _b, d in drummer.generate(dict(self.SETTINGS, ghosts=g, drummer='luca',  # noqa: E731
-                                                                     fill=0.0), 0, 64)
+                                                                     fill=0.0, rolls=0.0), 0, 64)
                                 if d[0] & 0xF0 == 0x90 and d[1] == drummer.SNARE and d[2] < 50)
         self.assertEqual(ghosts(0.0), 0)                    # a zero nessuna
         self.assertGreater(ghosts(0.5), 0)
@@ -113,7 +113,7 @@ class CharacterTest(unittest.TestCase):
         self.assertTrue(all(bar[:3] == [0.0, 1.5, 3.0] for bar in bars), bars)      # 3+3+2 crome
 
     def test_the_spacious_drummer_plays_half_time(self):
-        ev = hits(self.play('nico', 0, 32, complexity=0.4, fill=0.0, humanizer=0.0, ghosts=0.0))
+        ev = hits(self.play('nico', 0, 32, complexity=0.4, fill=0.0, humanizer=0.0, ghosts=0.0, rolls=0.0))
         backbeat = {round(b % 4, 2) for b, n, v in ev if n in (drummer.SNARE, drummer.RIM) and v >= 60}
         self.assertEqual(backbeat, {2.0})
         hats = {round(b % 1, 2) for b, n, _v in ev if n == drummer.HAT_CLOSED}
@@ -140,7 +140,7 @@ class CharacterTest(unittest.TestCase):
 
     def test_without_humanizer_everyone_is_on_the_grid(self):
         for who in drummer.DRUMMERS:
-            ev = hits(self.play(who, style='pop', humanizer=0.0, fill=0.0, swing=0.0))
+            ev = hits(self.play(who, style='pop', humanizer=0.0, fill=0.0, swing=0.0, rolls=0.0))
             self.assertTrue(all(abs(b * 4 - round(b * 4)) < 1e-6 for b, _n, v in ev if v >= 50), who)
 
     def test_the_sliders_still_rule_every_drummer(self):
@@ -153,6 +153,52 @@ class CharacterTest(unittest.TestCase):
             quiet = hits(self.play(who, loudness=0.1, fill=0.0))
             loud = hits(self.play(who, loudness=0.95, fill=0.0))
             self.assertGreater(sum(v for *_x, v in loud) / len(loud), sum(v for *_x, v in quiet) / len(quiet) + 15, who)
+
+
+class RollsTest(unittest.TestCase):
+    """Le rullatine: lo slider decide quante e quanto veloci, a 0 nessuna, al gradino 0 nessuna."""
+    SETTINGS = {'style': 'rock', 'loudness': 0.6, 'complexity': 0.6, 'fill': 0.0, 'ghosts': 0.0,
+                'humanizer': 0.0, 'swing': 0.0, 'drummer': 'luca'}
+
+    def snares(self, bpm=110, **kw):
+        out = []
+        for seed in range(1, 7):
+            ev = drummer.generate(dict(self.SETTINGS, seed=seed, **kw), 0, 64, 4, bpm)
+            out.append(sorted(b for b, n, _v in hits(ev) if n == drummer.SNARE))
+        return out
+
+    @staticmethod
+    def gaps(runs):
+        return [b - a for snares in runs for a, b in zip(snares, snares[1:])]
+
+    def test_zero_means_none(self):
+        self.assertFalse([g for g in self.gaps(self.snares(rolls=0.0)) if g < 0.25 - 1e-6])
+
+    def test_more_slider_more_and_faster(self):
+        fast = lambda r: sum(1 for g in self.gaps(self.snares(rolls=r)) if g < 0.2)  # noqa: E731
+        self.assertGreater(fast(1.0), fast(0.4))
+        self.assertGreater(fast(0.4), 0)
+        self.assertGreater(len(sum(self.snares(rolls=1.0), [])), len(sum(self.snares(rolls=0.2), [])))
+
+    def test_simplest_rung_has_no_rolls(self):
+        self.assertEqual(self.snares(rolls=1.0, complexity=0.0), self.snares(rolls=0.0, complexity=0.0))
+
+    def test_fast_tempo_falls_back_to_sixteenths(self):
+        self.assertFalse([g for g in self.gaps(self.snares(bpm=190, rolls=1.0)) if 1e-3 < g < 0.25 - 1e-6])
+
+    def test_phrase_end_roll_crescendo(self):
+        ev = hits(drummer.generate(dict(self.SETTINGS, seed=2, rolls=1.0), 0, 128, 4, 110))
+        ends = [[v for b, n, v in ev if n == drummer.SNARE and bar * 4 + 3 <= b < bar * 4 + 4]
+                for bar in range(3, 32, 4)]
+        rolled = [e for e in ends if len(e) >= 4]
+        self.assertTrue(rolled)
+        self.assertTrue(all(e[-1] > min(e) + 20 and e[-1] == max(e[1:]) for e in rolled), rolled)
+
+    def test_rolls_survive_odd_meters(self):
+        shape = drummer.drum_meter(7, 8)
+        ev = drummer.generate_in(shape, dict(self.SETTINGS, rolls=1.0, seed=4), 0, shape.bar_beats * 16, 110)
+        on = sorted(b for b, d in ev if d[0] & 0xF0 == 0x90 and d[1] == drummer.SNARE)
+        self.assertTrue(any(b - a < 0.2 for a, b in zip(on, on[1:])))
 
 
 class PaceTest(unittest.TestCase):

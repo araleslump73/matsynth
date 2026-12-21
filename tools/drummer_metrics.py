@@ -26,6 +26,7 @@ NAMES = {36: 'cassa', 35: 'cassa2', 38: 'rullante', 37: 'xstick', 40: 'rull.rim'
 DRUMMERS = tuple(drummer.DRUMMERS)
 STYLES = tuple(P.STYLES)
 TOMS = {41, 43, 45, 47, 48, 50}
+GHOST_TOP = drummer.GHOST_VEL[1] + 3      # la ghost piu' forte, con la mano dell'umanizzatore
 
 
 def base(**kw):
@@ -82,11 +83,11 @@ def rhythm(ns):
     fitta dei piatti, le ghost, le sincopi di cassa/rullante, colpi per battuta."""
     hats = sorted({round(b % 4 * 4) for b, n, _v in ns if n in (42, 46, 51, 53, 44)})
     sub_hats = 16 if any(x % 2 for x in hats) else (8 if any(x % 4 for x in hats) else 4)
-    # Ghost = rullante fino a v34 (le ghost stanno a 20-34 a ogni forza); le sincopi contano cassa e rullante (anche
-    # cross-stick e clap, che a forza bassa prendono il posto del rullante) fuori dagli ottavi, ghost escluse
-    # (le ghost restano sul rullante: cross-stick e clap contano sempre, anche piano).
-    ghosts = sum(1 for b, n, v in ns if n == 38 and v <= 34)
-    synco = sum(1 for b, n, v in ns if (n in (36, 37, 39) or (n in (38, 40) and v > 34)) and round(b * 4) % 2 == 1)
+    # Ghost = rullante fino a GHOST_TOP (le ghost stanno in drummer.GHOST_VEL a ogni forza, +-3 di mano); le sincopi
+    # contano cassa e rullante (anche cross-stick e clap, che a forza bassa prendono il posto del rullante) fuori
+    # dagli ottavi, ghost escluse (le ghost restano sul rullante: cross-stick e clap contano sempre, anche piano).
+    ghosts = sum(1 for b, n, v in ns if n == 38 and v <= GHOST_TOP)
+    synco = sum(1 for b, n, v in ns if (n in (36, 37, 39) or (n in (38, 40) and v > GHOST_TOP)) and round(b * 4) % 2 == 1)
     kick_off = sum(1 for b, n, v in ns if n == 36 and round(b * 4) % 4 != 0)
     return {'hats_sub': sub_hats, 'ghosts_per_bar': round(ghosts / BARS, 2), 'synco_per_bar': round(synco / BARS, 2),
             'kick_off_per_bar': round(kick_off / BARS, 2), 'notes_per_bar': round(len(ns) / BARS, 1)}
@@ -117,8 +118,8 @@ def sec_ghost(out):
             ns = notes(base(style=st, drummer=d, ghosts=g, complexity=0.8, loudness=0.6))
             sn = [v for b, n, v in ns if n == 38]
             back = [v for b, n, v in ns if n == 38 and abs(b % 1) < 0.02 and round(b) % 2 == 1]
-            gh = [v for b, n, v in ns if n == 38 and v <= 40]
-            mid = [v for b, n, v in ns if n == 38 and 40 < v < 60]      # comping, drag, accenti medi: non ghost
+            gh = [v for b, n, v in ns if n == 38 and v <= GHOST_TOP]
+            mid = [v for b, n, v in ns if n == 38 and GHOST_TOP < v < 60]   # comping, drag, accenti medi: non ghost
             row = {'backbeat_med': statistics.median(back) if back else None,
                    'ghost_med': statistics.median(gh) if gh else None, 'ghost_n': len(gh),
                    'ghost_max': max(gh) if gh else None, 'medi_n': len(mid), 'snare_n': len(sn)}

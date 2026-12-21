@@ -537,7 +537,7 @@ test('menu batterista: nome, carattere e stili; prima chi ha lo stile scelto', (
     drums.STYLES.forEach(st => assert.ok(names.includes(st[2]), st[0]));
     // Le schede "chi suona": stessi dati del menu, stella sul batterista di base dello stile.
     const sara = drums.characterInfo(drums.CHARACTERS.find(c => c[0] === 'sara'), t);
-    assert.deepEqual(sara, { id: 'sara', name: 'Sara', character: 'Virtuoso', styles: ['Hard rock', 'Metal'] });
+    assert.deepEqual(sara, { id: 'sara', name: 'Sara', character: 'Virtuoso', styles: ['Hard rock', 'Metal', "Drum'n'bass"] });
     assert.deepEqual(names, ['marco', 'nico', 'luca', 'sara', 'anna']);
     assert.equal(drums.baseDrummer('funk'), 'anna');
     assert.equal(drums.baseDrummer('nessuno'), null);
@@ -578,7 +578,7 @@ test('pad del batterista: 6 gradini di complessita x 5 di forza, ogni punto la s
     assert.equal(drums.swingAvailable('jazz'), false);
     // Ogni slider ha la sua impostazione e non c'e' due volte.
     const keys = drums.SLIDERS.concat(drums.TRACK_SLIDERS, drums.VOLUME_SLIDERS).map(s => s[0]);
-    assert.deepEqual(keys, ['fill', 'ghosts', 'swing', 'humanizer', 'dynamics',
+    assert.deepEqual(keys, ['fill', 'ghosts', 'rolls', 'swing', 'humanizer', 'dynamics',
         'vol_kick', 'vol_snare', 'vol_hihat', 'vol_ride', 'vol_toms', 'cymbals', 'vol_perc']);
 });
 

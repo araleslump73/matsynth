@@ -2243,7 +2243,7 @@
 .md-build { display: inline-flex; align-items: center; gap: 8px; padding: 0 12px; }
 .md-build .fa-drum { color: var(--md); filter: drop-shadow(0 0 6px rgba(255, 90, 54, 0.6)); }
 .mdb {
-    position: fixed; inset: 0; z-index: 900; display: flex; flex-direction: column; color: #eef0f5;
+    position: fixed; inset: 0; z-index: 4200; display: flex; flex-direction: column; color: #eef0f5;
     background: radial-gradient(90% 60% at 50% 0%, rgba(255, 90, 54, 0.10), transparent 70%), linear-gradient(180deg, #19181b, #0c0b0d);
     --md: #ff5a36; animation: mdb-in 0.22s ease-out;
 }

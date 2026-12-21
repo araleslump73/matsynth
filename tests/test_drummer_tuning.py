@@ -37,30 +37,46 @@ class KitTest(unittest.TestCase):
 
 
 class GhostTest(unittest.TestCase):
-    """2. Ghost 15-20 dB sotto il backbeat: velocity 20-34 (sul rullante di Matdrum: da -24 a -17 dB da v100)."""
+    """2. Ghost 16-23 dB sotto il backbeat: velocity drummer.GHOST_VEL (27-40), +-3 di mano. Lo slider fino a meta'
+    come sempre, sopra ne aggiunge molte di piu' con ogni batterista (anche il jazzista che commenta)."""
 
     def test_ghosts_are_quiet(self):
         for st, d in (('rock', 'marco'), ('funk', 'anna'), ('pop', 'nico'), ('rnb', 'anna')):
             ns = M.notes(M.base(style=st, drummer=d, ghosts=1.0, complexity=0.8, loudness=0.5))
             back = [v for b, n, v in ns if n == 38 and v >= 60]          # backbeat e accenti
-            ghost = [v for b, n, v in ns if n == 38 and v < 40]
+            ghost = [v for b, n, v in ns if n == 38 and v <= M.GHOST_TOP]
             self.assertTrue(ghost, st)
             # Fra le ghost e le note che si devono sentire (comping, drag, accenti medi) c'e' un vuoto: niente
             # colpi a meta' strada che non sono ne' l'una ne' l'altra cosa.
-            self.assertEqual([v for b, n, v in ns if n == 38 and 34 < v < 45], [], st)
-            self.assertLessEqual(statistics.median(ghost), 30, st)
+            self.assertEqual([v for b, n, v in ns if n == 38 and M.GHOST_TOP < v < drummer._NOT_GHOST], [], st)
+            self.assertLessEqual(statistics.median(ghost), 36, st)
+            self.assertGreaterEqual(statistics.median(ghost), 28, st)
             self.assertGreaterEqual(statistics.median(back), 85, st)
 
     def test_ghost_slider_works_on_simple_rhythms(self):
-        # Anche al gradino piu' semplice lo slider aggiunge qualche ghost (poche); a 0 nessuna.
+        # Anche al gradino piu' semplice lo slider aggiunge qualche ghost: poche al predefinito, attorno a ogni
+        # backbeat a slider pieno; a 0 nessuna.
         for st in M.STYLES:
             def count(g):
                 ns = M.notes(M.base(style=st, drummer=P.STYLES[st]['drummer'], ghosts=g, complexity=0.0, fill=0.0))
                 return len([v for _b, n, v in ns if n == 38 and v < 60]) / M.BARS
             self.assertEqual(count(0.0), 0, st)
-            self.assertLessEqual(count(1.0), 2.0, st)
+            self.assertLessEqual(count(0.5), 1.5, st)
+            self.assertLessEqual(count(1.0), 3.5, st)
         rock = M.notes(M.base(style='rock', drummer='marco', ghosts=1.0, complexity=0.0, fill=0.0))
         self.assertGreater(len([v for _b, n, v in rock if n == 38 and v < 60]), 0)
+
+    def test_full_slider_means_many_more_ghosts_for_every_drummer(self):
+        # Slider pieno: con ogni batterista e a ogni gradino almeno il doppio del predefinito (dove il batterista ne
+        # fa), e mai quasi zero: prima col jazzista ai gradini 2-3 ne uscivano 0,1 a battuta anche al massimo.
+        def per_bar(d, cx, g):
+            ns = M.notes(M.base(style='rock', drummer=d, ghosts=g, complexity=cx, fill=0.0))
+            return sum(1 for _b, n, v in ns if n == 38 and v <= M.GHOST_TOP) / M.BARS
+        for d in drummer.DRUMMERS:
+            for cx in RUNG:
+                half, full = per_bar(d, cx, 0.5), per_bar(d, cx, 1.0)
+                self.assertGreaterEqual(full, 0.6, (d, cx, half, full))
+                self.assertGreaterEqual(full, 1.5 * half, (d, cx, half, full))
 
 
 class HumanizeTest(unittest.TestCase):
@@ -176,6 +192,16 @@ class DynamicsTest(unittest.TestCase):
             self.assertGreater(mid[0], 20)
             self.assertGreater(wide[0], 30)
             self.assertLess(abs(wide[1] - flat[1]), 8)          # il livello medio non si sposta
+
+    def kick(self, dyn):
+        ns = M.notes(M.base(dynamics=dyn, loudness=0.7, humanizer=0.0, ghosts=0, complexity=0.6, fill=0.0))
+        v = [v for _b, n, v in ns if n == 36]
+        return max(v) - min(v), statistics.mean(v)
+
+    def test_dynamics_reaches_kick(self):
+        mid, wide = self.kick(0.5), self.kick(1.0)
+        self.assertGreater(wide[0], mid[0] + 25)                 # l'uno e i passaggi si separano
+        self.assertLess(abs(wide[1] - mid[1]), 12)               # senza alzare o abbassare la cassa
 
 
 class ComplexityVsLoudnessTest(unittest.TestCase):

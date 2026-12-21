@@ -30,6 +30,16 @@ if [[ "$AUDIO_DEVICE" =~ ^plughw:([0-9]+)$ ]] && [ "$(ls -d /proc/asound/card[0-
     jq --arg d "$AUDIO_DEVICE" '.audio_device = $d' "$STATE_FILE" > "$STATE_FILE.tmp" 2>/dev/null \
         && mv "$STATE_FILE.tmp" "$STATE_FILE"
 fi
+# Scheda salvata non collegata (es. Fantom staccato, al suo posto un'altra scheda USB): se ce n'e'
+# UNA sola si usa quella, solo per questo avvio. La scelta salvata resta: riattaccata la scheda di
+# prima, si torna su quella senza dover rifare l'impostazione.
+if [[ "$AUDIO_DEVICE" =~ ^plughw:CARD=(.+)$ ]] && ! grep -qx "${BASH_REMATCH[1]}" /proc/asound/card[0-9]*/id 2>/dev/null; then
+    CARD_IDS=$(cat /proc/asound/card[0-9]*/id 2>/dev/null)
+    if [ -n "$CARD_IDS" ] && [ "$(echo "$CARD_IDS" | wc -l)" = 1 ]; then
+        echo "Scheda ${BASH_REMATCH[1]} non collegata: uso l'unica presente, $CARD_IDS"
+        AUDIO_DEVICE="plughw:CARD=$CARD_IDS"
+    fi
+fi
 
 # 3. Recupera il gain (volume master)
 GAIN=$(jq -r '.gain // "1.0"' "$STATE_FILE" 2>/dev/null)

@@ -86,7 +86,10 @@ LEGACY = {16: 'rock', 32: 'folk', 48: 'pop', 64: 'rock', 80: 'reggae', 96: 'walt
 FROM_DRUMS = {'rock': 'rock', 'hardrock': 'rock', 'metal': 'rock', 'punk': 'rock', 'pop': 'pop', 'ballad': 'ballad',
               'dance': 'funk', 'funk': 'funk', 'soul': 'funk', 'rnb': 'ballad', 'hiphop': 'funk', 'gospel': 'ballad',
               'blues': 'blues', 'jazz': 'blues', 'country': 'country', 'neworleans': 'blues', 'reggae': 'reggae',
-              'bossa': 'bossa', 'samba': 'bossa', 'afrocuban': 'rumba', 'afrobeat': 'funk', 'middleeastern': 'rumba'}
+              'bossa': 'bossa', 'samba': 'bossa', 'afrocuban': 'rumba', 'afrobeat': 'funk', 'middleeastern': 'rumba',
+              'shuffle': 'blues', 'halftime': 'blues', 'slowrock': 'ballad', 'prog': 'rock', 'disco': 'funk',
+              'motown': 'pop', 'trap': 'ballad', 'dnb': 'funk', 'reggaeton': 'reggae', 'tarantella': 'folk',
+              'cumbia': 'reggae', 'tango': 'rasgueado'}
 DRUMS_FALLBACK = 'pop'
 
 PACES = ('half', 'normal', 'double')

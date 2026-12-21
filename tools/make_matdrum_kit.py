@@ -599,6 +599,11 @@ def main(argv=None):
                 print(f'  nota {n} vel {v} CC7 {cc}: {d:+.2f} dB')
             print('  pattern 2 battute: residuo %.1f dB, totale %+.2f dB, finestra peggiore %+.2f dB'
                   % (r['pattern_null_db'], r['pattern_total_db'], r['pattern_window_worst_db']))
+    # Dopo la verifica (che vuole la curva del SoundFont): la curva del rullante tarata per le ghost.
+    import kit_snare_curve
+    n = kit_snare_curve.apply_default(a.out, a.id)
+    if n is not None:
+        print(f'curva del rullante per le ghost: velcb {kit_snare_curve.SNARE_VELCB[a.id]} ({n} strati)')
     return 0
 
 

@@ -25,7 +25,13 @@
         ['country', 'drummer.stile_country', 'marco'], ['neworleans', 'drummer.stile_neworleans', 'anna'],
         ['reggae', 'drummer.stile_reggae', 'nico'], ['bossa', 'drummer.stile_bossa', 'anna'], ['samba', 'drummer.stile_samba', 'luca'],
         ['afrocuban', 'drummer.stile_afrocuban', 'anna'], ['afrobeat', 'drummer.stile_afrobeat', 'luca'],
-        ['middleeastern', 'drummer.stile_middleeastern', 'luca']];
+        ['middleeastern', 'drummer.stile_middleeastern', 'luca'],
+        ['shuffle', 'drummer.stile_shuffle', 'marco'], ['halftime', 'drummer.stile_halftime', 'anna'],
+        ['slowrock', 'drummer.stile_slowrock', 'nico'], ['prog', 'drummer.stile_prog', 'luca'],
+        ['disco', 'drummer.stile_disco', 'marco'], ['motown', 'drummer.stile_motown', 'marco'],
+        ['trap', 'drummer.stile_trap', 'marco'], ['dnb', 'drummer.stile_dnb', 'sara'],
+        ['reggaeton', 'drummer.stile_reggaeton', 'marco'], ['tarantella', 'drummer.stile_tarantella', 'luca'],
+        ['cumbia', 'drummer.stile_cumbia', 'luca'], ['tango', 'drummer.stile_tango', 'nico']];
     // I batteristi: nome (non si traduce), carattere, e gli stili di cui sono il batterista di base.
     var CHARACTERS = [['marco', 'drummer.carattere_essenziale', 'Marco'], ['nico', 'drummer.carattere_spazioso', 'Nico'],
         ['luca', 'drummer.carattere_prog', 'Luca'], ['sara', 'drummer.carattere_virtuoso', 'Sara'],
@@ -38,7 +44,7 @@
     // Il pad: orizzontale semplice -> complesso, verticale piano (in basso) -> forte (in alto).
     var PAD = { x: 'complexity', y: 'loudness' };
     // Slider sotto il pad, e quello che vale per tutta la traccia.
-    var SLIDERS = [['fill', 'drummer.fill'], ['ghosts', 'drummer.ghost'], ['swing', 'drummer.swing'], ['humanizer', 'drummer.umanizza']];
+    var SLIDERS = [['fill', 'drummer.fill'], ['ghosts', 'drummer.ghost'], ['rolls', 'drummer.rullatine'], ['swing', 'drummer.swing'], ['humanizer', 'drummer.umanizza']];
     var TRACK_SLIDERS = [['dynamics', 'drummer.dinamica']];
     // Volume di ogni pezzo del kit, anche questi per tutta la traccia (in un riquadro che si apre a richiesta).
     var VOLUME_SLIDERS = [['vol_kick', 'drummer.vol_cassa'], ['vol_snare', 'drummer.vol_rullante'],
