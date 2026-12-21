@@ -277,14 +277,25 @@
         var kitSel = el('select', 'md-select');
         kitSel.setAttribute('aria-label', tx('matdrum.kit'));
         kitSel.addEventListener('change', function () { send({ kit: Number(kitSel.value) }, true); });
-        kitWrap.appendChild(kitSel);
+        var kitRow = el('div', 'md-row');
+        kitRow.appendChild(kitSel);
+        // Costruttore di kit (matdrum_builder.js): un kit con i pezzi presi da kit diversi
+        var buildBtn = button('md-btn md-build', tx('matdrum.costruisci_tip'), '');
+        buildBtn.appendChild(icon('fa-drum'));
+        buildBtn.appendChild(el('span', 'md-build-txt', tx('matdrum.costruisci')));
+        buildBtn.addEventListener('click', function () {
+            var B = root.MatSynth && root.MatSynth.matdrumBuilder;
+            if (B) B.open({ api: api, say: opts.say, errorText: opts.errorText, onClose: resync });
+        });
+        kitRow.appendChild(buildBtn);
+        kitWrap.appendChild(kitRow);
         top.appendChild(kitWrap);
         function drawKits() {
             kitSel.textContent = '';
             if (!kits.length) { var none = el('option', '', tx('matdrum.nessun_kit')); none.value = ''; kitSel.appendChild(none); kitSel.disabled = true; return; }
             kitSel.disabled = false;
             kits.forEach(function (k) {
-                var o = el('option', '', String(k.name || k.id));
+                var o = el('option', '', (k.composed ? '★ ' : '') + String(k.name || k.id));
                 o.value = String(k.index);
                 if (k.license) o.title = k.license;
                 kitSel.appendChild(o);
@@ -729,6 +740,7 @@
             resync();
         }) : function () {};
         var unsubPresets = api.on ? api.on('matdrum_presets', function (m) { if (!dead) take(m); }) : function () {};
+        var unsubKits = api.on ? api.on('matdrum_kits', function (m) { if (!dead && m) { take(m); resync(); } }) : function () {};
         api.request('GET', '/api/matdrum').then(function (r) {
             if (!r.ok) { fail(r); return; }
             if (!dead) take(r.body);
@@ -741,6 +753,7 @@
                 root.clearTimeout(timer);
                 unsub();
                 unsubPresets();
+                unsubKits();
                 coal.flush();
                 Object.keys(views).forEach(function (n) {
                     Object.keys(views[n].stages).forEach(function (s) { if (views[n].stages[s].ed && views[n].stages[s].ed.destroy) views[n].stages[s].ed.destroy(); });

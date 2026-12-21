@@ -78,6 +78,7 @@ import strum_user
 import dx7_banks
 import dx7_link
 import dx7_params
+import matdrum_compose
 import matdrum_link
 import matdrum_params
 import matdrum_presets
@@ -565,12 +566,20 @@ if dx7_enabled:
 # MatSynth (`matdrum_settings`) e li manda a matdrumd come Program Change + SysEx (matdrum_link.py).
 matdrum_enabled = 'matdrum' in ENGINES
 matdrum_state = matdrum_link.MatdrumState(get_last_state().get('matdrum_settings'))
+try:
+    matdrum_compose.cleanup(matdrum_link.KITS_DIR)       # cartelle di lavoro di un salvataggio interrotto
+except OSError:
+    pass
 
 def _matdrum_send(msgs):
     """Messaggi di matdrum_link.messages -> matdrumd. False se non e' raggiungibile (si smette al primo rifiuto)."""
     for kind, arg in msgs:
-        msg = mido.Message('program_change', channel=0, program=arg) if kind == 'program' \
-            else mido.Message('sysex', data=arg)
+        if kind == 'program':
+            msg = mido.Message('program_change', channel=0, program=arg)
+        elif kind == 'polytouch':                         # choke di un piatto
+            msg = mido.Message('polytouch', channel=9, note=arg, value=100)
+        else:
+            msg = mido.Message('sysex', data=arg)
         if not router.send_device(matdrum_link.MATDRUM_ALIAS, msg):
             return False
     return True
@@ -4783,6 +4792,257 @@ def api_matdrum_preset_delete(pid):
     body = _matdrum_presets_body(keep)
     socketio.emit('matdrum_presets', body)
     return jsonify(ok(**body))
+
+
+# ── Costruttore di kit (kit composti: matdrum_compose.py) ──
+# Il kit di "Prova" (~prova) e' un kit composto vero, numerato per ultimo dal daemon; Salva lo scrive col suo nome e
+# lo toglie. L'anteprima di un pezzo carica nel daemon solo le note di quel pezzo dal kit sorgente (SysEx 07).
+_matdrum_builder_lock = threading.Lock()
+_matdrum_preview_loaded = {'key': None}
+
+
+def _mdc_root():
+    return matdrum_link.KITS_DIR
+
+
+def _mdc_meta():
+    return [{'id': sid, 'name': name, 'arts': [{'note': n, 'name': a} for n, a in arts] if arts else
+             [{'note': n, 'name': matdrum_compose.articulation_name(n)} for n in matdrum_compose.slot_notes(sid)],
+             'choke': bool(cg)} for sid, name, _bus, arts, cg in matdrum_compose.SLOTS]
+
+
+def _mdc_kits_changed(select=None):
+    """Elenco dei kit cambiato: il daemon lo rilegge, lo stato ritrova l'indice del kit in uso (o passa a `select`)."""
+    if not _matdrum_send([matdrum_link.rescan_message()]):
+        return _respond(err('SYNTH_UNAVAILABLE', 'Matdrum non raggiungibile'))
+    time.sleep(0.05)
+    if select:
+        idx = matdrum_link.kit_index(select)
+        if idx is not None:
+            failed = _matdrum_apply({'kit': idx, 'kit_id': select}, 'builder')
+            if failed:
+                return failed
+    else:
+        changed = matdrum_state.resync_kit()
+        if changed:
+            _matdrum_send(matdrum_link.messages(changed))
+            _sound_changed()
+            _matdrum_changed(changed, 'builder')
+    socketio.emit('matdrum_kits', {'kits': matdrum_link.kits()})
+    return None
+
+
+def _mdc_body(recipe=None, kid=None):
+    root = _mdc_root()
+    srcs = matdrum_compose.sources(root)
+    if recipe is None:
+        recipe = matdrum_compose.recipe_of(root, kid) if kid else None
+        if recipe is None:
+            cur = matdrum_state.values().get('kit_id')
+            recipe = matdrum_compose.recipe_of(root, cur) if cur and cur != matdrum_compose.TRY_ID else None
+        recipe = recipe or matdrum_compose.default_recipe(srcs)
+    return dict(slots=_mdc_meta(), sources=[{'id': k, 'name': i.get('name', k)} for k, i in srcs],
+                choices={s: matdrum_compose.slot_choices(root, s) for s in matdrum_compose.SLOT_IDS},
+                recipe=recipe, estimate=matdrum_compose.estimate(root, recipe, srcs),
+                auto=matdrum_compose.auto_levels(root, srcs, recipe), base=matdrum_compose.base_kit(recipe),
+                composed=matdrum_compose.composed_kits(root), kit_id=matdrum_state.values().get('kit_id'))
+
+
+def _mdc_recipe(data):
+    recipe = data.get('recipe') if isinstance(data, dict) else None
+    recipe = json.loads(json.dumps(recipe)) if isinstance(recipe, dict) else None
+    bad = matdrum_compose.check_recipe(recipe, matdrum_compose.sources(_mdc_root())) if recipe else 'recipe atteso'
+    return recipe, bad
+
+
+@app.route('/api/matdrum/builder')
+def api_matdrum_builder():
+    """Costruttore: pezzi e articolazioni, kit sorgente per pezzo (con i ripieghi), ricetta (del kit `?kit=` se
+    composto, altrimenti tutta dal kit in uso), stima della RAM, livelli automatici, kit composti."""
+    kid = request.args.get('kit') or None
+    try:
+        return jsonify(ok(**_mdc_body(kid=kid)))
+    except (OSError, matdrum_compose.ComposeError) as e:
+        return _respond(err('DISK_ERROR', 'kit non leggibili: %s' % e))
+
+
+@app.route('/api/matdrum/builder/estimate', methods=['POST'])
+def api_matdrum_builder_estimate():
+    """{recipe}: stima della RAM, consigli e livelli automatici (nessun file scritto)."""
+    recipe, bad = _mdc_recipe(request.get_json(silent=True))
+    if bad:
+        return _respond(err('BAD_REQUEST', bad, {'field': 'recipe'}))
+    root = _mdc_root()
+    srcs = matdrum_compose.sources(root)
+    return jsonify(ok(estimate=matdrum_compose.estimate(root, recipe, srcs),
+                      auto=matdrum_compose.auto_levels(root, srcs, recipe), base=matdrum_compose.base_kit(recipe)))
+
+
+def _mdc_preview_play(hits, choke_note=None):
+    for i, (note, vel) in enumerate(hits):
+        if i:
+            time.sleep(0.32)
+        _matdrum_send([matdrum_link.preview_hit_message(note, vel)])
+    if choke_note is not None:
+        time.sleep(0.45)
+        _matdrum_send([matdrum_link.choke_message(choke_note)])
+
+
+@app.route('/api/matdrum/builder/preview', methods=['POST'])
+def api_matdrum_builder_preview():
+    """{slot, src, note?, forces?: bool, choke?: bool, velocity?}: fa sentire un pezzo del kit `src` senza costruire
+    niente (anteprima nel daemon, solo le note del pezzo in RAM). forces: tre colpi piano/medio/forte."""
+    data = request.get_json(silent=True) or {}
+    slot, src = data.get('slot'), data.get('src')
+    if slot not in matdrum_compose.SLOT_IDS:
+        return _respond(err('BAD_REQUEST', 'slot sconosciuto', {'field': 'slot'}))
+    root = _mdc_root()
+    try:
+        with _matdrum_builder_lock:
+            groups = matdrum_compose.preview_notes(root, src, slot)
+    except (OSError, matdrum_compose.ComposeError) as e:
+        return _respond(err('BAD_REQUEST', str(e), {'field': 'src'}))
+    notes = matdrum_compose.slot_notes(slot)
+    note = data.get('note', notes[0])
+    if note not in notes:
+        return _respond(err('BAD_REQUEST', 'nota non del pezzo', {'field': 'note'}))
+    where = next((k, m) for k, pairs in groups.items() for n, m in pairs if n == note)
+    kdir, src_note = where
+    want = sorted(m for n, m in groups[kdir])
+    key = (kdir, tuple(want), os.path.getmtime(os.path.join(root, kdir, 'samples.raw')))
+    if _matdrum_preview_loaded['key'] != key:
+        if not _matdrum_send([matdrum_link.preview_message(kdir, want)]):
+            return _respond(err('SYNTH_UNAVAILABLE', 'Matdrum non raggiungibile'))
+        for _i in range(40):                       # il daemon carica fuori dal callback (al piu' qualche decimo)
+            time.sleep(0.05)
+            st = matdrum_link.read_state()
+            if st and st.get('preview') == kdir:
+                break
+        _matdrum_preview_loaded['key'] = key
+    vel = data.get('velocity', 100)
+    vel = vel if isinstance(vel, int) and not isinstance(vel, bool) and 1 <= vel <= 127 else 100
+    hits = [(src_note, v) for v in (45, 85, 120)] if data.get('forces') else [(src_note, vel)]
+    choke = src_note if data.get('choke') and slot in matdrum_compose.CHOKE_SLOTS else None
+    threading.Thread(target=_mdc_preview_play, args=(hits, choke), daemon=True).start()
+    return jsonify(ok(kit=kdir, note=src_note))
+
+
+@app.route('/api/matdrum/builder/try', methods=['POST'])
+def api_matdrum_builder_try():
+    """{recipe}: Prova. Scrive il kit di prova e lo mette in uso (il kit di prima si ricorda: /builder/close)."""
+    recipe, bad = _mdc_recipe(request.get_json(silent=True))
+    if bad:
+        return _respond(err('BAD_REQUEST', bad, {'field': 'recipe'}))
+    root = _mdc_root()
+    with _matdrum_builder_lock:
+        try:
+            matdrum_compose.compose(root, matdrum_compose.TRY_ID, 'Prova', recipe)
+        except matdrum_compose.ComposeError as e:
+            return _respond(err('BAD_REQUEST', str(e), {'field': 'recipe'}))
+        except OSError as e:
+            return _respond(err('DISK_ERROR', 'kit di prova non scritto: %s' % e))
+        cur = matdrum_state.values().get('kit_id')
+        if cur != matdrum_compose.TRY_ID:
+            _matdrum_preview_loaded['back'] = cur
+        failed = _mdc_kits_changed(select=matdrum_compose.TRY_ID)
+    return failed or jsonify(ok(**_mdc_body(recipe=recipe)))
+
+
+@app.route('/api/matdrum/builder/close', methods=['POST'])
+def api_matdrum_builder_close():
+    """Si esce dal costruttore: via l'anteprima; se suonava la Prova si torna al kit di prima e la Prova si cancella."""
+    with _matdrum_builder_lock:
+        _matdrum_send([matdrum_link.preview_message(None)])
+        _matdrum_preview_loaded['key'] = None
+        failed = None
+        if matdrum_state.values().get('kit_id') == matdrum_compose.TRY_ID:
+            back = _matdrum_preview_loaded.get('back')
+            idx = matdrum_link.kit_index(back) if back else None
+            failed = _matdrum_apply({'kit': idx or 0, 'kit_id': back if idx is not None else None}, 'builder')
+        _mdc_drop_try()
+    return failed or jsonify(ok(**_matdrum_body()))
+
+
+def _mdc_drop_try():
+    path = os.path.join(_mdc_root(), matdrum_compose.TRY_ID)
+    if os.path.isdir(path):
+        shutil.rmtree(path, ignore_errors=True)
+        _mdc_kits_changed()
+
+
+@app.route('/api/matdrum/builder/save', methods=['POST'])
+def api_matdrum_builder_save():
+    """{name, recipe, id?}: salva il kit composto (id di un composto = lo riscrive; senza = nuovo) e lo mette in uso."""
+    data = request.get_json(silent=True) or {}
+    recipe, bad = _mdc_recipe(data)
+    if bad:
+        return _respond(err('BAD_REQUEST', bad, {'field': 'recipe'}))
+    name = matdrum_compose.clean_name(data.get('name'))
+    if not name:
+        return _respond(err('BAD_REQUEST', 'nome vuoto', {'field': 'name'}))
+    root = _mdc_root()
+    with _matdrum_builder_lock:
+        kid = data.get('id')
+        if kid is not None and not matdrum_compose.is_composed(root, kid):
+            return _respond(err('NOT_FOUND', 'kit composto sconosciuto', {'field': 'id'}))
+        try:
+            if kid and matdrum_compose.make_id(root, name, taken=[d for d in os.listdir(root) if d != kid]) != kid:
+                kid = matdrum_compose.rename(root, kid, name)
+                _mdc_rename_refs(data.get('id'), kid)
+            kid = kid or matdrum_compose.make_id(root, name)
+            matdrum_compose.compose(root, kid, name, recipe)
+        except matdrum_compose.ComposeError as e:
+            return _respond(err('BAD_REQUEST', str(e), {'field': 'recipe'}))
+        except OSError as e:
+            return _respond(err('DISK_ERROR', 'kit non salvato: %s' % e))
+        if os.path.isdir(os.path.join(root, matdrum_compose.TRY_ID)):
+            shutil.rmtree(os.path.join(root, matdrum_compose.TRY_ID), ignore_errors=True)
+        failed = _mdc_kits_changed(select=kid)
+    return failed or jsonify(ok(id=kid, **_mdc_body(recipe=recipe)))
+
+
+def _mdc_rename_refs(old, new):
+    """Preset tuoi e suono ricordato del kit seguono il nome nuovo."""
+    with _matdrum_presets_lock:
+        user, nxt = matdrum_presets.read_user(MATDRUM_PRESETS_FILE)
+        if any(e.get('kit') == old for e in user):
+            for e in user:
+                if e.get('kit') == old:
+                    e['kit'] = new
+            matdrum_presets.write_user(MATDRUM_PRESETS_FILE, user, nxt)
+        sounds = matdrum_presets.read_kit_sounds(MATDRUM_KIT_SOUNDS_FILE)
+        if old in sounds:
+            sounds[new] = sounds.pop(old)
+            matdrum_presets.write_kit_sounds(MATDRUM_KIT_SOUNDS_FILE, sounds)
+    if matdrum_state.values().get('kit_id') == old:
+        matdrum_state.update({'kit_id': new})
+
+
+@app.route('/api/matdrum/builder/kits/<kid>', methods=['POST'])
+def api_matdrum_builder_kit(kid):
+    """{action: rename (name) | duplicate (name?) | delete}: gestione dei kit composti (duplica anche un sorgente:
+    diventa un composto tutto da lui, da cui partire)."""
+    data = request.get_json(silent=True) or {}
+    action = data.get('action')
+    root = _mdc_root()
+    with _matdrum_builder_lock:
+        try:
+            if action == 'rename':
+                new = matdrum_compose.rename(root, kid, data.get('name'))
+                _mdc_rename_refs(kid, new)
+            elif action == 'duplicate':
+                new = matdrum_compose.duplicate(root, kid, data.get('name'))
+            elif action == 'delete':
+                matdrum_compose.delete(root, kid)
+                new = None
+            else:
+                return _respond(err('BAD_REQUEST', 'action: rename, duplicate o delete', {'field': 'action'}))
+        except matdrum_compose.ComposeError as e:
+            return _respond(err('BAD_REQUEST', str(e), {'field': 'id'}))
+        except OSError as e:
+            return _respond(err('DISK_ERROR', str(e)))
+        failed = _mdc_kits_changed()
+    return failed or jsonify(ok(id=new, **_mdc_body(kid=new)))
 
 
 AMSYNTH_PRESETS_FILE = '/home/matteo/matsynth_web/amsynth_presets.json'   # i tuoi preset della Amsynth

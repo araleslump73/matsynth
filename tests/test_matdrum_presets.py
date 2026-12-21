@@ -201,6 +201,7 @@ class MatdrumPerKitAppTest(_AppCase):
         self.addCleanup(d.cleanup)
         for kit in ('drs', 'pearl'):
             os.makedirs(os.path.join(d.name, 'kits', kit))
+            open(os.path.join(d.name, 'kits', kit, 'kit.idx'), 'w').close()
         for patch in (mock.patch.object(a, 'MATDRUM_PRESETS_FILE', os.path.join(d.name, 'p.json')),
                       mock.patch.object(a, 'MATDRUM_KIT_SOUNDS_FILE', os.path.join(d.name, 's.json')),
                       mock.patch.object(matdrum_link, 'KITS_DIR', os.path.join(d.name, 'kits'))):

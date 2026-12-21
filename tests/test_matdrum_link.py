@@ -179,6 +179,7 @@ class MatdrumMessagesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             for name, info in (('zeta', {'name': 'Zeta', 'license': 'CC0'}), ('alfa', None), ('beta', 'rotto')):
                 os.makedirs(os.path.join(d, name))
+                open(os.path.join(d, name, 'kit.idx'), 'w').close()
                 if info is not None:
                     with open(os.path.join(d, name, 'kit.json'), 'w') as f:
                         json.dump(info, f)
@@ -186,6 +187,15 @@ class MatdrumMessagesTest(unittest.TestCase):
             ks = matdrum_link.kits(d)
             self.assertEqual([(k['index'], k['id'], k['name'], k['license']) for k in ks],
                              [(0, 'alfa', 'alfa', ''), (1, 'beta', 'beta', ''), (2, 'zeta', 'Zeta', 'CC0')])
+            # come il daemon: senza kit.idx o nascosta non conta; i composti vanno dopo quelli di fabbrica
+            os.makedirs(os.path.join(d, 'vuota'))
+            os.makedirs(os.path.join(d, '.derived-zeta'))
+            open(os.path.join(d, '.derived-zeta', 'kit.idx'), 'w').close()
+            os.makedirs(os.path.join(d, 'aaa-mio'))
+            open(os.path.join(d, 'aaa-mio', 'kit.idx'), 'w').close()
+            open(os.path.join(d, 'aaa-mio', 'composed'), 'w').close()
+            self.assertEqual([(k['id'], k['composed']) for k in matdrum_link.kits(d)],
+                             [('alfa', False), ('beta', False), ('zeta', False), ('aaa-mio', True)])
             self.assertTrue(matdrum_link.available(d))
         self.assertEqual(matdrum_link.kits('/nonexistent/kits'), [])
         self.assertFalse(matdrum_link.available('/nonexistent/kits'))

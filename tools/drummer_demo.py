@@ -137,6 +137,9 @@ def _place(hits, at):
     """Colpi del database (pos, corsia, vel, abbellimento) -> eventi canale 10."""
     out = []
     for pos, lane, vel, grace in hits:
+        if lane.startswith('!'):                   # choke di un piatto (aftertouch polifonico)
+            out.append((at + pos, bytes([0xA9, P.VOICES[lane[1:]], 100])))
+            continue
         note, beat = P.VOICES[lane], at + pos
         out += [(beat, bytes([0x99, note, vel])), (beat + 0.1, bytes([0x89, note, 0]))]
         if grace:

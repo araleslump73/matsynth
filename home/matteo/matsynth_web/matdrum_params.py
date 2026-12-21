@@ -2,7 +2,8 @@
 Solo funzioni pure. Il daemon non conserva niente: lo stato sta qui e matdrum_link lo traduce in SysEx.
 
 Stato (tutti i valori 0..1, come i 14 bit del SysEx, tranne dove detto):
-  {'kit': int,                       # indice del kit (Program Change; cartelle in ordine alfabetico)
+  {'kit': int,                       # indice del kit (Program Change; vedi matdrum_link.kits)
+   'kit_id': str | None,             # cartella del kit: stabile, vince sull'indice (matdrum_link.resolve_kit)
    'mode': 'live' | 'static',        # Statica = "Applica": EQ e intonazione sui campioni; toccarli torna in Live
    'pieces': {<pezzo>: {'eq': {'on': bool, 'p': [18]}, 'gate': {'on', 'p': [5]}, 'trans': {'on', 'p': [2]},
                         'comp': {'on', 'p': [6]}, 'drive': {'on', 'p': [6]},
@@ -114,7 +115,7 @@ def piece_defaults():
 
 
 def defaults():
-    return {'kit': 0, 'mode': 'live', 'pieces': {n: piece_defaults() for n in PIECES},
+    return {'kit': 0, 'kit_id': None, 'mode': 'live', 'pieces': {n: piece_defaults() for n in PIECES},
             'bus': {'comp': _stage_default('comp')}}
 
 
@@ -158,6 +159,9 @@ def check_changes(changes, with_kit=True):
         if k == 'kit':
             if not with_kit or not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= MAX_KIT:
                 return f'kit: intero 0..{MAX_KIT} atteso'
+        elif k == 'kit_id':
+            if not with_kit or not (v is None or _kit_id_ok(v)):
+                return 'kit_id: cartella del kit o null attesa'
         elif k == 'mode':
             if v not in MODES:
                 return 'mode: live o static atteso'
@@ -181,6 +185,10 @@ def check_changes(changes, with_kit=True):
     return None
 
 
+def _kit_id_ok(v):
+    return isinstance(v, str) and 0 < len(v) <= 40 and v[0] != '.' and '/' not in v
+
+
 def valid(changes):
     return check_changes(changes) is None
 
@@ -192,6 +200,8 @@ def _merge(base, new):
         return out
     if isinstance(new.get('kit'), int) and not isinstance(new.get('kit'), bool) and 0 <= new['kit'] <= MAX_KIT:
         out['kit'] = new['kit']
+    if 'kit_id' in new and (new['kit_id'] is None or _kit_id_ok(new['kit_id'])):
+        out['kit_id'] = new['kit_id']
     if new.get('mode') in MODES:
         out['mode'] = new['mode']
     for name, node in (new.get('pieces') or {}).items() if isinstance(new.get('pieces'), dict) else ():
@@ -231,6 +241,8 @@ def diff(old, new):
     out = {}
     if old.get('kit') != new.get('kit'):
         out['kit'] = new['kit']
+    if old.get('kit_id') != new.get('kit_id'):
+        out['kit_id'] = new.get('kit_id')
     if old.get('mode') != new.get('mode'):
         out['mode'] = new['mode']
     pieces = {}

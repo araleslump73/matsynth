@@ -13,8 +13,13 @@ Formato di un kit: cartella `<kit>/` con
       matdrum 2
       name <id>
       rate 48000
-      note <nota> <pezzo 0-5> <gl> <gr> <excl>      gl/gr: guadagni sinistro/destro di un colpo mono (pan); excl:
-                                                   gruppo di chiusura (0 = nessuno; stesso gruppo = si fermano)
+      note <nota> <pezzo 0-5> <gl> <gr> <excl> [tune choke]
+                                                   gl/gr: guadagni sinistro/destro di un colpo mono (pan); excl:
+                                                   gruppo di chiusura (0 = nessuno; stesso gruppo = si fermano);
+                                                   facoltativi (kit composti, matdrumd dal 2026-12-21; i daemon
+                                                   vecchi li ignorano): tune = rapporto di passo della nota (1 =
+                                                   com'e'), choke = gruppo che l'aftertouch polifonico ferma (0 =
+                                                   solo la nota stessa)
       layer <nota> <vmin> <vmax> <A_dB> [velcb]    uno strato per zona SF2; A_dB: attenuazione dello strato dai
                                                    generatori (strumento + preset, in dB come la applica FluidSynth:
                                                    cB x 0,4 / 10 + 0,35 dB misurati sul clamp; negativa se il kit
@@ -31,6 +36,12 @@ Formato di un kit: cartella `<kit>/` con
   (velocity e CC7 minimi 1). E' la curva di FluidSynth con il suo clamp a 0 dB. Il PCM salvato e' il render di
   FluidSynth alla velocity centrale dello strato (CC7 127) con l'attenuazione di quel punto tolta.
 - `kit.json`: le stesse cose per Python e il pannello, piu' nome, licenza e origine.
+
+Kit composti (matdrum_compose.py, costruttore nel pannello): stessa forma, colpi copiati byte per byte dai kit
+sorgente, piu' il file vuoto `composed` (matdrumd li numera dopo quelli di fabbrica, cosi' i Program Change dei kit di
+fabbrica non si spostano), in kit.json `composed` (ricetta: kit sorgente, trim, intonazione, alleggerimenti per pezzo)
+e per ogni nota `from` (kit, nota, come: vera, ripiego...). Le cartelle che cominciano col punto (`.derived-<kit>`:
+articolazioni ricavate; `.tmp-`, `.trash-`: lavoro) non sono kit. `~prova` e' il kit di Prova del costruttore.
 """
 
 PIECES = ('kick', 'snare', 'hihat', 'toms', 'cymbals', 'perc')

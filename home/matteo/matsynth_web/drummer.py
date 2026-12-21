@@ -685,6 +685,11 @@ class _Player:
             on = (lambda p: abs(p - round(p)) < 1e-6) if who['play'] == 'prog' else \
                 (lambda p: abs(p - round(p)) < 1e-6 and round(p) % 2 == 1)
             out = [(p, 'b' if lane == 'r' and on(p) else lane, v, g) for p, lane, v, g in out]
+        # Ritornello forte (sezione che si alza) sul ride: campana sui movimenti, il ritornello rock/pop (a ff la
+        # campana ce l'hanno gia' tutti). Il jazz no (lo swing sta sul corpo), il prog ha la campana sugli accenti.
+        if lifted and L == 3 and time == 'r' and who['play'] not in ('jazz', 'prog'):
+            on_beat = lambda p: abs(p - round(p)) < 1e-6
+            out = [(p, 'b' if lane == 'r' and on_beat(p) else lane, v, g) for p, lane, v, g in out]
         # Il piatto sull'1 a inizio frase: ogni 8 battute a mf, ogni 4 a f, ogni 2 a ff (lo spazioso ogni
         # battuta). A p chi ama lo splash mette quello ogni 8.
         every = {2: 8, 3: 4, 4: 1 if who['play'] == 'space' else 2}.get(L)
@@ -1265,6 +1270,10 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
         launch = 2 if resume - t >= 3.5 else (1 if resume - t >= 2 else 0)
         silent.append((t - 1e-6, resume - launch - 1e-6))
         ending_hits += [(t, 'c' if level else 's', 118 if level else 104, 0), (t, 'k', 112, 0)]
+        if level:
+            # Il crash dello stacco si ferma con la mano quando la band tace (choke: aftertouch polifonico, che
+            # la Matdrum esegue e FluidSynth ignora: li' il piatto suona come prima).
+            ending_hits.append((t + min(0.5, (resume - launch - t) / 2), CHOKE + 'c', 0, 0))
         # Uno stacco lungo: il charleston col pedale tiene il tempo, piano.
         beat = math.floor(t) + 1.0
         while resume - t > bar_len and beat < resume - launch - 1e-6:
@@ -1345,6 +1354,9 @@ def ghost_velocity(velocity):
     return int(round(20 + (min(velocity, _GHOST_MAX) - P.DIGIT_VELOCITY['1']) * 0.5))
 
 
+CHOKE = '!'                                    # corsia '!c': ferma il piatto della corsia c (choke)
+
+
 def _render(hits, s, pl, start, end, bpm, channel, db):
     """Swing, umanizzazione, dinamica e kit: dai colpi alle coppie di eventi."""
     who, bar_len = pl.who, pl.bar_len
@@ -1396,6 +1408,9 @@ def _render(hits, s, pl, start, end, bpm, channel, db):
     seed, power = s['seed'], who['power']
     last_ok = end - 2 * _MIN_LEN
     grace_scale = float(bpm) / 120.0
+    chokes = sorted((h[0], voices[h[1][len(CHOKE):]]) for h in hits
+                    if h[1].startswith(CHOKE) and kit.get(h[1][len(CHOKE):]))
+    hits = [h for h in hits if not h[1].startswith(CHOKE)]
     hits.sort(key=lambda h: (h[0], h[1]))
     for beat, lane, velocity, grace in hits:
         if grace == 'ghost':                       # ghost scritta in un fill o in un finale
@@ -1468,11 +1483,12 @@ def _render(hits, s, pl, start, end, bpm, channel, db):
                 g_beat = beat - off * grace_scale
                 if g_beat >= start:
                     notes.append([round(g_beat, 6), note, max(1, min(30, int(v * 0.3)))])
-    return _to_events(notes, end, channel)
+    return _to_events(notes, end, channel, chokes)
 
 
-def _to_events(notes, end, channel):
-    """Da colpi a coppie note-on/note-off senza sovrapposizioni per pezzo."""
+def _to_events(notes, end, channel, chokes=()):
+    """Da colpi a coppie note-on/note-off senza sovrapposizioni per pezzo, piu' i choke dei piatti (aftertouch
+    polifonico dopo il colpo, solo se il piatto e' stato colpito prima e non di nuovo nel frattempo)."""
     by_note = {}
     for beat, note, velocity in sorted(notes):
         hits = by_note.setdefault(note, [])
@@ -1488,5 +1504,9 @@ def _to_events(notes, end, channel):
                 off = min(off, hits[i + 1][0] - _MIN_LEN)
             events.append((beat, 1, [0x90 | channel, note, velocity]))
             events.append((round(off, 6), 0, [0x80 | channel, note, 0]))
+    for beat, note in chokes:
+        before = [h[0] for h in by_note.get(note, ()) if h[0] <= beat]
+        if before and beat < end - _MIN_LEN:
+            events.append((round(beat, 6), 2, [0xA0 | channel, note, 100]))
     events.sort(key=lambda e: (e[0], e[1], e[2][1]))
     return [(beat, data) for beat, _order, data in events]

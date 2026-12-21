@@ -372,8 +372,9 @@ def render_ending(db, index, bar_len, hold=None, stretch=1, at=0.0, fills=True):
         out += [(-1, 's', v['8'], 0), (-1, 'k', v['8'], 0), (-0.5, 's', v['8'], 0), (-0.5, 'k', v['8'], 0),
                 (0, 's', v['9'], 0)] + big
     elif kind == 'stabs':
-        for p in (-2, -1.25, -0.5):
-            out += [(p, 'c', v['8'], 0), (p, 'k', v['8'], 0), (p, 's', v['7'], 0)]
+        for p, nxt in ((-2, -1.25), (-1.25, -0.5), (-0.5, 0)):
+            # colpi secchi: la mano ferma il piatto prima del colpo dopo (choke, corsia '!c' del batterista)
+            out += [(p, 'c', v['8'], 0), (p, 'k', v['8'], 0), (p, 's', v['7'], 0), (p + (nxt - p) * 0.6, '!c', 0, 0)]
         out += big + [(0, 's', v['9'], 0)]
     elif kind == 'rumble':
         # Il rullo e' in sedicesimi veri: nei metri in ottavi (stretch 2) un sedicesimo e' mezzo movimento,

@@ -5,7 +5,7 @@
 //   matdrumd [--kits CARTELLA] [--client NOME] [--program N] [--jack-connect SX,DX]
 //
 // CARTELLA contiene una sottocartella per kit (kit.idx + samples.raw); Program Change N sceglie l'N-esimo kit in
-// ordine alfabetico. samples.raw si mappa in memoria (mmap) e si blocca tutto in RAM (mlock): il callback non deve mai
+// ordine alfabetico (prima quelli di fabbrica, poi i composti: vedi listKits). samples.raw si mappa in memoria (mmap) e si blocca tutto in RAM (mlock): il callback non deve mai
 // aspettare la SD. Con il solo attacco bloccato le code (piatti) si leggevano dal disco al primo colpo o dopo che Linux
 // le aveva tolte dalla cache: decine di xrun sul Pi. Per lo stesso motivo all'avvio mlockall blocca anche codice, pile
 // e la copia "applicata" della Statica, che altrimenti potrebbe finire nello swap.
@@ -35,6 +35,10 @@
 //                     5 intonazione (0,5 = 0; +-12 semitoni)
 //   04 m              modalita': 0 Live, 1 Statica (Applica)
 //   05                tutto ai valori di fabbrica
+//   06                rilegge l'elenco dei kit (kit composti nuovi, rinominati, tolti); ricarica quello in uso se riscritto
+//   07 nome 00 n1..nk anteprima: dal kit `nome` (cartella) solo le note n1..nk, bloccate in RAM solo loro; 07 vuoto = via
+//   08 n v            un colpo dell'anteprima (nota, velocity)
+// Aftertouch polifonico (pressione > 0) su una nota = choke: ferma in 60 ms le voci del suo gruppo (piatto stoppato).
 // Stato (per il pannello): /dev/shm/matdrum.state, riscritto dal thread principale ogni 100 ms (modalita', avanzamento
 // di Applica, riduzione di guadagno di gate e compressori, attivita' dei pezzi).
 #include <cctype>
@@ -67,6 +71,7 @@ constexpr int kSlots = 32;           // piu' qualche posto per i colpi che si sp
 constexpr int kMaxBlock = 1024;
 constexpr float kFadeS = 0.02f;     // dissolvenza di un colpo fermato (charlie chiuso, voce rubata)
 constexpr float kSwapFadeS = 0.03f;  // dissolvenza delle voci di un kit sostituito
+constexpr float kChokeS = 0.06f;     // piatto stoppato con la mano (aftertouch polifonico): 60 ms, niente click
 constexpr float kHold = 0.1f;        // silenzio prima di smettere di calcolare (s)
 constexpr float kBusHold = 0.5f;     // un bus senza voci continua la catena per le code (s)
 constexpr float kBakeTailS = 0.03f;  // coda aggiunta ai colpi applicati (risonanza dei filtri)
@@ -78,7 +83,12 @@ struct Hit { const int16_t *p; uint32_t len; uint8_t ch; float scale; };
 // atten: attenuazione dello strato in dB (generatori SF2, puo' essere negativa); velk: quanto pesa la velocity (1 =
 // modulatore standard di 960 cB).
 struct Layer { uint8_t vmin, vmax; float atten, velk; uint32_t first, count; };
-struct Note { int8_t piece = -1; float gl = 1.f, gr = 1.f; uint8_t excl = 0; uint32_t firstLayer = 0, nLayers = 0; };
+// tune: intonazione propria della nota (rapporto di passo, kit composti); choke: gruppo che l'aftertouch polifonico
+// ferma (0 = solo la nota stessa).
+struct Note {
+    int8_t piece = -1; float gl = 1.f, gr = 1.f; uint8_t excl = 0, choke = 0; float tune = 1.f;
+    uint32_t firstLayer = 0, nLayers = 0;
+};
 
 // Un kit: tutto allocato fuori dal callback, poi in sola lettura (tranne rrLast, scritto solo dal callback).
 struct Kit {
@@ -95,12 +105,17 @@ struct Kit {
     std::vector<int16_t> own;        // campioni applicati (kit Statico)
     Kit *parent = nullptr;           // kit Statico: l'originale di cui usa i campioni non rifatti
     int refs = 0;                    // riferimenti (solo thread principale): vedi Kits
+    ino_t ino = 0; time_t mtime = 0; // di samples.raw: un kit riscritto (stessa cartella) si riconosce e si ricarica
+
+    std::vector<std::pair<void *, size_t>> maps;   // anteprima: una mappatura per colpo (solo le sue pagine)
 
     ~Kit() {
         if (pcm) { if (locked) munlock(pcm, bytes); munmap((void *)pcm, bytes); }
+        for (auto &m : maps) munmap(m.first, m.second);
     }
 
-    bool load(const std::string &d, std::string &err) {
+    // only: se c'e', si caricano solo le note segnate (anteprima di un pezzo) e si bloccano in RAM solo i loro colpi.
+    bool load(const std::string &d, std::string &err, const bool *only = nullptr) {
         dir = d;
         FILE *f = fopen((dir + "/kit.idx").c_str(), "r");
         if (!f) { err = "manca kit.idx"; return false; }
@@ -117,14 +132,17 @@ struct Kit {
             else if (!strcmp(key, "name")) { char b[256] = {0}; if (sscanf(p, "%255s", b) == 1) name = b; }
             else if (!strcmp(key, "rate")) sscanf(p, "%f", &rate);
             else if (!strcmp(key, "note")) {
-                int n, piece, excl; float gl, gr;
-                if (sscanf(p, "%d %d %f %f %d", &n, &piece, &gl, &gr, &excl) == 5 && n >= 0 && n < 128
-                        && piece >= 0 && piece < kPieces) {
+                int n, piece, excl, choke = 0; float gl, gr, tune = 1.f;
+                if (sscanf(p, "%d %d %f %f %d %f %d", &n, &piece, &gl, &gr, &excl, &tune, &choke) >= 5 && n >= 0
+                        && n < 128 && piece >= 0 && piece < kPieces && (!only || only[n])) {
                     notes[n].piece = (int8_t)piece; notes[n].gl = gl; notes[n].gr = gr; notes[n].excl = (uint8_t)excl;
+                    notes[n].tune = tune > .25f && tune < 4.f ? tune : 1.f;
+                    notes[n].choke = (uint8_t)std::max(0, std::min(255, choke));
                 }
             } else if (!strcmp(key, "layer")) {
                 int n, vmin, vmax; float a, velcb = 960.f;
-                if (sscanf(p, "%d %d %d %f %f", &n, &vmin, &vmax, &a, &velcb) >= 4 && n >= 0 && n < 128) {
+                if (sscanf(p, "%d %d %d %f %f", &n, &vmin, &vmax, &a, &velcb) >= 4 && n >= 0 && n < 128
+                        && (!only || only[n])) {
                     Note &no = notes[n];
                     if (no.nLayers == 0) no.firstLayer = (uint32_t)layers.size();
                     else if (no.firstLayer + no.nLayers != layers.size()) { err = "strati non contigui"; bad = true; }
@@ -134,7 +152,7 @@ struct Kit {
             } else if (!strcmp(key, "hit")) {
                 int n, li, ch; unsigned off, len; float sc = 1.f;
                 if (sscanf(p, "%d %d %u %u %d %f", &n, &li, &off, &len, &ch, &sc) >= 5 && n >= 0 && n < 128
-                        && li >= 0 && (uint32_t)li < notes[n].nLayers && (ch == 1 || ch == 2)) {
+                        && (!only || only[n]) && li >= 0 && (uint32_t)li < notes[n].nLayers && (ch == 1 || ch == 2)) {
                     Layer &l = layers[notes[n].firstLayer + li];
                     if (l.count == 0) l.first = (uint32_t)hits.size();
                     else if (l.first + l.count != hits.size()) { err = "colpi non contigui"; bad = true; }
@@ -154,20 +172,40 @@ struct Kit {
         struct stat st;
         if (fstat(fd, &st) || st.st_size <= 0) { close(fd); err = "samples.raw vuoto"; return false; }
         bytes = (size_t)st.st_size;
-        void *m = mmap(nullptr, bytes, PROT_READ, MAP_SHARED, fd, 0);
-        close(fd);
-        if (m == MAP_FAILED) { err = "mmap fallita"; return false; }
-        pcm = (const int16_t *)m;
+        ino = st.st_ino; mtime = st.st_mtime;
         const size_t total = bytes / 2;
-        for (size_t i = 0; i < hits.size(); i++) {
+        for (size_t i = 0; i < hits.size(); i++)
             if (hits[i].len < 2 || (size_t)offs[i] + (size_t)hits[i].len * hits[i].ch > total) {
-                err = "colpo oltre la fine di samples.raw"; return false;
+                close(fd); err = "colpo oltre la fine di samples.raw"; return false;
             }
-            hits[i].p = pcm + offs[i];
+        size_t inRam = 0;
+        if (!only) {
+            void *m = mmap(nullptr, bytes, PROT_READ, MAP_SHARED, fd, 0);
+            close(fd);
+            if (m == MAP_FAILED) { err = "mmap fallita"; return false; }
+            pcm = (const int16_t *)m;
+            for (size_t i = 0; i < hits.size(); i++) hits[i].p = pcm + offs[i];
+            locked = mlock(pcm, bytes) == 0;       // legge tutto adesso, fuori dal callback
+            inRam = bytes;
+        } else {
+            // Anteprima: con mlockall(MCL_FUTURE) una mappatura intera si bloccherebbe tutta (il kit sorgente intero
+            // in RAM, secondi di lettura): si mappano solo le pagine di ogni colpo.
+            const size_t pg = (size_t)sysconf(_SC_PAGESIZE);
+            locked = true;
+            for (size_t i = 0; i < hits.size(); i++) {
+                size_t from = (size_t)offs[i] * 2, to = from + (size_t)hits[i].len * hits[i].ch * 2;
+                size_t base = from & ~(pg - 1), len = to - base;
+                void *m = mmap(nullptr, len, PROT_READ, MAP_SHARED, fd, (off_t)base);
+                if (m == MAP_FAILED) { close(fd); err = "mmap fallita"; return false; }
+                maps.push_back({m, len});
+                if (mlock(m, len)) locked = false;
+                hits[i].p = (const int16_t *)((const char *)m + (from - base));
+                inRam += len;
+            }
+            close(fd);
         }
-        locked = mlock(pcm, bytes) == 0;       // legge tutto adesso, fuori dal callback
         fprintf(stderr, "matdrumd: kit %s: %zu strati, %zu colpi, %.1f MB%s\n", name.c_str(), layers.size(),
-                hits.size(), bytes / 1048576.0, locked ? " in RAM" : " (mlock non riuscita: limite memlock)");
+                hits.size(), inRam / 1048576.0, locked ? " in RAM" : " (mlock non riuscita: limite memlock)");
         return true;
     }
 };
@@ -180,7 +218,7 @@ struct Voice {
     float bl = 0.f, br = 0.f, att = 0.f;   // guadagni senza CC7 e attenuazione (dB) prima del CC7
     float fade = 1.f, fadeStep = 0.f;
     int8_t piece = 0;
-    uint8_t excl = 0;
+    uint8_t excl = 0, choke = 0, note = 0;
     uint32_t age = 0;
     bool active = false;
 };
@@ -197,6 +235,7 @@ public:
         sr_ = sr;
         fadeStep_ = 1.f / std::max(1.f, kFadeS * sr);
         swapFadeStep_ = 1.f / std::max(1.f, kSwapFadeS * sr);
+        chokeStep_ = 1.f / std::max(1.f, kChokeS * sr);
         for (int p = 0; p < kPieces; p++) chain_[p] = md_chain_new(sr);
         bus_ = md_chain_new(sr);
         for (int i = 0; i < 128; i++) curve_[i] = i ? 40.f * std::log10(127.f / i) : 200.f;   // 40 log10(127/x) dB
@@ -210,6 +249,14 @@ public:
     // preso torna al chiamante. retired(): kit che il callback non usa piu' (nessuna voce), da liberare.
     Kit *setKit(Kit *k) { return pending_.exchange(k, std::memory_order_acq_rel); }
     Kit *retired() { return retired_.exchange(nullptr, std::memory_order_acq_rel); }
+    // Kit di anteprima (un pezzo di un altro kit, per sceglierlo nel costruttore): stesso giro del kit principale,
+    // suona solo con previewOn. nullptr = toglierlo.
+    Kit *setPreview(Kit *k) {
+        Kit *old = prevPending_.exchange(k, std::memory_order_acq_rel);
+        prevSet_.store(true, std::memory_order_release);
+        return old;
+    }
+    Kit *retiredPreview() { return prevRetired_.exchange(nullptr, std::memory_order_acq_rel); }
     // c'e' ancora un cambio di kit in corso (da prendere o da lasciare)? Lettura approssimata, solo per attendere.
     bool busy() const { return pending_.load(std::memory_order_acquire) || retired_.load(std::memory_order_acquire); }
     float activity(int p) { return act_[p].exchange(0.f, std::memory_order_relaxed); }
@@ -223,8 +270,22 @@ public:
         }
     }
 
-    void noteOn(int note, int velocity) {
-        Kit *k = kit_;
+    void noteOn(int note, int velocity) { noteOnIn(kit_, note, velocity); }
+    void previewOn(int note, int velocity) { noteOnIn(prev_, note, velocity); }
+
+    // Aftertouch polifonico (pressione > 0) su una nota: ferma in fretta le voci del suo gruppo di choke (la mano
+    // che stoppa il piatto). Gruppo 0: solo le voci di quella nota.
+    void choke(int note) {
+        if (note < 0 || note > 127) return;
+        for (Kit *k : {kit_, prev_}) {
+            if (!k) continue;
+            const Note &no = k->notes[note];
+            for (auto &x : voices_)
+                if (x.active && x.kit == k && (no.choke ? x.choke == no.choke : x.note == note)) stop(x, chokeStep_);
+        }
+    }
+
+    void noteOnIn(Kit *k, int note, int velocity) {
         if (!k || velocity <= 0 || note < 0 || note > 127) return;
         const Note &no = k->notes[note];
         if (no.piece < 0 || no.nLayers == 0) return;
@@ -244,7 +305,7 @@ public:
         }
         k->rrLast[li] = pick;
         if (no.excl)                                      // charlie: il chiuso e il pedale fermano l'aperto
-            for (auto &x : voices_) if (x.active && x.excl == no.excl) stop(x, fadeStep_);
+            for (auto &x : voices_) if (x.active && x.kit == k && x.excl == no.excl) stop(x, fadeStep_);
         int full = 0; Voice *oldest = nullptr, *v = nullptr;
         for (auto &x : voices_) {
             if (!x.active) { if (!v) v = &x; continue; }
@@ -262,15 +323,29 @@ public:
         v->br = h->scale * (h->ch == 1 ? no.gr : 1.f);
         level(*v);
         v->pos = 0.0;
-        v->step = k->rate / sr_ * ((k->baked & kTuneBit) ? 1.f : strip_[no.piece].tune.load(std::memory_order_relaxed));
+        v->step = k->rate / sr_ * no.tune * ((k->baked & kTuneBit) ? 1.f : strip_[no.piece].tune.load(std::memory_order_relaxed));
         if (std::fabs(v->step - 1.0) < 1e-6) v->step = 1.0;
         v->fade = 1.f; v->fadeStep = 0.f;
-        v->piece = no.piece; v->excl = no.excl;
+        v->piece = no.piece; v->excl = no.excl; v->choke = no.choke; v->note = (uint8_t)note;
         v->age = ++clock_; v->active = true;
         busLeft_[no.piece] = (int)(kBusHold * sr_);
     }
 
     void render(float *l, float *r, float *sl, float *sr, int n) {
+        if (!prevRetired_.load(std::memory_order_acquire) && !prevDraining_ && prevSet_.load(std::memory_order_acquire)) {
+            prevSet_.store(false, std::memory_order_release);
+            Kit *nk = prevPending_.exchange(nullptr, std::memory_order_acq_rel);
+            if (prev_) {
+                prevDraining_ = prev_;
+                for (auto &x : voices_) if (x.active && x.kit == prev_) stop(x, swapFadeStep_);
+            }
+            prev_ = nk;
+        }
+        if (prevDraining_) {
+            bool used = false;
+            for (auto &x : voices_) if (x.active && x.kit == prevDraining_) { used = true; break; }
+            if (!used) { prevRetired_.store(prevDraining_, std::memory_order_release); prevDraining_ = nullptr; }
+        }
         if (!retired_.load(std::memory_order_acquire) && !draining_) {
             if (Kit *nk = pending_.exchange(nullptr, std::memory_order_acq_rel)) {
                 if (kit_) {
@@ -410,9 +485,12 @@ private:
         return x * (27.f + x * x) / (27.f + 9.f * x * x);
     }
 
-    float sr_ = 48000.f, fadeStep_ = 0.01f, swapFadeStep_ = 0.001f;
+    float sr_ = 48000.f, fadeStep_ = 0.01f, swapFadeStep_ = 0.001f, chokeStep_ = 0.001f;
     std::atomic<Kit *> pending_{nullptr}, retired_{nullptr};
     Kit *kit_ = nullptr, *draining_ = nullptr;
+    Kit *prev_ = nullptr, *prevDraining_ = nullptr;
+    std::atomic<Kit *> prevPending_{nullptr}, prevRetired_{nullptr};
+    std::atomic<bool> prevSet_{false};   // c'e' un'anteprima nuova (anche nullptr) da prendere
     Voice voices_[kSlots];
     md_chain *chain_[kPieces] = {}, *bus_ = nullptr;
     Strip strip_[kPieces];
@@ -446,7 +524,13 @@ inline void flushDenormals() {
         }
         closedir(d);
     }
-    std::sort(out.begin(), out.end());
+    // prima i kit di fabbrica, poi quelli composti (file `composed`): un kit composto nuovo non sposta i numeri dei
+    // kit di fabbrica (Program Change da tastiere esterne, scene vecchie)
+    auto composed = [](const std::string &p) { return access((p + "/composed").c_str(), F_OK) == 0; };
+    std::sort(out.begin(), out.end(), [&](const std::string &a, const std::string &b) {
+        bool ca = composed(a), cb = composed(b);
+        return ca != cb ? cb : a < b;
+    });
     return out;
 }
 
@@ -722,8 +806,16 @@ static int process(jack_nframes_t nframes, void *) {
         switch (ev->type) {
         case SND_SEQ_EVENT_NOTEON: g_synth.noteOn(ev->data.note.note, ev->data.note.velocity); break;
         case SND_SEQ_EVENT_CONTROLLER: g_synth.cc(ev->data.control.param, ev->data.control.value); break;
+        case SND_SEQ_EVENT_KEYPRESS: if (ev->data.note.velocity > 0) g_synth.choke(ev->data.note.note); break;
         case SND_SEQ_EVENT_PGMCHANGE: g_wantProgram.store(ev->data.control.value); break;
-        case SND_SEQ_EVENT_SYSEX: pushSysex((const uint8_t *)ev->data.ext.ptr, ev->data.ext.len); break;
+        case SND_SEQ_EVENT_SYSEX: {
+            const uint8_t *m = (const uint8_t *)ev->data.ext.ptr;
+            unsigned n = ev->data.ext.len;
+            if (n >= 7 && m[0] == 0xF0 && m[1] == 0x7D && m[2] == 0x4D && m[3] == 0x44 && m[4] == 0x08)
+                g_synth.previewOn(m[5] & 0x7F, m[6] & 0x7F);   // colpo dell'anteprima: le voci sono del callback
+            else pushSysex(m, n);
+            break;
+        }
         default: break;
         }
     }
@@ -740,6 +832,7 @@ static void onSignal(int) { g_run = false; }
 // uno per ogni kit applicato che ne usa i campioni (parent).
 struct Kits {
     std::vector<std::string> dirs;
+    std::string root;
     int current = 0;
     Kit *orig = nullptr, *baked = nullptr;
     bool statica = false;
@@ -778,6 +871,90 @@ static void goStatic() {
     unref(old);
 }
 
+// 06: rilegge l'elenco dei kit (uno nuovo, rinominato o tolto) e tiene quello in uso se c'e' ancora; se e' stato
+// riscritto (stessa cartella, file nuovi) lo ricarica. Il server poi rimanda il Program Change col numero nuovo.
+static void switchTo(int want);
+static void rescan() {
+    std::string cur = g_k.current >= 0 && g_k.current < (int)g_k.dirs.size() ? g_k.dirs[g_k.current] : "";
+    std::vector<std::string> d = listKits(g_k.root);
+    if (d.empty()) return;
+    g_k.dirs = d;
+    auto it = std::find(d.begin(), d.end(), cur);
+    struct stat st;
+    bool same = it != d.end() && g_k.orig && stat((cur + "/samples.raw").c_str(), &st) == 0
+                && st.st_ino == g_k.orig->ino && st.st_mtime == g_k.orig->mtime;
+    if (it != d.end()) g_k.current = (int)(it - d.begin());
+    if (!same) {
+        // Kit in uso riscritto: in Statica prima si lascia la copia applicata (decine di MB) e si aspetta che il
+        // callback la molli, poi si carica il kit nuovo e si riapplica. Altrimenti per un attimo starebbero in RAM
+        // kit vecchio, sua copia applicata e kit nuovo (sul Pi: swap e xrun, misurato il 2026-12-21).
+        bool wasStatic = g_k.statica;
+        if (wasStatic) {
+            goLive();
+            for (int i = 0; i < 50; i++) {
+                usleep(10000);
+                bool freed = false;
+                while (Kit *r = g_synth.retired()) { unref(r); freed = true; }
+                if (freed && !g_synth.busy()) break;
+            }
+            malloc_trim(0);
+        }
+        int w = it != d.end() ? g_k.current : 0;
+        g_k.current = -1;
+        switchTo(w);
+        if (wasStatic && !g_k.statica) goStatic();
+    }
+}
+
+// 07 <nome della cartella in ASCII> 00 <note>: kit di anteprima con le sole note date (un pezzo di un altro kit, da
+// ascoltare nel costruttore senza caricarlo tutto); senza nome si toglie. 08 <nota> <velocity>: un colpo
+// dell'anteprima, suonato direttamente dal callback (vedi process).
+static std::string g_previewName;    // per lo stato: il server aspetta che l'anteprima sia pronta prima del colpo
+
+static void loadPreview(const uint8_t *a, unsigned left) {
+    std::string dir;
+    unsigned i = 0;
+    for (; i < left && a[i]; i++) dir += (char)a[i];
+    bool only[128] = {false};
+    for (i++; i < left; i++) only[a[i] & 0x7F] = true;
+    Kit *k = nullptr;
+    if (!dir.empty() && dir.find('/') == std::string::npos && dir != "." && dir != "..") {   // anche .derived-<kit>
+        std::string err;
+        k = new Kit;
+        if (!k->load(g_k.root + "/" + dir, err, only)) {
+            fprintf(stderr, "matdrumd: anteprima %s non caricata: %s\n", dir.c_str(), err.c_str());
+            delete k; k = nullptr;
+        }
+    }
+    if (k) k->refs = 1;
+    unref(g_synth.setPreview(k));
+    g_previewName = k ? dir : "";
+}
+
+static void switchTo(int want) {
+    if (Kit *k = loadKit(g_k.dirs[want])) {
+        // In Statica prima si passa al kit nuovo cosi' com'e' e si aspetta che il callback lasci il vecchio
+        // (e la sua copia applicata), poi si applica: altrimenti per un attimo stanno in RAM due kit e due
+        // copie (fino a ~100 MB bloccati) e il Pi va nello swap (xrun di tutti gli altri motori).
+        bool wasStatic = g_k.statica;
+        Kit *oldOrig = g_k.orig, *oldBaked = g_k.baked;
+        k->refs = 1;
+        g_k.orig = k; g_k.baked = nullptr; g_k.current = want; g_k.statica = false;
+        play(k);
+        unref(oldBaked);
+        unref(oldOrig);
+        for (int i = 0; i < 50 && (oldOrig || oldBaked); i++) {      // al piu' ~0,5 s (dissolvenza: 30 ms)
+            usleep(10000);
+            bool freed = false;
+            while (Kit *r = g_synth.retired()) { unref(r); freed = true; }
+            if (freed && !g_synth.busy()) break;
+        }
+        malloc_trim(0);
+        if (wasStatic) { g_k.statica = false; goStatic(); }   // la modalita' resta: si riapplica sul kit nuovo
+    }
+    malloc_trim(0);
+}
+
 static void handleSysex(const uint8_t *m, unsigned n) {
     if (n < 6 || m[0] != 0xF0 || m[1] != 0x7D || m[2] != 0x4D || m[3] != 0x44) return;
     const uint8_t cmd = m[4];
@@ -790,6 +967,10 @@ static void handleSysex(const uint8_t *m, unsigned n) {
         if (a[0]) goStatic(); else goLive();
     } else if (cmd == 5) {
         goLive(); factory();
+    } else if (cmd == 6) {
+        rescan();
+    } else if (cmd == 7) {
+        loadPreview(a, left);
     }
 }
 
@@ -801,6 +982,8 @@ static void writeState() {
         n += snprintf(buf + n, sizeof buf - n, "piece %d %.4f %.1f %.1f\n", p, g_synth.activity(p),
                       md_chain_gr(g_synth.chain(p), MD_GATE), md_chain_gr(g_synth.chain(p), MD_COMP));
     n += snprintf(buf + n, sizeof buf - n, "bus %.1f\n", md_chain_gr(g_synth.chain(kBus), MD_COMP));
+    if (!g_previewName.empty() && n < (int)sizeof buf - 60)
+        n += snprintf(buf + n, sizeof buf - n, "preview %.40s\n", g_previewName.c_str());
     FILE *f = fopen("/dev/shm/matdrum.state.tmp", "w");
     if (!f) return;
     fwrite(buf, 1, n, f);
@@ -819,6 +1002,7 @@ int main(int argc, char **argv) {
         else if (a == "--kits" && i + 1 < argc) root = argv[++i];
         else { fprintf(stderr, "uso: matdrumd [--kits CARTELLA] [--client NOME] [--program N] [--jack-connect SX,DX]\n"); return 2; }
     }
+    g_k.root = root;
     g_k.dirs = listKits(root);
     if (g_k.dirs.empty()) { fprintf(stderr, "matdrumd: nessun kit in %s\n", root.c_str()); return 1; }
 
@@ -873,29 +1057,8 @@ int main(int argc, char **argv) {
         while (Kit *r = g_synth.retired()) { unref(r); freed = true; }
         if (freed) malloc_trim(0);
         int want = g_wantProgram.exchange(-1);
-        if (want >= 0 && want < (int)g_k.dirs.size() && want != g_k.current) {
-            if (Kit *k = loadKit(g_k.dirs[want])) {
-                // In Statica prima si passa al kit nuovo cosi' com'e' e si aspetta che il callback lasci il vecchio
-                // (e la sua copia applicata), poi si applica: altrimenti per un attimo stanno in RAM due kit e due
-                // copie (fino a ~100 MB bloccati) e il Pi va nello swap (xrun di tutti gli altri motori).
-                bool wasStatic = g_k.statica;
-                Kit *oldOrig = g_k.orig, *oldBaked = g_k.baked;
-                k->refs = 1;
-                g_k.orig = k; g_k.baked = nullptr; g_k.current = want; g_k.statica = false;
-                play(k);
-                unref(oldBaked);
-                unref(oldOrig);
-                for (int i = 0; i < 50 && (oldOrig || oldBaked); i++) {      // al piu' ~0,5 s (dissolvenza: 30 ms)
-                    usleep(10000);
-                    bool freed = false;
-                    while (Kit *r = g_synth.retired()) { unref(r); freed = true; }
-                    if (freed && !g_synth.busy()) break;
-                }
-                malloc_trim(0);
-                if (wasStatic) { g_k.statica = false; goStatic(); }   // la modalita' resta: si riapplica sul kit nuovo
-            }
-            malloc_trim(0);
-        }
+        if (want >= 0 && want < (int)g_k.dirs.size() && want != g_k.current) switchTo(want);
+        while (Kit *r = g_synth.retiredPreview()) { unref(r); malloc_trim(0); }
         if (++tick % 10 == 0) writeState();
     }
     jack_client_close(g_client);

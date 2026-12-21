@@ -85,6 +85,7 @@ JACK, FluidSynth e matfx restano di `startfluid.sh`.
 | Mixer | send per traccia (`mixer_link.ENGINE_KEYS`) | livello della sorgente = send della traccia |
 | Strumento in traccia | selettore Strumento (`instrument_picker.js`) | griglia di tessere |
 | Chitarra (caso speciale) | `guitar_models.js` + `guitar_params.MODELS` | selettore Modello, tocco, strum, corde reali |
+| Kit composti (Matdrum) | `matdrum_compose.py` + `matdrum_builder.js`, `/api/matdrum/builder*` | pezzi da kit diversi (rullante Pearl, ride Zeppelin...): note GM = articolazioni, ripieghi segnalati, livelli/RAM; kit in KITS_DIR col file `composed`, stato con `kit_id` stabile |
 
 ## 4. Grafica (identita' per motore, tutte sullo stesso scheletro)
 

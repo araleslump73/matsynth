@@ -109,6 +109,9 @@ def commands(key, state):
     if key == 'matdrum':
         saved = state.get('matdrum_settings') if isinstance(state, dict) else None
         kit = saved.get('kit') if isinstance(saved, dict) and isinstance(saved.get('kit'), int) else 0
+        if isinstance(saved, dict) and saved.get('kit_id'):       # l'id e' stabile, l'indice no (kit composti)
+            import matdrum_link
+            kit = matdrum_link.kit_index(saved['kit_id'], MATDRUM_KITS) or kit
         return [([BINARIES[key], '--kits', MATDRUM_KITS, '--client', 'Matdrum', '--program', str(max(0, kit)),
                   '--jack-connect', _OUT_1_2], log, 0)]
     argv = [BINARIES[key], '--jack-connect', _OUT_1_2]

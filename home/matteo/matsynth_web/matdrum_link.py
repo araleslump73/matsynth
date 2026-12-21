@@ -40,9 +40,10 @@ def ensure_device(router):
 class MatdrumState:
     """Comandi in vigore (matdrumd non li conserva): uno solo, e' un solo strumento."""
 
-    def __init__(self, saved=None):
+    def __init__(self, saved=None, root=None):
         self._lock = threading.Lock()
-        self._values = P.normalize(saved)
+        self._root = root
+        self._values = P.normalize(resolve_kit(saved, root) if isinstance(saved, dict) else saved)
 
     def values(self):
         with self._lock:
@@ -65,13 +66,26 @@ class MatdrumState:
     def _prep(self, changes):
         """Un blocco completo (scena, preset) si rilegge con normalize, ma kit e modalita' che non contiene restano quelli
         attuali: un preset non deve riportare il kit al primo (era il bug "scelgo un preset e torna DRS")."""
+        changes = resolve_kit(changes, self._root)
         if not _is_full(changes):
             return changes
         full = P.normalize(changes)
-        for key in ('kit', 'mode'):
+        for key in ('kit', 'kit_id', 'mode'):
             if key not in changes:
                 full[key] = self._values[key]
         return full
+
+    def resync_kit(self):
+        """Dopo un cambio dell'elenco dei kit: l'indice del kit in uso dal suo id. -> cambi (da mandare) o {}."""
+        with self._lock:
+            kid = self._values.get('kit_id')
+            ks = kits(self._root or KITS_DIR)
+            idx = next((k['index'] for k in ks if k['id'] == kid), None)
+            if idx is None:                       # cancellato: il primo kit
+                idx, kid = 0, ks[0]['id'] if ks else None
+            new, changed = P.apply(self._values, {'kit': idx, 'kit_id': kid})
+            self._values = new
+            return changed
 
     def set_mode(self, mode):
         with self._lock:
@@ -166,12 +180,16 @@ def factory_message():
 # ── Kit e file di stato ──
 
 def kits(root=KITS_DIR):
-    """[{index, id, name, license}] dei kit presenti, nell'ordine in cui li numera il daemon (cartelle alfabetiche).
-    Un kit.json assente o rovinato non nasconde il kit: nome = cartella."""
+    """[{index, id, name, license, composed}] dei kit presenti, nell'ordine in cui li numera il daemon: prima quelli di
+    fabbrica, poi i composti (file `composed`), ognuno in ordine alfabetico; le cartelle nascoste (.derived-, lavoro)
+    e quelle senza kit.idx non contano. Un kit.json assente o rovinato non nasconde il kit: nome = cartella."""
     try:
-        names = sorted(n for n in os.listdir(root) if os.path.isdir(os.path.join(root, n)))
+        names = [n for n in os.listdir(root) if not n.startswith('.')
+                 and os.path.isfile(os.path.join(root, n, 'kit.idx'))]
     except OSError:
         return []
+    comp = {n: os.path.exists(os.path.join(root, n, 'composed')) for n in names}
+    names.sort(key=lambda n: (comp[n], n))
     out = []
     for i, d in enumerate(names):
         info = {}
@@ -183,8 +201,50 @@ def kits(root=KITS_DIR):
         info = info if isinstance(info, dict) else {}
         name, lic = info.get('name'), info.get('license')
         out.append({'index': i, 'id': d, 'name': name if isinstance(name, str) and name else d,
-                    'license': lic if isinstance(lic, str) else ''})
+                    'license': lic if isinstance(lic, str) else '', 'composed': comp[d]})
     return out
+
+
+def resolve_kit(changes, root=None):
+    """`changes` con kit e kit_id d'accordo: kit_id (stabile) vince sull'indice se il kit c'e' ancora; un indice da
+    solo si completa col suo id. Un blocco vecchio senza kit_id (scene, brani di prima dei kit composti) ha l'indice
+    fra i kit di fabbrica, che non si spostano. -> copia."""
+    if not isinstance(changes, dict) or ('kit' not in changes and 'kit_id' not in changes):
+        return changes
+    out = dict(changes)
+    ks = kits(root or KITS_DIR)
+    by_id = {k['id']: k['index'] for k in ks}
+    if out.get('kit_id') in by_id:
+        out['kit'] = by_id[out['kit_id']]
+    elif isinstance(out.get('kit'), int):
+        hit = next((k for k in ks if k['index'] == out['kit']), None)
+        out['kit_id'] = hit['id'] if hit else None
+    else:
+        out.pop('kit_id', None)
+    return out
+
+
+def rescan_message():
+    """SysEx 06: il daemon rilegge l'elenco dei kit (uno composto nuovo, rinominato, cancellato o riscritto)."""
+    return _sx(0x06)
+
+
+def preview_message(kit_dir=None, notes=()):
+    """SysEx 07: anteprima con le sole `notes` del kit `kit_dir` (cartella in KITS_DIR); senza cartella si toglie."""
+    name = (kit_dir or '').encode('ascii')
+    if len(name) > 40 or any(b >= 0x80 for b in name):
+        raise ValueError('cartella non valida per l\'anteprima')
+    return _sx(0x07, *name, 0, *[int(n) & 0x7F for n in notes][:40]) if name else _sx(0x07)
+
+
+def preview_hit_message(note, velocity):
+    """SysEx 08: un colpo dell'anteprima."""
+    return _sx(0x08, int(note) & 0x7F, max(1, min(127, int(velocity))))
+
+
+def choke_message(note):
+    """Aftertouch polifonico: stoppa il piatto della nota (anche dell'anteprima)."""
+    return ('polytouch', int(note) & 0x7F)
 
 
 def available(root=KITS_DIR):
@@ -195,7 +255,7 @@ def available(root=KITS_DIR):
 def parse_state(text):
     """Testo di /dev/shm/matdrum.state -> {'mode', 'progress', 'kit', 'pieces': [{'act', 'gate', 'comp'}], 'bus'}.
     Righe sconosciute o rotte si saltano."""
-    out = {'mode': 'live', 'progress': 0.0, 'kit': '', 'pieces': [None] * len(P.PIECES), 'bus': 0.0}
+    out = {'mode': 'live', 'progress': 0.0, 'kit': '', 'pieces': [None] * len(P.PIECES), 'bus': 0.0, 'preview': ''}
     for line in text.splitlines():
         f = line.split()
         try:
@@ -209,6 +269,8 @@ def parse_state(text):
                 out['pieces'][int(f[1])] = {'act': float(f[2]), 'gate': float(f[3]), 'comp': float(f[4])}
             elif f[0] == 'bus':
                 out['bus'] = float(f[1])
+            elif f[0] == 'preview':
+                out['preview'] = f[1]
         except (IndexError, ValueError):
             continue
     out['pieces'] = [p or {'act': 0.0, 'gate': 0.0, 'comp': 0.0} for p in out['pieces']]
