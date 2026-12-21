@@ -122,7 +122,7 @@ def part_of(note):
 _KNEE = 90                  # velocity oltre cui i colpi si comprimono invece di schiacciarsi su 127
 NOTE_LEN = 0.125            # beat; i suoni GM di batteria ignorano il note-off
 _MIN_LEN = 0.001
-_SAME_HIT = 0.02            # due colpi sullo stesso pezzo piu' vicini di cosi' sono uno
+_SAME_HIT = 0.004           # due colpi sullo stesso pezzo quasi insieme sono uno (le doppie in secondi le toglie _humanly; i flam a 60 bpm stanno a 0.0175)
 
 # I batteristi: cinque modi di suonare, non cinque generi. Ognuno suona tutti gli stili, ma a modo suo
 # (_Player.play_style): quali pezzi usa a ogni forza, cosa aggiunge a ogni gradino di complessita',
@@ -1599,6 +1599,7 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
             bar_hits = [h for h in bar_hits if not (abs(h[0]) < 0.01 and h[1] in ('h', 'o', 'r', 'b', 'c'))]
             # Nelle parti piano chi ama lo splash arriva con quello, non col crash.
             lane = 'sp' if level == 0 and who['splash'] >= 0.5 else ('c2' if crash == CRASH_2 else 'c')
+            bar_hits = [h for h in bar_hits if not (abs(h[0]) < 0.06 and h[1] == 'k')]   # una cassa sola sul battere
             bar_hits += [(0, lane, 118 if level else 92, 0), (0, 'k', 112, 0)]
         hits += [(at + p, lane, v, g) for p, lane, v, g in bar_hits]
 
@@ -1635,15 +1636,56 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
     if cuts:
         hits = [h for h in hits if h[1] == 'p' or not any(x - 1e-9 <= h[0] < y - 1e-9 for x, y in cuts)]
     for t, strength in accents:
-        hits = [h for h in hits if not (abs(h[0] - t) < 0.06 and h[1] in ('h', 'o', 'r', 'b'))]
+        hits = [h for h in hits if not (abs(h[0] - t) < 0.06 and h[1] in ('h', 'o', 'r', 'b', 'k'))]
         hits += [(t, 'c', int(96 + 28 * strength), 0), (t, 'k', 108, 0)]
 
     if silent:
         hits = [h for h in hits if not any(a <= h[0] < b for a, b in silent)]
     hits += ending_hits
     hits = _space_accents(hits, bar_len)
+    hits = _one_kick(hits)
+    hits = _playable_time(hits, bpm)
     # Dopo il finale, a parte il finale stesso, niente.
     return _render(hits, s, pl, start, end, bpm, channel, db)
+
+
+KICK_SAME = 0.03            # movimenti: due casse piu' vicine di cosi' sono una
+
+
+def _one_kick(hits):
+    """Mai due casse sullo stesso colpo (groove, arrivo, stacco, finale ne scrivono una a testa): resta la piu' forte."""
+    kicks = sorted((h for h in hits if h[1] == 'k'), key=lambda h: h[0])
+    gone, prev = set(), None
+    for h in kicks:
+        if prev is not None and h[0] - prev[0] < KICK_SAME:
+            weak = h if h[2] <= prev[2] else prev
+            gone.add(id(weak))
+            prev = prev if weak is h else h
+            continue
+        prev = h
+    return [h for h in hits if id(h) not in gone] if gone else hits
+
+
+TIME_MIN_S = 0.085          # s: una linea di hi-hat o ride piu' fitta di cosi' ha bisogno di due mani (e non resta niente
+                            # per il rullante): si dirada in modo regolare, invece di bucarla a caso dopo
+
+
+def _playable_time(hits, bpm):
+    """Ai tempi alti il tempo (hi-hat chiuso e aperto, ride) a sedicesimi o terzine non lo tiene una mano sola: lo
+    suona la meta' dei colpi, su una griglia regolare (sedicesimi -> ottavi, terzine -> due ogni tre), come farebbe
+    un batterista che a 220 stacca il ride sulle crome. Il resto del groove non cambia."""
+    spb = 60.0 / float(bpm)
+    lanes = ('h', 'o', 'r')
+    pos = sorted({round(h[0] % 1.0, 4) for h in hits if h[1] in lanes})
+    if len(pos) < 2:
+        return hits
+    step = min(b - a for a, b in zip(pos, pos[1:] + [pos[0] + 1.0]) if b - a > 1e-6)
+    if step * spb >= TIME_MIN_S:
+        return hits
+    while step * spb < TIME_MIN_S:
+        step *= 2                                   # sedicesimi -> ottavi -> quarti; terzine -> due ogni tre -> quarti
+    keep = {p for p in pos if abs(p / step - round(p / step)) < 0.02}
+    return [h for h in hits if h[1] not in lanes or round(h[0] % 1.0, 4) in keep]
 
 
 ACCENT_GAP = 1.5            # movimenti minimi fra due piatti d'accento (crash, splash, china)
@@ -1747,6 +1789,102 @@ def _metric_push(lane, pos, frac, bar):
     return out + DYN_PUSH * (w[1] if sub == 0 else (w[2] if sub == 2 else w[3]))
 
 
+# ── mani e piedi: cio' che una persona puo' suonare ───────────────────
+HAND_GAP = 0.070            # s: una mano non ripete un colpo prima (~14 colpi al secondo); due mani alternate = il doppio
+FOOT_GAP = 0.070            # s: stesso piede (cassa) non ripete prima
+_SAME_NOTE_S = 0.012        # s: due colpi sulla stessa nota piu' vicini di cosi' sono uno (flam esclusi: ~18 ms)
+_SIMUL_S = 0.015            # s: colpi che per l'orecchio sono insieme
+_FEET = {35, 36, 44}        # cassa e pedale dell'hi-hat
+_KICKS = {35, 36}
+_CRASHES = {49, 52, 55, 57}
+_HATS = {42, 46}
+_RIDES = {51, 53, 59}
+_KIT = _KICK_SNARE | _TOMS | _CYMBALS
+# Tamburello, campana, shaker, conga...: nei brani che li scrivono sono uno strato da percussionista, non le mani
+# del batterista. False = contano come mani (e saltano per primi quando le mani non bastano).
+PERC_IS_SEPARATE = True
+
+
+def _role(lane, note, velocity):
+    """Quanto un colpo conta quando non si possono suonare tutti: 0 ghost e percussioni, 1 tempo (hi-hat, ride),
+    2 rullante e tom, 3 piatti d'accento. `velocity` e' quella scritta (non cambia con forza e umanizzatore)."""
+    if note in _CRASHES:
+        return 3
+    if note in _KICK_SNARE or note in _TOMS:
+        return 0 if _is_ghost(lane, velocity) else 2
+    if note in _HATS or note in _RIDES:
+        return 1
+    return 0
+
+
+def _humanly(notes, bpm, double_pedal, col, margin=0.0):
+    """Toglie i colpi che due mani e due piedi non possono suonare. `notes`: [beat, nota, velocity, abbellimenti,
+    beat sulla griglia, importanza]; `col` e' la colonna dei tempi da guardare (0 = quelli suonati, 4 = quelli
+    sulla griglia, prima dell'umanizzatore: cosi' cio' che salta non cambia con umanizzatore e forza),
+    `bpm` in movimenti al minuto, `margin` secondi in piu' sui limiti.
+    - La stessa nota due volte a meno di 12 ms e' una: resta la piu' forte.
+    - Mani: tre colpi di mano (tutto tranne cassa, pedale e percussioni) in meno di HAND_GAP significano
+      una mano che ripete troppo in fretta o tre mani: salta il meno importante (ghost, poi hi-hat e ride,
+      poi rullante e tom, i piatti d'accento per ultimi; a pari merito il piu' piano e il piu' lontano dal
+      battere).
+    - Piedi: la cassa a meno di FOOT_GAP dalla precedente solo col doppio pedale (il batterista che lo usa),
+      e allora il pedale dell'hi-hat tace.
+    - Hi-hat: aperto e chiuso insieme no; col charleston aperto il pedale non e' giu'."""
+    spb = 60.0 / float(bpm)
+    t = lambda n: n[col] * spb  # noqa: E731
+    ns = sorted(notes, key=lambda n: (n[col], n[1], n[0]))
+    last, kept = {}, []
+    for n in ns:
+        prev = last.get(n[1])
+        if prev is not None and t(n) - t(prev) < _SAME_NOTE_S + margin:
+            if n[2] > prev[2]:
+                prev[2] = n[2]
+            continue
+        last[n[1]] = n
+        kept.append(n)
+    ns = kept
+    dropped = set()
+
+    def thin(lane, gap, skip):
+        """Di ogni `skip`+1 colpi consecutivi a meno di `gap` salta il meno importante."""
+        run = []
+        for n in ns:
+            if id(n) in dropped or n[1] not in lane:
+                continue
+            run.append(n)
+            while len(run) > skip and t(run[-1]) - t(run[-1 - skip]) < gap + margin:
+                worst = min(run[-1 - skip:], key=lambda m: m[5])
+                dropped.add(id(worst))
+                run = [m for m in run if m is not worst]
+
+    hands = {n[1] for n in ns} - _FEET
+    if PERC_IS_SEPARATE:
+        hands &= _KIT
+    # Il clap sopra il rullante (o il cross-stick) e' lo stesso colpo con un suono in piu': non e' una mano.
+    snares = [t(n) for n in ns if n[1] in (SNARE, RIM)]
+    layered = {id(n) for n in ns if n[1] == CLAP and any(abs(t(n) - x) < _SIMUL_S + margin for x in snares)}
+    ns_all = ns
+    ns = [n for n in ns if id(n) not in layered]
+    thin(hands, HAND_GAP, 2)
+    ns = ns_all
+    thin(_KICKS, FOOT_GAP, 2 if double_pedal else 1)
+    alive = [t(n) for n in ns if n[1] in (SNARE, RIM) and id(n) not in dropped]
+    dropped |= {i for i in layered if not any(abs(t(n) - x) < _SIMUL_S + margin for n in ns if id(n) == i for x in alive)}
+    ns = [n for n in ns if id(n) not in dropped]
+    # Col doppio pedale usato, il piede sinistro e' sulla cassa: niente pedale dell'hi-hat vicino.
+    kicks = [t(n) for n in ns if n[1] in _KICKS]
+    fast = [(a, b) for a, b in zip(kicks, kicks[1:]) if b - a < FOOT_GAP + margin]
+    if fast:
+        ns = [n for n in ns if not (n[1] == HAT_PEDAL and any(a - t(n) < FOOT_GAP and t(n) - b < FOOT_GAP
+                                                              for a, b in fast))]
+    # Charleston: aperto + chiuso insieme no, aperto + pedale giu' no (resta l'aperto).
+    opens = [t(n) for n in ns if n[1] == HAT_OPEN]
+    if opens:
+        ns = [n for n in ns if not (n[1] in (HAT_CLOSED, HAT_PEDAL)
+                                    and any(abs(t(n) - o) < _SIMUL_S + margin for o in opens))]
+    return ns
+
+
 def _render(hits, s, pl, start, end, bpm, channel, db):
     """Swing, umanizzazione, dinamica e kit: dai colpi alle coppie di eventi."""
     who, bar_len = pl.who, pl.bar_len
@@ -1835,6 +1973,7 @@ def _render(hits, s, pl, start, end, bpm, channel, db):
                 beat += swing / 12.0
             elif unit == 8 and abs(frac - 0.5) < 1e-6:
                 beat += swing / 6.0
+        grid = beat
         if lane in backbeat:
             beat += lay
         else:
@@ -1880,15 +2019,26 @@ def _render(hits, s, pl, start, end, bpm, channel, db):
         volume = lane_volume[lane]
         if volume != 1.0:                          # dopo il tetto a 127: abbassare si sente sempre
             v = max(1, int(v * volume + 0.5))
-        notes.append([round(beat, 6), note, v])
+        gfrac = grid % 1.0
+        main = [round(beat, 6), note, v, [], grid,
+                (_role(lane, note, velocity), velocity, -min(gfrac, 1.0 - gfrac))]
+        notes.append(main)
         if grace and s['ghosts']:                  # flam e drag sono ghost anche loro
             # Offset in movimenti a 120 bpm (grace_scale li tiene fissi in ms): flam ~18 ms, drag ~30 e ~15 ms.
             # Piu' larghi suonano come sedicesimi/trentaduesimi in piu', cioe' fuori tempo.
             for off in ((0.035,) if grace == 'flam' else (0.06, 0.03)):
                 g_beat = beat - off * grace_scale
                 if g_beat >= start:
-                    notes.append([round(g_beat, 6), note, max(1, min(30, int(v * 0.3)))])
-    return _to_events(notes, end, channel, chokes)
+                    main[3].append([round(g_beat, 6), note, max(1, min(30, int(v * 0.3)))])
+    # Prima sulla griglia (esatta), poi sui tempi suonati: cio' che salta
+    # non dipende dall'umanizzatore ne' dalla forza, e a umanizzatore 0 il secondo passaggio non fa nulla.
+    notes = _humanly(notes, bpm, who["double"] > 0, 4)
+    notes = _humanly(notes, bpm, who['double'] > 0, 0)
+    flat = []
+    for n in notes:
+        flat.append(n[:3])
+        flat += n[3]
+    return _to_events(flat, end, channel, chokes)
 
 
 def _swing_warp(frac, unit, swing):
