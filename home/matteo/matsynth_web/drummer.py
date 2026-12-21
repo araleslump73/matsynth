@@ -320,6 +320,101 @@ def _ghost_taste(who, slider):
     return t + (1.0 - t) * max(0.0, min(1.0, (slider - 0.5) * 2)) * 0.5
 
 
+# ── due mani: la dinamica di fill e rullate ───────────────────────────
+_HAND_LANES = frozenset(('s', 't1', 't2', 't3', 'tf'))
+_RUN_GAP = 0.34             # movimenti: piu' lontani di cosi' due colpi non sono la stessa frase di mani
+_HAND_FLOOR = _GHOST_MAX + 6  # un colpo pieno del rullante, anche il piu' debole, non diventa una ghost
+_HAND_WEAK = (0.04, 0.09)   # quanto e' piu' debole la mano che non guida (per frase, entro questi due)
+
+
+def _beat_weight(pos):
+    """Il peso del punto nel movimento: battere pieno, levare un po' meno, sedicesimi e terzine piu' leggeri,
+    trentaduesimi ancora meno. Si somma al metro gia' scritto nei fill (drum_db._metric), che da solo e' poco."""
+    f = pos % 1.0
+    near = lambda x: abs(f - x) < 0.02 or abs(f - x - 1) < 0.02  # noqa: E731
+    if near(0.0):
+        return 1.0
+    if near(0.5):
+        return 0.95
+    if near(1 / 3.0) or near(2 / 3.0):
+        return 0.9
+    if near(0.25) or near(0.75):
+        return 0.88
+    return 0.8
+
+
+def _hand_shape(hits, key, amount=1.0):
+    """Toglie la mitragliata a fill e rullate: nelle frasi di colpi fitti su rullante e tom (almeno 4 colpi,
+    a meno di _RUN_GAP l'uno dall'altro) le due mani non battono uguali. Il battere pesa piu' del levare e
+    delle suddivisioni, la mano che non guida e' piu' debole (ogni frase un po' diversa), il primo colpo su
+    un tamburo nuovo ha un accento, gli accenti scritti (piu' forti dei vicini) restano e si staccano di piu',
+    gli ultimi colpi spingono verso l'arrivo e ogni colpo ha un suo scarto. Le ghost restano ghost (si
+    muovono solo dentro la loro fascia), un colpo pieno non scende fra le ghost. `amount` 0 = come scritto.
+    Le estrazioni dipendono da `key`: lo stesso fill nello stesso posto suona uguale."""
+    if amount <= 0:
+        return hits
+    idx = sorted((i for i, h in enumerate(hits) if h[1] in _HAND_LANES and h[2] > 0), key=lambda i: hits[i][0])
+    if len(idx) < 4:
+        return hits
+    # Colpi -> battute di mano (colpi insieme, es. due tom, sono un colpo solo) -> frasi.
+    strokes = []
+    for i in idx:
+        if strokes and abs(hits[i][0] - strokes[-1][0]) < 0.02:
+            strokes[-1][1].append(i)
+        else:
+            strokes.append([hits[i][0], [i]])
+    runs, cur = [], [strokes[0]]
+    for st in strokes[1:]:
+        if st[0] - cur[-1][0] > _RUN_GAP:
+            runs.append(cur)
+            cur = []
+        cur.append(st)
+    runs.append(cur)
+    rnd = random.Random(key)
+    out = list(hits)
+    lo_ghost, ghost_top = P.DIGIT_VELOCITY['1'], _GHOST_MAX
+    for run in runs:
+        weak = _HAND_WEAK[0] + (_HAND_WEAK[1] - _HAND_WEAK[0]) * rnd.random()
+        lead = 0 if rnd.random() < 0.8 else 1          # quasi sempre la destra sul primo colpo
+        if len(run) < 4:
+            for _ in run:
+                rnd.random()
+            continue
+        n = len(run)
+        vel = [max(hits[i][2] for i in st[1]) for st in run]
+        prev_lane = None
+        for j, (pos, members) in enumerate(run):
+            jit = (rnd.random() + rnd.random() - 1.0) * 0.07   # ~±3% tipico, punte al 7%
+            lane = hits[members[0]][1]
+            # Accento scritto: piu' forte della media dei vicini (il contorno del fill escluso).
+            near = [vel[k] for k in (j - 1, j + 1) if 0 <= k < n]
+            written = bool(near) and vel[j] > 1.12 * (sum(near) / len(near))
+            f = 1.0
+            if written:
+                f *= 1.06
+            else:
+                f *= _beat_weight(pos)
+                if (j + lead) % 2:
+                    f *= 1.0 - weak
+                if prev_lane is not None and lane != prev_lane:
+                    f *= 1.07                          # il primo colpo sul tamburo nuovo
+            if j >= n - 2:
+                f = max(f, 1.0) * (1.04 if j == n - 1 else 1.0)   # gli ultimi spingono verso l'arrivo
+            f = 1.0 + (f * (1.0 + jit) - 1.0) * amount
+            prev_lane = lane
+            for i in members:
+                p, ln, v, g = out[i]
+                ghost = g == 'ghost' or _is_ghost(ln, v)
+                nv = v * (1.0 + (f - 1.0) * (0.5 if ghost else 1.0))
+                if ghost:
+                    nv = min(ghost_top, max(lo_ghost, nv))
+                elif ln == 's' and nv < _HAND_FLOOR + 24:
+                    # Pavimento morbido: vicino alle ghost i colpi si stringono ma restano diversi fra loro.
+                    nv = _HAND_FLOOR + 24 * math.exp((nv - _HAND_FLOOR - 24) / 24.0)
+                out[i] = (p, ln, int(min(127, max(1, round(nv)))), g)
+    return out
+
+
 class _Player:
     """Le decisioni di un batterista con certe impostazioni su un certo brano.
     Ogni decisione dipende solo dalla battuta del brano (non dalla clip): due
@@ -361,6 +456,8 @@ class _Player:
         self.origin = ctx.music_bar() if ctx else 0
         # Lo slider conta piu' del carattere: il carattere sposta un poco quanto spesso, molto quali e quanto lunghi.
         self.F = min(1.0, s['fill'] * (0.8 + 0.2 * self.who['fill']))
+        # Quanto le due mani si sentono in fill e rullate: con lo slider Dinamica (a 0,5 per intero).
+        self.hands = min(1.4, 0.4 + 1.2 * s['dynamics'])
         self._loud = {}
         # Quanto piu' lenti suonano fill, intro e finali: l'andatura del groove, vista dal tempo.
         self.stretch = {'half': 2.0, 'double': 0.5}.get(s['pace'], 1.0) * (shape.stretch if shape is not None else 1)
@@ -379,6 +476,9 @@ class _Player:
             self.roll16, self.roll32 = self.eighth / 2, self.eighth / 4
         ms = 60000.0 / max(1.0, float(bpm))
         self.roll_fast = self.roll32 if self.roll32 * ms >= 48 else self.roll16
+        # Quanto si muovono nel tempo i colpi di una rullatina (oltre all'umanizzatore del _render): al massimo
+        # meta' del suo scarto tipico, in movimenti; a umanizzatore 0 niente.
+        self.roll_loose = 0.5 * HUMAN_MS * self.who['humanize'] * self.s['humanizer'] / ms
 
     def on_step(self, pos, light=False):
         """La posizione cade sul passo del metro (sempre, senza passo); `light` per piatti, ghost e percussioni."""
@@ -689,9 +789,28 @@ class _Player:
         fast = min(1.0, max(0.0, (r - 0.15) * 1.4 + (speed - 0.5) * 0.6))
         return many, fast
 
+    def _swell(self, rnd, n, lo, hi):
+        """n velocity che salgono da `lo` a `hi` con una curva ogni volta diversa (a volte sale subito, a volte
+        resta giu' e si apre alla fine) e un filo di scarto su ogni colpo: mai la stessa scala due volte."""
+        if n == 1:
+            return [hi]
+        bend = 0.6 + 1.8 * rnd.random()
+        return [lo + (hi - lo) * (j / float(n - 1)) ** bend + (rnd.random() * 2 - 1) * 2.5 for j in range(n)]
+
+    def _loosen(self, rnd, pos):
+        """Le posizioni di una rullatina (senza il colpo d'arrivo) un poco fuori griglia: una spinta comune
+        verso l'arrivo (chi corre, chi trattiene) piu' uno scarto per colpo, entro self.roll_loose."""
+        a = self.roll_loose
+        if a <= 0 or not pos:
+            return pos
+        rush = rnd.random() * 1.3 - 0.3
+        n = len(pos)
+        return [p + a * (0.6 * rush * (1 - j / float(n)) + 0.4 * (rnd.random() * 2 - 1)) for j, p in enumerate(pos)]
+
     def rolls(self, bar, hits):
-        """Rullatine dentro il groove: una spinta di ghost rapide che porta al backbeat ('tr-TA', 'trr-TA') e,
-        piu' rara, un doppio colpo di ghost (la sinistra da sola) su una suddivisione libera. I colpi hanno
+        """Rullatine dentro il groove: una spinta di ghost rapide che porta al backbeat ('tr-TA', 'trr-TA',
+        a volte con un respiro prima del TA) e, piu' rara, un doppio colpo di ghost (la sinistra da sola) su
+        una suddivisione libera. Sono abbellimenti: al massimo 4 colpi, l'arrivo e' il backbeat. I colpi hanno
         l'abbellimento 'roll': passano il passo del metro (sono trentaduesimi voluti) e restano sul rullante
         anche dove la forza manda il backbeat sul cerchio. Le estrazioni sono fisse per battuta."""
         many, fast_p = self.roll_odds()
@@ -712,13 +831,19 @@ class _Player:
             step = self.roll_fast if fast else self.roll16
             # Quanti colpi: a sedicesimi sempre 2 ('ta-ta-TA'); veloci 2, 3 o 4, piu' lunghi con lo slider alto.
             n = 2 if not fast else 2 + (r[8] < 0.25 + 0.6 * self.s['rolls']) + (r[9] < 0.5 * self.s['rolls'])
-            first = b - n * step
+            # Il respiro: i colpi veloci si fermano un passo prima e il backbeat arriva da solo ('trr - TA').
+            gap = 1 if fast and n >= 3 and rnd.random() < 0.3 else 0
+            if gap and n == 4:
+                n = 3                              # resta dentro il mezzo movimento
+            first = b - (n + gap) * step
             if first < 0.5 - 1e-6 or busy(first, b):
                 continue
             out = [h for h in out if not (h[1] == 's' and first - 1e-6 < h[0] < b - 1e-6)]
             if fast and n >= 3:                    # servono due mani: il tempo sul charleston/ride si ferma
                 out = [h for h in out if not (h[1] in ('h', 'o', 'r', 'b') and first + 1e-6 < h[0] < b - 1e-6)]
-            out += [(first + j * step, 's', int(30 + 20 * (j + 1) / n), 'roll') for j in range(n)]
+            vel = self._swell(rnd, n, 27 + 7 * rnd.random(), 41 + 9 * rnd.random())
+            pos = self._loosen(rnd, [first + j * step for j in range(n)])
+            out += [(p, 's', int(round(v)), 'roll') for p, v in zip(pos, vel)]
             led += 1
         # Doppio colpo di ghost (solo veloce) su un 'e' o un 'a' lontano dai colpi pieni.
         if not led and r[6] < many * 0.35 and r[7] < fast_p and self.roll_fast < self.roll16:
@@ -730,14 +855,20 @@ class _Player:
             if spots:
                 p = spots[int(r[10] * len(spots))]
                 out = [h for h in out if not (h[1] == 's' and p - 1e-6 < h[0] < p + self.roll_fast + 1e-6)]
-                out += [(p, 's', 44, 'roll'), (p + self.roll_fast, 's', 34, 'roll')]
-        return out
+                a, b2 = self._loosen(rnd, [p, p + self.roll_fast])
+                out += [(a, 's', int(40 + 8 * rnd.random()), 'roll'), (b2, 's', int(30 + 8 * rnd.random()), 'roll')]
+        return self.shape_rolls(out, f"{self.s['seed']}:hroll:{bar}")
 
     def phrase_roll(self, bar, hits):
-        """Rullatina di fine frase (dove non c'e' il fill): un crescendo sul rullante negli ultimi movimenti,
-        da ghost fino a un colpo pieno della forza della battuta, che porta nella frase dopo. A slider basso
-        mezzo movimento a sedicesimi; alzandolo piu' spesso, a trentaduesimi e fino a un movimento e mezzo.
-        Il tempo su charleston/ride si ferma (servono due mani), la cassa resta."""
+        """Rullatina di fine frase (dove non c'e' il fill), che porta nella frase dopo. Due modi:
+        - a sedicesimi un crescendo sul rullante, da ghost fino a un colpo pieno della forza della battuta:
+          lungo da mezzo movimento (slider basso) fino a un movimento e mezzo, mai uguale (lunghezza, curva,
+          a volte un buco fra le ghost, a volte un respiro: l'ultimo sedicesimo resta vuoto prima dell'uno);
+        - veloce, a trentaduesimi, solo un abbellimento: 2-4 colpi rapidi (ruff, drag, 'trrr') che finiscono
+          su un colpo pieno sull'ultimo sedicesimo o sul levare del movimento, al massimo mezzo movimento in
+          tutto. Le lunghe file di trentaduesimi suonano come una mitragliatrice.
+        Lo slider decide quante (e piu' lunghe) e quanto spesso veloci. Il tempo su charleston/ride si ferma
+        (servono due mani), la cassa resta."""
         s, bar_len = self.s, self.bar_len
         many, fast_p = self.roll_odds()
         if not many or bar_len < 2:
@@ -749,34 +880,66 @@ class _Player:
         p = min(1.0, 2.0 * many) if k % 4 == 0 else (many * max(0.0, s['rolls'] - 0.3) if k % 2 == 0 else 0.0)
         if x >= p:
             return hits
-        fast = y < fast_p
-        step = self.roll_fast if fast else self.roll16
-        length = 0.5 if s['rolls'] < 0.3 else (1.0 if s['rolls'] < 0.75 or bar_len < 4 else (1.5 if z < 0.5 else 1.0))
-        length = min(length, bar_len - 1)
-        if fast and length < 1.0 and z < 0.5:
-            length = min(1.0, bar_len - 1)         # i trentaduesimi su mezzo movimento sono pochi: a volte uno intero
-        first = bar_len - length
-        n = int(round(length / step))
+        top = (62, 76, 90)[self.level(bar)]
+        # Veloce al piu' due volte su tre: anche a slider pieno i crescendo lunghi a sedicesimi restano.
+        if y < 0.65 * fast_p and self.roll_fast < self.roll16 - 1e-9:
+            return self._flourish(bar, hits, rnd, top)
+        step = self.roll16
+        r = s['rolls']
+        lengths = (0.5, 0.75) if r < 0.3 else ((0.75, 1.0, 1.25) if r < 0.75 or bar_len < 4 else (1.0, 1.25, 1.5))
+        n = int(round(lengths[int(z * len(lengths))] / step))
+        while n > 2 and bar_len - n * step < 1 - 1e-6:
+            n -= 1
+        first = bar_len - n * step
         if n < 2:
             return hits
-        top = (62, 76, 90)[self.level(bar)]
+        breath = n >= 4 and rnd.random() < 0.3       # l'ultimo sedicesimo vuoto: l'uno arriva dal silenzio
         # Un backbeat pieno dove comincia resta il primo colpo (accento, poi la rullatina riparte piano).
         accent = any(abs(h[0] - first) < 0.02 and h[1] in ('s', 'cl') and h[2] > 70 for h in hits)
         out = [h for h in hits if not (first - 1e-6 < h[0] and (h[1] in ('s', 'x') or (h[1] in ('h', 'o', 'r', 'b', 'cl')
                                                                    and h[0] > first + 1e-6)))]
         if accent:
             out.append((first, 's', top, 'roll'))
-        # Meta' dei colpi ghost che salgono, poi il crescendo fino al colpo pieno: quali colpi sono ghost non
+        # Una parte di ghost che salgono, poi il crescendo fino al colpo pieno: quali colpi sono ghost non
         # dipende dalla forza (il ritmo e' della complessita'), solo quanto arriva in alto.
         start = 1 if accent else 0
-        soft = start + (n - start) // 2
-        for j in range(start, n):
-            if j < soft:
-                v = 30 + 20 * (j - start + 1) / float(soft - start + 1)
-            else:
-                v = 56 + (top - 56) * ((j - soft + 1) / float(n - soft)) ** 1.3
-            out.append((first + j * step, 's', int(v), 'roll'))
-        return out
+        last = n - 1 if breath else n
+        m = last - start
+        if m < 2:
+            return hits
+        soft = start + max(1, int(round(m * (0.35 + 0.25 * rnd.random()))))
+        ghosts = self._swell(rnd, soft - start, 28 + 6 * rnd.random(), 44 + 6 * rnd.random())
+        climb = self._swell(rnd, last - soft + 1, 54 + 4 * rnd.random(), top)[1:]
+        vel = ghosts + climb
+        vel[-1] = top
+        hole = start + 1 + int(rnd.random() * (soft - start - 1)) if soft - start >= 3 and rnd.random() < 0.3 else -1
+        pos = self._loosen(rnd, [first + j * step for j in range(start, last - 1)]) + [first + (last - 1) * step]
+        for j, (q, v) in enumerate(zip(pos, vel), start):
+            if j != hole:
+                out.append((q, 's', int(round(min(v, top))), 'roll'))
+        return self.shape_rolls(out, f"{s['seed']}:hproll:{bar}")
+
+    def _flourish(self, bar, hits, rnd, top):
+        """L'abbellimento veloce di fine frase: ruff/drag/'trrr' a trentaduesimi su un colpo pieno."""
+        bar_len, step, s16 = self.bar_len, self.roll_fast, self.roll16
+        land = bar_len - (s16 if rnd.random() < 0.6 else 2 * s16)    # l'ultimo sedicesimo o il levare
+        r = self.s['rolls']
+        n = 2 + (rnd.random() < 0.3 + 0.5 * r) + (rnd.random() < 0.4 * r)  # colpi rapidi prima dell'arrivo
+        gap = 1 if n <= 3 and rnd.random() < 0.3 else 0                  # respiro prima dell'arrivo
+        # Niente attaccato a un colpo pieno prima: il backbeat sul 4 resta da solo.
+        loud = [h[0] for h in hits if h[1] in ('s', 'x', 'cl') and h[2] > 70 and h[0] < land - 1e-6]
+        while n > 2 and loud and land - (n + gap) * step < max(loud) + s16 - 1e-6:
+            n -= 1
+        first = land - (n + gap) * step
+        if first < 1 - 1e-6 or (loud and first < max(loud) + s16 - 1e-6):
+            return hits
+        out = [h for h in hits if not (first - 1e-6 < h[0] and (h[1] in ('s', 'x') or (h[1] in ('h', 'o', 'r', 'b', 'cl')
+                                                                   and h[0] > first + 1e-6)))]
+        vel = self._swell(rnd, n, 28 + 8 * rnd.random(), 41 + 8 * rnd.random())   # ghost: non dipende dalla forza
+        pos = self._loosen(rnd, [first + j * step for j in range(n)])
+        out += [(q, 's', int(round(v)), 'roll') for q, v in zip(pos, vel)]
+        out.append((land, 's', top, 'roll'))
+        return self.shape_rolls(out, f"{self.s['seed']}:hproll:{bar}")
 
     def orchestrate(self, bar, hits):
         """La forza decide i pezzi, non le note: chi tiene il tempo (charleston, aperto, ride, campana), il
@@ -969,7 +1132,27 @@ class _Player:
                 return None
             length = max(fit)
         fill = self._choose_fill(length, target, transition, rng)
-        return None if fill is None else self.voice_fill(drum_db.stretch_fill(fill, stretch))
+        if fill is None:
+            return None
+        fill = self.voice_fill(drum_db.stretch_fill(fill, stretch))
+        # La chiave viene dallo stato del generatore senza consumarlo: le scelte dopo restano quelle.
+        key = f"{self.s['seed']}:hands:{fill['name']}:{hash(rng.getstate()[1][:8])}"
+        return dict(fill, hits=self.hand_shape(fill['hits'], key))
+
+    def hand_shape(self, hits, key):
+        """_hand_shape con la quantita' della dinamica: fill, rullate, intro e finali."""
+        return _hand_shape(hits, key, self.hands)
+
+    def shape_rolls(self, hits, key):
+        """Le due mani solo sui colpi delle rullatine (il resto della battuta com'e')."""
+        idx = [i for i, h in enumerate(hits) if h[3] == 'roll']
+        if len(idx) < 4:
+            return hits
+        shaped = self.hand_shape([hits[i] for i in idx], key)
+        out = list(hits)
+        for i, h in zip(idx, shaped):
+            out[i] = h
+        return out
 
     def voice_fill(self, fill):
         """Il fill sul kit del batterista: l'accento sul tom basso va sul timpano (lo spazioso ci va sempre)."""
@@ -1131,7 +1314,8 @@ def _gap(player, a, b, start, end):
     stop_at = math.ceil(a * 2 - 1e-6) / 2.0
     names = {e[0]: i for i, e in enumerate(db['endings'])}
     kind = rng.choice(('soft', 'splash') if level == 0 else ('hit1', 'roll', 'troll'))
-    rel = drum_db.render_ending(db, names[kind], bar_len, None, player.stretch)
+    rel = player.hand_shape(drum_db.render_ending(db, names[kind], bar_len, None, player.stretch),
+                            f"{s['seed']}:hgap:{a}")
     first = stop_at + min(p for p, *_r in rel)
     cuts.append((max(first, start), stop_at))
     out += [(stop_at + p, lane, v, g) for p, lane, v, g in rel if stop_at + p >= start - 1e-9]
@@ -1292,8 +1476,9 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
                        and (energy <= 2 if level == 0 else energy >= (2 if level == 2 else 1))]
             index = rng.choice(choices or range(len(db['intros'])))
             at = first_full * bar_len
-            hits += [(at + p, lane, v, g) for p, lane, v, g in drum_db.render_intro(
-                db, index, bars, bar_len, pl.stretch, bool(s['ghosts']), min(pl.rung, 2), s['fill'] > 0)]
+            hits += pl.hand_shape([(at + p, lane, v, g) for p, lane, v, g in drum_db.render_intro(
+                db, index, bars, bar_len, pl.stretch, bool(s['ghosts']), min(pl.rung, 2), s['fill'] > 0)],
+                f"{s['seed']}:hintro")
             if level >= 1 or db['intros'][index][3] == 3:
                 arrivals.add(intro_end_bar)
 
@@ -1328,7 +1513,7 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
                 else:
                     hold = min(hold, room)
             rel = drum_db.render_ending(db, choice, bar_len, hold, pl.stretch, T, s['fill'] > 0)
-            ending_hits = [(T + p, lane, v, g) for p, lane, v, g in rel]
+            ending_hits = pl.hand_shape([(T + p, lane, v, g) for p, lane, v, g in rel], f"{s['seed']}:hend")
             ending_from = T + min(p for p, *_r in rel) - 1e-6
         silent.append((ending_from, float('inf')))
 
@@ -1672,8 +1857,11 @@ def _render(hits, s, pl, start, end, bpm, channel, db):
                 v = velocity * (0.85 + 0.15 * gains[bar])
             else:
                 pivot = _PIVOT.get(lane, 80)
-                v = pivot + (velocity * accent - pivot) * contrast
-                if push:
+                # Il crescendo di una rullatina resta un crescendo: la dinamica non lo appiattisce (a 0) e
+                # non lo schiaccia sulle ghost (a 1); lo stacco fra le mani cresce gia' con lei (_hand_shape).
+                c = min(1.0, max(0.6, contrast)) if roll else contrast
+                v = pivot + (velocity * accent - pivot) * c
+                if push and not roll:              # rullatine: la loro forma la fanno le due mani
                     v += push * _metric_push(lane, beat - bar * bar_len, frac, bar)
                 v = v * gains[bar]
                 if frac < 1e-6 and lane in pulse:

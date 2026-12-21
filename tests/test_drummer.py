@@ -155,6 +155,36 @@ class CharacterTest(unittest.TestCase):
             self.assertGreater(sum(v for *_x, v in loud) / len(loud), sum(v for *_x, v in quiet) / len(quiet) + 15, who)
 
 
+class HandsTest(unittest.TestCase):
+    """Le due mani: fill e rullate non sono una mitragliata di colpi uguali."""
+    FLAT = [(i / 4, 's', 100, 0) for i in range(16)]
+
+    def test_flat_run_gets_hands_and_beats(self):
+        out = drummer._hand_shape(self.FLAT, 'k', 1.0)
+        v = [h[2] for h in out]
+        beats = [v[i] for i in range(0, 16, 4)]
+        offs = [v[i] for i in range(16) if i % 4 in (1, 3)]
+        self.assertGreater(min(beats[:-1]), max(offs[:-1]))          # il battere sopra 'e' e 'a'
+        self.assertLess(sum(abs(a - b) < 2 for a, b in zip(v, v[1:])), 3)   # niente colpi uguali in fila
+        self.assertTrue(all(x >= drummer._HAND_FLOOR for x in v))
+
+    def test_ghosts_stay_ghosts_and_zero_is_identity(self):
+        run = [(i / 4, 's', 30 if i % 2 else 100, 'ghost' if i % 2 else 0) for i in range(8)]
+        out = drummer._hand_shape(run, 'k', 1.4)
+        self.assertTrue(all(h[2] <= drummer._GHOST_MAX for h in out if h[3] == 'ghost'))
+        self.assertEqual(drummer._hand_shape(self.FLAT, 'k', 0.0), self.FLAT)
+        self.assertEqual(out, drummer._hand_shape(run, 'k', 1.4))
+
+    def test_phrase_roll_keeps_growing_at_any_dynamics(self):
+        for dyn in (0.0, 0.5, 1.0):
+            ev = hits(drummer.generate({'style': 'rock', 'seed': 2, 'rolls': 1.0, 'fill': 0, 'humanizer': 0,
+                                        'dynamics': dyn}, 0, 32, 4, 110))
+            roll = [v for b, n, v in ev if n == drummer.SNARE and 15 <= b < 16 and v > 46]
+            self.assertGreaterEqual(len(roll), 3, dyn)
+            self.assertGreater(len(set(roll)), len(roll) - 2, (dyn, roll))
+            self.assertGreater(roll[-1], min(roll) + 5, (dyn, roll))
+
+
 class RollsTest(unittest.TestCase):
     """Le rullatine: lo slider decide quante e quanto veloci, a 0 nessuna, al gradino 0 nessuna."""
     SETTINGS = {'style': 'rock', 'loudness': 0.6, 'complexity': 0.6, 'fill': 0.0, 'ghosts': 0.0,
@@ -194,6 +224,31 @@ class RollsTest(unittest.TestCase):
         self.assertTrue(rolled)
         self.assertTrue(all(e[-1] > min(e) + 20 and e[-1] == max(e[1:]) for e in rolled), rolled)
 
+    def test_fast_rolls_are_short_ornaments(self):
+        # I trentaduesimi sono abbellimenti: al massimo 5 colpi (4 rapidi + l'arrivo) in mezzo movimento, per
+        # ogni batterista, tempo e umanizzatore. Una fila lunga di trentaduesimi e' una mitragliatrice.
+        longest = []
+        for who in drummer.DRUMMERS:
+            for bpm in (80, 110, 140):
+                for hum in (0.0, 1.0):
+                    for seed in range(1, 5):
+                        ev = drummer.generate(dict(self.SETTINGS, drummer=who, seed=seed, rolls=1.0,
+                                                   humanizer=hum, ghosts=0.6), 0, 64, 4, bpm)
+                        on = sorted(b for b, n, _v in hits(ev) if n in (drummer.SNARE, drummer.RIM))
+                        chain = [on[0]]
+                        for a, b in zip(on, on[1:]):
+                            if b - a < 0.19:
+                                chain.append(b)
+                                continue
+                            longest.append((len(chain), chain[-1] - chain[0], who, bpm, hum, seed, chain[0]))
+                            chain = [b]
+        self.assertTrue(any(c[0] >= 3 for c in longest))
+        self.assertLessEqual(max(longest)[0], 5, max(longest))
+        # Sulla griglia mezzo movimento; con l'umanizzatore pieno al piu' qualche suo scarto in piu'.
+        span = lambda h: max((c for c in longest if c[4] == h), key=lambda c: c[1])  # noqa: E731
+        self.assertLessEqual(span(0.0)[1], 0.5 + 1e-6, span(0.0))
+        self.assertLessEqual(span(1.0)[1], 0.6, span(1.0))
+
     def test_rolls_survive_odd_meters(self):
         shape = drummer.drum_meter(7, 8)
         ev = drummer.generate_in(shape, dict(self.SETTINGS, rolls=1.0, seed=4), 0, shape.bar_beats * 16, 110)
@@ -203,7 +258,7 @@ class RollsTest(unittest.TestCase):
 
 class PaceTest(unittest.TestCase):
     SETTINGS = {'style': 'rock', 'loudness': 0.6, 'complexity': 0.5, 'fill': 0.0, 'ghosts': 0.0,
-                'humanizer': 0.0, 'seed': 3}
+                'humanizer': 0.0, 'seed': 3, 'rolls': 0.0}
 
     def backbeats(self, pace, bar_len=4):
         events = drummer.generate(dict(self.SETTINGS, pace=pace), 0, 8 * bar_len, bar_len)
