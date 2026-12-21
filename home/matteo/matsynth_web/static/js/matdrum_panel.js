@@ -202,7 +202,7 @@
         var d = root.document, api = opts.api, me = 'matdrum' + (++uid), dead = false;
         var st = defaults(), kits = [], presets = [], current = null;
         var meters = null, applying = false, applyT0 = 0, curTab = PIECES[0];
-        var views = {}, tabBtns = {}, dragging = {}, pend = {}, hasPend = false;
+        var views = {}, tabBtns = {}, dragging = {}, pend = {}, hasPend = false, postSeq = 0;
         var actQ = {};                                         // ultima attivita' disegnata (quantizzata) per elemento
 
         function el(tag, cls, text) {
@@ -245,14 +245,18 @@
             var changes = pend;
             pend = {};
             hasPend = false;
+            var seq = ++postSeq;
             api.request('POST', '/api/matdrum', { changes: changes, origin: me }).then(function (r) {
                 if (!r.ok) { fail(r); resync(); return; }
-                if (!dead && !hasPend && r.body) take(r.body);
+                // Solo la risposta dell'ultimo invio: quelle vecchie, arrivate in ritardo dopo il rilascio,
+                // riporterebbero la manopola indietro e le farebbero ripercorrere tutto il giro.
+                if (!dead && !hasPend && seq === postSeq && r.body) take(r.body);
             });
         }, 40);
 
         function resync() {
-            api.request('GET', '/api/matdrum').then(function (r) { if (r.ok && !dead) take(r.body); });
+            var seq = postSeq;                                  // se nel frattempo e' partito un invio, questa lettura e' vecchia
+            api.request('GET', '/api/matdrum').then(function (r) { if (r.ok && !dead && !hasPend && seq === postSeq) take(r.body); });
         }
         function take(body) {
             if (!body) return;

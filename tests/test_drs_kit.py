@@ -170,6 +170,16 @@ class MixTest(unittest.TestCase):
         with self.assertRaises(D.DrsError):
             D.mix_mono(frames, {'Z': 0}, recipe)
 
+    def test_main_mics_are_never_aligned_beyond_one_ms(self):
+        # fronte/retro della cassa: un ritardo di 13 ms (un periodo del corpo) e' un aggancio sbagliato, non fisica
+        t = np.arange(8000) / 44100
+        ref = (np.sin(2 * np.pi * 80 * t) * np.exp(-15 * t)).astype(np.float32)
+        frames = np.stack([ref, np.roll(ref, 580), np.zeros_like(ref)], axis=1)
+        mono = D.mix_mono(frames, {'A': 0, 'B': 1, 'C': 2}, {'main': {'A': 1.0, 'B': 1.0}, 'room': {}})
+        sign, lag = D.align_to(ref, frames[:, 1], int(D.MAX_MAIN_LAG_S * 44100))
+        self.assertLessEqual(abs(lag), int(D.MAX_MAIN_LAG_S * 44100))
+        np.testing.assert_allclose(mono, ref + sign * D.shifted(frames[:, 1], lag), atol=1e-5)
+
     def test_finish_does_not_invent_dc_when_the_hit_starts_at_the_first_sample(self):
         t = np.arange(44100) / 44100
         x = (0.5 * np.sin(2 * np.pi * 60 * t) * np.exp(-6 * t)).astype(np.float32)      # senza continua, attacco subito

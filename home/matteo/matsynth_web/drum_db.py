@@ -197,6 +197,7 @@ ENDINGS = [
     ('rumble', 'rumble', 0, 3), ('soft', 'soft', 1, 1), ('roll', 'roll', 1, 2),
     ('troll', 'troll', 1, 2), ('big', 'big', 2, 3), ('fade', 'fade', 0, 1),
     ('splash', 'splash', 0, 1), ('unison', 'unison', 2, 3), ('swell', 'swell', 0, 1),
+    ('ring', 'ring', 0, 2),
 ]
 
 
@@ -340,7 +341,7 @@ def render_intro(db, index, bars, bar_len, stretch=1, ghosts=True, rung=1, fills
 
 # Finali che seguono la musica (accordo tenuto, dissolvenza su due battute) o un anticipo di mezzo
 # movimento: non cambiano con l'andatura (il loro fill si).
-_HELD_ENDINGS = ('rumble', 'swell', 'fade', 'push')
+_HELD_ENDINGS = ('rumble', 'swell', 'fade', 'push', 'ring')
 
 
 def render_ending(db, index, bar_len, hold=None, stretch=1, at=0.0, fills=True):
@@ -390,6 +391,9 @@ def render_ending(db, index, bar_len, hold=None, stretch=1, at=0.0, fills=True):
         for p in _held_grid(at, length, 0.5 * stretch):       # ottavi veri, come il rullo del rumble
             out.append((p, 'r', max(1, int(v['3'] + (v['6'] - v['3']) * p / length)), 0))
         out += [(length, 'c', v['7'], 0), (length, 'k', v['6'], 0)]
+    elif kind == 'ring':
+        # Crash con l'accordo e poi niente: il piatto si spegne con l'accordo, la melodia sopra resta sola.
+        out += [(0, 'c', v['8'], 0), (0, 'k', v['8'], 0)]
     elif kind == 'soft':
         out += [(0, 'b', v['6'], 0), (0, 'k', v['6'], 0)]
     elif kind == 'roll':

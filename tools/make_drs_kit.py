@@ -10,7 +10,8 @@ intervalli) solo i colpi che servono e solo i primi secondi di ognuno. Serve num
 
 Cosa fa, pezzo per pezzo (PIECES):
 - mixa i 13 canali in mono: microfono vicino piu' overhead e ambiente, ognuno allineato in
-  polarita' e ritardo al microfono vicino (niente cancellazioni quando si sommano);
+  polarita' e ritardo al microfono vicino (niente cancellazioni quando si sommano; i microfoni
+  dello stesso pezzo entro 1 ms, gli ambienti entro 15 ms);
 - toglie il silenzio prima dell'attacco, taglia la coda con una dissolvenza, 16 bit 44,1 kHz;
 - cassa, rullante, rim e hi-hat: i colpi, in ordine di forza, si dividono fra i "giri" di
   drum_kits.KITS['drs']['rr']. Ogni giro copre tutte le velocity con registrazioni diverse; il
@@ -56,10 +57,11 @@ RATE = 44100
 G_PAN, G_HOLD, G_RELEASE = 17, 30, 38
 HOLD_RELEASE = 7973                    # ~100 s: come nei kit AVL, il note-off non taglia il colpo
 MAX_LAG_S = 0.015                      # ritardo massimo cercato fra microfono vicino e overhead/ambiente
+MAX_MAIN_LAG_S = 0.001                 # ritardo massimo fra i microfoni 'main' di uno stesso pezzo (fronte/retro cassa, top/bottom rullante): fisicamente sotto 1 ms; piu' ampio aggancia un periodo del corpo (cassa: 12-14 ms = comb a ~75 Hz)
 ONSET_DB = -50                         # attacco = primo campione sopra questo livello (dal picco)
 PRE_ROLL = 48                          # campioni tenuti prima dell'attacco (~1 ms)
 MIN_CORR = 0.15                        # sotto questa correlazione il canale resta com'e' (rumore)
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 
 # Mix mono: {canale DRSKit: guadagno}. 'main' per primo e' il riferimento di fase.
 _ROOM = {'OHL': 0.3, 'OHR': 0.3, 'AmbL': 0.2, 'AmbR': 0.2}
@@ -238,7 +240,8 @@ def shifted(x, lag):
 
 def mix_mono(frames, channels, recipe, rate=RATE):
     """Mono dei canali di `frames` [frame, canale]: il primo 'main' e' il riferimento."""
-    max_lag = int(MAX_LAG_S * rate)
+    max_room = int(MAX_LAG_S * rate)
+    max_main = int(MAX_MAIN_LAG_S * rate)
     names = [n for n in list(recipe['main']) + list(recipe['room']) if n in channels]
     if not names or names[0] not in recipe['main']:
         raise DrsError('canali del mix assenti nel campione')
@@ -248,6 +251,8 @@ def mix_mono(frames, channels, recipe, rate=RATE):
         gain = recipe['main'].get(name, recipe['room'].get(name))
         x = frames[:, channels[name]]
         if name != names[0]:
+            # i microfoni 'main' sono sullo stesso pezzo: il ritardo e' fisico, sotto 1 ms; gli ambienti sono lontani
+            max_lag = max_main if name in recipe['main'] else max_room
             sign, lag = align_to(ref, x, max_lag)
             x = sign * shifted(x, lag)
         out += gain * x
@@ -330,7 +335,7 @@ def process_take(zf, piece, take, cache):
 def cache_dir(base):
     """Cartella della cache per questi parametri: se il mix cambia, cambia anche lei."""
     cfg = json.dumps([CACHE_VERSION, MIX, [(p.instrument, p.mix, p.tail) for p in PIECES],
-                      MAX_LAG_S, ONSET_DB, PRE_ROLL, MIN_CORR], sort_keys=True)
+                      MAX_LAG_S, MAX_MAIN_LAG_S, ONSET_DB, PRE_ROLL, MIN_CORR], sort_keys=True)
     path = os.path.join(base, hashlib.sha1(cfg.encode()).hexdigest()[:12])
     os.makedirs(path, exist_ok=True)
     return path

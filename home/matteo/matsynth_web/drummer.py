@@ -323,6 +323,10 @@ class _Player:
         # La suddivisione degli abbellimenti di fine frase: un sedicesimo del brano, una croma in terzine.
         compound = shape is not None and shape.mode == 'compound'
         self.triplets = compound
+        # Una croma del brano in movimenti: la griglia su cui cade il colpo finale (la musica suonata a mano
+        # non e' quantizzata). Metro dispari (5/8, 7/8, 5/4...): niente finali a gesti in quarti di 4/4.
+        self.eighth = 1 / 3.0 if compound else 0.5 / (shape.scale if shape is not None else 1.0)
+        self.odd = shape is not None and bool(shape.bricks) and bar_len not in (3, 4)
         self.sub = 1 / 3.0 if compound else max(0.25, shape.step if shape is not None and shape.step else 0.25)
         # La croma in levare del movimento: a meta' nei metri dritti, l'ultima terzina negli stili in terzine.
         self.off8 = 2 / 3.0 if compound or self.db['grid'] == 3 else 0.5
@@ -922,10 +926,14 @@ def _choose_ending(player, T, rng):
     level = player.level(int(T // player.bar_len))
     names = {e[0]: i for i, e in enumerate(db['endings'])}
     hold = None
-    if ctx is not None and ctx.final_release is not None and abs(ctx.last_onset - T) < 1e-6:
-        hold = ctx.final_release - T
+    if ctx is not None and ctx.final_release is not None and abs(ctx.last_onset - T) <= player.eighth / 2 + 1e-6:
+        hold = round((ctx.final_release - T) / player.eighth) * player.eighth
         if len(ctx.final_hits) >= 3:
             return 'catch', hold
+        if getattr(ctx, 'final_over', False):
+            # Sopra l'ultimo accordo suona ancora la melodia: crash con l'accordo e lo si lascia suonare
+            # (un rullo la coprirebbe, un fill dopo l'accordo non ha dove andare).
+            return names['ring'], hold
         if hold >= 2 and getattr(ctx, 'final_held', True):
             # Accordo tenuto: si suona fino a quando smette (forte col rullo sui tom, piano col ride).
             # La coda di un suono che si spegne (pianoforte col pedale) non e' un accordo tenuto.
@@ -933,6 +941,10 @@ def _choose_ending(player, T, rng):
     options = {0: ('soft', 'splash', 'fade', 'hit1', 'soft'),
                1: ('hit1', 'hit2', 'roll', 'troll', 'chacha', 'dry'),
                2: ('hit2', 'hit4', 'big', 'unison', 'stabs', 'hit2')}[level]
+    if player.odd:
+        # I gesti scritti a quarti (unison, big, stabs) in 7/8 diventano un 4/4 incollato sopra i gruppi della
+        # battuta: restano il colpo con il suo fill (che segue i mattoncini) e i rulli corti.
+        options = tuple(o for o in options if o not in ('big', 'unison', 'stabs')) + (('hit2', 'hit4') if level == 2 else ())
     return names[rng.choice(options)], hold
 
 
@@ -1132,7 +1144,10 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
     T = None
     if s['ending'] != 'none' and nxt is None:
         if ctx is not None and ctx.last_onset is not None and start + 1 <= ctx.last_onset < end:
-            T = ctx.last_onset
+            # Il colpo sulla croma piu' vicina: suonata a mano l'ultima nota cade un po' prima o dopo.
+            T = round(ctx.last_onset / pl.eighth) * pl.eighth
+            if T >= end - 1e-6:
+                T -= pl.eighth
         elif s['ending'] == 'always' and last_bar > intro_end_bar:
             T = float(last_bar * bar_len)
     ending_hits, ending_from = [], None
@@ -1149,7 +1164,7 @@ def generate(settings, start_beat, end_beat, beats_per_measure=4, bpm=120.0,
             if db['endings'][choice][1] in ('rumble', 'swell') and hold is not None:
                 # Il finale sull'accordo tenuto chiude col suo colpo: se la clip finisce prima,
                 # il finale si accorcia per starci dentro (prima veniva tagliato a meta').
-                room = math.floor((end - T - 0.01) * 4) / 4
+                room = math.floor((end - T - 0.01) / pl.eighth) * pl.eighth
                 if room < 1:
                     names = {e[0]: i for i, e in enumerate(db['endings'])}
                     choice, hold = names['hit1' if pl.level(int(T // bar_len)) else 'soft'], None

@@ -29,6 +29,7 @@ class SongContext:
         self.final_size = 0       # quante note nell'ultimo colpo
         self.final_hits = []      # gli attacchi forti degli ultimi 2 movimenti
         self.final_held = True    # l'ultimo accordo e' tenuto davvero (non e' solo la coda di un suono che si spegne)
+        self.final_over = False   # sopra l'ultimo accordo tenuto suona ancora qualcosa (la melodia che chiude)
         self.stops = []           # [(colpo, ripresa)]: stacchi (colpo d'insieme, poi silenzio)
         self.gaps = []            # [(da, ripresa)]: vuoti senza colpo d'insieme (la musica smette e riprende)
         self.hits = []            # [(inizio, forza 0-1)]: colpi d'insieme
@@ -66,7 +67,7 @@ class SongContext:
                       min(4, self.bar_busy(b)), self.bar_bass(b)) for b in range(b0, b1))
         near = lambda t: lo - 2 * self.bar_len <= t < hi + self.bar_len  # noqa: E731
         return (bars, round(self.mean_energy * 10), self.first_onset, self.last_onset,
-                self.final_release, self.final_size, tuple(self.final_hits), self.final_held,
+                self.final_release, self.final_size, tuple(self.final_hits), self.final_held, self.final_over,
                 tuple(s for s in self.stops if near(s[0]) or near(s[1])),
                 tuple(g for g in self.gaps if near(g[0]) or near(g[1])),
                 tuple(h for h in self.hits if near(h[0])), self.has_bass,
@@ -185,7 +186,21 @@ def build(channel_notes, bar_len, guide=None, pedal=None, ring=None):
     groups = _groups(notes)
     ctx.first_onset = round(groups[0][0], 4)
     _sections(ctx, n_bars, vel_count, chans_in, pitch_sum)
-    final_t, final = groups[-1]
+    # Il colpo finale: l'ultimo attacco, ma non una nota sola suonata sopra l'ultimo accordo ancora
+    # tenuto (una melodia che chiude sull'accordo): li' il finale e' l'accordo, non la nota di coda.
+    def key_end(n):
+        ch, p, s = n[4], n[2], n[0]
+        return max((e for p2, _v, s2, e in keys[ch] if p2 == p and abs(s2 - s) <= 1e-6), default=n[1])
+    final_i = len(groups) - 1
+    if len(groups[final_i][1]) == 1:
+        chord_i = next((i for i in range(final_i - 1, -1, -1) if len(groups[i][1]) >= 2), None)
+        if chord_i is not None:
+            held_to = max(key_end(n) for n in groups[chord_i][1])
+            tail = groups[chord_i + 1:]
+            if all(len(g) == 1 for _t, g in tail) and groups[final_i][0] < held_to - _TOGETHER:
+                final_i = chord_i
+    final_t, final = groups[final_i]
+    ctx.final_over = final_i < len(groups) - 1
     ctx.last_onset = round(final_t, 4)
     ctx.final_size = len(final)
     # L'ultimo accordo: quanto suona e se e' tenuto davvero. Un suono che si spegne da

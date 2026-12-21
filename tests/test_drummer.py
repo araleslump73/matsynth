@@ -1,4 +1,5 @@
 import os
+import random
 import sys
 import unittest
 
@@ -722,6 +723,54 @@ class ListeningTest(unittest.TestCase):
                 total += len([h for h in hits(ev) if h[1] in FILL_NOTES - {drummer.SNARE}])
             return total
         self.assertGreater(fills(breathing), fills(busy))
+
+
+class EndingAnchorTest(unittest.TestCase):
+    """Il finale cade sull'ultimo accordo, sulla griglia, e nei metri dispari non suona un 4/4 sopra la battuta."""
+
+    SHAPE = drummer.drum_meter(7, 8)
+
+    def ctx78(self, tail):
+        """7/8 (movimenti = crome): accordi ogni battuta, l'ultimo a 42 tenuto fino a 50, piu' le note `tail`."""
+        chords = [(p, 95, 7 * b + 0.04 * (b % 2), 7 if b < 6 else 8) for b in range(7) for p in (48, 55, 60)]
+        notes = {0: [(n, v, s, s + d) for n, v, s, d in chords], 1: [(72, 90, s, s + 0.8) for s in tail]}
+        return drum_follow.build(notes, self.SHAPE.bar)
+
+    def test_lone_note_over_the_held_chord_is_not_the_final(self):
+        ctx = self.ctx78([44.3, 46.29])
+        self.assertAlmostEqual(ctx.last_onset, 42.0)
+        self.assertGreaterEqual(ctx.final_release, 50)
+
+    def test_notes_after_the_chord_is_released_still_end_the_song(self):
+        notes = {0: [(p, 95, 0, 7) for p in (48, 55, 60)], 1: [(72, 90, 9.3, 10)]}
+        self.assertAlmostEqual(drum_follow.build(notes, 7).last_onset, 9.3)
+
+    def test_final_hit_is_on_the_eighth_grid(self):
+        for tail in ([44.3, 46.29], []):
+            ctx = self.ctx78(tail)
+            for seed in range(6):
+                events = drummer.generate_in(self.SHAPE, dict(CHORUS, seed=seed), 0, 28, 120, context=ctx)
+                last = max(b for b, n, _v in hits(events) if n in (drummer.CRASH, drummer.CRASH_2, drummer.KICK))
+                self.assertLess(abs(last * 2 - round(last * 2)), 0.06, (tail, seed, last))
+
+    def test_melody_over_the_held_chord_gets_crash_and_ring(self):
+        ctx = self.ctx78([44.3, 46.29])
+        self.assertTrue(ctx.final_over)
+        events = drummer.generate_in(self.SHAPE, CHORUS, 0, 28, 120, context=ctx)
+        after = [h for h in hits(events) if h[0] >= 21.0 - 0.06]
+        self.assertTrue(any(n in (drummer.CRASH, drummer.CRASH_2) for _b, n, _v in after))
+        self.assertTrue(all(abs(b - 21.0) < 0.06 for b, _n, _v in after), after)
+        self.assertFalse(self.ctx78([]).final_over)
+
+    def test_odd_meters_skip_the_four_four_endings(self):
+        ctx = self.ctx78([])
+        s = drummer.normalize_settings(dict(CHORUS, loudness=1.0))
+        player = drummer._Player(s, self.SHAPE.bar, ctx, None, self.SHAPE)
+        player.ctx = None
+        names = [e[0] for e in player.db['endings']]
+        for seed in range(40):
+            choice, _hold = drummer._choose_ending(player, 42.0, random.Random(seed))
+            self.assertNotIn(names[choice], ('big', 'unison', 'stabs'))
 
 
 if __name__ == '__main__':
