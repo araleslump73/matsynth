@@ -12,6 +12,7 @@
     <link rel="stylesheet" href="/static/style.css">
     <link rel="stylesheet" href="/static/css/style.css">
     <link rel="stylesheet" href="/static/css/live.css">
+    <link rel="stylesheet" href="/static/css/band.css">
     <link rel="stylesheet" href="/static/css/studio.css">
     <link rel="stylesheet" href="/static/css/editor.css">
     <link rel="stylesheet" href="/static/css/settings.css">
@@ -48,6 +49,9 @@
                 <div class="ms-nav-list" id="ms-nav-list" role="group">
                     <button type="button" class="ms-nav-btn ms-nav-primary" data-page-target="suona" data-view-target="live" title="{{ t('shell.suona') }} · {{ t('shell.riordina_schede_hint') }}">
                         <i class="fas fa-music" aria-hidden="true"></i><span class="ms-nav-name">{{ t('shell.suona') }}</span><small>{{ t('shell.suona_desc') }}</small>
+                    </button>
+                    <button type="button" class="ms-nav-btn ms-nav-primary" data-page-target="band" title="{{ t('shell.band') }} · {{ t('shell.riordina_schede_hint') }}">
+                        <i class="fas fa-drum" aria-hidden="true"></i><span class="ms-nav-name">{{ t('shell.band') }}</span><small>{{ t('shell.band_desc') }}</small>
                     </button>
                     <button type="button" class="ms-nav-btn ms-nav-primary" data-page-target="patch" title="{{ t('mixer.patchbay') }} · {{ t('shell.riordina_schede_hint') }}">
                         <i class="fas fa-project-diagram" aria-hidden="true"></i><span class="ms-nav-name">{{ t('mixer.patchbay') }}</span><small>{{ t('shell.patchbay_desc') }}</small>
@@ -234,6 +238,9 @@
         <section id="view-live" class="ms-view ms-view-live" aria-label="{{ t('shell.suona') }}" hidden>
             {% include 'partials/live.html' %}
         </section>
+        <section id="view-band" class="ms-view ms-view-band" aria-label="{{ t('shell.band') }}" hidden>
+            {% include 'partials/band.html' %}
+        </section>
         <section id="view-studio" class="ms-view ms-view-studio" aria-label="{{ t('shell.studio') }}" hidden>
             {% include 'partials/studio.html' %}
         </section>
@@ -283,6 +290,7 @@
     <script src="/static/js/units.js"></script>
     <script src="/static/js/tempo_map.js"></script>
     <script src="/static/js/meter_map.js"></script>
+    <script src="/static/js/meter_ballistics.js"></script>
     <script src="/static/js/state.js"></script>
     <script src="/static/js/api.js"></script>
     <script src="/static/js/touch_gesture.js"></script>

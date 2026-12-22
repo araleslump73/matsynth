@@ -23,6 +23,47 @@ test('nomi inglesi, rivolti ed enarmonia; una nota non è un accordo', () => {
     assert.equal(score.parseKey('F#').fifths, 6);
 });
 
+test('sigle: rivolti minori, bassi estranei, grafia secondo la tonalità, power chord, estensioni', () => {
+    const name = (pitches, key, detail) => {
+        const r = score.chords([notes(pitches)], [common], score.parseKey(key).fifths, detail);
+        return r.length ? r[0].name : null;
+    };
+    for (const [pitches, key, expected] of [
+        // rivolto di un minore, non un accordo di sesta senza quinta
+        [[48, 57, 64, 69], 'C', 'Am/C'], [[46, 55, 62, 67], 'F', 'Gm/Bb'], [[43, 52, 59, 64], 'C', 'Em/G'],
+        // basso estraneo: slash sull'accordo semplice, non una nona al basso
+        [[43, 53, 57, 60], 'C', 'F/G'], [[38, 60, 64, 67], 'C', 'C/D'],
+        // grafia: bemolle per gli accordi presi in prestito, diesis per le dominanti secondarie e la sensibile
+        [[44, 60, 63, 68], 'C', 'Ab'], [[49, 56, 65], 'C', 'Db'], [[56, 64, 71, 76], 'C', 'E/G#'],
+        [[56, 59, 62, 65], 'Am', 'G#dim7'], [[47, 50, 53], 'Cm', 'Bdim'], [[49, 52, 55], 'Dm', 'C#dim'],
+        [[49, 52, 55, 58], 'C', 'C#dim7'], [[47, 51, 54], 'C', 'B'], [[47, 51, 54], 'Gb', 'Cb'],
+        // power chord
+        [[48, 55, 60], 'C', 'C5'], [[40, 47, 52], 'Em', 'E5'],
+        // estensioni
+        [[48, 58, 61, 64, 67], 'C', 'C7b9'], [[48, 58, 63, 64, 67], 'C', 'C7#9'], [[48, 58, 64, 69], 'C', 'C13'],
+        [[48, 58, 63, 65, 67], 'C', 'Cm11'], [[48, 57, 62, 64, 67], 'C', 'C6/9'], [[48, 59, 64, 66, 67], 'C', 'Cmaj7#11'],
+        [[48, 62, 63, 67], 'C', 'Cmadd9']
+    ]) assert.equal(name(pitches, key), expected, pitches.join(','));
+    // nei principali le estensioni tornano alla forma base e il basso estraneo sparisce
+    assert.equal(name([48, 58, 61, 64, 67], 'C', 'main'), 'C7');
+    assert.equal(name([48, 57, 62, 64, 67], 'C', 'main'), 'C6');
+    assert.equal(name([43, 53, 57, 60], 'C', 'main'), 'F');
+    assert.equal(name([56, 64, 71, 76], 'C', 'main'), 'E/G#');
+});
+
+test('in minore la sensibile si scrive col diesis anche nelle tonalità coi bemolle', () => {
+    for (const [key, pitch, expected] of [['Dm', 61, 'C#'], ['Gm', 66, 'F#'], ['Cm', 71, 'B'], ['Fm', 64, 'E'], ['Am', 68, 'G#'],
+        ['F', 61, 'Db'], ['C', 68, 'G#']]) {
+        const k = score.parseKey(key);
+        assert.equal(score.pcName(pitch % 12, k.fifths, k.mode === 'minor'), expected, key);
+    }
+    // nello spartito: Re minore, Do# con il diesis davanti (non Reb)
+    const dm = score.compile({ bars: [common], key: 'Dm', tracks: [track(0, notes([62, 61, 62, 65], 0, 1).map((n, i) => [n[0], i, i + 1]))] }, {});
+    const head = dm.tracks[0].staves[0].items[1].heads[0];
+    const sp = score.spell(61, -1, true);
+    assert.deepEqual([sp.letter, sp.acc, head.acc], [0, 1, 1]);
+});
+
 test('figure puntate, cambi di metro, gruppi e legature seguono le battute reali', () => {
     const map = meter.of({ beats_per_measure: 4, beat_unit: 4, meter_changes: [
         { bar: 2, beats_per_measure: 7, beat_unit: 8, beat_groups: [2, 2, 3] }

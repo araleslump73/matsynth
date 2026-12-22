@@ -693,7 +693,11 @@ class Strummer:
                 # si attacca su una pausa: suona subito il passo d'inizio dello stile
                 tok = strum_styles.BY_ID[rh.style].get('start') or ('B' if rh.family == 'finger' else 'D')
             events = self._strike(t, tok, rh, slot_s, now, slot, level=self._level(t, tok, slot))
-            dt, _nxt = hand.next_slot(now, info, swing=rh.swing, slots_fn=rh.slots)
+            # il passo dopo si conta da adesso: la griglia letta all'attacco (`at`, una finestra fa) lo farebbe partire
+            # in ritardo di quanto e' durata la raccolta (col brano o la band, il primo passo cadeva ~30 ms dopo)
+            info_now = self._grid(now) if info[0] is not None else None
+            dt, _nxt = hand.next_slot(now, _in_meter(rh, info_now) if info_now is not None else info,
+                                      swing=rh.swing, slots_fn=rh.slots)
             self._token += 1
             self._rep[t] = (self._token, now)
             return gen, events, (self._token, dt), (slot.bar, slot.slot, toks, pulses)

@@ -38,6 +38,23 @@ class RecViewTest(unittest.TestCase):
         names = {e for e, _ in sock.sent}
         self.assertFalse(names & {'midi_event_new', 'record_activity', 'midi_playback_beat'})
 
+    def test_tick_carries_pi_clock_and_loop(self):
+        # `pm` = ora monotonica del Pi in cui `t` valeva (la pagina stima da sola il ritardo di rete); `loop` solo col loop acceso.
+        sock = FakeSocket()
+        daw, fi, _ = helpers.make_daw(socketio=sock)
+        self.addCleanup(daw.stop_all)
+        daw.arm_track(3, True)
+        self.assertTrue(daw.start_recording(3))
+        ticks = lambda: [d for e, d in sock.sent if e == 'daw_tick']
+        self.assertTrue(wait_until(lambda: ticks(), timeout=2))
+        t0 = time.monotonic()
+        tick = ticks()[-1]
+        self.assertIn('pm', tick)
+        self.assertLessEqual(tick['pm'], t0)
+        self.assertGreater(tick['pm'], t0 - 1.0)
+        self.assertNotIn('loop', tick)
+        daw.stop_recording()
+
     def test_tick_rate(self):
         import daw_recorder
         self.assertGreaterEqual(daw_recorder.TICK_S, 0.2)

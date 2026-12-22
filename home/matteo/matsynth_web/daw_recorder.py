@@ -179,6 +179,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
         self.is_recording = False
         self.is_playing = False
         self.timeline_position = 0.0  # posizione corrente in secondi
+        self._pos_mono = 0.0          # time.monotonic() dell'istante in cui timeline_position e' stata calcolata in Play/Rec
         
         # Metronomo
         self.metronome_enabled = False
@@ -284,6 +285,11 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
     def _strum_beat_info(self, now):
         """Dove siamo nel brano all'istante `now` (time.monotonic), per lo strum a tempo: (battito, tempo map, metro,
         battito del cursore). Col trasporto fermo il battito e' None: si suona dal vivo, la mano si ancora da sola."""
+        band = getattr(self, 'band_strum', None)       # band dal vivo accesa: la griglia e' la sua (trasporto fermo)
+        if band is not None:
+            info = band.strum_grid(now)
+            if info is not None:
+                return info
         tempo, meters = self.tempo, self.meter_map
         ref = self._click_ref
         if ref is not None and (self.is_playing or self.is_recording):
@@ -298,7 +304,11 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
 
     def _strum_drum_style(self, now):
         """Lo stile della clip batterista nel punto in cui si suona (quella che c'e' li', se no la prossima, se no
-        l'ultima), o None se il brano non ha batteria. Solo letture: la chiama il router dal suo thread."""
+        l'ultima), o None se il brano non ha batteria. Solo letture: la chiama il router dal suo thread. A band dal vivo
+        accesa, lo stile della sua batteria."""
+        band = getattr(self, 'band_strum', None)
+        if band is not None:
+            return band.strum_drum_style()
         try:
             info = self._strum_beat_info(now)
             beat = info[0] if info[0] is not None else (info[3] or 0.0)
@@ -442,6 +452,11 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
                         self.socketio.emit('daw_state_update', state, namespace='/')
                     except Exception as e:
                         print(f"[DAW] Errore emit daw_state_update: {e}")
+                if changed and self.on_state_change:      # anche per le modifiche (BPM, metro): delay e band
+                    try:
+                        self.on_state_change()
+                    except Exception as e:
+                        print(f"[DAW] gancio di stato: {e}")
                 if content:
                     self._call_content_hook()
 
@@ -651,6 +666,14 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
                         'bpm': self.bpm,
                         **self.meter_fields()
                     }
+                    # Ora (monotonica, del Pi) in cui `t` valeva: la pagina stima da sola il ritardo di rete e non lo
+                    # scambia per errore di posizione. Il loop serve a far tornare il cursore all'inizio senza aspettare il tick.
+                    if time.monotonic() - self._pos_mono < 1.0:
+                        tick_payload['pm'] = self._pos_mono
+                    lp = self._rec_cycle if self._rec_cycle is not None else \
+                        ((self.tempo.b2s(self.loop_start), self.tempo.b2s(self.loop_end)) if self._loop_active() else None)
+                    if lp is not None:
+                        tick_payload['loop'] = [lp[0], lp[1]]
 
                     # Invia track_counts solo se sono cambiati (limita il payload)
                     counts_changed = False
@@ -2684,6 +2707,68 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
             self._emit_state_change()
         return {'clip': dict(clip), 'events': len(take)}
 
+    def add_jam(self, parts, bpm, num, den, groups=None, bar_q=4.0, parts_before=None, label='Registra la jam'):
+        """"Registra la jam" della band dal vivo: una clip MIDI per parte (`parts` = [{channel, name, events:
+        [(beat, bytes)]}] gia' ordinate, canali liberi) dal beat 0, piu' BPM e metro della band se il brano ne ha
+        altri (`bpm` None: tempo e metro del brano restano come sono). Tutto UN passo di Annulla (anche `parts_before` = {traccia: parte com'era}, se la band ha cambiato
+        strumento alle parti). Ritorna {'channels', 'events', 'tempo_changed'} o None (last_error)."""
+        self.last_error = None
+        parts = [p for p in parts if p.get('events')]
+        if not parts:
+            return self._nope('BAD_REQUEST', 'Niente da registrare', {'field': 'parts'})
+        keep = bpm is None
+        try:
+            m = self.meter if keep else meter.normalize(num, den, groups)
+            bpm = self.bpm if keep else float(bpm)
+            if not 30 <= bpm <= 300:
+                raise ValueError('bpm')
+        except ValueError:
+            return self._nope('BAD_REQUEST', 'BPM o metro della jam non validi', {'field': 'bpm'})
+        with self._edit():
+            if self._refuse_transport():
+                return None
+            seen = set()
+            for p in parts:
+                ch = p['channel']
+                if not self._channel_ok(ch):
+                    return None
+                if ch in seen or self.track_active[ch] or self.tracks[ch] or self.clips[ch]:
+                    return self._nope('TRACK_BUSY', f'La traccia {ch + 1} non e\' libera', {'channel': ch})
+                seen.add(ch)
+            total = sum(len(p['events']) for p in parts)
+            if self._max_events_error(total, 422):
+                return None
+            if self._next_clip_id + len(parts) > project_store.MAX_CLIP_ID:
+                return self._nope('VALIDATION_FAILED', 'Limite di ID clip raggiunto', {})
+            tempo_changed = not keep and bool(abs(self.bpm - bpm) > 0.05 or not self.tempo.is_constant()
+                                              or self.meter != m or self.meter_changes)
+            with self._undo_group(label):
+                self._push_undo(transport=True, label=label, parts=parts_before)
+                if tempo_changed:
+                    self.tempo = TempoMap.constant(bpm)
+                    self.beats_per_measure, self.beat_unit, self.beat_groups = m
+                    self.meter_changes = ()
+                bar = float(bar_q) if bar_q and bar_q > 0 else 4.0
+                for p in parts:
+                    ch = p['channel']
+                    ev = [(b, list(d)) for b, d in p['events']]   # liste di byte: il progetto rifiuta i bytes
+                    cid = self._alloc_clip_id()
+                    start = math.floor(ev[0][0] / bar) * bar
+                    end = max(math.ceil(ev[-1][0] / bar) * bar, start + bar)
+                    self.track_active[ch] = True
+                    self.track_names[ch] = str(p.get('name') or f'Track {ch + 1}')[:32]
+                    self.track_colors[ch] = ch
+                    self.muted[ch] = self.solo[ch] = False
+                    self.track_sends.pop(ch, None)
+                    self._set_track(ch, ev, array('H', [cid]) * len(ev))
+                    self.clips[ch].append({'id': cid, 'start_beat': float(start), 'end_beat': float(end),
+                                           'name': f'Jam {self.track_names[ch]}', 'created_at': time.time()})
+                self._update_audible()
+                self._density_dirty = True
+                self._emit_state_change()
+        print(f'[DAW] Jam: {len(parts)} tracce, {total} eventi, BPM {bpm}')
+        return {'channels': [p['channel'] for p in parts], 'events': total, 'tempo_changed': tempo_changed}
+
     def duplicate_clip(self, channel, clip_id, expected_revision=None):
         """Duplica clip (6.4, nuova): copia degli eventi del clip incollata a
         end_beat dello stesso clip sulla stessa traccia, nuovo ID, nome +
@@ -4188,6 +4273,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
         try:
             while not self.stop_event.is_set():
                 self.timeline_position, self._rec_lap = self._rec_place(time.time() - start_time)
+                self._pos_mono = time.monotonic()
                 time.sleep(0.005)
         except Exception as e:
             print(f"[DAW] Errore nel loop di registrazione: {e}")
@@ -4570,6 +4656,7 @@ class MultiTrackDAW(AudioTracksMixin, DrummerClipsMixin, StudioBatchMixin):
                         elif not loop_on and (not audio or current_time >= audio_end):
                             break
                     self.timeline_position = max(initial_position, current_time)
+                    self._pos_mono = time.monotonic()
 
                     if current_time >= loop_end_sec:
                         break

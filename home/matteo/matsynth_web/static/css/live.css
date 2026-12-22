@@ -1942,13 +1942,20 @@
     --m: 0; --h: 0; position: relative; width: 9px; border-radius: 3px; overflow: hidden;
     background: repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.035) 0 2px, transparent 2px 4px), #101018; box-shadow: inset 0 0 0 1px #2a2a3c;
 }
-.lv-out-bar {    /* scala fissa verde-giallo-rosso, scoperta dal basso: -48..0 dBFS */
-    position: absolute; inset: 0; border-radius: 3px;
-    background: linear-gradient(0deg, #1fa86b 0%, #4cd99a 55%, #e8e05a 78%, #ffb347 88%, #ff4d5e 100%);
-    clip-path: inset(calc((1 - var(--m)) * 100%) 0 0 0); transition: clip-path 0.25s linear;
+/* Barra e picco si muovono solo con transform (niente ridisegno): --m e --h arrivano a ogni fotogramma da meter_ballistics.js.
+   La barra scorre verso l'alto e la scala dentro le va incontro, cosi' i colori restano fermi: -48..0 dBFS verde-giallo-rosso. */
+.lv-out-bar {
+    position: absolute; inset: 0; border-radius: 3px; overflow: hidden; will-change: transform;
+    transform: translateY(calc((1 - var(--m)) * 100%));
     filter: drop-shadow(0 0 4px rgba(76, 217, 154, 0.55));
 }
-.lv-out-hold { position: absolute; left: 0; right: 0; height: 2px; bottom: calc(var(--h) * 100% - 1px); background: #fff; opacity: calc(var(--h) * 4); box-shadow: 0 0 5px #fff; transition: bottom 0.25s linear; }
+.lv-out-bar > i {
+    position: absolute; inset: 0; will-change: transform;
+    background: linear-gradient(0deg, #1fa86b 0%, #4cd99a 55%, #e8e05a 78%, #ffb347 88%, #ff4d5e 100%);
+    transform: translateY(calc((var(--m) - 1) * 100%));
+}
+.lv-out-hold { position: absolute; inset: 0; will-change: transform; transform: translateY(calc((1 - var(--h)) * 100%)); opacity: calc(var(--h) * 4); }
+.lv-out-hold::before { content: ''; position: absolute; left: 0; right: 0; top: -1px; height: 2px; background: #fff; box-shadow: 0 0 5px #fff; }
 .lv-out-clip {    /* LED di saturazione sopra i meter */
     position: absolute; top: 0; left: 0; right: 0; height: 5px; border-radius: 3px; background: #3a1a20; transition: background 0.15s, box-shadow 0.15s;
 }

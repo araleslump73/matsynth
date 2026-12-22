@@ -28,6 +28,9 @@
     // saltelli a ogni tick), grande = salto (stop, spostamento, giro del loop). Senza tick la stima si ferma
     // dopo CLOCK_MAX_AHEAD_S (socket bloccato: la barra non scappa avanti).
     var CLOCK_SNAP_S = 0.03, CLOCK_MAX_AHEAD_S = 0.6;
+    // Tick con l'ora del Pi (`pm`): il ritardo di rete non e' piu' un errore di posizione. Salto solo oltre
+    // CLOCK_JUMP_S (stop, spostamento); sotto, la velocita' dell'orologio cambia al massimo di CLOCK_RATE_MAX.
+    var CLOCK_JUMP_S = 0.15, CLOCK_RATE_MAX = 0.04, CLOCK_CATCH_S = 0.25, SKEW_WINDOW_MS = 8000;
     function nowMs() { return env.now ? env.now() : (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()); }
 
     function emptySelection() {
@@ -49,6 +52,7 @@
         prefs: {},
         clock: { pos: 0, at: 0, playing: false }
     };
+    var skew = createSkew();
     var lastShown = 0;              // ultima posizione data alle viste: in avanti soltanto, tranne nei salti
 
     var subs = {};   // dominio -> array di funzioni
@@ -144,15 +148,52 @@
     }
 
     // Puri (provati sotto Node): posizione dell'orologio a `t` ms, e prossimo stato dopo un tick.
+    // Con loop ([inizio, fine] in secondi) la stima torna all'inizio a fine giro, come fa il Pi.
+    function wrapLoop(p, loop) {
+        if (!loop || !(loop[1] > loop[0]) || p < loop[1]) return p;
+        return loop[0] + ((p - loop[1]) % (loop[1] - loop[0]));
+    }
     function clockAt(c, t) {
         if (!c || !c.playing) return c ? c.pos : 0;
-        return c.pos + Math.min(CLOCK_MAX_AHEAD_S, Math.max(0, (t - c.at) / 1000));
+        var el = Math.min(CLOCK_MAX_AHEAD_S, Math.max(0, (t - c.at) / 1000));
+        return wrapLoop(c.pos + el * (c.rate || 1), c.loop);
     }
-    function nextClock(prev, pos, playing, t) {
-        if (!playing || !prev || !prev.playing) return { pos: pos, at: t, playing: !!playing, jump: true };
+    // Scarto tra l'orologio del Pi e quello della pagina: il pacchetto piu' veloce degli ultimi secondi e' quello
+    // vero, gli altri sono in ritardo. -> ora (della pagina, ms) in cui valeva la posizione del tick.
+    function createSkew() {
+        var samples = [], lastPm = -1;
+        return {
+            at: function (pm, t) {
+                var pmMs = pm * 1000;
+                if (pmMs < lastPm) samples = [];                       // il Pi ha ripreso a contare da capo
+                lastPm = pmMs;
+                samples.push({ at: t, v: t - pmMs });
+                while (samples.length && samples[0].at < t - SKEW_WINDOW_MS) samples.shift();
+                var min = Infinity;
+                for (var i = 0; i < samples.length; i++) if (samples[i].v < min) min = samples[i].v;
+                return pmMs + min;
+            }
+        };
+    }
+    // extra (opzionale): {at: ora della pagina in cui valeva `pos`, loop}. Senza `at` vale l'arrivo del tick.
+    function nextClock(prev, pos, playing, t, extra) {
+        var loop = extra && extra.loop || null;
+        if (extra && extra.at !== undefined && extra.at !== null) {
+            if (!playing || !prev || !prev.playing) return { pos: wrapLoop(pos + Math.max(0, t - extra.at) / 1000, loop), at: t, playing: !!playing, jump: true, loop: loop };
+            var target = wrapLoop(pos + Math.max(0, t - extra.at) / 1000, loop);      // dove deve essere adesso
+            var shown = clockAt(prev, t), e = target - shown;
+            if (loop && loop[1] > loop[0]) {                                           // la differenza si misura lungo il giro
+                var len = loop[1] - loop[0];
+                e = ((e % len) + len + len / 2) % len - len / 2;
+            }
+            if (Math.abs(e) > CLOCK_JUMP_S) return { pos: target, at: t, playing: true, jump: true, loop: loop };
+            var rate = 1 + Math.max(-CLOCK_RATE_MAX, Math.min(CLOCK_RATE_MAX, e / CLOCK_CATCH_S));
+            return { pos: shown, at: t, playing: true, jump: false, rate: rate, loop: loop };
+        }
+        if (!playing || !prev || !prev.playing) return { pos: pos, at: t, playing: !!playing, jump: true, loop: loop };
         var pred = clockAt(prev, t), err = pos - pred;
-        if (Math.abs(err) > CLOCK_SNAP_S) return { pos: pos, at: t, playing: true, jump: true };
-        return { pos: pred + err * 0.5, at: t, playing: true, jump: false };
+        if (Math.abs(err) > CLOCK_SNAP_S) return { pos: pos, at: t, playing: true, jump: true, loop: loop };
+        return { pos: pred + err * 0.5, at: t, playing: true, jump: false, loop: loop };
     }
     function setClock(c) {
         data.clock = c;
@@ -163,7 +204,7 @@
     // Posizione da mostrare adesso (secondi).
     function clockNow() {
         var p = clockAt(data.clock, nowMs());
-        if (data.clock.playing && p < lastShown) p = lastShown;      // la correzione dolce non torna indietro
+        if (data.clock.playing && p < lastShown && lastShown - p < CLOCK_JUMP_S) p = lastShown;   // la correzione dolce non torna indietro (il giro del loop si')
         lastShown = p;
         return p;
     }
@@ -216,7 +257,10 @@
         var playing = !!(tick.is_playing || tick.is_recording);
         if (typeof tick.t === 'number') {
             data.transport.position = tick.t;
-            setClock(nextClock(data.clock, tick.t, playing, nowMs()));
+            var t = nowMs();
+            var extra = { loop: Array.isArray(tick.loop) && tick.loop.length === 2 ? tick.loop : null };
+            if (typeof tick.pm === 'number') extra.at = skew.at(tick.pm, t);
+            setClock(nextClock(data.clock, tick.t, playing, t, extra));
         }
         patch('transport', {
             is_playing: !!tick.is_playing,
@@ -345,6 +389,7 @@
         onFrame: onFrame,
         clockAt: clockAt,
         nextClock: nextClock,
+        createSkew: createSkew,
         getPart: getPart,
         updatePartCC: updatePartCC,
         mergePartsUpdate: mergePartsUpdate,

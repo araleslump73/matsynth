@@ -1,6 +1,8 @@
 /* MatSynth - studio_drums.js
- * I comandi del batterista nella scheda Clip di Studio (drummer.py, drummer_clips.py). Ogni modifica va subito al Pi,
- * che riscrive le note della clip. Il pannello si costruisce una volta e si aggiorna senza spostare i comandi. */
+ * I comandi del batterista (drummer.py, drummer_clips.py): nella scheda Clip di Studio e, montati una seconda volta,
+ * nel foglio "Batterista" della pagina Band (mountShared, band.js). Stessi pezzi, ognuno con il suo stato: ogni
+ * funzione riceve il pannello `ui` ({change(patch), settings(), bpb, sliders, kit, cards, paces, idPrefix, pad}).
+ * Il pannello si costruisce una volta e si aggiorna senza spostare i comandi. */
 (function (root, factory) {
     'use strict';
     var mod = factory(root);
@@ -174,7 +176,8 @@
     /* ══════════════════ Parte DOM ══════════════════ */
 
     var doc = root.document;
-    var ui = null;
+    var studio = null;       // il pannello di Studio
+    var panels = [];         // tutti i pannelli montati (le scritte del pad arrivano dopo)
 
     function el(tag, attrs, text) {
         var node = doc.createElement(tag);
@@ -201,19 +204,17 @@
 
     function pickupLabel(p) { return p === 0 ? tx('drummer.sul_battere') : tx('drummer.movimenti_prima', { n: p }); }
 
-    // Manda al Pi: impostazioni cambiate di questa clip (o altro comando sulla clip).
+    // Manda al Pi (Studio): impostazioni cambiate di questa clip, o altro comando sulla clip.
     function send(url, extra) {
-        var body = { channel: ui.channel, clip_id: ui.clip.id };
+        var body = { channel: studio.channel, clip_id: studio.clip.id };
         Object.keys(extra || {}).forEach(function (k) { body[k] = extra[k]; });
-        ui.opts.send(url, body);
+        studio.opts.send(url, body);
     }
-
-    function change(drums) { send('/api/daw/drummer/clip', { drums: drums }); }
 
     // Riga di uno slider: nome, barra, valore (doppio tocco = valore di base), tutto su una riga alta fissa.
     // Il valore si vede mentre si trascina; al Pi va una sola modifica, al rilascio.
-    function sliderRow(parent, key, label) {
-        var id = 'st-dr-' + key;
+    function sliderRow(ui, parent, key, label) {
+        var id = ui.idPrefix + key;
         var row = el('div', { class: 'st-dr-row' });
         row.appendChild(el('label', { class: 'st-dr-label', for: id }, label));
         var input = el('input', { type: 'range', class: 'st-dr-range', id: id, min: '0', max: '100', step: '1' });
@@ -221,21 +222,21 @@
         var val = el('button', { type: 'button', class: 'st-dr-val', title: tx('drummer.reset') }, '');
         row.appendChild(val);
         parent.appendChild(row);
-        input.addEventListener('input', function () { showSlider(key, Number(input.value) / 100); });
+        input.addEventListener('input', function () { showSlider(ui, key, Number(input.value) / 100); });
         input.addEventListener('change', function () {
             var d = {};
             d[key] = Number(input.value) / 100;
-            change(d);
+            ui.change(d);
         });
         val.addEventListener('dblclick', function () {
             var d = {};
             d[key] = null;                       // il Pi rimette il valore di base (anche lo swing dello stile)
-            change(d);
+            ui.change(d);
         });
         ui.sliders[key] = { input: input, val: val, row: row };
     }
 
-    function showSlider(key, v) {
+    function showSlider(ui, key, v) {
         var s = ui.sliders[key];
         s.input.style.setProperty('--p', percent(v) + '%');
         if (!s.off) s.val.textContent = percent(v) + '%';
@@ -258,7 +259,7 @@
     }
 
     // ── chi suona: quattro schede fisse (l'ordine non cambia con lo stile: niente si sposta), stella sul batterista di base ──
-    function buildCards(parent) {
+    function buildCards(ui, parent) {
         var grid = el('div', { class: 'st-dr-cards', role: 'group', 'aria-label': tx('drummer.carattere') });
         CHARACTERS.forEach(function (c) {
             var info = characterInfo(c, tx);
@@ -273,7 +274,7 @@
             var star = el('i', { class: 'fas fa-star st-dr-card-base', title: tx('drummer.di_base') });
             card.appendChild(star);
             card.addEventListener('click', function () {
-                if (card.getAttribute('aria-pressed') !== 'true') change({ drummer: c[0] });
+                if (card.getAttribute('aria-pressed') !== 'true') ui.change({ drummer: c[0] });
             });
             grid.appendChild(card);
             ui.cards[c[0]] = { card: card, star: star, info: info };
@@ -282,14 +283,14 @@
     }
 
     // ── andatura: metà, al tempo, doppio ──
-    function buildPace(parent) {
+    function buildPace(ui, parent) {
         heading(parent, 'fa-gauge-high', tx('drummer.andatura'));
         var group = el('div', { class: 'st-dr-pace', role: 'group', 'aria-label': tx('drummer.andatura') });
         PACES.forEach(function (p) {
             var btn = el('button', { type: 'button', class: 'st-dr-pace-btn', 'aria-pressed': 'false',
                 title: tx(p[2]), 'aria-label': tx(p[2]) }, p[1]);
             btn.addEventListener('click', function () {
-                if (btn.getAttribute('aria-pressed') !== 'true') change({ pace: p[0] });
+                if (btn.getAttribute('aria-pressed') !== 'true') ui.change({ pace: p[0] });
             });
             group.appendChild(btn);
             ui.paces[p[0]] = btn;
@@ -297,8 +298,24 @@
         parent.appendChild(group);
     }
 
+    // Segui: quale traccia ascolta il batterista (solo Studio). Sta col pad perche' cambia cosa suona quanto il pad stesso.
+    function buildFollow(ui, wrap) {
+        var follow = el('label', { class: 'st-dr-follow', title: tx('drummer.spiega_segui') });
+        var followName = el('span', { class: 'st-dr-follow-name' });
+        followName.appendChild(el('i', { class: 'fas fa-route', 'aria-hidden': 'true' }));
+        followName.appendChild(el('span', {}, tx('drummer.segui')));
+        follow.appendChild(followName);
+        ui.follow = el('select', { class: 'ms-select' });
+        [['auto', tx('drummer.segui_tutte')], ['none', tx('drummer.segui_nessuna')]].forEach(function (o) {
+            ui.follow.appendChild(el('option', { value: o[0] }, o[1]));
+        });
+        ui.followKey = '';
+        follow.appendChild(ui.follow);
+        wrap.appendChild(follow);
+    }
+
     // ── pad semplice/complesso x piano/forte ──
-    function buildPad(parent) {
+    function buildPad(ui, parent, withFollow) {
         var wrap = el('div', { class: 'st-dr-padwrap' });
         var pad = el('div', { class: 'st-dr-pad', role: 'slider', tabindex: '0', 'aria-label': tx('drummer.pad') });
         [['top', 'drummer.forte'], ['bottom', 'drummer.piano'], ['left', 'drummer.semplice'], ['right', 'drummer.complesso']].forEach(function (a) {
@@ -341,19 +358,7 @@
             read.appendChild(stat);
         });
         wrap.appendChild(read);
-        // Segui: quale traccia ascolta il batterista. Sta col pad perche' cambia cosa suona quanto il pad stesso.
-        var follow = el('label', { class: 'st-dr-follow', title: tx('drummer.spiega_segui') });
-        var followName = el('span', { class: 'st-dr-follow-name' });
-        followName.appendChild(el('i', { class: 'fas fa-route', 'aria-hidden': 'true' }));
-        followName.appendChild(el('span', {}, tx('drummer.segui')));
-        follow.appendChild(followName);
-        ui.follow = el('select', { class: 'ms-select' });
-        [['auto', tx('drummer.segui_tutte')], ['none', tx('drummer.segui_nessuna')]].forEach(function (o) {
-            ui.follow.appendChild(el('option', { value: o[0] }, o[1]));
-        });
-        ui.followKey = '';
-        follow.appendChild(ui.follow);
-        wrap.appendChild(follow);
+        if (withFollow) buildFollow(ui, wrap);
         parent.appendChild(wrap);
         ui.pad = { el: pad, puck: puck, gx: gx, gy: gy, stops: stops, read: read, nums: nums, drag: null, value: null,
             caption: caption, capCx: capCx, capLd: capLd, key: null };
@@ -364,15 +369,15 @@
             return padValue(e.clientX - r.left, e.clientY - r.top, r.width, r.height);
         }
         function commit(v) {
-            var cur = ui.clip && ui.clip.drums;
+            var cur = ui.settings();
             if (!cur || (cur[PAD.x] === v[PAD.x] && cur[PAD.y] === v[PAD.y])) return;
-            change(v);
+            ui.change(v);
         }
         function grab(pt) {
             pad.focus({ preventScroll: true });
             try { pad.setPointerCapture(pt.pointerId); } catch (_e) { /* tocco secco: puntatore gia' rilasciato */ }
             ui.pad.drag = pt.pointerId;
-            showPad(at(pt));
+            showPad(ui, at(pt));
         }
         // Al dito il pad non decide subito (touch_gesture.js): trascinare in orizzontale o tenere fermo un attimo lo
         // prende, partire in verticale fa scorrere il pannello senza toccare il valore.
@@ -383,7 +388,7 @@
             e.preventDefault();
             grab(e);
         });
-        pad.addEventListener('pointermove', function (e) { if (ui.pad.drag === e.pointerId) showPad(at(e)); });
+        pad.addEventListener('pointermove', function (e) { if (ui.pad.drag === e.pointerId) showPad(ui, at(e)); });
         pad.addEventListener('pointerup', function (e) {
             if (ui.pad.drag !== e.pointerId) return;
             ui.pad.drag = null;
@@ -392,7 +397,7 @@
         pad.addEventListener('pointercancel', function (e) {
             if (ui.pad.drag !== e.pointerId) return;
             ui.pad.drag = null;
-            if (ui.clip) showPad(ui.clip.drums);                // gesto annullato: si torna dov'era, nessuna modifica
+            if (ui.settings()) showPad(ui, ui.settings());        // gesto annullato: si torna dov'era, nessuna modifica
         });
         // Tastiera: un punto alla volta. Le frecce non vanno alla timeline.
         pad.addEventListener('keydown', function (e) {
@@ -404,14 +409,14 @@
             var v = {};
             v[PAD.x] = snapComplexity(ui.pad.value[PAD.x] + dx / (RUNGS - 1));
             v[PAD.y] = snapLoudness(ui.pad.value[PAD.y] + dy / (LOUD_STEPS - 1));
-            showPad(v);
+            showPad(ui, v);
             commit(v);
         });
         read.addEventListener('dblclick', function () {
             var v = {};
             v[PAD.x] = null;
             v[PAD.y] = null;
-            change(v);
+            ui.change(v);
         });
     }
 
@@ -424,20 +429,20 @@
         api.request('GET', '/api/daw/drummer/options').then(function (r) {
             if (r && r.ok && r.body && r.body.pad) {
                 padInfo = r.body.pad;
-                if (ui && ui.clip && ui.clip.drums && ui.pad.drag === null) showPad(ui.clip.drums);
+                panels.forEach(function (ui) { if (ui.settings() && ui.pad.drag === null) showPad(ui, ui.settings()); });
             } else {
                 padInfoAsked = false;                       // si riprova alla prossima apertura
             }
         });
     }
 
-    function showPad(v) {
+    function showPad(ui, v) {
         var p = ui.pad;
         var value = {};
         value[PAD.x] = snapComplexity(Number(v[PAD.x]) || 0);
         value[PAD.y] = snapLoudness(v[PAD.y] === undefined || v[PAD.y] === null ? 0.5 : Number(v[PAD.y]));
         p.value = value;
-        var d = (ui.clip && ui.clip.drums) || {};
+        var d = ui.settings() || {};
         var i18n = root.MatSynth && root.MatSynth.i18n;
         var lab = padLabels(padInfo, d.style, d.drummer, ui.bpb, value, tx, i18n && i18n.has);
         var left = (lab.rung + 0.5) / RUNGS * 100, top = (1 - (lab.level + 0.5) / LOUD_STEPS) * 100;
@@ -469,9 +474,116 @@
         p.el.setAttribute('aria-valuetext', text);
     }
 
+    // ── pezzi del kit: tasselli con spia ──
+    function buildKit(ui, parent) {
+        var kitSec = section(parent, 'fa-drum', tx('drummer.pezzi'));
+        var kit = el('div', { class: 'st-dr-kit', role: 'group', 'aria-label': tx('drummer.pezzi') });
+        KIT.forEach(function (k) {
+            var chip = el('button', { type: 'button', class: 'st-dr-chip', 'aria-pressed': 'true' });
+            chip.appendChild(el('i', { class: 'fas ' + k[2], 'aria-hidden': 'true' }));
+            chip.appendChild(el('span', { class: 'st-dr-chip-name' }, tx(k[1])));
+            chip.appendChild(el('span', { class: 'st-dr-led', 'aria-hidden': 'true' }));
+            chip.addEventListener('click', function () {
+                var d = {};
+                d[k[0]] = chip.getAttribute('aria-pressed') !== 'true';
+                ui.change({ kit: d });
+            });
+            kit.appendChild(chip);
+            ui.kit[k[0]] = chip;
+        });
+        kitSec.appendChild(kit);
+    }
+
+    // ── dinamica e, in un riquadro che si apre, i volumi dei pezzi ──
+    function buildMix(ui, parent, title) {
+        var sec = section(parent, 'fa-layer-group', title, 'st-dr-panel');
+        TRACK_SLIDERS.forEach(function (s) { sliderRow(ui, sec, s[0], tx(s[1])); });
+        var volumes = el('details', { class: 'st-dr-more st-dr-volumes' });
+        var volSum = el('summary', {});
+        volSum.appendChild(el('i', { class: 'fas fa-sliders-h', 'aria-hidden': 'true' }));
+        volSum.appendChild(el('span', {}, tx('drummer.volumi_kit')));
+        volumes.appendChild(volSum);
+        var volBody = el('div', { class: 'st-dr-more-body' });
+        VOLUME_SLIDERS.forEach(function (s) { sliderRow(ui, volBody, s[0], tx(s[1])); });
+        volumes.appendChild(volBody);
+        sec.appendChild(volumes);
+    }
+
+    function buildFeel(ui, parent) {
+        var feel = section(parent, 'fa-sliders', tx('drummer.tocco'), 'st-dr-panel');
+        SLIDERS.forEach(function (s) { sliderRow(ui, feel, s[0], tx(s[1])); });
+    }
+
+    // Mostra le impostazioni `d` sui comandi comuni (andatura, schede, pad, slider, kit).
+    function paint(ui, d) {
+        PACES.forEach(function (p) { ui.paces[p[0]].setAttribute('aria-pressed', String((d.pace || 'normal') === p[0])); });
+        // Chi suona: scheda scelta accesa, stella sul batterista di base dello stile (spazio sempre riservato).
+        var base = baseDrummer(d.style);
+        CHARACTERS.forEach(function (c) {
+            var card = ui.cards[c[0]];
+            card.card.setAttribute('aria-pressed', String(d.drummer === c[0]));
+            card.card.classList.toggle('is-base', base === c[0]);
+            card.card.setAttribute('aria-label', card.info.name + ', ' + card.info.character + (base === c[0] ? ' — ' + tx('drummer.di_base') : ''));
+        });
+        if (ui.pad.drag === null) showPad(ui, d);             // durante il trascinamento comanda il dito
+        var noSwing = !swingAvailable(d.style);
+        SLIDERS.concat(TRACK_SLIDERS, VOLUME_SLIDERS).forEach(function (s) {
+            var sl = ui.sliders[s[0]];
+            sl.off = s[0] === 'swing' && noSwing;
+            if (doc.activeElement !== sl.input) {
+                setValue(sl.input, percent(d[s[0]]));
+                showSlider(ui, s[0], d[s[0]]);
+            }
+            if (sl.off) sl.val.textContent = '—';
+            sl.row.classList.toggle('is-off', sl.off);
+            sl.row.title = sl.off ? tx('drummer.swing_terzine') : '';
+        });
+        KIT.forEach(function (k) {
+            ui.kit[k[0]].setAttribute('aria-pressed', String(!d.kit || d.kit[k[0]] !== false));
+        });
+    }
+
+    // Lo stesso pannello fuori da una clip (pagina Band): andatura, batteristi, pad, tocco, kit, dinamica e volumi.
+    // opts: {onChange(patch), idPrefix, mixTitle}. Una chiave a null = torna al valore di base.
+    function mountShared(host, opts) {
+        var box = el('div', { class: 'st-drums st-drums-shared' });
+        var ui = { box: box, sliders: {}, kit: {}, cards: {}, paces: {}, data: null, bpb: 4,
+            idPrefix: opts.idPrefix || 'sh-dr-', change: opts.onChange,
+            settings: function () { return ui.data; } };
+        var colA = el('div', { class: 'st-dr-col' }), colB = el('div', { class: 'st-dr-col' });
+        var who = el('div', { class: 'st-dr-who' });
+        buildPace(ui, who);
+        heading(who, 'fa-user', tx('drummer.carattere'));
+        buildCards(ui, who);
+        colA.appendChild(who);
+        buildPad(ui, colA, false);
+        buildFeel(ui, colB);
+        buildKit(ui, colB);
+        buildMix(ui, colB, opts.mixTitle || tx('drummer.volumi_kit'));
+        box.appendChild(colA);
+        box.appendChild(colB);
+        host.appendChild(box);
+        panels.push(ui);
+        return {
+            el: box,
+            update: function (settings, barBeats) {
+                if (!settings) return;
+                ui.data = settings;
+                ui.bpb = barBeats;
+                paint(ui, settings);
+            }
+        };
+    }
+
     function mount(host, opts) {
         var box = el('div', { class: 'st-drums' });
-        ui = { host: host, opts: opts, box: box, sliders: {}, kit: {}, cards: {}, paces: {}, controls: [], clip: null, channel: null };
+        var ui = { host: host, opts: opts, box: box, sliders: {}, kit: {}, cards: {}, paces: {}, controls: [], clip: null, channel: null,
+            idPrefix: 'st-dr-',
+            change: function (drums) { send('/api/daw/drummer/clip', { drums: drums }); },
+            settings: function () { return ui.clip && ui.clip.drums; } };
+        if (studio) panels.splice(panels.indexOf(studio), 1);
+        studio = ui;
+        panels.push(ui);
         var head = el('div', { class: 'st-dr-head' });
         head.appendChild(el('span', { class: 'st-dr-head-icon', 'aria-hidden': 'true' })).appendChild(el('i', { class: 'fas fa-drum' }));
         head.appendChild(el('h3', { class: 'ms-card-title' }, tx('drummer.titolo')));
@@ -481,7 +593,7 @@
         var lockText = el('span', { class: 'st-dr-lock-text' }, tx('drummer.blocca'));
         lock.appendChild(lockIcon);
         lock.appendChild(lockText);
-        lock.addEventListener('click', function () { change({ locked: lock.getAttribute('aria-pressed') !== 'true' }); });
+        lock.addEventListener('click', function () { ui.change({ locked: lock.getAttribute('aria-pressed') !== 'true' }); });
         head.appendChild(lock);
         ui.lock = { btn: lock, icon: lockIcon, text: lockText };
         box.appendChild(head);
@@ -495,43 +607,15 @@
 
         var who = el('div', { class: 'st-dr-who' });
         ui.style = select(who, tx('drummer.stile'), translated(STYLES));
-        buildPace(who);
+        buildPace(ui, who);
         heading(who, 'fa-user', tx('drummer.carattere'));
-        buildCards(who);
+        buildCards(ui, who);
         box.appendChild(who);
 
-        buildPad(box);
-        var feel = section(box, 'fa-sliders', tx('drummer.tocco'), 'st-dr-panel');
-        SLIDERS.forEach(function (s) { sliderRow(feel, s[0], tx(s[1])); });
-
-        var kitSec = section(box, 'fa-drum', tx('drummer.pezzi'));
-        var kit = el('div', { class: 'st-dr-kit', role: 'group', 'aria-label': tx('drummer.pezzi') });
-        KIT.forEach(function (k) {
-            var chip = el('button', { type: 'button', class: 'st-dr-chip', 'aria-pressed': 'true' });
-            chip.appendChild(el('i', { class: 'fas ' + k[2], 'aria-hidden': 'true' }));
-            chip.appendChild(el('span', { class: 'st-dr-chip-name' }, tx(k[1])));
-            chip.appendChild(el('span', { class: 'st-dr-led', 'aria-hidden': 'true' }));
-            chip.addEventListener('click', function () {
-                var d = {};
-                d[k[0]] = chip.getAttribute('aria-pressed') !== 'true';
-                change({ kit: d });
-            });
-            kit.appendChild(chip);
-            ui.kit[k[0]] = chip;
-        });
-        kitSec.appendChild(kit);
-
-        var trackSec = section(box, 'fa-layer-group', tx('drummer.tutta_traccia'), 'st-dr-panel');
-        TRACK_SLIDERS.forEach(function (s) { sliderRow(trackSec, s[0], tx(s[1])); });
-        var volumes = el('details', { class: 'st-dr-more st-dr-volumes' });
-        var volSum = el('summary', {});
-        volSum.appendChild(el('i', { class: 'fas fa-sliders-h', 'aria-hidden': 'true' }));
-        volSum.appendChild(el('span', {}, tx('drummer.volumi_kit')));
-        volumes.appendChild(volSum);
-        var volBody = el('div', { class: 'st-dr-more-body' });
-        VOLUME_SLIDERS.forEach(function (s) { sliderRow(volBody, s[0], tx(s[1])); });
-        volumes.appendChild(volBody);
-        trackSec.appendChild(volumes);
+        buildPad(ui, box, true);
+        buildFeel(ui, box);
+        buildKit(ui, box);
+        buildMix(ui, box, tx('drummer.tutta_traccia'));
 
         // Le scelte che si toccano di rado: chiuse, si aprono a richiesta.
         var more = el('details', { class: 'st-dr-more' });
@@ -560,10 +644,10 @@
         actions.appendChild(convert);
         box.appendChild(actions);
 
-        ui.follow.addEventListener('change', function () { change({ follow: followSetting(ui.follow.value) }); });
-        ui.style.addEventListener('change', function () { change({ style: ui.style.value }); });
-        ui.intro.addEventListener('change', function () { change({ intro: ui.intro.value }); });
-        ui.ending.addEventListener('change', function () { change({ ending: ui.ending.value }); });
+        ui.follow.addEventListener('change', function () { ui.change({ follow: followSetting(ui.follow.value) }); });
+        ui.style.addEventListener('change', function () { ui.change({ style: ui.style.value }); });
+        ui.intro.addEventListener('change', function () { ui.change({ intro: ui.intro.value }); });
+        ui.ending.addEventListener('change', function () { ui.change({ ending: ui.ending.value }); });
         ui.pickup.addEventListener('change', function () {
             var start = pickupStart(ui.clip, ui.bpb, Number(ui.pickup.value));
             if (start === null) {
@@ -587,7 +671,8 @@
         var d = clip && clip.drums;
         host.hidden = !d;
         if (!d) return;
-        if (!ui || ui.host !== host) mount(host, opts);
+        if (!studio || studio.host !== host) mount(host, opts);
+        var ui = studio;
         ui.clip = clip;
         ui.channel = channel;
         ui.bpb = beatsPerMeasure;
@@ -606,7 +691,6 @@
         ui.lockNote.hidden = !can.locked || !!meterNote;
         ui.box.classList.toggle('is-locked', can.locked);
         setValue(ui.style, d.style);
-        PACES.forEach(function (p) { ui.paces[p[0]].setAttribute('aria-pressed', String((d.pace || 'normal') === p[0])); });
         // Le tracce da seguire: quelle MIDI attive tranne questa. Il menu si rifa' solo se cambiano.
         var tracks = (opts && opts.tracks) || [];
         var key = JSON.stringify(tracks);
@@ -621,36 +705,13 @@
             ui.followKey = '';
         }
         setValue(ui.follow, follow);
-        // Chi suona: scheda scelta accesa, stella sul batterista di base dello stile (spazio sempre riservato).
-        var base = baseDrummer(d.style);
-        CHARACTERS.forEach(function (c) {
-            var card = ui.cards[c[0]];
-            card.card.setAttribute('aria-pressed', String(d.drummer === c[0]));
-            card.card.classList.toggle('is-base', base === c[0]);
-            card.card.setAttribute('aria-label', card.info.name + ', ' + card.info.character + (base === c[0] ? ' — ' + tx('drummer.di_base') : ''));
-        });
         setValue(ui.intro, d.intro);
         setValue(ui.ending, d.ending);
-        if (ui.pad.drag === null) showPad(d);                 // durante il trascinamento comanda il dito
         ui.pad.disabled = !can.settings;
         ui.pad.el.setAttribute('aria-disabled', String(!can.settings));
         ui.pad.el.tabIndex = can.settings ? 0 : -1;
+        paint(ui, d);
         var noSwing = !swingAvailable(d.style);
-        SLIDERS.concat(TRACK_SLIDERS, VOLUME_SLIDERS).forEach(function (s) {
-            var sl = ui.sliders[s[0]];
-            sl.off = s[0] === 'swing' && noSwing;
-            if (doc.activeElement !== sl.input) {
-                setValue(sl.input, percent(d[s[0]]));
-                showSlider(s[0], d[s[0]]);
-            }
-            if (sl.off) sl.val.textContent = '—';
-            sl.row.classList.toggle('is-off', sl.off);
-            sl.row.title = sl.off ? tx('drummer.swing_terzine') : '';
-        });
-        KIT.forEach(function (k) {
-            var on = !!d.kit[k[0]];
-            ui.kit[k[0]].setAttribute('aria-pressed', String(on));
-        });
         var pickup = pickupOf(clip, beatsPerMeasure);
         if (!ui.pickup.querySelector('option[value="' + pickup + '"]')) ui.pickup.appendChild(el('option', { value: String(pickup) }, pickupLabel(pickup)));
         setValue(ui.pickup, pickup);
@@ -667,5 +728,6 @@
     }
 
     api.update = update;
+    api.mountShared = mountShared;
     return api;
 });

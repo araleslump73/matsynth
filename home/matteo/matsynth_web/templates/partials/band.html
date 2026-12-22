@@ -1,0 +1,206 @@
+{# Pagina Band (scheda di primo livello, static/js/band.js, /api/band/live): suono la tastiera e suonano batteria, basso e
+   strumento. In alto accensione | accordo sentito col battito | tempo e metro; al centro i pad delle sezioni; sotto una
+   striscia per Batteria, Basso, Strumento e Risposta (stile/modo in vista, il resto in popover); in fondo Registra e Learn. #}
+<div class="bd-band" id="bd-band">
+    <section class="bd-card bd-top" aria-labelledby="bd-title">
+        <h2 id="bd-title" class="bd-title"><i class="fas fa-drum" aria-hidden="true"></i> {{ t('band.titolo') }}</h2>
+        <button type="button" id="bd-power" class="bd-power" aria-pressed="false" aria-describedby="bd-hint">
+            <span class="bd-power-ring" aria-hidden="true"></span>
+            <i class="fas fa-power-off" aria-hidden="true"></i>
+            <span id="bd-power-label" class="bd-power-label">{{ t('band.accendi') }}</span>
+            <span class="bd-tag" data-tag="power" hidden></span>
+        </button>
+        <div class="bd-main">
+            <div id="bd-chord" class="bd-chord" aria-live="polite" aria-label="{{ t('band.accordo_sentito') }}">
+                <span class="bd-chord-ring" aria-hidden="true"></span>
+                <span id="bd-chord-root" class="bd-chord-root">—</span><span id="bd-chord-rest" class="bd-chord-rest"></span>
+            </div>
+            <div class="bd-main-side">
+                <div id="bd-pulses" class="bd-pulses" aria-hidden="true"></div>
+                <p id="bd-hint" class="bd-hint"></p>
+            </div>
+        </div>
+        <div class="bd-tempo" role="group" aria-label="{{ t('band.tempo') }}">
+            <span class="bd-label">{{ t('band.bpm') }}</span>
+            <div class="bd-bpmrow">
+                <button type="button" id="bd-bpm-down" class="bd-step" aria-label="{{ t('band.piu_lento') }}"><i class="fas fa-minus" aria-hidden="true"></i></button>
+                <output id="bd-bpm" class="bd-bpm">100</output>
+                <button type="button" id="bd-bpm-up" class="bd-step" aria-label="{{ t('band.piu_veloce') }}"><i class="fas fa-plus" aria-hidden="true"></i></button>
+            </div>
+            <div class="bd-tempo-row">
+                <button type="button" id="bd-tap" class="bd-tap">{{ t('band.tap') }}</button>
+                <div class="bd-popwrap">
+                    <button type="button" id="bd-metro-btn" class="bd-dd" data-pop="bd-metro-pop" aria-haspopup="dialog" aria-expanded="false" aria-controls="bd-metro-pop" title="{{ t('band.metro') }}">
+                        <span id="bd-metro-name">4/4</span><i class="fas fa-chevron-down" aria-hidden="true"></i>
+                    </button>
+                    <div id="bd-metro-pop" class="bd-pop bd-pop-r" role="dialog" aria-label="{{ t('band.metro') }}" hidden>
+                        <span class="bd-label">{{ t('band.metro') }}</span>
+                        <div id="bd-metro" class="bd-chips" role="group" aria-label="{{ t('band.metro') }}"></div>
+                        <span class="bd-label">{{ t('band.partenza') }}</span>
+                        <div id="bd-start" class="bd-chips" role="group" aria-label="{{ t('band.partenza') }}"></div>
+                        <p id="bd-start-note" class="bd-ends bd-start-note" hidden>{{ t('band.part_a_band_accesa') }}</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section class="bd-sections" role="group" aria-label="{{ t('band.sezioni') }}">
+        <button type="button" class="bd-pad" data-sec="intro"><i class="fas fa-play" aria-hidden="true"></i><span>{{ t('band.sez_intro') }}</span><span class="bd-tag" data-tag="intro" hidden></span><span class="bd-auto" hidden>{{ t('band.auto') }}</span></button>
+        <button type="button" class="bd-pad" data-sec="verse"><i class="fas fa-align-left" aria-hidden="true"></i><span>{{ t('band.sez_verse') }}</span><span class="bd-tag" data-tag="verse" hidden></span><span class="bd-auto" hidden>{{ t('band.auto') }}</span></button>
+        <button type="button" class="bd-pad" data-sec="chorus"><i class="fas fa-star" aria-hidden="true"></i><span>{{ t('band.sez_chorus') }}</span><span class="bd-tag" data-tag="chorus" hidden></span><span class="bd-auto" hidden>{{ t('band.auto') }}</span></button>
+        <button type="button" class="bd-pad" data-sec="fill"><i class="fas fa-bolt" aria-hidden="true"></i><span>{{ t('band.sez_fill') }}</span><span class="bd-tag" data-tag="fill" hidden></span><span class="bd-auto" hidden>{{ t('band.auto') }}</span></button>
+        <button type="button" class="bd-pad is-ending" data-sec="ending"><i class="fas fa-flag-checkered" aria-hidden="true"></i><span>{{ t('band.sez_ending') }}</span><span class="bd-tag" data-tag="ending" hidden></span><span class="bd-auto" hidden>{{ t('band.auto') }}</span></button>
+    </section>
+
+    <div class="bd-strips">
+        {# Batteria: stile (griglia degli stili del batterista), Segue me / Da sola, ascolto in popover. #}
+        <article class="bd-strip" data-strip="drums">
+            <header class="bd-strip-head"><i class="fas fa-drum" aria-hidden="true"></i><h3>{{ t('band.batteria') }}</h3>
+                <div class="bd-popwrap bd-strip-gear">
+                    <button type="button" class="bd-gear" data-pop="bd-drum-pop" aria-haspopup="dialog" aria-expanded="false" aria-controls="bd-drum-pop" aria-label="{{ t('band.opzioni') }}" title="{{ t('band.opzioni') }}"><i class="fas fa-sliders-h" aria-hidden="true"></i></button>
+                    <div id="bd-drum-pop" class="bd-pop bd-pop-r" role="dialog" aria-label="{{ t('band.batteria') }}" hidden>
+                        <label class="bd-label" for="bd-listen">{{ t('band.ascolto') }}</label>
+                        <input type="range" id="bd-listen" class="bd-range" min="0" max="100" step="1" value="50">
+                        <button type="button" id="bd-autostop" class="bd-switch" role="switch" aria-checked="false"><span class="bd-knob" aria-hidden="true"></span><span>{{ t('band.auto_stop') }}</span></button>
+                        <button type="button" id="bd-stops" class="bd-switch" role="switch" aria-checked="false"><span class="bd-knob" aria-hidden="true"></span><span>{{ t('band.follow_stops') }}</span></button>
+                    </div>
+                </div>
+            </header>
+            <div class="bd-vol" data-vol="drums">
+                <i class="fas fa-volume-up" aria-hidden="true"></i>
+                <input type="range" min="0" max="127" step="1" value="100" aria-label="{{ t('band.volume') }}: {{ t('band.batteria') }}" title="{{ t('band.volume_spiega') }}">
+                <output>100</output>
+            </div>
+            <div class="bd-popwrap">
+                <button type="button" id="bd-style-btn" class="bd-dd bd-dd-wide" data-pop="bd-style-pop" aria-haspopup="dialog" aria-expanded="false" aria-controls="bd-style-pop">
+                    <span class="bd-dd-k">{{ t('band.stile') }}</span><strong id="bd-style-name">{{ t('drummer.stile_rock') }}</strong><i class="fas fa-chevron-down" aria-hidden="true"></i>
+                </button>
+                <div id="bd-style-pop" class="bd-pop bd-pop-wide" role="dialog" aria-label="{{ t('band.scegli_stile') }}" hidden>
+                    <div id="bd-style-grid" class="bd-stylegrid"></div>
+                </div>
+            </div>
+            <div id="bd-drum-mode" class="bd-chips bd-chips-fill" role="group" aria-label="{{ t('band.batteria') }}" title="{{ t('band.drum_spiega') }}"></div>
+            <button type="button" id="bd-dr-btn" class="bd-drummer" aria-haspopup="dialog" aria-expanded="false" aria-controls="bd-dr-sheet">
+                <span id="bd-dr-avatar" class="bd-drummer-av" aria-hidden="true"></span>
+                <span class="bd-drummer-text"><span class="bd-dd-k">{{ t('band.batterista') }}</span><strong id="bd-dr-name"></strong></span>
+                <i class="fas fa-chevron-up" aria-hidden="true"></i>
+            </button>
+        </article>
+
+        {# Basso: stile (con Fraseggio) e suono. #}
+        <article class="bd-strip" data-strip="bass">
+            <header class="bd-strip-head"><i class="fas fa-guitar" aria-hidden="true"></i><h3>{{ t('band.basso') }}</h3></header>
+            <div class="bd-vol" data-vol="bass">
+                <i class="fas fa-volume-up" aria-hidden="true"></i>
+                <input type="range" min="0" max="127" step="1" value="100" aria-label="{{ t('band.volume') }}: {{ t('band.basso') }}" title="{{ t('band.volume_spiega') }}">
+                <output>100</output>
+            </div>
+            <div class="bd-popwrap">
+                <button type="button" id="bd-bass-btn" class="bd-dd bd-dd-wide" data-pop="bd-bass-pop" aria-haspopup="dialog" aria-expanded="false" aria-controls="bd-bass-pop">
+                    <span class="bd-dd-k">{{ t('band.stile') }}</span><strong id="bd-bass-name"></strong><i class="fas fa-chevron-down" aria-hidden="true"></i>
+                </button>
+                <div id="bd-bass-pop" class="bd-pop bd-pop-wide" role="dialog" aria-label="{{ t('band.basso') }}" hidden>
+                    <div id="bd-bass" class="bd-chips" role="group" aria-label="{{ t('band.basso') }}"></div>
+                </div>
+            </div>
+            <div class="bd-popwrap bd-sndwrap" data-part="bass">
+                <button type="button" class="bd-sndbtn" data-snd="bass" aria-haspopup="dialog" aria-expanded="false" aria-controls="bd-snd-pop">
+                    <i class="fas fa-wave-square" aria-hidden="true"></i><span class="bd-dd-k">{{ t('band.suono') }}</span><strong id="bd-snd-bass"></strong><i class="fas fa-chevron-down" aria-hidden="true"></i>
+                </button>
+            </div>
+        </article>
+
+        {# Strumento: Nessuno / Pad / Piano e suono. #}
+        <article class="bd-strip" data-strip="inst">
+            <header class="bd-strip-head"><i class="fas fa-layer-group" aria-hidden="true"></i><h3>{{ t('band.strumento') }}</h3></header>
+            <div class="bd-vol" data-vol="inst">
+                <i class="fas fa-volume-up" aria-hidden="true"></i>
+                <input type="range" min="0" max="127" step="1" value="100" aria-label="{{ t('band.volume') }}: {{ t('band.strumento') }}" title="{{ t('band.volume_spiega') }}">
+                <output>100</output>
+            </div>
+            <div id="bd-inst" class="bd-chips bd-chips-fill" role="group" aria-label="{{ t('band.strumento') }}"></div>
+            <div class="bd-popwrap bd-sndwrap" data-part="inst">
+                <button type="button" class="bd-sndbtn" data-snd="inst" aria-haspopup="dialog" aria-expanded="false" aria-controls="bd-snd-pop">
+                    <i class="fas fa-wave-square" aria-hidden="true"></i><span class="bd-dd-k">{{ t('band.suono') }}</span><strong id="bd-snd-inst"></strong><i class="fas fa-chevron-down" aria-hidden="true"></i>
+                </button>
+            </div>
+        </article>
+
+        {# Risposta: interruttore, quando risponde, suono; quanto copia e ogni quante battute in popover. #}
+        <article class="bd-strip" data-strip="answer">
+            <header class="bd-strip-head"><i class="fas fa-comment-dots" aria-hidden="true"></i><h3>{{ t('band.risposta') }}</h3>
+                <div class="bd-popwrap bd-strip-gear">
+                    <button type="button" class="bd-gear" data-pop="bd-ans-pop" aria-haspopup="dialog" aria-expanded="false" aria-controls="bd-ans-pop" aria-label="{{ t('band.opzioni') }}" title="{{ t('band.opzioni') }}"><i class="fas fa-sliders-h" aria-hidden="true"></i></button>
+                    <div id="bd-ans-pop" class="bd-pop bd-pop-r" role="dialog" aria-label="{{ t('band.risposta') }}" hidden>
+                        <span class="bd-label">{{ t('band.risp_lunga') }}</span>
+                        <div id="bd-ans-len" class="bd-chips" role="group" aria-label="{{ t('band.risp_lunga') }}"></div>
+                        <div id="bd-ans-every-row" hidden>
+                            <span class="bd-label">{{ t('band.risp_ogni') }}</span>
+                            <div id="bd-ans-every" class="bd-chips" role="group" aria-label="{{ t('band.risp_ogni') }}"></div>
+                        </div>
+                        <label class="bd-label" for="bd-copy">{{ t('band.copia') }}</label>
+                        <input type="range" id="bd-copy" class="bd-range" min="0" max="100" step="1" value="50">
+                        <div class="bd-ends" aria-hidden="true"><span>{{ t('band.copia_inventa') }}</span><span>{{ t('band.copia_copia') }}</span></div>
+                    </div>
+                </div>
+            </header>
+            <div class="bd-vol" data-vol="answer">
+                <i class="fas fa-volume-up" aria-hidden="true"></i>
+                <input type="range" min="0" max="127" step="1" value="100" aria-label="{{ t('band.volume') }}: {{ t('band.risposta') }}" title="{{ t('band.volume_spiega') }}">
+                <output>100</output>
+            </div>
+            <button type="button" id="bd-answer" class="bd-switch" role="switch" aria-checked="false"><span class="bd-knob" aria-hidden="true"></span><span>{{ t('band.risposta_sw') }}</span></button>
+            <div id="bd-ans-mode" class="bd-chips bd-chips-fill" role="group" aria-label="{{ t('band.risp_quando') }}"></div>
+            <div id="bd-roll" class="bd-roll is-empty" role="img" aria-label="{{ t('band.rullo') }}"></div>
+            <div class="bd-popwrap bd-sndwrap" data-part="answer">
+                <button type="button" class="bd-sndbtn" data-snd="answer" aria-haspopup="dialog" aria-expanded="false" aria-controls="bd-snd-pop">
+                    <i class="fas fa-wave-square" aria-hidden="true"></i><span class="bd-dd-k">{{ t('band.suono') }}</span><strong id="bd-snd-answer"></strong><i class="fas fa-chevron-down" aria-hidden="true"></i>
+                </button>
+            </div>
+        </article>
+    </div>
+
+    <div class="bd-bar">
+        <button type="button" id="bd-rec" class="bd-optbtn bd-recbtn" role="switch" aria-checked="false" title="{{ t('band.rec_spiega') }}">
+            <span class="bd-recdot" aria-hidden="true"></span><span>{{ t('band.rec') }}</span>
+        </button>
+        <span id="bd-answering" class="bd-answering is-quiet"><i class="fas fa-comment-dots" aria-hidden="true"></i> {{ t('band.sta_rispondendo') }}</span>
+        <button type="button" id="bd-learn-btn" class="bd-optbtn bd-learnbtn" aria-pressed="false" hidden>
+            <i class="fas fa-link" aria-hidden="true"></i><span>{{ t('band.learn') }}</span>
+        </button>
+    </div>
+    <p id="bd-status" class="bd-status" role="status"></p>
+
+    {# Batterista: foglio dal basso (stretto) o riquadro ampio (largo), col pannello delle tracce (studio_drums.js). #}
+    <div id="bd-dr-back" class="bd-dr-back" hidden></div>
+    <div id="bd-dr-sheet" class="bd-dr-sheet" role="dialog" aria-modal="true" aria-labelledby="bd-dr-title" hidden>
+        <header class="bd-dr-top">
+            <i class="fas fa-drum" aria-hidden="true"></i>
+            <h3 id="bd-dr-title">{{ t('band.batterista') }}</h3>
+            <button type="button" id="bd-dr-close" class="bd-gear" aria-label="{{ t('live.chiudi') }}"><i class="fas fa-times" aria-hidden="true"></i></button>
+        </header>
+        <div class="bd-dr-body">
+            <div class="bd-dr-sound">
+                <button type="button" id="bd-dr-snd" class="bd-sndbtn" aria-haspopup="dialog">
+                    <i class="fas fa-wave-square" aria-hidden="true"></i><span class="bd-dd-k">{{ t('band.suono') }}</span><strong id="bd-dr-snd-name">—</strong><i class="fas fa-chevron-down" aria-hidden="true"></i>
+                </button>
+                <label id="bd-dr-kit-wrap" class="bd-dr-kit" hidden><span class="bd-dd-k">{{ t('matdrum.kit') }}</span><select id="bd-dr-kit" class="ms-select"></select></label>
+            </div>
+            <p id="bd-dr-status" class="bd-status" role="status"></p>
+            <div id="bd-dr-host"></div>
+        </div>
+    </div>
+
+    {# Scelta del suono (una sola, si sposta sotto il pulsante che la apre): Consigliati | SoundFont | Motori | Tracce. #}
+    <div id="bd-snd-pop" class="bd-pop bd-snd-pop" role="dialog" aria-label="{{ t('band.suono') }}" hidden>
+        <div class="bd-snd-head">
+            <div id="bd-snd-tabs" class="bd-snd-tabs" role="tablist" aria-label="{{ t('band.suono') }}"></div>
+            <button type="button" id="bd-snd-close" class="bd-gear" aria-label="{{ t('live.chiudi') }}"><i class="fas fa-times" aria-hidden="true"></i></button>
+        </div>
+        <input type="search" id="bd-snd-search" class="bd-snd-search" placeholder="{{ t('band.snd_cerca') }}" autocomplete="off" hidden>
+        <div id="bd-snd-list" class="bd-snd-list" role="listbox"></div>
+        <p id="bd-snd-note" class="bd-snd-note" role="status"></p>
+    </div>
+</div>
+<script src="/static/js/band.js" defer></script>

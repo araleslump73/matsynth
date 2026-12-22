@@ -23,6 +23,7 @@
     var tx = (isNode ? require('./i18n.js') : root.MatSynth.i18n).t;
     var P = isNode ? require('./fx_pedals.js') : root.MatSynth.fxPedals;
     var PC = isNode ? require('./peq_curve.js') : root.MatSynth.peqCurve;
+    var MB = isNode ? require('./meter_ballistics.js') : root.MatSynth.meterBallistics;
 
     // Parametri del riverbero (0..1 sul server, 0..100 sulla manopola): chiave, testo, colore.
     var REV = [['mix', 'live.rev_mix', '#6fb6ff'], ['decay', 'live.rev_durata', '#b794ff'], ['damp', 'live.rev_scuro', '#ff9f43'],
@@ -275,13 +276,17 @@
                 if (old) vizBox.replaceChild(svg, old); else vizBox.insertBefore(svg, vizBox.firstChild);
                 if (type === 'comp' || type === 'gate') paintGr(card.gr || 0);
             }
-            function paintGr(db) {                            // barra a destra: 0 dB = vuota, -24 dB = piena
-                card.gr = db;
+            function drawGrBar(frac) {                        // barra a destra: 0 = vuota, 1 (-24 dB) = piena
                 var bar = vizBox.querySelector('.fxv-gr');
-                if (bar) {
-                    var hh = Math.min(1, Math.max(0, -db / 24)) * 44;
-                    bar.setAttribute('height', String(Math.round(hh * 10) / 10));
-                }
+                if (bar) bar.setAttribute('height', String(Math.round(frac * 44 * 10) / 10));
+            }
+            // La riduzione arriva 5 volte al secondo: la barra sale e scende piano a ogni fotogramma (meter_ballistics.js).
+            var grBall = MB ? MB.create({ n: 1, rise: 0.05, fall: 0.25, holdMs: 0, holdFall: 1, draw: function (_i, level) { drawGrBar(level); } }) : null;
+            function paintGr(db, smooth) {
+                card.gr = db;
+                var frac = Math.min(1, Math.max(0, -db / 24));
+                if (smooth && grBall) grBall.push(0, frac);
+                else { if (grBall) grBall.reset(); drawGrBar(frac); }
                 if (grText) grText.textContent = db < -0.4 ? Math.round(db * 10) / 10 + ' dB' : '';
             }
             // Meter del compressore e del gate (api.meter, spinto ogni 200 ms) solo mentre la scheda e' in pagina, accesa e visibile.
@@ -294,7 +299,7 @@
                 if (!meterWanted()) { meterTimer = root.setTimeout(meterTick, 400); return; }     // in pausa: ricontrolla piano
                 opts.api.meter(card.id).then(function (gr) {
                     if (!meterOn) return;
-                    paintGr(typeof gr === 'number' ? gr : 0);
+                    paintGr(typeof gr === 'number' ? gr : 0, true);
                     meterTimer = root.setTimeout(meterTick, 100);
                 });
             }
@@ -303,7 +308,7 @@
                 if (want && !meterOn) { meterOn = true; meterTimer = root.setTimeout(meterTick, 0); }
                 else if (!want && meterOn) { meterOn = false; if (meterTimer) root.clearTimeout(meterTimer); meterTimer = null; paintGr(0); }
             }
-            card.stopPedal = function () { meterOn = false; if (meterTimer) root.clearTimeout(meterTimer); meterTimer = null; };
+            card.stopPedal = function () { meterOn = false; if (meterTimer) root.clearTimeout(meterTimer); meterTimer = null; if (grBall) grBall.destroy(); };
             coreUpdate = function (i, enabled) {
                 Object.keys(instSegs).forEach(function (k) {
                     var is = instSegs[k], cur = i[k] || is.def;

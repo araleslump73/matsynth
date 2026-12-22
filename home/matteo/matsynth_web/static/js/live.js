@@ -1215,9 +1215,16 @@
          * al rilascio. I livelli si chiedono solo con la vista visibile, la pagina in primo piano e il Master acceso. */
         var outEl = $('lv-out');
         var out = { m: { on: false, db: 0, limit: true }, available: true, busy: false, drag: false, poll: null, asking: false,
-                    hold: [{ v: METER_FLOOR, t: 0 }, { v: METER_FLOOR, t: 0 }], clipT: 0, lastTap: 0 };
+                    clipT: 0, lastTap: 0 };
         var outFader = $('lv-out-fader'), outVal = $('lv-out-val'), outPwr = $('lv-out-pwr'), outLim = $('lv-out-lim'), outGr = $('lv-out-gr');
         var outMeters = [$('lv-out-ml'), $('lv-out-mr')];
+        // I livelli arrivano 5 volte al secondo: salita, discesa e picco li fa la pagina a ogni fotogramma (meter_ballistics.js).
+        var outBall = MS.meterBallistics ? MS.meterBallistics.create({ n: 2, draw: function (i, level, hold) {
+            var el = outMeters[i];
+            if (!el) return;
+            el.style.setProperty('--m', level.toFixed(3));
+            el.style.setProperty('--h', hold.toFixed(3));
+        } }) : null;
         var outCoal = pp.createCoalescer(function (_key, db, meta) {
             api.request('POST', '/api/master', { db: db, save: !!(meta && meta.final) }).then(function (r) {
                 if (!r.ok) masterSay(pp.errorText(r), 'error');
@@ -1238,7 +1245,7 @@
             }
             setText(outVal, outText(m.db));
             outEl.style.setProperty('--boost', Math.max(0, Math.min(1, m.db / OUT_DEF.max)).toFixed(3));   // bagliore col volume alto
-            if (!m.on) { showMeter([METER_FLOOR, METER_FLOOR], 0); }
+            if (!m.on) { if (outBall) outBall.reset(); showMeter([METER_FLOOR, METER_FLOOR], 0); }
             outPoll();
         }
         function showMeter(peaks, gr) {
@@ -1246,10 +1253,8 @@
             peaks.forEach(function (db, i) {
                 var el = outMeters[i];
                 if (!el) return;
-                var hd = out.hold[i];
-                if (db >= hd.v || now - hd.t > 1500) { hd.v = db; hd.t = now; }
-                el.style.setProperty('--m', meterFraction(db).toFixed(3));
-                el.style.setProperty('--h', meterFraction(hd.v).toFixed(3));
+                if (outBall) outBall.push(i, meterFraction(db));
+                else { el.style.setProperty('--m', meterFraction(db).toFixed(3)); el.style.setProperty('--h', meterFraction(db).toFixed(3)); }
                 if (db > -0.3) out.clipT = now;
             });
             outEl.classList.toggle('is-clip', now - out.clipT < 1500);

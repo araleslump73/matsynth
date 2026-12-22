@@ -883,6 +883,8 @@ class MidiRouter:
         self._routes = tuple((None, ch) for ch in range(16))
         self._bootstrap_unsaved = False    # keyboard-main di bootstrap senza ingresso, non su disco (H1)
         self._recorder = None              # callable(parti, msg, t) della DAW
+        self._band_ctl = None              # callable(msg) -> bool: MIDI learn della band (True = messaggio consumato)
+        self._band = None                  # callable(msg): la band dal vivo ascolta la tastiera (band_player)
         self._live_gate = None             # udibilita' per parte (mute/solo DAW) applicata anche al monitor (D35)
         self._activity = bytearray(16)
         self._gnotes = []                  # note delle chitarre per il manico: (parte, nota, velocity, istante)
@@ -1432,6 +1434,16 @@ class MidiRouter:
     def set_recorder(self, fn):
         self._recorder = fn
 
+    def set_band_listener(self, fn):
+        """fn(msg) per ogni messaggio dalla tastiera (note, pedale...), nel thread del MIDI in ingresso: deve essere
+        brevissima. None la toglie."""
+        self._band = fn
+
+    def set_band_control(self, fn):
+        """fn(msg) -> bool, sempre agganciata (anche a band spenta): True = il messaggio e' un pedale/pad assegnato
+        alla band e non va inoltrato ne' suonato ne' registrato. Stesso thread e stessa leggerezza di set_band_listener."""
+        self._band_ctl = fn
+
     def set_live_gate(self, gate):
         """D35: stessa sequenza per parte del gate di playback (mute/solo della
         DAW), applicata anche al monitor live. Letta sotto il lock della porta in
@@ -1661,12 +1673,26 @@ class MidiRouter:
         if not self._strum.ring_end(t, note, gen, token):
             return
         gate, live = ctx
-        self.send_track(t, mido.Message('note_off', channel=self._routes[t][1], note=note, velocity=0), mutable=True,
-                        gate=gate, live=live, _raw=True)
+        msg = mido.Message('note_off', channel=self._routes[t][1], note=note, velocity=0)
+        self._tap(t, msg)
+        self.send_track(t, msg, mutable=True, gate=gate, live=live, _raw=True)
 
     def set_drum_style(self, fn):
         """`fn(istante monotonic) -> stile della batteria | None`: per il Ritmo "Segui la batteria"."""
         self._drum_style_fn = fn
+
+    def set_strum_tap(self, fn):
+        """`fn(parte, mido.Message)` per ogni nota che lo strum manda davvero (pennate e Ritmo), dal thread che la
+        manda, prima dell'invio: deve essere brevissima. La usa la band per registrare la chitarra nella jam. None la toglie."""
+        self._strum_tap = fn
+
+    def _tap(self, t, msg):
+        tap = getattr(self, '_strum_tap', None)
+        if tap is not None:
+            try:
+                tap(t, msg)
+            except Exception as e:                 # chi ascolta non deve mai fermare lo strum
+                print(f'[Router] strum tap: {e}')
 
     def _rhythm(self, t):
         """Il Ritmo della parte `t` (strum.Rhythm) o None."""
@@ -1731,6 +1757,7 @@ class MidiRouter:
             msg = mido.Message('control_change', channel=ch, control=-note, value=vel)
         else:
             msg = mido.Message('note_on' if vel else 'note_off', channel=ch, note=note, velocity=vel)
+            self._tap(t, msg)
         self.send_track(t, msg, mutable=True, gate=gate, live=live, _raw=True)
 
     def _rhythm_tick(self, t, token):
@@ -1785,11 +1812,13 @@ class MidiRouter:
             return
         gate, live = ctx
         ch = self._routes[t][1]
-        self.send_track(t, mido.Message('note_on', channel=ch, note=note, velocity=vel), mutable=True,
-                        gate=gate, live=live, _raw=True)
+        msg = mido.Message('note_on', channel=ch, note=note, velocity=vel)
+        self._tap(t, msg)
+        self.send_track(t, msg, mutable=True, gate=gate, live=live, _raw=True)
         if close:
-            self.send_track(t, mido.Message('note_off', channel=ch, note=note, velocity=0), mutable=True,
-                            gate=gate, live=live, _raw=True)
+            msg = mido.Message('note_off', channel=ch, note=note, velocity=0)
+            self._tap(t, msg)
+            self.send_track(t, msg, mutable=True, gate=gate, live=live, _raw=True)
 
     def send_internal(self, msg):
         """Invio alla destinazione interna (click): nessun fallback esterno."""
@@ -2012,7 +2041,13 @@ class MidiRouter:
             try:
                 if ip.closed or msg.type not in _CHANNEL_TYPES:
                     return
+                ctl = self._band_ctl
+                if ctl is not None and ctl(msg):
+                    return                          # pedale/pad della band: non suona e non arriva alla band
                 now = time.time()
+                band = self._band
+                if band is not None:
+                    band(msg)                       # solo una coda e una sveglia (BandPlayer.on_input)
                 ch = msg.channel
                 gate = self._live_gate
                 if self._xf and msg.type == 'control_change':

@@ -209,3 +209,62 @@ test('selezione multipla: items e tracks sopravvivono a setSelection e alle revi
     s.setSelection({ kind: 'track', track: 2, tracks: [2] });
     assert.equal(s.get('selection').tracks, undefined);
 });
+
+// ── Orologio con l'ora del Pi (`pm`): il ritardo di rete non muove il cursore ────────────────────────────────
+function simulate(opts) {
+    // Il Pi suona dal secondo `start`; manda un tick ogni 250 ms con `pm` = suo orologio; la rete li ritarda.
+    let now = 0, seed = opts.seed || 7;
+    const rnd = () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
+    const s = createState({ now: () => now });
+    const piOffset = 123456;                               // l'orologio del Pi non c'entra con quello della pagina
+    const truth = ms => opts.start + ms / 1000;            // posizione vera a `ms` dall'avvio (senza loop)
+    const wrap = p => (opts.loop && p >= opts.loop[1]) ? opts.loop[0] + (p - opts.loop[1]) % (opts.loop[1] - opts.loop[0]) : p;
+    const inbox = [];
+    let worst = 0, back = 0, jumps = 0, prev = null, prevTrue = null;
+    for (now = 0; now <= opts.ms; now += 4) {
+        if (now % 250 === 0) {
+            const delay = opts.base + rnd() * opts.jitter;
+            inbox.push({ at: now + delay, tick: Object.assign({ t: wrap(truth(now)), pm: (now + piOffset) / 1000, is_playing: true }, opts.loop ? { loop: opts.loop } : {}) });
+        }
+        while (inbox.length && inbox[0].at <= now) s.ingestTick(inbox.shift().tick);
+        inbox.sort((a, b) => a.at - b.at);
+        if (now % 16 === 0 && s.get('clock').playing) {
+            const p = s.clockNow(), tr = wrap(truth(now));
+            if (now > 2000) {
+                let d = p - tr;
+                if (opts.loop) { const L = opts.loop[1] - opts.loop[0]; d = ((d % L) + L + L / 2) % L - L / 2; }
+                worst = Math.max(worst, Math.abs(d));
+                if (prev !== null && p < prev - 0.001 && !(opts.loop && prev - p > 1)) back++;     // il giro del loop e' un salto indietro lungo il giro
+                if (prev !== null && Math.abs(p - prev) > 0.05 && !(opts.loop && prev - p > 1)) jumps++;
+            }
+            prev = p; prevTrue = tr;
+        }
+    }
+    return { worst, back, jumps };
+}
+
+test('orologio con pm: ritardi di rete casuali 5-125 ms non fanno saltare ne tornare indietro il cursore', () => {
+    const r = simulate({ start: 10, ms: 30000, base: 5, jitter: 120 });
+    assert.equal(r.back, 0);
+    assert.equal(r.jumps, 0);
+    assert.ok(r.worst < 0.05, 'scarto massimo dalla posizione vera (resta indietro del ritardo minimo): ' + r.worst);
+});
+
+test('orologio con pm: giro del loop senza sforare ne fermarsi', () => {
+    const r = simulate({ start: 3, ms: 30000, base: 5, jitter: 100, loop: [2, 6] });
+    assert.equal(r.back, 0);
+    assert.ok(r.worst < 0.06, 'scarto massimo: ' + r.worst);
+});
+
+test('orologio con pm: spostamento grande = salto, tick senza pm = comportamento di prima', () => {
+    let now = 0;
+    const s = createState({ now: () => now });
+    s.ingestTick({ t: 5, pm: 100, is_playing: true });
+    now = 250; s.ingestTick({ t: 5.25, pm: 100.25, is_playing: true });
+    now = 500; s.ingestTick({ t: 1, pm: 100.5, is_playing: true });     // il Pi e' stato spostato
+    assert.ok(Math.abs(s.clockNow() - 1) < 0.01);
+    const k = s.createSkew();
+    assert.equal(k.at(10, 1000), 10000 + (1000 - 10000));              // un solo campione: vale il suo arrivo
+    assert.equal(k.at(10.25, 1300), 10000 + (1000 - 10000) + 250);     // 50 ms di ritardo in piu': non conta
+    assert.equal(s.nextClock({ pos: 1, at: 0, playing: true }, 1.05, true, 0).jump, true);
+});

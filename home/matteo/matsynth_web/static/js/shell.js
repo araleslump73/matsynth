@@ -15,12 +15,13 @@
     var doc = root.document;
     var api = MS.api, state = MS.state, units = MS.units, partPanel = MS.partPanel, library = MS.library;
 
-    var VIEWS = ['live', 'studio', 'editor'];
+    var VIEWS = ['live', 'band', 'studio', 'editor'];
     // Il Mixer e' dentro Suona dal 2026-12-15: i vecchi link (#mixer, prefs.lastView) aprono Suona sulla Console.
     var ALIAS = { mixer: 'live' };
     // Pagine di navigazione (tutte allo stesso livello): tre stanno nella vista 'live' (Suona con la Console del mixer, Patchbay, Mappa),
     // Studio e' la vista 'studio'. body[data-page] pilota cosa si vede (style.css) e 'matsynth:pagechange' avvisa mixer e patchbay.
     var LIVE_PAGES = ['suona', 'patch', 'map'];
+    // Band e' una vista a pagina intera (view-band, band.js): la scheda e' allo stesso livello delle altre.
     var currentPage = 'suona';
     // Vista predefinita: Suona (ui-live l'ha resa operativa). Una vista scelta in precedenza (prefs.lastView) o
     // l'hash dell'URL hanno la precedenza.
@@ -61,9 +62,9 @@
         return true;
     }
 
-    var NAV_ICON = { suona: 'fa-music', patch: 'fa-project-diagram', map: 'fa-route', studio: 'fa-sliders-h' };
+    var NAV_ICON = { suona: 'fa-music', band: 'fa-drum', patch: 'fa-project-diagram', map: 'fa-route', studio: 'fa-sliders-h' };
     function applyPage(view) {
-        var page = view === 'live' ? currentPage : 'studio';   // l'editor e' una sottovista di Studio
+        var page = view === 'live' ? currentPage : view === 'band' ? 'band' : 'studio';   // l'editor e' una sottovista di Studio
         var changed = doc.body.getAttribute('data-page') !== page;
         doc.body.setAttribute('data-page', page);
         var buttons = doc.querySelectorAll('[data-page-target]');
@@ -82,17 +83,28 @@
     /* ── Ordine delle schede (Suona, Patchbay, Mappa, Studio) ────────────────────────────────────────────
      * Tieni premuto una scheda e trascinala (col mouse basta trascinare); da tastiera Alt + frecce.
      * L'ordine e' una preferenza di questo browser: tablet e PC possono averlo diverso. */
-    var NAV_DEFAULT = ['suona', 'patch', 'map', 'studio'];
+    var NAV_DEFAULT = ['suona', 'band', 'patch', 'map', 'studio'];
+    // Ordine salvato + schede nuove: le mancanti entrano dopo la scheda che le precede nell'ordine predefinito
+    // (Band dopo Suona, anche se l'ordine vecchio non la conosceva); gli id sconosciuti o doppi cadono.
+    function mergeNavOrder(saved, defaults) {
+        var seen = {}, out = [];
+        (Array.isArray(saved) ? saved : []).forEach(function (id) { if (defaults.indexOf(id) >= 0 && !seen[id]) { seen[id] = true; out.push(id); } });
+        defaults.forEach(function (id, i) {
+            if (seen[id]) return;
+            var at = -1;
+            for (var j = i - 1; j >= 0 && at < 0; j--) at = out.indexOf(defaults[j]);
+            out.splice(at + 1, 0, id);
+            seen[id] = true;
+        });
+        return out;
+    }
     function navList() { return $('ms-nav-list'); }
     function navButtons() { var l = navList(); return l ? [].slice.call(l.querySelectorAll('.ms-nav-btn[data-page-target]')) : []; }
     function navOrderNow() { return navButtons().map(function (b) { return b.getAttribute('data-page-target'); }); }
     function savedNavOrder() {
         var v = state ? state.getPref('navOrder', null) : null;
         if (!Array.isArray(v)) return NAV_DEFAULT.slice();
-        var seen = {}, out = [];
-        v.forEach(function (id) { if (NAV_DEFAULT.indexOf(id) >= 0 && !seen[id]) { seen[id] = true; out.push(id); } });
-        NAV_DEFAULT.forEach(function (id) { if (!seen[id]) out.push(id); });     // schede nuove o mancanti in coda
-        return out;
+        return mergeNavOrder(v, NAV_DEFAULT);
     }
     function applyNavOrder(order) {
         var l = navList(), hint = l && l.querySelector('.ms-nav-hint');
@@ -212,7 +224,7 @@
 
     // Apre una pagina: Suona, Console, Patchbay, Mappa (vista live) o Studio.
     function showPage(page) {
-        if (page === 'studio') return showView('studio');
+        if (page === 'studio' || page === 'band') return showView(page);
         if (LIVE_PAGES.indexOf(page) < 0) return false;
         currentPage = page;
         if (state) state.setPref('lastPage', page);

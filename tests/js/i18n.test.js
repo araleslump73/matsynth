@@ -58,7 +58,7 @@ test('it.json e en.json: stesse chiavi e stessi segnaposto', () => {
 });
 
 test('ogni chiave usata nel codice e nei template esiste, e ogni chiave del file e usata', () => {
-    const TPLS = ['templates/index.html', 'templates/partials/live.html', 'templates/partials/studio.html',
+    const TPLS = ['templates/index.html', 'templates/partials/live.html', 'templates/partials/band.html', 'templates/partials/studio.html',
         'templates/partials/editor.html', 'templates/partials/settings.html'];
     const sources = jsFiles.map(f => code(read('static/js/' + f))).concat(TPLS.map(f => read(f)));
     const all = sources.join('\n');
@@ -73,7 +73,7 @@ test('ogni chiave usata nel codice e nei template esiste, e ogni chiave del file
     const base = (k) => k.replace(/\.(one|other)$/, '');
     // amsynth_panel.js compone le chiavi ('amsynth.g_' + gruppo, 'amsynth.c_' + comando): non compaiono per intero
     // e studio_drums.js le scritte del pad ('drummer.lab.' + gradino, 'drummer.pezzo_' + pezzo, 'drummer.backbeat_' + lane)
-    const composed = /^amsynth\.[gc]_|^drummer\.(lab\.|pezzo_|backbeat_)/;
+    const composed = /^amsynth\.[gc]_|^drummer\.(lab\.|pezzo_|backbeat_)|^band\.snd_(?!default$|cons$|sf$|motori$|tracce$|non_disp$|vuoto$|traccia_n$|cerca$)/;
     const unused = Object.keys(IT).filter(k => !composed.test(k) && !all.includes("'" + base(k) + "'"));
     assert.deepEqual(unused, [], 'chiavi in it.json che nessuno usa');
 });
@@ -87,7 +87,7 @@ test('nessun testo italiano rimasto nel codice (lettere accentate nelle stringhe
             if (/[àèéìòùÀÈÉ]/.test(t) && /\s/.test(t)) offenders.push(f + ': ' + t.slice(0, 80));
         }
     }
-    const tpls = ['templates/index.html', 'templates/partials/live.html', 'templates/partials/studio.html',
+    const tpls = ['templates/index.html', 'templates/partials/live.html', 'templates/partials/band.html', 'templates/partials/studio.html',
         'templates/partials/editor.html', 'templates/partials/settings.html'];
     for (const f of tpls) {
         const html = read(f).replace(/\{#[\s\S]*?#\}/g, '').replace(/<!--[\s\S]*?-->/g, '').replace(/\{\{[\s\S]*?\}\}/g, '');
@@ -99,7 +99,7 @@ test('nessun testo italiano rimasto nel codice (lettere accentate nelle stringhe
 
 test('i template non hanno testi scritti a mano fuori da {{ t() }}', () => {
     // Testo visibile tra i tag con almeno 3 lettere consecutive: deve essere un'espressione Jinja.
-    const tpls = ['templates/index.html', 'templates/partials/live.html', 'templates/partials/studio.html',
+    const tpls = ['templates/index.html', 'templates/partials/live.html', 'templates/partials/band.html', 'templates/partials/studio.html',
         'templates/partials/editor.html', 'templates/partials/settings.html'];
     const offenders = [];
     for (const f of tpls) {

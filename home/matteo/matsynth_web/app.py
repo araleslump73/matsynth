@@ -37,6 +37,7 @@ import re
 import shutil
 import mido
 import audio_cards
+import band_learn
 import engines
 import audio_export
 import beat_click
@@ -1020,7 +1021,8 @@ def _send_part_cc(chan, cc, val):
     if str(cc) in midi_router.CC_KEYS:
         parts = [chan] + router.cc_siblings(chan, cc)    # es. il volume dell'organo, uno per i tre manuali
         for t in parts:
-            save_part_debounced(t)
+            if not _band_part_cc(t, cc, val):        # parte in prestito alla band: niente stato su disco
+                save_part_debounced(t)
         notify_parts_changed(parts)
     return delivery
 
@@ -1877,6 +1879,1003 @@ def api_fx_load():
     if r is None:
         return jsonify({'ok': False})
     return jsonify(ok(cpu=r[0], xruns=r[1]))
+
+# Prova della band dal vivo DENTRO l'app (fase A): suona muta (invii finti) su accordi finti, mentre Flask, router e
+# meter girano davvero, e riporta scarti, CPU, RAM e xrun. POST avvia (una alla volta), GET legge l'esito.
+_band_bench = {'running': False, 'result': None}
+
+
+def _band_bench_run(seconds, bpm, style):
+    def rss_kb():
+        with open('/proc/self/status') as f:
+            return next((int(l.split()[1]) for l in f if l.startswith('VmRSS:')), 0)
+    try:
+        rss0 = rss_kb()
+        import band_diag
+        load0 = fx_link.query_load()
+        cpu0 = time.process_time()
+        wall0 = time.monotonic()
+        st = band_diag.run_band(seconds, bpm, style)
+        st['app_cpu_pct'] = round((time.process_time() - cpu0) / (time.monotonic() - wall0) * 100.0, 2)
+        load1 = fx_link.query_load()
+        st['xruns'] = None if load0 is None or load1 is None else load1[1] - load0[1]
+        st['ram_mb'] = round((rss_kb() - rss0) / 1024.0, 1)
+        _band_bench['result'] = st
+    except Exception as e:
+        _band_bench['result'] = {'error': repr(e)}
+    finally:
+        _band_bench['running'] = False
+
+
+@app.route('/api/band/bench', methods=['GET', 'POST'])
+def api_band_bench():
+    if request.method == 'GET':
+        return jsonify(ok(**_band_bench))
+    if _band_bench['running']:
+        return _respond(err('OPERATION_IN_PROGRESS', 'prova gia\' in corso'))
+    body = request.get_json(silent=True) or {}
+    seconds = max(5.0, min(1800.0, float(body.get('seconds', 60))))
+    _band_bench.update(running=True, result=None)
+    threading.Thread(target=_band_bench_run, daemon=True,
+                     args=(seconds, float(body.get('bpm', 110)), str(body.get('style', 'rock')))).start()
+    return jsonify(ok(running=True, seconds=seconds))
+
+
+# Band dal vivo (pannello Band in Suona): la tastiera comanda, batteria sulla parte 10 (com'e' impostata), basso GM
+# su una parte interna libera, col suo programma rimesso a posto allo stop. Facoltativi: un terzo strumento (pad
+# archi, piano o chitarra col Ritmo dello strum, comper.py) e la risposta alle frasi (flauto, phrase_answer.py), ognuno su una sua parte interna
+# libera, con programma messo e rimesso. Suona solo a trasporto fermo: Play e Record la spengono. Tempo e metro sono
+# quelli della barra di trasporto (_band_transport); le altre impostazioni restano in memoria finche' l'app gira.
+BAND_BASS_PROGRAM = 33                         # GM Fingered Bass
+BAND_ANSWER_PROGRAM = 4                        # GM Electric Piano 1 (la risposta alle frasi: taglia sopra pad e basso)
+_PART_KEYS = ('bass', 'inst', 'answer')
+_band_live = {'bp': None, 'ended': False, **{k: None for k in _PART_KEYS}, **{k + '_restore': None for k in _PART_KEYS}}
+_band_cfg = {'style': 'rock', 'listen': 0.5, 'auto_stop': False, 'follow_stops': False,
+             'bass_style': 'root5', 'instrument': None, 'answer': False, 'answer_copy': 0.5, 'answer_mode': 'pause',
+             'answer_every': 2, 'record': False, 'drum_mode': 'follow',
+             'start': 'chord',                 # avvio: 'chord' (al primo accordo) | 'count' (battuta di conteggio)
+             'answer_len': 0,                  # quarti delle risposte: 0 = come la frase, 2, 4, 8
+             'volumes': {k: None for k in _PART_KEYS},  # volume (CC7) per parte: None = quello della parte com'e'
+             'drums': {},                      # scelte sul batterista (_BAND_DRUM_*): solo quelle fatte
+             'sounds': {k: None for k in _PART_KEYS}}   # suono per parte: None = predefinito, o spec (_band_sound_check)
+_band_jam = {'result': None}                   # esito dell'ultima "Registra la jam" (per il pannello)
+_band_section = 'verse'                        # sezione scelta (si ricorda anche a band spenta: da li' riparte)
+_band_lock = threading.Lock()
+_band_busy = threading.local()                 # .on: questo thread sta gia' cambiando la band (niente riavvii annidati)
+
+
+# Le opzioni del batterista delle tracce che valgono anche dal vivo (niente blocca/entrata/intro/finale/segui).
+_BAND_DRUM_UNIT = ('complexity', 'loudness', 'fill', 'ghosts', 'rolls', 'swing', 'humanizer', 'dynamics',
+                   'cymbals') + tuple(drummer.VOLUME_PARTS)
+BAND_DRUM_COMPLEXITY = 0.6
+
+
+def _band_drum_patch(cur, patch):
+    """`cur` (scelte fatte) con la modifica `patch`: null = torna al valore di base. -> (scelte, None) | (None, campo)."""
+    if not isinstance(patch, dict):
+        return None, 'drums'
+    out = dict(cur, kit=dict(cur.get('kit') or {}))
+    for k, v in patch.items():
+        if v is None:
+            out.pop(k, None)
+        elif k in _BAND_DRUM_UNIT:
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0.0 <= v <= 1.0:
+                return None, f'drums.{k}'
+            out[k] = round(float(v), 4)
+        elif k == 'drummer' and v in tuple(drummer.DRUMMERS) or k == 'pace' and v in drummer.PACES:
+            out[k] = v
+        elif k == 'kit' and isinstance(v, dict) and all(p in drummer.KIT_PARTS and isinstance(on, bool)
+                                                        for p, on in v.items()):
+            out['kit'] = dict(out.get('kit') or {}, **v)
+        else:
+            return None, f'drums.{k}'
+    if not out.get('kit'):
+        out.pop('kit', None)
+    return out, None
+
+
+def _band_drum_settings():
+    """Le impostazioni del batterista della band: stile + scelte fatte, il resto ai valori di base."""
+    return dict({'complexity': BAND_DRUM_COMPLEXITY}, **_band_cfg['drums'], style=_band_cfg['style'])
+
+
+def _band_drum_view():
+    s = drummer.normalize_settings(_band_drum_settings())
+    return {k: s[k] for k in ('style', 'drummer', 'pace', 'kit') + _BAND_DRUM_UNIT}
+
+
+def _band_transport():
+    """Tempo e metro come li mostra la barra di trasporto: quelli in vigore alla testina."""
+    pos = daw.timeline_position
+    m = daw.meter_map.meter_at(daw.tempo.s2b(pos))
+    return {'bpm': round(float(daw.tempo.bpm_at_seconds(pos)), 1), 'num': m.num, 'den': m.den,
+            'groups': list(m.groups) if m.groups else None}
+
+
+def _band_off_tempo(bp):
+    """La band accesa suona un tempo o un metro diversi da quelli della barra?"""
+    t = _band_transport()
+    return (bp.bpm, bp.num, bp.den, list(bp.groups) if bp.groups else None) != (t['bpm'], t['num'], t['den'], t['groups'])
+
+
+def _band_follow_transport():
+    """BPM o metro cambiati dalla barra a band accesa: riparte col tempo nuovo (aspetta di nuovo il primo accordo)."""
+    bp = _band_live['bp']
+    if bp is None or getattr(_band_busy, 'on', False) or daw.is_playing or daw.is_recording or not _band_off_tempo(bp):
+        return
+    _band_busy.on = True
+    try:
+        _band_live_stop()
+        bad = _band_live_start()
+        if bad:                                    # es. un metro che il batterista non suona: resta spenta
+            print(f'[Band] tempo nuovo: {bad}', flush=True)
+    finally:
+        _band_busy.on = False
+
+
+def _on_daw_state():
+    _fx_resync_tempo()
+    _band_follow_transport()
+
+
+daw.on_state_change = _on_daw_state
+
+
+def _band_free_part(taken=()):
+    """Prima parte interna libera (non la batteria, non in uso nel DAW, non gia' presa dalla band)."""
+    active = set(daw.active_tracks())
+    parts = router.get_parts()
+    for t in range(1, 16):
+        if t != 9 and t not in taken and t not in active and parts[t]['destination']['kind'] == 'internal':
+            return t
+    return None
+
+
+def _band_bass_part():
+    return _band_free_part()
+
+
+def _band_part_cc(t, cc, val):
+    """Un controllo mosso (da qualunque pagina) sulla parte `t`: se e' in prestito alla band ne ricorda il volume.
+    -> True se la parte e' temporanea e non va salvata; se intanto e' diventata una traccia (jam) si salva e il
+    volume resta anche quando la band la rimette."""
+    key = next((k for k in _PART_KEYS if _band_live[k] == t), None)
+    if key is None:
+        return False
+    if str(cc) == '7':
+        _band_cfg['volumes'][key] = val
+    if not daw.track_active[t]:
+        return True
+    restore = _band_live[key + '_restore']
+    if restore is not None:
+        restore['cc'][str(cc)] = val
+    return False
+
+
+def _band_volumes():
+    """Volume 0-127 di ogni striscia: lo stesso CC7 del fader della traccia (batteria = traccia 10)."""
+    out = {'drums': router.get_part(9)['cc'].get('7', 100)}
+    for k in _PART_KEYS:
+        t, v = _band_live[k], _band_cfg['volumes'][k]
+        out[k] = router.get_part(t)['cc'].get('7', 100) if t is not None else 100 if v is None else v
+    return out
+
+
+def _band_taken():
+    return {t for t in (_band_live[k] for k in _PART_KEYS) if t is not None}
+
+
+# Suoni della band. Spec: {'kind':'gm','bank','program'} (SoundFont, parte interna) | {'kind':'track','track'} (copia
+# destinazione + suono della parte di quella traccia, adesso) | {'kind':'engine','alias'} (motore nostro). None =
+# predefinito: basso GM 33, risposta BAND_ANSWER_PROGRAM, pad/piano come comper.PROGRAMS.
+BAND_SOUND_ENGINES = {'mug73': 'Mug-73', 'epiano': 'Piano elettrico', 'solina': 'Solina', 'dx7': 'DX7',
+                      'amsynth': 'Amsynth'}
+# (id, programma GM, nome inglese): label i18n = band.snd_<id>
+_BAND_SOUND_PRESETS = {
+    'answer': [('piano', 0, 'Acoustic Piano'), ('epiano', 4, 'Electric Piano'), ('epiano2', 5, 'Electric Piano 2'),
+               ('vibes', 11, 'Vibraphone'), ('guitar_nylon', 24, 'Nylon Guitar'), ('sax', 65, 'Alto Sax'),
+               ('flute', 73, 'Flute'), ('synth_brass', 62, 'Synth Brass'), ('lead_square', 80, 'Square Lead'),
+               ('lead_saw', 81, 'Saw Lead')],
+    'inst': [('strings', 48, 'Strings'), ('slow_strings', 49, 'Slow Strings'), ('warm_pad', 89, 'Warm Pad'),
+             ('choir', 52, 'Choir'), ('organ', 16, 'Drawbar Organ'), ('organ_church', 19, 'Church Organ'),
+             ('piano', 0, 'Acoustic Piano'), ('epiano', 4, 'Electric Piano'), ('epiano2', 5, 'Electric Piano 2'),
+             ('guitar_steel', 25, 'Steel Guitar'), ('guitar_clean', 27, 'Clean Guitar'), ('guitar_nylon', 24, 'Nylon Guitar')],
+    'bass': [('bass_upright', 32, 'Upright Bass'), ('bass_finger', 33, 'Finger Bass'), ('bass_pick', 34, 'Pick Bass'),
+             ('bass_fretless', 35, 'Fretless Bass'), ('bass_slap', 36, 'Slap Bass'), ('bass_synth', 38, 'Synth Bass'),
+             ('bass_synth2', 39, 'Synth Bass 2')],
+}
+_BAND_NO_SOUND_ENGINES = ('organ', 'matdrum')   # canali/strumenti che non fanno da "voce" per una parte della band
+
+
+def _band_default_spec(key):
+    import comper
+    if key == 'bass':
+        prog = BAND_BASS_PROGRAM
+    elif key == 'answer':
+        prog = BAND_ANSWER_PROGRAM
+    elif _band_cfg['instrument'] == 'guitar':      # Steel acustica o Clean elettrica secondo lo stile della batteria
+        prog = comper.guitar_program(_band_cfg['style'])
+    else:
+        prog = comper.PROGRAMS[_band_cfg['instrument'] or 'pad']
+    return {'kind': 'gm', 'bank': 0, 'program': prog}
+
+
+def _band_guitar_cc(part):
+    """La chitarra della band: sulla parte (se suona una chitarra) lo strum alternato col Ritmo "Segui la batteria" e
+    l'accordo da chitarra. E' nella parte presa dalla band: al rilascio torna la parte com'era (cc compresi). Con un
+    suono che non e' una chitarra niente strum: la parte suona l'accordo tenuto, come un pad."""
+    import strum
+    if not strum.is_any_guitar(part):
+        return part
+    cc = dict(part.get('cc') or {})
+    cc[strum.STRUM_KEY] = strum.STEPS['alternate']
+    cc[strum_styles.STYLE_KEY] = strum_styles.value_of('drums')
+    cc[strum.VOICING_KEY] = 127
+    for k in (strum.KEY_OF['sync'], strum.PACE_KEY):   # niente fasce del vecchio Ripeti, andatura normale
+        cc.pop(k, None)
+    part = dict(part)
+    part['cc'] = cc
+    return part
+
+
+def _band_inst_strum():
+    """La parte dello strumento della band e' pennata dallo strum del router (chitarra col Ritmo)?"""
+    import strum
+    t = _band_live['inst']
+    if t is None or _band_cfg['instrument'] != 'guitar':
+        return False
+    return bool(strum.active_for(router.get_part(t), router._classical_strum()))
+
+
+def _band_sound_check(key, spec):
+    """Valida e normalizza una spec. -> (spec|None, errore|None); None = predefinito."""
+    field = f'sounds.{key}'
+    bad = lambda msg: (None, err('BAD_REQUEST', f'{field}: {msg}', {'field': field}))   # noqa: E731
+    ints = lambda v, lo, hi: isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi   # noqa: E731
+    if spec is None:
+        return None, None
+    if not isinstance(spec, dict):
+        return bad('null o oggetto atteso')
+    kind = spec.get('kind')
+    if kind == 'gm':
+        if not ints(spec.get('bank'), 0, 16383) or not ints(spec.get('program'), 0, 127):
+            return bad('bank 0-16383 e program 0-127 interi attesi')
+        return {'kind': 'gm', 'bank': spec['bank'], 'program': spec['program']}, None
+    if kind == 'track':
+        t = spec.get('track')
+        if not ints(t, 0, 15) or t == 9:
+            return bad('track: parte 0-15 (non la batteria)')
+        if not daw.track_active[t] or t in _band_taken():
+            return bad('track: traccia non attiva')
+        return {'kind': 'track', 'track': t}, None
+    if kind == 'engine':
+        alias = spec.get('alias')
+        if alias not in BAND_SOUND_ENGINES:
+            return bad('alias: ' + ', '.join(BAND_SOUND_ENGINES))
+        if alias not in ENGINES:
+            return None, err('ENGINE_UNAVAILABLE', f'Il motore {alias} non e\' installato', {'field': field, 'alias': alias},
+                             http=409)
+        return {'kind': 'engine', 'alias': alias}, None
+    return bad('kind: gm, track o engine')
+
+
+def _band_sound_part(key, t, orig, spec):
+    try:
+        new, bad = _band_sound_part_(key, t, orig, spec)
+        if new is not None and key == 'inst' and _band_cfg['instrument'] == 'guitar':
+            new = _band_guitar_cc(new)
+        if new is not None and _band_cfg['volumes'][key] is not None:
+            new['cc'] = dict(new['cc'], **{'7': _band_cfg['volumes'][key]})
+        return new, bad
+    except midi_router.RouterError as e:
+        return None, err('BAD_REQUEST', f'suono della band: {e.message}', {'field': f'sounds.{key}'})
+
+
+def _band_sound_part_(key, t, orig, spec):
+    """La parte `t` come la vuole la spec, partendo da `orig` (la parte com'era prima che la prendesse la band).
+    -> (parte, errore). Una traccia sparita nel frattempo ripiega sul predefinito."""
+    if spec is not None and spec['kind'] == 'track':
+        src = router.get_part(spec['track'])
+        if not daw.track_active[spec['track']] or spec['track'] in (t, 9):
+            spec = None
+        else:
+            return _band_copy_part(t, orig, src)
+    if spec is None:
+        spec = _band_default_spec(key)
+    if spec['kind'] == 'engine':
+        if spec['alias'] not in ENGINES:
+            return None, err('ENGINE_UNAVAILABLE', f"Il motore {spec['alias']} non e' installato",
+                             {'alias': spec['alias']}, http=409)
+        patch = {'destination': {'kind': 'external', 'device_alias': spec['alias'], 'channel': t}, 'monitor': True}
+    else:
+        patch = {'sound': {'bank': spec['bank'], 'program': spec['program'], 'name': None}}
+        if orig['destination']['kind'] != 'internal':
+            patch['destination'] = {'kind': 'internal', 'device_alias': None, 'channel': t}
+    new = midi_router.merge_part_patch(orig, patch)
+    if new['destination']['kind'] == 'internal':
+        _resolve_internal_preset(new, _soundfont_presets())
+        midi_router.reset_sound_controls(orig, new, patch)
+    return new, None
+
+
+def _band_copy_part(t, orig, src):
+    """Destinazione + suono della parte `src` sulla parte `t`: FluidSynth col canale di `t`, un motore condiviso."""
+    d = src['destination']
+    if d['kind'] == 'external':
+        if d['device_alias'] in _BAND_NO_SOUND_ENGINES or d['device_alias'] not in ENGINES:
+            return None, err('ENGINE_UNAVAILABLE', f"La traccia usa {d['device_alias']}, non adatto alla band",
+                             {'alias': d['device_alias']}, http=409)
+        dest = {'kind': 'external', 'device_alias': d['device_alias'], 'channel': t}
+    else:
+        dest = {'kind': 'internal', 'device_alias': None,
+                'channel': orig['destination']['channel'] if orig['destination']['kind'] == 'internal' else t}
+    new = midi_router.merge_part_patch(orig, {'destination': dest, 'monitor': True, 'sound': dict(src['sound']),
+                                              'cc': dict(src['cc'])})
+    return new, None
+
+
+def _band_part_put(t, old, new):
+    """Porta la parte `t` da `old` a `new` nel router (niente undo, niente save_part: e' temporaneo)."""
+    try:
+        router.apply_part(new, send='diff', force_sound=True)
+    except midi_router.RouterError as e:
+        print(f'[Band] suono della parte {t + 1}: {e}', flush=True)
+        return
+    if new['destination']['kind'] == 'internal' and new['sound'].get('program') is not None:
+        try:
+            router.send_track(t, mido.Message('program_change', program=new['sound']['program']))
+        except Exception as e:
+            print(f'[Band] program change: {e}', flush=True)
+    notify_parts_changed([t], sound_change=False)
+
+
+_BAND_NO_PART = {'bass': 'nessuna parte libera per il basso', 'inst': 'nessuna parte libera per il pad/piano/chitarra',
+                 'answer': 'nessuna parte libera per la risposta alle frasi'}
+
+
+def _band_part_take(key):
+    """Prende una parte libera per `key`, la salva intera e le da' il suono scelto. -> None, o errore."""
+    t = _band_free_part(_band_taken())
+    if t is None:
+        return err('TRACK_LIMIT', _BAND_NO_PART[key])
+    orig = router.get_part(t)
+    new, bad = _band_sound_part(key, t, orig, _band_cfg['sounds'][key])
+    if bad:
+        return bad
+    _band_live[key + '_restore'] = orig
+    _band_live[key] = t
+    _band_part_put(t, orig, new)
+    return None
+
+
+def _band_part_retune(key):
+    """Cambia il suono della parte gia' presa (sempre partendo dalla parte com'era). -> errore o None."""
+    t, orig = _band_live[key], _band_live[key + '_restore']
+    if t is None or orig is None:
+        return None
+    new, bad = _band_sound_part(key, t, orig, _band_cfg['sounds'][key])
+    if bad:
+        return bad
+    _band_part_put(t, router.get_part(t), new)
+    return None
+
+
+def _band_part_release(key):
+    t, restore = _band_live[key], _band_live[key + '_restore']
+    _band_live[key] = _band_live[key + '_restore'] = None
+    if t is not None and restore is not None:
+        try:
+            _band_part_put(t, router.get_part(t), restore)
+        except Exception as e:
+            print(f'[Band] ripristino parte: {e}', flush=True)
+
+
+def _band_strum_hooks(bp):
+    """Band accesa: lo strum delle chitarre segue la sua griglia e il suo batterista, e le pennate della chitarra della
+    band finiscono nella jam. None li toglie."""
+    daw.band_strum = bp
+    if hasattr(router, 'set_strum_tap'):
+        router.set_strum_tap(bp.strum_tap if bp is not None else None)
+
+
+def _band_live_stop():
+    jam = None
+    with _band_lock:
+        bp = _band_live['bp']
+        if bp is None:
+            return
+        router.set_band_listener(None)
+        bp.stop()
+        _band_strum_hooks(None)
+        if bp.instrument == 'guitar' and _band_live['inst'] is not None:
+            router.release_live_tracks([_band_live['inst']])   # Ritmo fermo e le sue corde spente, prima del rilascio
+        if bp.record:
+            jam = _band_jam_collect(bp)
+        for key in _PART_KEYS:
+            _band_part_release(key)
+        _band_live['bp'] = None
+    if jam is not None:                           # fuori dal thread che suona e dal lock della band
+        _band_jam_commit(jam)
+
+
+def _band_jam_flush():
+    """Prima di Play/Record: se la band sta registrando la jam, si ferma qui e la jam diventa tracce (il DAW la
+    rifiuterebbe a trasporto gia' partito)."""
+    if _band_live['bp'] is not None and _band_cfg['record']:
+        _band_live_stop()
+
+
+def _band_jam_collect(bp):
+    """Ritira il buffer di `bp` e ricorda quali parti suonavano (con la parte intera: destinazione e suono). Sotto
+    _band_lock."""
+    rec = bp.take_recording()
+    if rec is None:
+        return None
+    progs = {'drum': (9, None), 'keys': (None, None)}
+    for key in _PART_KEYS:
+        if _band_live[key] is not None:
+            progs[key] = (_band_live[key], router.get_part(_band_live[key]))
+    if 'inst' in progs and bp.instrument == 'guitar' and bp.inst_strum:
+        import strum                              # la jam ha gia' le pennate: sulla sua traccia lo strum resta spento
+        snap = copy.deepcopy(progs['inst'][1])
+        snap['cc'][strum.STRUM_KEY] = 0
+        progs['inst'] = (progs['inst'][0], snap)
+    return {'rec': rec, 'parts': progs}
+
+
+def _band_track_free(t):
+    return not daw.track_active[t] and not daw.tracks[t] and not daw.clips[t]
+
+
+def _band_jam_commit(jam):
+    """La jam registrata diventa tracce di Studio: UNA operazione, UN Annulla ("Registra la jam"). Destinazioni:
+    la batteria sulla traccia 10 (parte 9); basso/strumento/risposta sulla parte che la band usava, col suo
+    programma messo nella parte (e annullato dallo stesso Annulla); la tastiera sulla prima traccia armata ancora
+    vuota, altrimenti su una parte interna libera. Se la destinazione e' occupata: basso/strumento/risposta/
+    tastiera passano alla prima parte interna libera, la batteria (che vive solo sulla 10) non si registra e
+    l'esito lo dice. Beat 0 = primo accordo della band, a partire dal beat 0 del brano (non dal cursore).
+    L'esito e' in _band_jam['result']."""
+    import band_player
+    warnings, dest, used = [], {}, set()
+    t9, _ = jam['parts']['drum']
+    if _band_track_free(t9):
+        dest['drum'] = t9
+    else:
+        warnings.append('drum_busy')
+    used.add(t9)
+    for key in _PART_KEYS:
+        t = jam['parts'].get(key, (None, None))[0]
+        if t is None:
+            continue
+        if not _band_track_free(t):
+            t = _band_free_part(used | _band_taken() | {x for x in range(16) if not _band_track_free(x)})
+            warnings.append(f'{key}_moved')
+        if t is None:
+            warnings.append(f'{key}_skipped')
+            continue
+        dest[key] = t
+        used.add(t)
+    armed = [c for c in range(16) if daw.armed.get(c) and daw.track_active[c] and _band_track_free(c) and c not in used]
+    kt = armed[0] if armed else _band_free_part(used | _band_taken() | {x for x in range(16) if not _band_track_free(x)})
+    if kt is None:
+        warnings.append('keys_skipped')
+    else:
+        dest['keys'] = kt
+        used.add(kt)
+    result = {'ok': False, 'warnings': warnings, 'over': jam['rec']['over'], 'tracks': []}
+    try:
+        tracks = band_player.jam_tracks(jam['rec'], dest)
+        if not tracks:
+            result['error'] = 'EMPTY'
+        else:
+            before, sounds = {}, {}
+            for key in _PART_KEYS:
+                t, snap = jam['parts'].get(key, (None, None))
+                if key in dest and snap is not None:
+                    cur = router.get_part(dest[key])
+                    want = _band_jam_part(dest[key], cur, snap)
+                    if want is not None and (want['destination'], want['sound'], want['cc']) != \
+                            (cur['destination'], cur['sound'], cur['cc']):
+                        before[dest[key]] = cur
+                        sounds[dest[key]] = want
+            # BPM e metro restano quelli della barra: le note sono in battiti e li seguono
+            res = daw.add_jam(tracks, None, None, None, None, jam['rec']['bar_q'], before or None)
+            if res is None:
+                le = daw.last_error or {}
+                result['error'] = le.get('code', 'ERROR')
+            else:
+                result.update(ok=True, tracks=[{'channel': x['channel'], 'name': x['name']} for x in tracks],
+                              tempo_changed=res['tempo_changed'], revision=daw.revision)
+                _band_jam_sounds(sounds)
+    except Exception as e:                        # la jam non deve mai buttare giu' chi spegne la band
+        print(f'[Band] registra la jam: {e!r}', flush=True)
+        result['error'] = 'INTERNAL'
+    _band_jam['result'] = result
+
+
+def _band_jam_part(t, cur, snap):
+    """La parte `snap` (quella che suonava la band) portata sulla traccia `t` della jam; l'ingresso resta quello di
+    `t`. None se non e' valida."""
+    want = copy.deepcopy(snap)
+    want['part_id'] = t
+    want['input'] = cur['input']
+    d = want['destination']
+    if d['kind'] == 'internal':
+        d['channel'] = cur['destination']['channel'] if cur['destination']['kind'] == 'internal' else t
+    else:
+        d['channel'] = t
+    try:
+        midi_router.validate_part(want, t)
+    except midi_router.RouterError:
+        return None
+    return want
+
+
+def _band_jam_sounds(sounds):
+    """Il suono della band diventa quello della parte ({parte: parte intera})."""
+    done = []
+    for t, want in sounds.items():
+        try:
+            router.apply_part(want, send='diff', force_sound=True)
+            save_part(want)
+            done.append(t)
+        except (midi_router.RouterError, OSError) as e:
+            print(f'[Band] suono della jam sulla traccia {t + 1}: {e}', flush=True)
+        for key in _PART_KEYS:                     # parte ancora in mano alla band: al rilascio resta il suo suono
+            if _band_live[key] == t:
+                _band_live[key + '_restore'] = copy.deepcopy(want)
+    if done:
+        notify_parts_changed(done)
+
+
+def _band_live_start():
+    """-> errore (body, http) o None."""
+    import band_player
+    with _band_lock:
+        wanted = ['bass'] + (['inst'] if _band_cfg['instrument'] else []) + (['answer'] if _band_cfg['answer'] else [])
+        for key in wanted:
+            bad = _band_part_take(key)
+            if bad:
+                for k in _PART_KEYS:
+                    _band_part_release(k)
+                return bad
+        bp = band_player.BandPlayer(lambda t, m: router.send_track(t, m, live=True))
+        tr = _band_transport()
+        if drummer.drum_meter(tr['num'], tr['den'], tr['groups']) is None:
+            for k in _PART_KEYS:
+                _band_part_release(k)
+            return err('BAD_REQUEST', f"il batterista non suona in {tr['num']}/{tr['den']}", {'field': 'num'})
+        bp.configure(bpm=tr['bpm'], num=tr['num'], den=tr['den'], groups=tr['groups'],
+                     drum_track=9, bass_track=_band_live['bass'],
+                     drum_settings=_band_drum_settings(),
+                     section=_band_section if _band_section in ('intro', 'verse', 'chorus') else 'verse',
+                     listen=_band_cfg['listen'], auto_stop=_band_cfg['auto_stop'],
+                     follow_stops=_band_cfg['follow_stops'],
+                     bass_style=_band_cfg['bass_style'], instrument=_band_cfg['instrument'],
+                     inst_track=_band_live['inst'] if _band_live['inst'] is not None else 2,
+                     answer=_band_cfg['answer'], answer_copy=_band_cfg['answer_copy'],
+                     answer_mode=_band_cfg['answer_mode'], answer_every=_band_cfg['answer_every'],
+                     answer_track=_band_live['answer'] if _band_live['answer'] is not None else 3,
+                     record=_band_cfg['record'], drum_mode=_band_cfg['drum_mode'],
+                     start=_band_cfg['start'], answer_len=_band_cfg['answer_len'])
+        bp.set_inst_strum(_band_inst_strum())
+        _band_strum_hooks(bp)
+        bp.start()
+        router.set_band_listener(bp.on_input)
+        _band_live.update(bp=bp, ended=False)
+    return None
+
+
+def _band_live_apply(bp, old, cfg):
+    """Cambia a band accesa, senza riavviarla: stile del basso, strumento, risposta (parti e programmi compresi).
+    `old` = impostazioni di prima. -> errore o None."""
+    with _band_lock:
+        if bp is not _band_live['bp']:
+            return None
+        bp.set_listen(cfg['listen'])
+        bp.set_auto_stop(cfg['auto_stop'])
+        bp.set_follow_stops(cfg['follow_stops'])
+        if cfg['bass_style'] != old['bass_style']:
+            bp.set_bass_style(cfg['bass_style'])
+        if cfg['drums'] != old['drums']:
+            bp.set_drum_settings(_band_drum_settings())
+        if cfg['drum_mode'] != old['drum_mode']:
+            bp.set_drum_mode(cfg['drum_mode'])
+        if cfg['answer_len'] != old['answer_len']:          # vale dalla prossima risposta (start: solo all'accensione)
+            bp.set_answer(cfg['answer'], length=cfg['answer_len'])
+        inst = cfg['instrument']
+        if inst != old['instrument']:
+            was_gtr = old['instrument'] == 'guitar' and _band_live['inst'] is not None
+            if inst is None:
+                bp.set_instrument(None)
+                if was_gtr:
+                    router.release_live_tracks([_band_live['inst']])
+                _band_part_release('inst')
+            else:
+                if _band_live['inst'] is None:
+                    bad = _band_part_take('inst')
+                    if bad:
+                        _band_cfg['instrument'] = old['instrument']
+                        return bad
+                else:
+                    _band_part_retune('inst')      # il predefinito dipende dallo strumento (pad/piano/chitarra)
+                    if was_gtr:                    # suono gia' cambiato: Ritmo fermo e corde spente
+                        router.release_live_tracks([_band_live['inst']])
+                bp.set_inst_strum(_band_inst_strum())
+                bp.set_instrument(inst, _band_live['inst'])
+        if any(cfg[k] != old[k] for k in ('answer', 'answer_copy', 'answer_mode', 'answer_every')):
+            if not cfg['answer']:
+                bp.set_answer(False, cfg['answer_copy'], None, cfg['answer_mode'], cfg['answer_every'])
+                _band_part_release('answer')
+            else:
+                if _band_live['answer'] is None:
+                    bad = _band_part_take('answer')
+                    if bad:
+                        _band_cfg['answer'] = old['answer']
+                        return bad
+                bp.set_answer(True, cfg['answer_copy'], _band_live['answer'], cfg['answer_mode'], cfg['answer_every'])
+        for key in _PART_KEYS:                     # suono cambiato a band accesa: la parte gia' presa lo cambia subito
+            if cfg['sounds'][key] != old['sounds'][key] and _band_live[key] is not None:
+                gtr = key == 'inst' and bp.inst_strum
+                bad = _band_part_retune(key)
+                if bad:
+                    _band_cfg['sounds'][key] = old['sounds'][key]
+                    return bad
+                if key == 'inst':
+                    if gtr:                        # era pennata: le corde del Ritmo di prima si spengono
+                        router.release_live_tracks([_band_live['inst']])
+                    bp.set_inst_strum(_band_inst_strum())
+                    if cfg['instrument'] == 'guitar':
+                        bp.resync_instrument()     # lo strum ha dimenticato l'accordo: la band lo rimanda intero
+    return None
+
+
+def _band_record_toggle(bp, on):
+    """Registra la jam a band accesa: acceso parte un buffer nuovo, spento ritira quello che c'e' e lo converte
+    (la band continua a suonare)."""
+    if on:
+        bp.take_recording()
+        bp.set_record(True)
+        return
+    bp.set_record(False)
+    with _band_lock:
+        jam = _band_jam_collect(bp) if bp is _band_live['bp'] else None
+    if jam is not None:
+        _band_jam_commit(jam)
+
+
+def _band_inst_program_of(inst):
+    import comper
+    return comper.PROGRAMS[inst]
+
+
+def _band_sound_label(key):
+    """Testo breve del suono scelto per la parte `key`."""
+    spec = _band_cfg['sounds'][key] or _band_default_spec(key)
+    if spec['kind'] == 'engine':
+        return BAND_SOUND_ENGINES[spec['alias']]
+    if spec['kind'] == 'track':
+        return f"Traccia {spec['track'] + 1}"
+    for _id, prog, name in _BAND_SOUND_PRESETS[key]:
+        if spec['bank'] == 0 and spec['program'] == prog:
+            return name
+    name = _sf_catalog[1].get((spec['bank'], spec['program']))
+    return name[:32] if name else f"{spec['bank']}:{spec['program']}"
+
+
+def _band_state(with_stats=False):
+    global _band_section
+    bp = _band_live['bp']
+    if bp is not None and bp.ended:               # si e' fermata da sola (finale / niente da suonare): si chiude
+        _band_live_stop()
+        _band_live['ended'] = True
+        _band_section = 'verse'                    # la prossima volta riparte dalla strofa
+        bp = None
+    tr = _band_transport()
+    out = dict(on=bp is not None, bpm=tr['bpm'], style=_band_cfg['style'], bass_part=_band_live['bass'],
+               inst_part=_band_live['inst'], answer_part=_band_live['answer'], bass_style=_band_cfg['bass_style'],
+               instrument=_band_cfg['instrument'], answer=_band_cfg['answer'],
+               answer_copy=_band_cfg['answer_copy'], answer_mode=_band_cfg['answer_mode'],
+               answer_every=_band_cfg['answer_every'], answering=False,
+               num=tr['num'], den=tr['den'], groups=tr['groups'], listen=_band_cfg['listen'],
+               auto_stop=_band_cfg['auto_stop'], follow_stops=_band_cfg['follow_stops'], section=_band_section, section_pending=None,
+               ended=bool(_band_live.get('ended')), playing=bool(daw.is_playing or daw.is_recording),
+               record=_band_cfg['record'], jam=_band_jam['result'], drum_mode=_band_cfg['drum_mode'],
+               section_auto=False, volumes=_band_volumes(), sounds=copy.deepcopy(_band_cfg['sounds']),
+               start=_band_cfg['start'], answer_len=_band_cfg['answer_len'], answer_notes=[],
+               drums=_band_drum_view(), drum_overrides=copy.deepcopy(_band_cfg['drums']),
+               sound_labels={k: _band_sound_label(k) for k in _PART_KEYS})
+    if bp is not None:
+        out.update(bp.status())
+        # le scelte appena fatte valgono subito (il giocatore le applica un attimo dopo, dalla sua coda)
+        out.update({k: _band_cfg[k] for k in ('answer', 'answer_copy', 'answer_mode', 'answer_every', 'drum_mode',
+                                              'start', 'answer_len')})
+        if with_stats:
+            out['stats'] = bp.stats()
+    elif drummer.drum_meter(tr['num'], tr['den'], tr['groups']) is not None:
+        import bassist                             # spenta: i movimenti della battuta sono quelli del metro
+        out.update(bar_q=tr['num'] * 4.0 / tr['den'],
+                   pulses=bassist.beat_positions(tr['num'], tr['den'], tr['groups']))
+    return out
+
+
+def _band_meter(body):
+    """num/den/groups del corpo, per la barra di trasporto (solo metri che il batterista sa suonare).
+    -> (errore, None) | (None, (num, den, groups) o None)."""
+    if not ({'num', 'den', 'groups'} & set(body)):
+        return None, None
+    tr = _band_transport()
+    num, den = body.get('num', tr['num']), body.get('den', tr['den'])
+    groups = body['groups'] if 'groups' in body else (tr['groups'] if 'num' not in body and 'den' not in body else None)
+    ints = lambda v: isinstance(v, int) and not isinstance(v, bool)   # noqa: E731
+    if not (ints(num) and ints(den)):
+        return err('BAD_REQUEST', 'num/den: interi attesi', {'field': 'num'}), None
+    if groups is not None and not (isinstance(groups, list) and groups and all(ints(g) for g in groups)):
+        return err('BAD_REQUEST', 'groups: lista di interi attesa', {'field': 'groups'}), None
+    if drummer.drum_meter(num, den, groups) is None:
+        return err('BAD_REQUEST', f'il batterista non suona in {num}/{den}', {'field': 'num'}), None
+    return None, (num, den, groups)
+
+
+def _band_vol_ok(v):
+    return isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 127
+
+
+def _band_volume_set(key, v):
+    t = 9 if key == 'drums' else _band_live[key]
+    if t is not None:
+        _send_part_cc(t, 7, v)                     # come il fader della traccia (e _band_part_cc lo ricorda)
+    if key != 'drums':
+        _band_cfg['volumes'][key] = v
+
+
+@app.route('/api/band/volume', methods=['POST'])
+def api_band_volume():
+    """{part: drums|bass|inst|answer, value: 0-127}: volume di una striscia della Band, a band accesa o spenta. E' il
+    CC7 della parte: il fader in Suona e nella Console si muove con lui. Leggero: si chiama mentre il dito trascina."""
+    body = request.get_json(silent=True) or {}
+    if body.get('part') not in ('drums',) + _PART_KEYS or not _band_vol_ok(body.get('value')):
+        return _respond(err('BAD_REQUEST', 'part: drums|bass|inst|answer, value: 0-127', {'field': 'value'}))
+    _band_volume_set(body['part'], body['value'])
+    return jsonify(ok(volumes=_band_volumes()))
+
+
+@app.route('/api/band/live', methods=['GET', 'POST'])
+def api_band_live():
+    """GET: stato leggero (accesa, accordo, battito, sezione) per il pannello, che lo chiede solo a band accesa e
+    Suona in vista; ?stats=1 aggiunge le misure. POST {on?, bpm?, style?, num?, den?, groups?, section?, listen?,
+    auto_stop?, follow_stops?, bass_style?, instrument? (null|pad|piano|guitar), answer?, answer_copy?, drum_mode? (follow|own),
+    start? (chord|count: vale alla prossima accensione), answer_len? (0|2|4|8 quarti, anche a band accesa)}: accende/spegne; bpm e num/den/groups cambiano la barra di trasporto; BPM, stile o metro nuovi a band accesa la fanno ripartire (aspetta di nuovo il
+    primo accordo); section (intro|verse|chorus|fill|ending), listen (0-1), auto_stop, bass_style, instrument,
+    drum_mode (batteria che segue me o che fa la sua forma da sola), answer e answer_copy si applicano senza riavviarla (fill e ending solo a band accesa; le parti per pad/piano
+    e risposta si prendono e si rimettono al volo)."""
+    global _band_section
+    if request.method == 'POST':
+        body = request.get_json(silent=True) or {}
+        cfg = dict(_band_cfg)
+        bpm = None
+        if 'bpm' in body:
+            try:
+                bpm = float(body['bpm'])
+            except (TypeError, ValueError):
+                bpm = 0.0
+            if not 30.0 <= bpm <= 300.0:
+                return _respond(err('BAD_REQUEST', 'bpm: 30-300', {'field': 'bpm'}))
+            bpm = round(bpm, 1)
+        if 'style' in body:
+            if body['style'] not in drummer.STYLES:
+                return _respond(err('BAD_REQUEST', 'stile sconosciuto', {'field': 'style'}))
+            cfg['style'] = body['style']
+        if cfg['style'] != _band_cfg['style'] and 'swing' in cfg['drums']:      # lo swing di base del nuovo stile
+            cfg['drums'] = {k: v for k, v in cfg['drums'].items() if k != 'swing'}
+        if 'drums' in body:
+            cfg['drums'], field = _band_drum_patch(cfg['drums'], body['drums'])
+            if field:
+                return _respond(err('BAD_REQUEST', f'{field}: valore non valido', {'field': field}))
+        bad, new_meter = _band_meter(body)
+        if bad:
+            return _respond(bad)
+        if 'bass_style' in body:
+            import bassist
+            if body['bass_style'] not in bassist.STYLES:
+                return _respond(err('BAD_REQUEST', 'bass_style: ' + ', '.join(bassist.STYLES), {'field': 'bass_style'}))
+            cfg['bass_style'] = body['bass_style']
+        if 'drum_mode' in body:
+            if body['drum_mode'] not in ('follow', 'own'):
+                return _respond(err('BAD_REQUEST', 'drum_mode: follow | own', {'field': 'drum_mode'}))
+            cfg['drum_mode'] = body['drum_mode']
+        if 'instrument' in body:
+            import comper
+            v = body['instrument']
+            if v in ('', 'none'):
+                v = None
+            if v is not None and v not in comper.INSTRUMENTS:
+                return _respond(err('BAD_REQUEST', 'instrument: null, ' + ', '.join(comper.INSTRUMENTS),
+                                    {'field': 'instrument'}))
+            cfg['instrument'] = v
+        if 'answer' in body:
+            if not isinstance(body['answer'], bool):
+                return _respond(err('BAD_REQUEST', 'answer: bool atteso', {'field': 'answer'}))
+            cfg['answer'] = body['answer']
+        if 'answer_copy' in body:
+            v = body['answer_copy']
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0.0 <= v <= 1.0:
+                return _respond(err('BAD_REQUEST', 'answer_copy: 0-1', {'field': 'answer_copy'}))
+            cfg['answer_copy'] = round(float(v), 3)
+        if 'answer_mode' in body:
+            if body['answer_mode'] not in ('pause', 'free'):
+                return _respond(err('BAD_REQUEST', 'answer_mode: pause | free', {'field': 'answer_mode'}))
+            cfg['answer_mode'] = body['answer_mode']
+        if 'answer_every' in body:
+            v = body['answer_every']
+            if isinstance(v, bool) or v not in (1, 2, 4):
+                return _respond(err('BAD_REQUEST', 'answer_every: 1, 2 o 4 battute', {'field': 'answer_every'}))
+            cfg['answer_every'] = int(v)
+        if 'start' in body:
+            if body['start'] not in ('chord', 'count'):
+                return _respond(err('BAD_REQUEST', 'start: chord | count', {'field': 'start'}))
+            cfg['start'] = body['start']
+        if 'answer_len' in body:
+            v = body['answer_len']
+            if isinstance(v, bool) or v not in (0, 2, 4, 8):
+                return _respond(err('BAD_REQUEST', 'answer_len: 0, 2, 4 o 8 quarti', {'field': 'answer_len'}))
+            cfg['answer_len'] = int(v)
+        if 'sounds' in body:
+            if not isinstance(body['sounds'], dict):
+                return _respond(err('BAD_REQUEST', 'sounds: oggetto atteso', {'field': 'sounds'}))
+            sounds = dict(cfg['sounds'])
+            for k, v in body['sounds'].items():
+                if k not in _PART_KEYS:
+                    return _respond(err('BAD_REQUEST', 'sounds: ' + ', '.join(_PART_KEYS), {'field': f'sounds.{k}'}))
+                sounds[k], bad = _band_sound_check(k, v)
+                if bad:
+                    return _respond(bad)
+            cfg['sounds'] = sounds
+        vols = body.get('volumes', {})             # volumi ricordati dalla pagina (batteria: quello della traccia)
+        if not isinstance(vols, dict) or any(k not in _PART_KEYS or not _band_vol_ok(v) for k, v in vols.items()):
+            return _respond(err('BAD_REQUEST', 'volumes: {bass|inst|answer: 0-127}', {'field': 'volumes'}))
+        if 'record' in body:
+            if not isinstance(body['record'], bool):
+                return _respond(err('BAD_REQUEST', 'record: bool atteso', {'field': 'record'}))
+            cfg['record'] = body['record']
+        if 'listen' in body:
+            v = body['listen']
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0.0 <= v <= 1.0:
+                return _respond(err('BAD_REQUEST', 'listen: 0-1', {'field': 'listen'}))
+            cfg['listen'] = round(float(v), 3)
+        if 'auto_stop' in body:
+            if not isinstance(body['auto_stop'], bool):
+                return _respond(err('BAD_REQUEST', 'auto_stop: bool atteso', {'field': 'auto_stop'}))
+            cfg['auto_stop'] = body['auto_stop']
+        if 'follow_stops' in body:
+            if not isinstance(body['follow_stops'], bool):
+                return _respond(err('BAD_REQUEST', 'follow_stops: bool atteso', {'field': 'follow_stops'}))
+            cfg['follow_stops'] = body['follow_stops']
+        section = body.get('section')
+        if 'section' in body and section not in ('intro', 'verse', 'chorus', 'fill', 'ending'):
+            return _respond(err('BAD_REQUEST', 'section: intro, verse, chorus, fill o ending', {'field': 'section'}))
+        want = body['on'] if 'on' in body else _band_live['bp'] is not None
+        if not isinstance(want, bool):
+            return _respond(err('BAD_REQUEST', 'on: bool atteso', {'field': 'on'}))
+        if want and (daw.is_playing or daw.is_recording):
+            return _respond(err('TRANSPORT_ACTIVE', 'Ferma Play/Record per suonare con la band'))
+        bp = _band_live['bp']
+        if bp is not None and bp.ended:
+            _band_state()                          # chiude quella finita da sola
+            bp = None
+            if 'on' not in body:
+                want = False
+        if section in ('fill', 'ending') and (bp is None or not want):
+            return _respond(err('BAD_REQUEST', 'fill e ending servono a band accesa', {'field': 'section'}))
+        if bpm is not None or new_meter is not None:          # la barra di trasporto e' l'unico tempo
+            if daw.is_playing or daw.is_recording:
+                return _respond(err('TRANSPORT_ACTIVE', 'Ferma Play/Record per cambiare tempo o metro'))
+            _band_busy.on = True                               # il riavvio lo decide questa richiesta, qui sotto
+            try:
+                if bpm is not None and bpm != _band_transport()['bpm'] and not daw.set_bpm(bpm):
+                    return _respond(err('VALIDATION_FAILED', 'Con questo BPM un cambio di tempo uscirebbe da 30..300',
+                                        {'field': 'bpm'}))
+                if new_meter is not None:
+                    daw.set_time_signature(*new_meter)
+            finally:
+                _band_busy.on = False
+        restart = cfg['style'] != _band_cfg['style'] or (bp is not None and _band_off_tempo(bp))
+        old = dict(_band_cfg)
+        _band_cfg.update(cfg)
+        for k, v in vols.items():
+            _band_volume_set(k, v)
+        if section in ('intro', 'verse', 'chorus'):
+            _band_section = section
+        if not want:
+            _band_live_stop()
+        elif restart or bp is None:
+            _band_live_stop()
+            bad = _band_live_start()
+            if bad:
+                return _respond(bad)
+        else:                                      # band accesa che resta accesa: niente riavvio
+            bad = _band_live_apply(bp, old, cfg)
+            if bad:
+                return _respond(bad)
+            if cfg['record'] != old['record']:
+                _band_record_toggle(bp, cfg['record'])
+            if section:
+                bp.section(section)
+    return jsonify(ok(**_band_state(request.args.get('stats') == '1')))
+
+
+@app.route('/api/band/sounds')
+def api_band_sounds():
+    """Cosa si puo' scegliere come suono delle parti della band: preset GM scelti ({id, kind:'gm', bank, program,
+    label_key: 'band.snd_<id>'}) per risposta/pad-piano/basso, i preset dei SoundFont caricati, i motori nostri
+    installati, le tracce attive (la band ne copia destinazione e suono)."""
+    presets = {k: [{'id': i, 'kind': 'gm', 'bank': 0, 'program': prog, 'label_key': f'band.snd_{i}'}
+                   for i, prog, _name in lst] for k, lst in _BAND_SOUND_PRESETS.items()}
+    soundfont = [{'bank': b, 'program': p, 'name': n} for (b, p), n in sorted(_soundfont_presets().items())]
+    engs = [{'alias': a, 'label': lab} for a, lab in BAND_SOUND_ENGINES.items() if a in ENGINES]
+    taken = _band_taken()
+    parts = router.get_parts()
+    tracks = []
+    for t in daw.active_tracks():
+        if t == 9 or t in taken:
+            continue
+        d = parts[t]['destination']
+        if d['kind'] == 'external':
+            if d['device_alias'] in _BAND_NO_SOUND_ENGINES or d['device_alias'] not in ENGINES:
+                continue
+            label = BAND_SOUND_ENGINES.get(d['device_alias'], d['device_alias'])
+        else:
+            label = parts[t]['sound'].get('name') or f"{parts[t]['sound']['bank']}:{parts[t]['sound']['program']}"
+        tracks.append({'track': t, 'name': daw.track_names[t], 'label': label})
+    return jsonify(ok(presets=presets, soundfont=soundfont, engines=engs, tracks=tracks))
+
+
+# MIDI learn della band: un pedale (CC) o un pad (nota) accende/spegne la band o cambia sezione. Sempre agganciato al
+# router (anche a band spenta); le azioni girano nel thread worker di BandControl, non in quello di rtmidi.
+def _band_learn_run(action):
+    global _band_section
+    bp = _band_live['bp']
+    if bp is not None and bp.ended:
+        _band_state()                              # chiude quella finita da sola
+        bp = None
+    if action == 'power':
+        if bp is not None:
+            _band_live_stop()
+        elif not (daw.is_playing or daw.is_recording):
+            bad = _band_live_start()
+            if bad:
+                print(f'[BandLearn] accensione: {bad}', flush=True)
+        return
+    if action in ('intro', 'verse', 'chorus'):
+        _band_section = action
+    if bp is not None:
+        bp.section(action)
+
+
+band_control = band_learn.BandControl(get_last_state().get('band_learn'),
+                                      lambda m: save_state('band_learn', m), _band_learn_run)
+router.set_band_control(band_control.handle)
+
+
+@app.route('/api/band/learn', methods=['GET', 'POST'])
+def api_band_learn():
+    """GET: {mappings: {azione: {type, channel, number} | None}, learning}. POST {action}: ascolta il prossimo
+    CC (>= 64, no CC64) o nota; {action, clear: true} cancella; {cancel: true} annulla l'ascolto."""
+    if request.method == 'POST':
+        body = request.get_json(silent=True) or {}
+        if body.get('cancel') is True:
+            band_control.cancel()
+        else:
+            action = body.get('action')
+            if action not in band_learn.ACTIONS:
+                return _respond(err('BAD_REQUEST', 'action: ' + ', '.join(band_learn.ACTIONS), {'field': 'action'}))
+            if body.get('clear') is True:
+                band_control.clear(action)
+            else:
+                band_control.learn(action)
+    mappings, learning = band_control.state()
+    return jsonify(ok(mappings=mappings, learning=learning))
+
 
 @app.route('/api/fx/<fx_id>/meter', methods=['GET'])
 def api_fx_meter(fx_id):
@@ -2949,12 +3948,15 @@ def _transport_start_record(channel, return_to_start=None, count_in_beats=None):
             return err('BAD_REQUEST', 'channel deve essere 0-15', {'field': 'channel'})
         if not daw.armed.get(channel):
             return err('NO_ARMED_TRACK', f"Canale {channel} non è armato. Attiva ARM prima di registrare.")
+        _band_jam_flush()
         success = daw.start_recording(channel, return_to_start=return_to_start, count_in_beats=count_in_beats)
         armed_channels = [channel]
     else:
+        _band_jam_flush()
         success = daw.start_recording(return_to_start=return_to_start, count_in_beats=count_in_beats)
     if success:
         _mug73_kick()
+        _band_live_stop()                         # la band dal vivo suona solo a trasporto fermo
         if not armed_channels:
             return ok('Registrazione audio avviata', **({'count_in_beats': count_in_beats} if count_in_beats else {})), 200
         if count_in_beats:
@@ -2973,8 +3975,10 @@ def _mug73_kick():
 
 
 def _transport_start_play():
+    _band_jam_flush()
     if daw.start_playback():
         _mug73_kick()
+        _band_live_stop()
         return ok("Riproduzione avviata", warnings=daw.last_warnings), 200
     return _daw_refusal('NOTHING_TO_PLAY', "Nessuna traccia da riprodurre o già in riproduzione")
 

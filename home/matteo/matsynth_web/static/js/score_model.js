@@ -157,21 +157,22 @@
     }
 
     // Posizione k sulla linea delle quinte (C=0, G=1, F=-1) per la classe `pc`, la piu' vicina al centro della
-    // tonalita'; a parita' diesis nelle tonalita' coi diesis, bemolle in quelle coi bemolle.
-    function fifthPos(pc, fifths) {
+    // tonalita'; a parita' diesis nelle tonalita' coi diesis, bemolle in quelle coi bemolle. In minore il pari
+    // e' tra la sensibile e il suo enarmonico (C#/Db in Re minore): vince sempre il diesis.
+    function fifthPos(pc, fifths, minor) {
         var k0 = (((pc % 12) + 12) % 12) * 7 % 12, center = (fifths || 0) + 2;
         var best = null;
         for (var k = k0 - 24; k <= k0 + 24; k += 12) {
             var d = Math.abs(k - center);
-            if (best === null || d < best.d - EPS || (Math.abs(d - best.d) < EPS && (fifths >= 0 ? k > best.k : k < best.k))) best = { k: k, d: d };
+            if (best === null || d < best.d - EPS || (Math.abs(d - best.d) < EPS && (fifths >= 0 || minor ? k > best.k : k < best.k))) best = { k: k, d: d };
         }
         return best.k;
     }
     function letterOf(k) { return [0, 4, 1, 5, 2, 6, 3][((k % 7) + 7) % 7]; }
     function accOf(k) { return Math.floor((k + 1) / 7); }
 
-    function pcName(pc, fifths) {
-        return nameAtFifth(fifthPos(pc, fifths));
+    function pcName(pc, fifths, minor) {
+        return nameAtFifth(fifthPos(pc, fifths, minor));
     }
     function nameAtFifth(k) {
         var a = accOf(k);
@@ -179,8 +180,8 @@
     }
 
     // {letter (0=C..6=B), acc (-2..2), octave, step (gradino diatonico: ottava*7+lettera), name}
-    function spell(pitch, fifths) {
-        var pc = ((pitch % 12) + 12) % 12, k = fifthPos(pc, fifths), L = letterOf(k), a = accOf(k);
+    function spell(pitch, fifths, minor) {
+        var pc = ((pitch % 12) + 12) % 12, k = fifthPos(pc, fifths, minor), L = letterOf(k), a = accOf(k);
         var octave = Math.round((pitch - LETTER_PC[L] - a) / 12) - 1;
         return { letter: L, acc: a, octave: octave, step: octave * 7 + L, name: LETTERS[L] };
     }
@@ -198,32 +199,84 @@
 
     /* ── Accordi ────────────────────────────────────────────────────── */
 
-    // [suffisso, intervalli dalla fondamentale]; l'ordine conta a parita' di punteggio (prima i piu' comuni).
-    var CHORDS = [
-        ['', [0, 4, 7]], ['m', [0, 3, 7]], ['7', [0, 4, 7, 10]], ['maj7', [0, 4, 7, 11]], ['m7', [0, 3, 7, 10]],
-        ['5', [0, 7]], ['dim', [0, 3, 6]], ['aug', [0, 4, 8]], ['sus4', [0, 5, 7]], ['sus2', [0, 2, 7]],
-        ['6', [0, 4, 7, 9]], ['m6', [0, 3, 7, 9]], ['m7b5', [0, 3, 6, 10]], ['dim7', [0, 3, 6, 9]],
-        ['m(maj7)', [0, 3, 7, 11]], ['9', [0, 4, 7, 10, 2]], ['maj9', [0, 4, 7, 11, 2]], ['m9', [0, 3, 7, 10, 2]],
-        ['add9', [0, 4, 7, 2]], ['7sus4', [0, 5, 7, 10]]
+    // [suffisso, note base, estensioni]: intervalli come passi sulla linea delle quinte dalla fondamentale
+    // (3M=4, 3m=-3, 5=1, 5b=-6, 5#=8, 7=-2, 7M=5, 6/13=3, 7dim=-9, 9=2, b9=-5, #9=9, 11/sus4=-1, #11=6), cosi'
+    // la sigla sa anche come si scrive ogni nota (E/G#, non E/Ab). L'ordine conta a parita' di punteggio.
+    // Le estensioni (9, 11, 13...) non possono stare al basso: F/G, non Fadd9/G.
+    var CHORD_DEFS = [
+        ['', [0, 4, 1]], ['m', [0, -3, 1]], ['7', [0, 4, 1, -2]], ['maj7', [0, 4, 1, 5]], ['m7', [0, -3, 1, -2]],
+        ['5', [0, 1]], ['dim', [0, -3, -6]], ['aug', [0, 4, 8]], ['sus4', [0, -1, 1]], ['sus2', [0, 2, 1]],
+        ['6', [0, 4, 1, 3]], ['m6', [0, -3, 1, 3]], ['m7b5', [0, -3, -6, -2]], ['dim7', [0, -3, -6, -9]],
+        ['m(maj7)', [0, -3, 1, 5]], ['9', [0, 4, 1, -2], [2]], ['maj9', [0, 4, 1, 5], [2]], ['m9', [0, -3, 1, -2], [2]],
+        ['add9', [0, 4, 1], [2]], ['7sus4', [0, -1, 1, -2]], ['madd9', [0, -3, 1], [2]], ['6/9', [0, 4, 1, 3], [2]],
+        ['13', [0, 4, 1, -2], [3]], ['7b9', [0, 4, 1, -2], [-5]], ['7#9', [0, 4, 1, -2], [9]],
+        ['m11', [0, -3, 1, -2], [-1]], ['maj7#11', [0, 4, 1, 5], [6]]
     ];
+    function semis(k) { return ((k * 7) % 12 + 12) % 12; }
+    var CHORDS = CHORD_DEFS.map(function (d) {
+        var off = d[1].concat(d[2] || []), extMask = 0;
+        (d[2] || []).forEach(function (k) { extMask |= 1 << semis(k); });
+        var iv = off.map(semis);
+        // senza settima la quinta regge l'accordo: C-E-A e' Am/C, non un C6 senza quinta
+        var has7 = iv.indexOf(10) >= 0 || iv.indexOf(11) >= 0 || d[0] === 'dim7';
+        return { suffix: d[0], iv: iv, off: off, extMask: extMask, missFifth: has7 ? 0.2 : 0.7 };
+    });
+    function chordDef(suffix) {
+        for (var c = 0; c < CHORDS.length; c++) if (CHORDS[c].suffix === suffix) return CHORDS[c];
+        return null;
+    }
+
+    // Posizione della fondamentale sulla linea delle quinte: quella che scrive le note dell'accordo piu' vicine
+    // alla tonalita' (Ab e Db in Do maggiore, G#dim in La minore, F#m7b5 in Do), evitando Fb/Cb/E#/B#
+    // se non sono della scala.
+    function rootPos(pc, def, fifths) {
+        var center = (fifths || 0) + 2, k0 = semis(pc), best = null;   // pc*7 mod 12: anche semitoni -> quinte
+        for (var k = k0 - 24; k <= k0 + 24; k += 12) {
+            var cost = 0;
+            for (var j = 0; j < def.off.length; j++) cost += Math.abs(k + def.off[j] - center);
+            if ((k <= -7 || k >= 11) && (k < center - 3 || k > center + 3)) cost += 20;
+            if (!best || cost < best.cost - EPS || (Math.abs(cost - best.cost) < EPS && Math.abs(k) < Math.abs(best.k))) best = { k: k, cost: cost };
+        }
+        return best.k;
+    }
+    function chordName(root, def, bass, fifths, showBass, minor) {
+        var k = rootPos(root, def, fifths), name = nameAtFifth(k) + def.suffix;
+        if (!showBass) return name;
+        for (var j = 0; j < def.off.length; j++) {
+            if ((root + def.iv[j]) % 12 === bass) return name + '/' + nameAtFifth(k + def.off[j]);
+        }
+        return name + '/' + pcName(bass, fifths, minor);
+    }
 
     // Accordo da pesi per classe di altezza (12 numeri) e basso (classe della nota piu' grave, o -1).
     // Restituisce {root, suffix, bass, name} oppure null (niente da dire, anche con una nota sola).
-    // Modalita' "principali" (simple): 9/maj9/m9/add9/7sus4 tornano alla forma base, il basso con slash resta
-    // solo se e' un vero rivolto (una nota dell'accordo).
-    var SIMPLE = { '9': '7', 'maj9': 'maj7', 'm9': 'm7', 'add9': '', '7sus4': '7' };
-    function chordOf(weights, bass, fifths, simple) {
+    // Due note a distanza di quinta sono un power chord (C5). Un basso che non sta nell'accordo non conta come
+    // nota estranea (si scrive con lo slash, F/G).
+    // Modalita' "principali" (simple): estensioni e sus con settima tornano alla forma base, il basso con slash
+    // resta solo se e' un vero rivolto (una nota dell'accordo).
+    var SIMPLE = {
+        '9': '7', 'maj9': 'maj7', 'm9': 'm7', 'add9': '', '7sus4': '7', 'madd9': 'm', '6/9': '6',
+        '13': '7', '7b9': '7', '7#9': '7', 'm11': 'm7', 'maj7#11': 'maj7'
+    };
+    function chordOf(weights, bass, fifths, simple, minor) {
         var max = 0, i;
         for (i = 0; i < 12; i++) max = Math.max(max, weights[i]);
         if (max <= 0) return null;
-        var w = [], present = 0;
-        for (i = 0; i < 12; i++) { w[i] = weights[i] / max; if (w[i] >= 0.12) present++; else w[i] = 0; }
+        var w = [], present = 0, pcs = [];
+        for (i = 0; i < 12; i++) { w[i] = weights[i] / max; if (w[i] >= 0.12) { present++; pcs.push(i); } else w[i] = 0; }
+        if (present === 2) {
+            var d = (pcs[1] - pcs[0] + 12) % 12;
+            if (d !== 7 && d !== 5) return null;
+            var pr = d === 7 ? pcs[0] : pcs[1], pdef = chordDef('5');
+            return { root: pr, suffix: '5', bass: bass, name: chordName(pr, pdef, bass, fifths, bass >= 0 && bass !== pr, minor) };
+        }
         if (present < 3) return null;
         var best = null;
         for (var r = 0; r < 12; r++) {
             if (!w[r]) continue;                                    // la fondamentale deve suonare
             for (var c = 0; c < CHORDS.length; c++) {
-                var iv = CHORDS[c][1], inS = 0, miss = 0, missFifth = 0, mask = 0;
+                var ch = CHORDS[c], iv = ch.iv, inS = 0, miss = 0, missFifth = 0, mask = 0;
+                if (bass >= 0 && bass !== r && (ch.extMask & (1 << ((bass - r + 12) % 12)))) continue;
                 for (var j = 0; j < iv.length; j++) {
                     var pc = (r + iv[j]) % 12;
                     mask |= 1 << pc;
@@ -231,35 +284,29 @@
                     else if (iv[j] === 7) missFifth++;
                     else miss++;
                 }
-                var out = 0;
-                for (i = 0; i < 12; i++) if (w[i] && !(mask & (1 << i))) out += w[i];
-                var score = inS - 1.2 * out - 0.7 * miss - 0.2 * missFifth + (bass === r ? 0.4 : 0) - 0.06 * iv.length - 0.001 * c;
-                if (!best || score > best.score) best = { score: score, root: r, suffix: CHORDS[c][0] };
+                var out = 0, slash = bass >= 0 && bass !== r && !(mask & (1 << bass));
+                for (i = 0; i < 12; i++) if (w[i] && !(mask & (1 << i)) && !(slash && i === bass)) out += w[i];
+                var score = inS - 1.2 * out - 0.7 * miss - ch.missFifth * missFifth + (bass === r ? 0.4 : 0) - (slash ? 0.35 : 0)
+                    - 0.06 * iv.length - 0.001 * c;
+                if (!best || score > best.score) best = { score: score, root: r, def: ch };
             }
         }
         if (!best || best.score <= 0.3) return null;
-        var suffix = best.suffix;
-        if (simple && SIMPLE[suffix] !== undefined) suffix = SIMPLE[suffix];
-        var name = pcName(best.root, fifths) + suffix;
-        if (bass >= 0 && bass !== best.root) {
-            var tone = true;
-            if (simple) {
-                tone = false;
-                for (var c2 = 0; c2 < CHORDS.length; c2++) if (CHORDS[c2][0] === suffix) {
-                    for (var j2 = 0; j2 < CHORDS[c2][1].length; j2++) if ((best.root + CHORDS[c2][1][j2]) % 12 === bass) tone = true;
-                    break;
-                }
-            }
-            if (tone) name += '/' + pcName(bass, fifths);
+        var def = best.def;
+        if (simple && SIMPLE[def.suffix] !== undefined) def = chordDef(SIMPLE[def.suffix]);
+        var showBass = bass >= 0 && bass !== best.root;
+        if (showBass && simple) {
+            showBass = false;
+            for (var j2 = 0; j2 < def.iv.length; j2++) if ((best.root + def.iv[j2]) % 12 === bass) showBass = true;
         }
-        return { root: best.root, suffix: suffix, bass: bass, name: name };
+        return { root: best.root, suffix: def.suffix, bass: bass, name: chordName(best.root, def, bass, fifths, showBass, minor) };
     }
 
     // Linea degli accordi: una finestra per gruppo di travatura (pulsazione o gruppo dei metri dispari),
     // le finestre uguali consecutive si fondono. lists = liste di note quantizzate di tutte le tracce.
     // -> [{start, end, name}] (name '' = niente accordo)
-    function chords(lists, bars, fifths, detail) {
-        return finish(chordSteps(lists, bars, fifths, detail));
+    function chords(lists, bars, fifths, detail, minor) {
+        return finish(chordSteps(lists, bars, fifths, detail, minor));
     }
 
     // Finestre "principali": al massimo due per battuta, spezzate sul confine di gruppo piu' vicino a meta' battuta.
@@ -287,7 +334,7 @@
         return out;
     }
 
-    function* chordSteps(lists, bars, fifths, detail) {
+    function* chordSteps(lists, bars, fifths, detail, minor) {
         var simple = detail === 'main';
         var all = [];
         lists.forEach(function (l) { for (var i = 0; i < l.length; i++) all.push(l[i]); });
@@ -315,8 +362,8 @@
                     w[pc] += weight;
                     if (ov >= len * 0.25 - EPS && n[0] < low) low = n[0];
                 }
-                var ch = chordOf(w, low < 999 ? low % 12 : -1, fifths, simple);
-                var name = ch ? ch.name : only >= 0 ? pcName(only, fifths) : '';
+                var ch = chordOf(w, low < 999 ? low % 12 : -1, fifths, simple, minor);
+                var name = ch ? ch.name : only >= 0 ? pcName(only, fifths, minor) : '';
                 var last = out[out.length - 1];
                 if (last && last.name === name && Math.abs(last.end - a) < EPS) last.end = b;
                 else out.push({ start: a, end: b, name: name });
@@ -418,11 +465,11 @@
     // input: {notes: [[p, s, e]] (grezze), clef?: forzata}; bars: [{start, length, num, den, groups}]
     // -> {clef, qnotes, staves: [{clef, items: [...]}], heads: [{start, end, staff, step, pitch}]}
     // item: {start, dur, base, dots, tri, rest, heads:[{pitch, step, acc (da mostrare o null), tieOut}], bar, group}
-    function compileTrack(input, bars, mode, fifths) {
-        return finish(trackSteps(input, bars, mode, fifths));
+    function compileTrack(input, bars, mode, fifths, minor) {
+        return finish(trackSteps(input, bars, mode, fifths, minor));
     }
 
-    function* trackSteps(input, bars, mode, fifths) {
+    function* trackSteps(input, bars, mode, fifths, minor) {
         var q = quantize(input.notes || [], bars, mode);
         var clef = input.clef || clefFor(q);
         var parts = clef === 'grand'
@@ -432,13 +479,13 @@
         var staves = [];
         for (var i = 0; i < parts.length; i++) {
             var part = parts[i];
-            var items = yield* staffItems(part.notes, bars, mode, fifths, from, to);
+            var items = yield* staffItems(part.notes, bars, mode, fifths, from, to, minor);
             staves.push({ clef: part.clef, items: items });
         }
         return { clef: clef, qnotes: q, staves: staves };
     }
 
-    function* staffItems(notes, bars, mode, fifths, from, to) {
+    function* staffItems(notes, bars, mode, fifths, from, to, minor) {
         var segs = segments(notes, bars, from, to), items = [];
         var barAcc = null, barNo = -1;
         for (var s = 0; s < segs.length; s++) {
@@ -455,7 +502,7 @@
             }
             var figs = splitDurations(off, len, bar, mode);
             var spelled = rest ? [] : sg.pitches.map(function (x) {
-                var sp = spell(x.p, fifths);
+                var sp = spell(x.p, fifths, minor);
                 return { pitch: x.p, step: stepOf(sp), letter: sp.letter, acc: sp.acc, tieIn: x.tieIn, n: x.n };
             });
             for (var f = 0; f < figs.length; f++) {
@@ -521,19 +568,20 @@
         cache = cache || {};
         var bars = req.bars || [], mode = req.mode || 'auto';
         key = key || chooseKey(req);
+        var minor = key.mode === 'minor';
         var barsSig = JSON.stringify(bars.map(function (b) { return [b.start, b.length, b.num, b.den, b.groups]; }));
         var tracks = [], lists = [];
         for (var i = 0; i < req.tracks.length; i++) {
             var t = req.tracks[i];
             // hidden: traccia che non si disegna, serve solo agli accordi (basta la quantizzazione)
-            var ck = t.id + '|' + t.sig + '|' + mode + '|' + key.fifths + '|' + barsSig + '|' + (t.drums ? 'd' : t.hidden ? 'h' : '');
+            var ck = t.id + '|' + t.sig + '|' + mode + '|' + key.fifths + (minor ? 'm' : '') + '|' + barsSig + '|' + (t.drums ? 'd' : t.hidden ? 'h' : '');
             var hit = cache[t.id];
             var value;
             if (hit && hit.key === ck) value = hit.value;
             else {
                 value = t.drums ? { drums: true, hits: drumHits(t.notes, bars, mode) }
                     : t.hidden ? { qnotes: quantize(t.notes || [], bars, mode) }
-                    : yield* trackSteps(t, bars, mode, key.fifths);
+                    : yield* trackSteps(t, bars, mode, key.fifths, minor);
                 value.id = t.id;
                 cache[t.id] = { key: ck, value: value };
                 yield;
@@ -541,7 +589,7 @@
             if (!t.hidden) tracks.push(value);
             if (!t.drums) lists.push(value.qnotes);
         }
-        var line = yield* chordSteps(lists, bars, key.fifths, req.chordDetail);
+        var line = yield* chordSteps(lists, bars, key.fifths, req.chordDetail, minor);
         return { key: key, tracks: tracks, chords: line };
     }
 

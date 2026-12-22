@@ -185,6 +185,16 @@ pi "cd '$DEST' && chmod 755 *.sh mateq/*.sh 2>/dev/null; chmod 755 mateq/matfx m
   amsynth/amsynth dx7/dx7d epiano/epianod guitar/guitard guitar/guitard_flat setbfree/setBfree solina/solinad matdrum/matdrumd 2>/dev/null; true"
 
 # ---------------------------------------------------------------------------------------------------------------
+# 3b. Wi-Fi sempre sveglio (NetworkManager): vale subito con iw, senza riavviare il servizio (non fa perdere la sessione)
+WIFI_CHANGED="$(pi 'set -e; f=~/90-matsynth-wifi-powersave.conf; d=/etc/NetworkManager/conf.d/90-matsynth-wifi-powersave.conf
+sudo mkdir -p /etc/NetworkManager/conf.d
+if ! cmp -s "$f" "$d"; then sudo install -m 644 -o root -g root "$f" "$d"; echo changed; fi
+for w in /sys/class/net/*/wireless; do [ -e "$w" ] || continue; i=$(basename "$(dirname "$w")")
+  /sbin/iw dev "$i" get power_save 2>/dev/null | grep -q "on" && sudo /sbin/iw dev "$i" set power_save off && echo changed
+done; true')"
+[ -n "${WIFI_CHANGED// /}" ] && echo "==> Wi-Fi del Pi: risparmio energetico spento"
+
+# ---------------------------------------------------------------------------------------------------------------
 # 4. File di sistema (come install_card.sh / install_network.sh): installati solo se diversi
 SYS_CHANGED="$(pi 'set -e; out=""
 inst() { cmp -s "$1" "$3" || { sudo install -m "$2" -o root -g root "$1" "$3"; out="$out $3"; }; }
