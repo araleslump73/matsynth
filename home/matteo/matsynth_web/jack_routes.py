@@ -43,6 +43,7 @@ SOURCES = {
     'organ': ('Organo', 'setBfree'),
     'epiano': ('Piano elettrico', 'EPiano'),
     'solina': ('Solina', 'Solina'),
+    'mellotron': ('Mellotron', 'Mellotron'),
     'dx7': ('DX7', 'DX7'),
     'matdrum': ('Matdrum', 'Matdrum'),
     'amsynth': ('Amsynth', 'Amsynth'),
@@ -51,7 +52,7 @@ SOURCES = {
 }
 # matape gira solo quando il progetto ha tracce audio, i motori solo quando una traccia li usa (li collega app.py
 # appena partono): all'avvio la loro assenza e' normale e non va aspettata.
-ON_DEMAND = ('matape', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'matdrum', 'amsynth', 'cguitar')     # idem i motori (engines.py)
+ON_DEMAND = ('matape', 'mug73', 'organ', 'epiano', 'solina', 'mellotron', 'dx7', 'matdrum', 'amsynth', 'cguitar')     # idem i motori (engines.py)
 FX_CLIENT = 'matfx'
 FX_ALIVE = FX_CLIENT + ':alive'      # porta sempre presente: matfx e' in esecuzione anche senza istanze
 MAX_OUTPUTS = 64
@@ -87,7 +88,7 @@ def default_routes(state):
     (FluidSynth su 1-2 con l'autoconnect, Mug-73 sulla coppia `mug73_outputs`)."""
     state = state if isinstance(state, dict) else {}
     m = state.get('mug73_outputs')
-    return {'fluidsynth': ['1,2'], 'mug73': [m if valid_pair(m) else '1,2'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'dx7': ['1,2'], 'matdrum': ['1,2'], 'amsynth': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']}
+    return {'fluidsynth': ['1,2'], 'mug73': [m if valid_pair(m) else '1,2'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'mellotron': ['1,2'], 'dx7': ['1,2'], 'matdrum': ['1,2'], 'amsynth': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']}
 
 
 def routes_view(state):

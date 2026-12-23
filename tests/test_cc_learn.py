@@ -12,6 +12,8 @@ import dx7_params
 import mug73_link
 import solina_link
 import solina_params
+import mellotron_link
+import mellotron_params
 from test_persistence_app import _AppCase, _external_part
 
 
@@ -137,9 +139,34 @@ class RouterTwoInstrumentsTest(_AppCase):
         self.assertEqual(len(calls), 1)                             # una volta sola per lo strumento
 
 
+class SteppedControlTest(unittest.TestCase):
+    """I nastri del Mellotron (0..9): il controller 0..127 si scala sui passi, in "press" scorrono."""
+
+    def _learn(self):
+        state = mellotron_link.MellotronState()
+        native = {k: v[0] for k, v in mellotron_params.CONTROLS.items()}
+        return cc_learn.cc_instrument(native, state, lambda c: None, ranges=mellotron_params.RANGES), state
+
+    def test_abs_scales_to_the_tapes(self):
+        learn, state = self._learn()
+        learn.assign('tape_b', 20)
+        for value, tape in ((0, 0), (64, 5), (127, 9)):
+            self.assertEqual(learn.translate(0, 20, value), (76, tape))
+            self.assertEqual(state.values()['tape_b'], tape)
+        self.assertEqual(learn.translate(0, 74, 127), (74, 127))        # le manopole restano 0..127
+
+    def test_press_steps_through_the_tapes(self):
+        learn, state = self._learn()
+        learn.assign('tape_a', 20, 'press')
+        self.assertEqual(learn.translate(0, 20, 127), (75, 1))
+        self.assertIsNone(learn.translate(0, 20, 0))
+        state.update({'tape_a': 9})
+        self.assertEqual(learn.translate(0, 20, 127), (75, 0))
+
+
 class InstrumentMidiRouteTest(_AppCase):
     def test_learn_assign_reset(self):
-        for inst in ('dx7', 'epiano', 'solina', 'amsynth', 'mug73'):
+        for inst in ('dx7', 'epiano', 'solina', 'mellotron', 'amsynth', 'mug73'):
             self.addCleanup(self.app.cc_learns[inst].reset)
         r = self.client.post('/api/dx7/midi', json={'learn': 'resonance'})
         self.assertEqual(r.get_json()['learning'], 'resonance')
@@ -150,6 +177,9 @@ class InstrumentMidiRouteTest(_AppCase):
         self.assertEqual(r.get_json()['midi_map']['71']['target'], 'resonance')
         r = self.client.get('/api/solina/midi')
         self.assertEqual(len(r.get_json()['targets']), len(solina_params.CONTROLS))
+        r = self.client.get('/api/mellotron/midi')
+        self.assertEqual(len(r.get_json()['targets']), len(mellotron_params.CONTROLS))
+        self.assertEqual(r.get_json()['midi_map']['75']['target'], 'tape_a')
         self.assertEqual(self.client.get('/api/mug73/midi').get_json()['midi_map']['74']['target'], 'cutoff')
         self.assertEqual(self.client.post('/api/epiano/midi', json={'learn': 'cutoff'}).status_code, 400)
         self.assertEqual(self.client.get('/api/nope/midi').status_code, 404)

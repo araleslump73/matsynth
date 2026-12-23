@@ -1,5 +1,5 @@
 /* MatSynth - engine_status.js
- * I motori (Mug-73, organo, piano elettrico, Solina, DX7, Amsynth, chitarra classica) partono quando una traccia li usa
+ * I motori (Mug-73, organo, piano elettrico, Solina, Mellotron, DX7, Amsynth, chitarra classica) partono quando una traccia li usa
  * (engines.py): qui il segnale in basso mentre uno si carica. Evento Socket.IO `engine_status`
  * {engine, phase: loading|ready|failed|stopped}, inoltrato da shell.js. */
 (function (root) {
@@ -11,6 +11,7 @@
         organ: { icon: 'fa-grip-lines-vertical', color: '#ffc94d' },
         epiano: { icon: 'fa-music', color: '#4dd6ff' },
         solina: { icon: 'fa-water', color: '#a78bfa' },
+        mellotron: { icon: 'fa-tape', color: '#e8dcc0' },
         dx7: { icon: 'fa-wave-square', color: '#2ee6b6' },
         amsynth: { icon: 'fa-chart-line', color: '#5b8cff' },
         matdrum: { icon: 'fa-drum', color: '#ff5a36' },
@@ -21,7 +22,7 @@
 
     function name(key) {
         return key === 'mug73' ? 'Mug-73' : key === 'organ' ? tx('live.organo') : key === 'epiano' ? tx('live.piano_elettrico')
-            : key === 'solina' ? 'Solina' : key === 'dx7' ? 'DX7' : key === 'amsynth' ? 'Amsynth' : key === 'matdrum' ? 'Matdrum' : tx('guitar.classica');
+            : key === 'solina' ? 'Solina' : key === 'mellotron' ? 'Mellotron' : key === 'dx7' ? 'DX7' : key === 'amsynth' ? 'Amsynth' : key === 'matdrum' ? 'Matdrum' : tx('guitar.classica');
     }
 
     // Cosa mostrare per un evento, dato se quel motore ha gia' il suo segnale: null = niente (tolto, se c'era).

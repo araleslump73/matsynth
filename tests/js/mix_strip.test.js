@@ -98,3 +98,77 @@ test('sendStep: passi intermedi sul socket senza risposta, da/verso 0 e rilascio
     const off = { push: () => false, request: () => Promise.resolve({ ok: true }) };
     assert.ok(S.sendStep(off, 3, 'engine', rev, 0.4, false, 0.3));           // socket assente: HTTP
 });
+
+/* ── Estensione tastiera: etichetta nella riga send ─────────────────── */
+function fakeDoc() {
+    function el(tag) {
+        const n = { tag, kids: [], attrs: {}, parentNode: null, style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} },
+            setAttribute(k, v) { n.attrs[k] = String(v); }, addEventListener() {},
+            appendChild(c) { return n.insertBefore(c, null); },
+            insertBefore(c, ref) {
+                if (c.parentNode) c.parentNode.removeChild(c);
+                const i = ref ? n.kids.indexOf(ref) : -1;
+                n.kids.splice(i < 0 ? n.kids.length : i, 0, c);
+                c.parentNode = n;
+                return c;
+            },
+            removeChild(c) { n.kids.splice(n.kids.indexOf(c), 1); c.parentNode = null; return c; },
+            set textContent(v) { n.kids = []; n.text = v; }, get textContent() { return n.text || ''; },
+            set innerHTML(v) { n.firstChild = { namespaceURI: 'svg' }; } };
+        return n;
+    }
+    return { createElement: el, createElementNS: (ns, t) => el(t), createTextNode: t => el(t) };
+}
+const byClass = (n, c) => (n.attrs.class || '').split(' ').includes(c) ? n : n.kids.map(k => byClass(k, c)).find(Boolean);
+
+// mix_strip.js come nel browser (con `window`), su un DOM finto.
+function withSends(keysRange, run) {
+    const subs = [];
+    const doc = fakeDoc();
+    const window = { document: doc, MatSynth: {
+        keysRange,
+        i18n: { t: k => k },
+        state: { get: () => ({}), getPart: t => ({ part_id: t }), subscribe(d, fn) { subs.push(fn); return () => subs.splice(subs.indexOf(fn), 1); } },
+        partPanel: { createCoalescer: () => ({ push() {}, flush() {} }) },
+        fxPedals: {}
+    } };
+    const src = require('node:fs').readFileSync(path.join(WEB, 'static', 'js', 'mix_strip.js'), 'utf8');
+    require('node:vm').runInNewContext(src, { window });
+    run(window.MatSynth.mixStrip, subs, doc);
+}
+
+test('sendsBlock senza keysRange: riga come prima', () => {
+    withSends(undefined, (M, subs) => {
+        const b = M.sendsBlock({ index: 0 });
+        const top = byClass(b.el, 'mxs-top');
+        assert.deepEqual(top.kids.map(k => k.attrs.class), ['mxs-knobs', 'mx-btn mxs-open']);
+        assert.equal(subs.length, 0);
+        b.destroy();
+    });
+});
+
+test('sendsBlock: etichetta estensione solo sulle tracce MIDI, ricreata al cambio traccia', () => {
+    const made = [];
+    let doc;
+    const keysRange = { chip(t) {
+        const el = doc.createElement('button');
+        el.setAttribute('class', 'kr-chip');
+        el.setAttribute('data-t', t);
+        made.push(t);
+        return { el, update() {} };
+    } };
+    withSends(keysRange, (M, subs, d) => {
+        doc = d;
+        const b = M.sendsBlock({ index: 2 });
+        assert.equal(byClass(b.el, 'kr-chip').attrs['data-t'], '2');
+        assert.equal(subs.length, 2);
+        b.setIndex(16);                       // traccia audio: niente etichetta
+        assert.equal(byClass(b.el, 'kr-chip'), undefined);
+        assert.equal(byClass(b.el, 'mxs-side'), undefined);
+        b.setIndex(3);
+        assert.equal(byClass(b.el, 'kr-chip').attrs['data-t'], '3');
+        assert.deepEqual(made, [2, 3]);
+        b.destroy();
+        assert.equal(subs.length, 0);
+    });
+});

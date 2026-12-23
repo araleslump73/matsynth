@@ -10,7 +10,7 @@ const ip = require(path.join(WEB, 'static/js/instrument_picker.js'));
 
 const READY = { output: true, status: { output: 'available' } };
 function devs(map) { return (alias) => (alias in map ? map[alias] : null); }
-const ALL = devs({ kb: Object.assign({ label: 'Nord' }, READY), mug73: READY, organ: READY, epiano: READY, solina: READY, dx7: READY, matdrum: READY, amsynth: READY, cguitar: READY });
+const ALL = devs({ kb: Object.assign({ label: 'Nord' }, READY), mug73: READY, organ: READY, epiano: READY, solina: READY, mellotron: READY, dx7: READY, matdrum: READY, amsynth: READY, cguitar: READY });
 function piPart(extra) {
     return Object.assign({ part_id: 2, input: { device_alias: 'kb', channel: null }, destination: { kind: 'internal', device_alias: null, channel: 2 },
         sound: { bank: 0, program: 4, name: 'E.Piano 1' } }, extra || {});
@@ -20,7 +20,7 @@ const byId = (list) => Object.fromEntries(list.map((c) => [c.id, c]));
 
 test('choices: dieci caselle nell\'ordine fisso, quella in uso segnata', () => {
     const list = ip.choices(piPart(), { device: ALL, loaded: true, others: [] });
-    assert.deepEqual(list.map((c) => c.id), ['pi', 'keyboard', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'matdrum', 'amsynth', 'guitar']);
+    assert.deepEqual(list.map((c) => c.id), ['pi', 'keyboard', 'mug73', 'organ', 'epiano', 'solina', 'mellotron', 'dx7', 'matdrum', 'amsynth', 'guitar']);
     assert.deepEqual(list.filter((c) => c.current).map((c) => c.id), ['pi']);
     assert.ok(list.every((c) => c.ok && !c.reason));
     const m = byId(list);
@@ -40,7 +40,7 @@ test('choices: strumenti non pronti spenti con il motivo; quello in uso resta to
     assert.equal(m.keyboard.ok, false);
     assert.ok(m.keyboard.reason);
     assert.equal(m.mug73.ok, true);
-    ['organ', 'epiano', 'solina', 'dx7', 'matdrum', 'amsynth'].forEach((k) => { assert.equal(m[k].ok, false); assert.ok(m[k].reason); });
+    ['organ', 'epiano', 'solina', 'mellotron', 'dx7', 'matdrum', 'amsynth'].forEach((k) => { assert.equal(m[k].ok, false); assert.ok(m[k].reason); });
     const noIn = byId(ip.choices(piPart({ input: { device_alias: null, channel: null } }), { device: ALL, loaded: true }));
     assert.equal(noIn.keyboard.ok, false);
     const onSolina = piPart({ destination: { kind: 'external', device_alias: 'solina', channel: 2 } });

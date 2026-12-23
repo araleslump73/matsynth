@@ -12,6 +12,7 @@ cc_learn, jack_routes. Serve di base alla skill `.claude/skills/new-engine/`.
 | `organ` | `setBfree` + `a2jmidid` | organo Hammond + Leslie | setBfree (patchato: CC7 = master dopo Leslie) | `home/matteo/setbfree/` | `organ_link` (config + MIDI) |
 | `epiano` | `epianod` | piano elettrico Rhodes | mda ePiano LV2 (GPL), scaricato da build.sh | `epianod.cpp` = solo host | `epiano_state` |
 | `solina` | `solinad` | string machine | proprio (3 saw PolyBLEP + 4 registri + ensemble) | `solinad.cpp` | `solina_state` |
+| `mellotron` | `mellotrond` | nastri tipo M400 | proprio (lettura di campioni, tre piste) | `mellotrond.cpp` + `tapes/` (fuori repo) | `mellotron_state` |
 | `amsynth` | `amsynth` (stock, senza GUI) | synth sottrattivo 2 osc | di terzi (amsynth 1.13.4, GPL-2+), `build.sh` | nessuno: CC da file `controllers` scritto da `engines.py` | `amsynth_state` |
 | `dx7` | `dx7d` | FM a 6 operatori | Synth_Dexed (commit fisso) | `dx7d.cpp` + `dexed-patch.sh` | `dx7_state` + voce via SysEx |
 | `cguitar` | `guitard` | chitarra classica | proprio (Karplus-Strong a 2 polarizzazioni + cassa) | `guitard.cpp` (+ `guitard_flat_engine.h`) | `guitar_state[key]` |
@@ -143,6 +144,8 @@ Strumenti di misura: `tools/pi_baseline.sh` (CSV da /proc), banco offline del da
 trappole in `docs/pi-measurement.md`; xrun/CPU sul Pi li misura Claude (memoria `prove-pi-le-fa-claude`).
 
 ## 6. Rischi e trappole gia' viste
+
+- Comandi che non vanno 0..127 (nastri del Mellotron, 0..9): `params.RANGES`, passato a `cc_learn.cc_instrument(ranges=...)`.
 
 - `it.json`/`en.json` vanno modificati **senza riformattare** (diff enorme in git): inserire le righe, non riserializzare.
 - Il riavvio del servizio cancella la sessione non salvata dello Studio: per il solo statico `deploy-pi.sh --no-restart`.

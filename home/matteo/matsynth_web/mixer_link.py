@@ -7,7 +7,7 @@ richiesta al primo send > 0: Riverbero (rev) ed Eco (delay); a zero si spengono 
 grafo, quindi non costano CPU) e restano con le loro manopole.
 
 Cosa matfx capisce. I livelli di un ritorno sono per SORGENTE (`sends` dell'istanza, fx_link):
-  - traccia su un motore (mug73, organ, epiano, solina, dx7, matdrum, amsynth, cguitar): livello della sorgente = send della traccia.
+  - traccia su un motore (mug73, organ, epiano, solina, mellotron, dx7, matdrum, amsynth, cguitar): livello della sorgente = send della traccia.
     Piu' tracce sullo stesso motore condividono il livello (il motore e' un'unica uscita audio): si scrive su tutte,
     nel caso si siano disallineate vale il massimo;
   - Matdrum: oltre al suo livello di sorgente (uscita principale), la mandata al riverbero dei pezzi (porte rev_l/rev_r)
@@ -25,7 +25,7 @@ Cosa matfx capisce. I livelli di un ritorno sono per SORGENTE (`sends` dell'ista
 import fx_link
 import fx_types
 
-ENGINE_KEYS = ('mug73', 'organ', 'epiano', 'solina', 'dx7', 'matdrum', 'amsynth', 'cguitar')
+ENGINE_KEYS = ('mug73', 'organ', 'epiano', 'solina', 'mellotron', 'dx7', 'matdrum', 'amsynth', 'cguitar')
 MAX_BUSES = fx_link.MAX_AUX
 
 # Ritorni predefiniti: tipo -> nome e colore suggerito (esadecimale).

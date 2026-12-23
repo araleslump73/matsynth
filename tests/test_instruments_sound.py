@@ -1,4 +1,4 @@
-"""Piano elettrico e Solina: le manopole segnano scena/progetto come modificati, stanno in scene e brani,
+"""Piano elettrico, Solina e Mellotron: le manopole segnano scena/progetto come modificati, stanno in scene e brani,
 si riapplicano al richiamo ed entrano nel take durante il Record."""
 import unittest
 from unittest import mock
@@ -15,10 +15,14 @@ import midi_router
 import project_store as ps
 import solina_link
 import solina_params
+import mellotron_link
+import mellotron_params
 from test_persistence_app import _AppCase, _external_part
 
 KINDS = (('epiano', epiano_link.EPIANO_ALIAS, epiano_params, epiano_link.EpianoState, 'EPIANO_NOT_APPLIED'),
          ('solina', solina_link.SOLINA_ALIAS, solina_params, solina_link.SolinaState, 'SOLINA_NOT_APPLIED'),
+         ('mellotron', mellotron_link.MELLOTRON_ALIAS, mellotron_params, mellotron_link.MellotronState,
+          'MELLOTRON_NOT_APPLIED'),
          ('amsynth', amsynth_link.AMSYNTH_ALIAS, amsynth_params, amsynth_link.AmsynthState, 'AMSYNTH_NOT_APPLIED'))
 
 

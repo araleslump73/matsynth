@@ -279,6 +279,11 @@ def rec_solina(outdir):
     rec_cc_engine(outdir, 'solina', 'Solina', solina_params, [p['id'] for p in solina_params.PRESETS])
 
 
+def rec_mellotron(outdir):
+    import mellotron_params
+    rec_cc_engine(outdir, 'mellotron', 'Mellotron', mellotron_params, [p['id'] for p in mellotron_params.PRESETS])
+
+
 def rec_cguitar(outdir):
     import guitar_params
     g = guitar_params.CLASSICAL
@@ -377,8 +382,8 @@ def rec_matdrum(outdir):
 
 
 RECORDERS = {'fluid': rec_fluid, 'matdrum': rec_matdrum, 'kits': rec_kits, 'amsynth': rec_amsynth, 'mug73': rec_mug73, 'epiano': rec_epiano,
-             'solina': rec_solina, 'dx7': rec_dx7, 'cguitar': rec_cguitar, 'organ': rec_organ}
-BUSY = {'mug73': 'mug73d', 'epiano': 'epianod', 'solina': 'solinad', 'dx7': 'dx7d', 'cguitar': 'guitard'}
+             'solina': rec_solina, 'mellotron': rec_mellotron, 'dx7': rec_dx7, 'cguitar': rec_cguitar, 'organ': rec_organ}
+BUSY = {'mug73': 'mug73d', 'epiano': 'epianod', 'solina': 'solinad', 'mellotron': 'mellotrond', 'dx7': 'dx7d', 'cguitar': 'guitard'}
 
 
 def running(comm):

@@ -145,7 +145,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(fx_link.resolve_out(fx, fx[0]), ('pair', '3,4'))
 
     def test_expected_ports(self):
-        fx = [fx_link.make('eq1', 'eq'), fx_link.make('rev1', 'rev', mode='send', sends={'epiano': 0.3, 'solina': 0}),
+        fx = [fx_link.make('eq1', 'eq'), fx_link.make('rev1', 'rev', mode='send', sends={'epiano': 0.3, 'solina': 0, 'mellotron': 0}),
               fx_link.make('rev2', 'rev', on=False)]
         self.assertEqual(fx_link.expected_ports(fx),
                          {'matfx:eq1_in_L', 'matfx:eq1_in_R', 'matfx:eq1_out_L', 'matfx:eq1_out_R',
@@ -190,7 +190,7 @@ class PatchbayTest(unittest.TestCase):
     def setUp(self):
         self.insts = [fx_link.make('eq1', 'eq', sources=['mug73'], out='fx:rev1'), fx_link.make('rev1', 'rev', out='1,2'),
                       fx_link.make('rev2', 'rev', 'send', out='3,4')]
-        self.routes = {'fluidsynth': ['1,2'], 'mug73': ['1,2', '3,4'], 'organ': [], 'epiano': [], 'solina': [], 'matape': ['1,2']}
+        self.routes = {'fluidsynth': ['1,2'], 'mug73': ['1,2', '3,4'], 'organ': [], 'epiano': [], 'solina': [], 'mellotron': [], 'matape': ['1,2']}
 
     def edit(self, *a, **k):
         return fx_link.graph_edit(self.routes, self.insts, *a, **k)

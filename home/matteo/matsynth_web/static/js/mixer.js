@@ -35,7 +35,7 @@
     var PALETTE = ['#00d4ff', '#ff4444', '#44ff44', '#ffcc00', '#ff66ff', '#ff8844', '#44ffff', '#88ff44',
         '#ff4488', '#4488ff', '#ffff44', '#aa44ff', '#44ffaa', '#ff8888', '#88ccff', '#cccccc'];
     var RETURNS = S.RETURNS;
-    var ENGINE_ICON = { pi: 'fa-music', mug73: 'fa-wave-square', organ: 'fa-church', epiano: 'fa-keyboard', solina: 'fa-stream',
+    var ENGINE_ICON = { pi: 'fa-music', mug73: 'fa-wave-square', organ: 'fa-church', epiano: 'fa-keyboard', solina: 'fa-stream', mellotron: 'fa-tape',
         dx7: 'fa-atom', amsynth: 'fa-chart-line', matdrum: 'fa-drum', cguitar: 'fa-guitar', keyboard: 'fa-keyboard', external: 'fa-plug', audio: 'fa-microphone-alt' };
 
     // EQ della traccia audio piatto? Vale l'EQ parametrico (peq) se c'e', altrimenti le tre bande in dB.
@@ -327,7 +327,9 @@
         }
         function mount(rec, li) {
             var src = li.querySelector('.lv-strip-src');
-            li.insertBefore(rec.ext, src ? src.nextSibling : li.firstChild);
+            var chip = li.querySelector('.kr-chip');          // l'etichetta dell'estensione tastiera resta sotto la sorgente
+            var after = chip || src;
+            li.insertBefore(rec.ext, after ? after.nextSibling : li.firstChild);
             var arm = li.querySelector('.lv-flag-arm');
             li.insertBefore(rec.out, arm ? arm.nextSibling : null);
             rec.li = li;

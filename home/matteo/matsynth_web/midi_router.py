@@ -97,6 +97,12 @@ POLL_INTERVAL_S = 2.0
 ACTIVITY_INTERVAL_S = 0.1                          # input_activity max 10 Hz
 NOTES_INTERVAL_S = 0.04                            # guitar_notes (dita sul manico) max 25 Hz
 
+# Estensione di tastiera per parte (campo facoltativo `keys`, sez. 3.1): tasti fisici lo..hi, ottava, pedali.
+KEYS_DEFAULT = {'lo': 0, 'hi': 127, 'octave': 0, 'pedal': True}
+PEDAL_CCS = (64, 66, 67)                           # sustain, sostenuto, una corda
+DRUM_ALIAS = 'matdrum'
+HELD_MAX = 4                                       # stesso tasto premuto piu' volte senza rilascio: quante se ne ricordano
+
 # Click: destinazione logica interna fissa (sez. 3.5)
 CLICK_CHANNEL = 9
 CLICK_ACCENT_NOTE = 76
@@ -299,14 +305,14 @@ def _vjoin(path, key):
     return f'{path}.{key}' if path else str(key)
 
 
-def _vkeys(obj, path, required):
+def _vkeys(obj, path, required, optional=()):
     if not isinstance(obj, dict):
         _vfail(path or '.', 'oggetto atteso')
     for k in required:
         if k not in obj:
             _vfail(_vjoin(path, k), 'campo obbligatorio mancante')
     for k in obj:
-        if k not in required:
+        if k not in required and k not in optional:
             _vfail(_vjoin(path, k), 'campo non previsto')
 
 
@@ -319,7 +325,7 @@ def _vint(v, lo, hi, path, nullable=False):
 
 def validate_part(p, index=None):
     """Valida una parte secondo sez. 3.1 (stesso esito di tests/contract_reference.py)."""
-    _vkeys(p, '', ('part_id', 'input', 'destination', 'monitor', 'sound', 'cc'))
+    _vkeys(p, '', ('part_id', 'input', 'destination', 'monitor', 'sound', 'cc'), ('keys',))
     _vint(p['part_id'], 0, 15, 'part_id')
     if index is not None and p['part_id'] != index:
         _vfail('part_id', "deve essere uguale all'indice")
@@ -362,7 +368,55 @@ def validate_part(p, index=None):
         for k in REQUIRED_CC_KEYS:
             if k not in cc:
                 _vfail('cc.' + k, 'obbligatorio per parte interna')
+    if 'keys' in p:
+        k = p['keys']
+        _vkeys(k, 'keys', ('lo', 'hi', 'octave'), ('pedal',))
+        _vint(k['lo'], 0, 127, 'keys.lo')
+        _vint(k['hi'], 0, 127, 'keys.hi')
+        if k['lo'] > k['hi']:
+            _vfail('keys.hi', 'deve essere >= lo')
+        _vint(k['octave'], -4, 4, 'keys.octave')
+        if not isinstance(k.get('pedal', True), bool):
+            _vfail('keys.pedal', 'bool atteso')
     return p
+
+
+def is_drum_part(part):
+    """La parte suona una batteria: canale 10 o banco 128 di FluidSynth, o Matdrum. L'ottava cambierebbe i pezzi."""
+    d = part['destination']
+    if d['kind'] == 'internal':
+        return d['channel'] == drum_kits.DRUM_CHANNEL or part['sound'].get('bank') == DRUM_BANK
+    return d['device_alias'] == DRUM_ALIAS
+
+
+def pedal_on(part):
+    return part.get('keys', KEYS_DEFAULT).get('pedal', True)
+
+
+def key_filter(part):
+    """(nota minima, massima, semitoni) dei tasti che suonano la parte; None = tutta la tastiera com'e'."""
+    k = part.get('keys')
+    if k is None:
+        return None
+    f = (k['lo'], k['hi'], 0 if is_drum_part(part) else k['octave'] * 12)
+    return None if f == (0, 127, 0) else f
+
+
+def note_table(match, mon, filters):
+    """Tasto fisico -> ((semitoni, parti da suonare, parti che ricevono), ...), un gruppo per nota risultante.
+    `match`/`mon` = parti del canale d'ingresso (tutte / col monitor), `filters[t]` = key_filter della parte."""
+    if all(filters[t] is None for t in match):
+        return (((0, mon, match),),) * 128
+    rows, seen = [], {}
+    for n in range(128):
+        groups = {}
+        for t in match:
+            lo, hi, shift = filters[t] or (0, 127, 0)
+            if lo <= n <= hi and 0 <= n + shift <= 127:
+                groups.setdefault(shift, []).append(t)
+        row = tuple((shift, tuple(t for t in ts if t in mon), tuple(ts)) for shift, ts in groups.items())
+        rows.append(seen.setdefault(row, row))
+    return tuple(rows)
 
 
 def default_internal_sound(channel):
@@ -542,12 +596,12 @@ def merge_part_patch(current, patch):
     """Applica un PATCH (sez. 8.2) a una parte e ritorna la nuova parte validata.
 
     input/destination/sound sostituiscono il sotto-oggetto, cc fonde le chiavi;
-    cambio di `kind` con le regole di default di sez. 3.2.
+    cambio di `kind` con le regole di default di sez. 3.2. `keys` fonde i campi; tornata al predefinito sparisce.
     """
     if not isinstance(patch, dict):
         raise RouterError('BAD_REQUEST', 'Corpo JSON oggetto atteso', {'field': ''})
     for k in patch:
-        if k not in ('input', 'destination', 'monitor', 'sound', 'cc'):
+        if k not in ('input', 'destination', 'monitor', 'sound', 'cc', 'keys'):
             raise RouterError('BAD_REQUEST', f'Campo non modificabile: {k}', {'field': k})
     new = copy.deepcopy(current)
     cc_base = new['cc']
@@ -579,7 +633,13 @@ def merge_part_patch(current, patch):
         merged = dict(cc_base)
         merged.update(patch['cc'])
         new['cc'] = merged
+    if 'keys' in patch:
+        if not isinstance(patch['keys'], dict):
+            _vfail('keys', 'oggetto atteso')
+        new['keys'] = {**KEYS_DEFAULT, **current.get('keys', {}), **patch['keys']}
     validate_part(new, current['part_id'])
+    if new.get('keys') == KEYS_DEFAULT:
+        del new['keys']
     return new
 
 
@@ -628,6 +688,7 @@ def new_track_part(parts, active, new_id, own_synths=()):
     quindi non si ereditano; la traccia nuova suona col Pi."""
     others = [p for p in parts if p['part_id'] in active and p['part_id'] != new_id]
     new = copy.deepcopy(parts[new_id])
+    new.pop('keys', None)                    # l'estensione era della traccia che stava in questo posto
     if not others:
         return new
     last = max(others, key=lambda p: p['part_id'])
@@ -772,7 +833,8 @@ class _OutPort:
 
 
 class _InPort:
-    __slots__ = ('name', 'desc', 'port', 'aliases', 'match', 'mon', 'closed')
+    __slots__ = ('name', 'desc', 'port', 'aliases', 'match', 'mon', 'closed',
+                 'notes', 'held', 'pedal', 'ped', 'ped_wait')
 
     def __init__(self, name, desc):
         self.name = name
@@ -781,6 +843,11 @@ class _InPort:
         self.aliases = set()
         self.match = ((),) * 16      # canale -> parti il cui input corrisponde
         self.mon = ((),) * 16        # canale -> parti con monitor efficace (solo managed)
+        self.notes = (note_table((), (), ()),) * 16    # canale -> tasto -> gruppi di parti (note_table)
+        self.held = [None] * 2048    # canale << 7 | tasto -> riga di `notes` usata dal note-on (lista se premuto piu' volte)
+        self.pedal = (self.match, self.mon)     # (match, mon) senza le parti col pedale spento: un solo assegnamento
+        self.ped = bytearray(48)     # canale * 3 + pedale -> ultimo valore arrivato
+        self.ped_wait = set()        # (parte, canale, pedale) riaccesi a pedale premuto: si aspetta la pressione dopo
         self.closed = False
 
 
@@ -898,6 +965,12 @@ class MidiRouter:
         self._on_input_state = None         # callable(parti cambiate, parti con suono cambiato)
         self._tap_alias, self._tap_fn, self._tap_cc = None, None, {}   # set_input_tap
         self._xf = {}                       # alias -> (fn, per canale): set_input_transform
+        # Pedali: un lock solo loro (mai quello di configurazione) mette in fila la pressione che arriva dalla tastiera
+        # e lo spegnimento chiesto dall'interfaccia, altrimenti il rilascio potrebbe partire prima della pressione.
+        self._ped_lock = threading.RLock()
+        self._ped_down = bytearray(16)      # parte -> bit dei PEDAL_CCS arrivati premuti fin li'
+        self._keys_fn = None                # callable([[tasto, velocity, parti]]): set_keys_listener
+        self._keys_seen = []
         self._shared_cc = {}                # alias -> chiavi CC uniche per lo strumento (set_shared_cc)
         self._deferred = _Deferred()
         self._strum = strum.Strummer(time.monotonic)   # strum delle chitarre (strum.py); set_beat_clock gli da' il brano
@@ -1325,6 +1398,9 @@ class MidiRouter:
                 name = self._bound.get((d['device_alias'], 'output'))
             routes.append((self._outs.get(name) if name else None, d['channel']))
         self._routes = tuple(routes)
+        filters = [key_filter(p) for p in self._parts]
+        pedal = [pedal_on(p) for p in self._parts]
+        tables = {}                         # stesse parti su piu' canali: una tabella sola
         for ip in self._ins.values():
             match = [[] for _ in range(16)]
             mon = [[] for _ in range(16)]
@@ -1336,8 +1412,13 @@ class MidiRouter:
                     match[c].append(t)
                     if p['monitor']:
                         mon[c].append(t)
-            ip.match = tuple(tuple(m) for m in match)
-            ip.mon = tuple(tuple(m) for m in mon)
+            ip.match = match = tuple(tuple(m) for m in match)
+            ip.mon = mon = tuple(tuple(m) for m in mon)
+            for key in zip(match, mon):
+                if key not in tables:
+                    tables[key] = note_table(key[0], key[1], filters)
+            ip.notes = tuple(tables[key] for key in zip(match, mon))
+            ip.pedal = tuple(tuple(tuple(t for t in m if pedal[t]) for m in tab) for tab in (match, mon))
 
     # ── stato ──────────────────────────────────────────────────────────
 
@@ -2033,7 +2114,7 @@ class MidiRouter:
 
     def _make_input_callback(self, ip):
         send_track = self.send_track
-        activity = self._activity
+        receive = self._receive
 
         def _on_message(msg):
             # Eseguita nel thread di rtmidi: nessuna allocazione evitabile,
@@ -2050,32 +2131,181 @@ class MidiRouter:
                     band(msg)                       # solo una coda e una sveglia (BandPlayer.on_input)
                 ch = msg.channel
                 gate = self._live_gate
-                if self._xf and msg.type == 'control_change':
-                    cache = {}
-                    mon = self._translate_cc(ip.mon[ch], msg, cache)
-                    match = self._translate_cc(ip.match[ch], msg, cache)
-                else:
-                    mon = ((msg, ip.mon[ch]),)
-                    match = ((msg, ip.match[ch]),)
-                for m, parts in mon:
-                    for t in parts:                 # vuota in legacy: zero reinvii
-                        send_track(t, m, gate=gate, live=True)   # copia solo se il canale va rimappato
-                for m, parts in match:
-                    if not parts:
-                        continue
-                    rec = self._recorder
-                    if rec is not None:
-                        rec(parts, m, now)
-                    for t in parts:
-                        activity[t] = 1
-                    if self._emit_fn is not None:
-                        self._deferred.call_later(ACTIVITY_INTERVAL_S, self._flush_activity, key='activity')
-                    typ = m.type
-                    if typ == 'control_change' or typ == 'program_change':
-                        self._note_input_state(parts, m)
+                typ = msg.type
+                if typ == 'note_on' or typ == 'note_off' or typ == 'polytouch':
+                    # estensione di tastiera (note_table): di norma un solo gruppo, senza spostamento
+                    row = self._held_row(ip, ch, msg, typ)
+                    for shift, mon, _ in row:
+                        m = msg if not shift else msg.copy(note=msg.note + shift)
+                        for t in mon:               # vuota in legacy: zero reinvii
+                            send_track(t, m, gate=gate, live=True)   # copia solo se il canale va rimappato
+                    for shift, _, match in row:
+                        receive(match, msg if not shift else msg.copy(note=msg.note + shift), now)
+                    if self._keys_fn is not None and typ != 'polytouch':
+                        self._key_seen(msg.note, msg.velocity if typ == 'note_on' else 0, row)
+                    return
+                if typ == 'control_change':
+                    if msg.control in PEDAL_CCS:
+                        self._on_pedal(ip, msg, gate, now)
+                    else:
+                        self._on_control(ip.mon[ch], ip.match[ch], msg, gate, now)
+                    return
+                for t in ip.mon[ch]:
+                    send_track(t, msg, gate=gate, live=True)
+                receive(ip.match[ch], msg, now)
             except Exception as e:
                 print(f'[Router] Errore callback input: {e}')
         return _on_message
+
+    @staticmethod
+    def _held_row(ip, ch, msg, typ):
+        """Gruppi di parti per una nota. Il note-off (e il polytouch) usa la riga del SUO note-on: se intanto range
+        o ottava sono cambiati si chiude lo stesso la nota partita. Lo stesso tasto premuto due volte (due tastiere
+        sulla stessa porta e canale) tiene le due righe: l'ultima partita si chiude per prima."""
+        i = (ch << 7) | msg.note
+        held = ip.held
+        h = held[i]
+        if typ == 'note_on' and msg.velocity:
+            row = ip.notes[ch][msg.note]
+            if h is None:
+                held[i] = row                       # solo un riferimento: niente da allocare
+            elif h.__class__ is list:
+                if len(h) >= HELD_MAX:
+                    del h[0]
+                h.append(row)
+            else:
+                held[i] = [h, row]
+            return row
+        if h is None:
+            return ip.notes[ch][msg.note]
+        if h.__class__ is not list:
+            if typ != 'polytouch':
+                held[i] = None
+            return h
+        if typ == 'polytouch':
+            return h[-1]
+        row = h.pop()
+        if len(h) == 1:
+            held[i] = h[0]
+        return row
+
+    def _on_control(self, mon, match, msg, gate, now):
+        """Un controller verso le parti: monitor, poi registrazione e stato; con la traduzione del MIDI learn."""
+        if not self._xf:
+            for t in mon:
+                self.send_track(t, msg, gate=gate, live=True)
+            self._receive(match, msg, now)
+            return
+        cache = {}
+        mon = self._translate_cc(mon, msg, cache)
+        match = self._translate_cc(match, msg, cache)
+        for m, parts in mon:
+            for t in parts:
+                self.send_track(t, m, gate=gate, live=True)
+        for m, parts in match:
+            self._receive(parts, m, now)
+
+    def _receive(self, parts, msg, now):
+        """Un messaggio che le parti ricevono dalla tastiera: registrazione, spia, controlli a schermo."""
+        if not parts:
+            return
+        rec = self._recorder
+        if rec is not None:
+            rec(parts, msg, now)
+        activity = self._activity
+        for t in parts:
+            activity[t] = 1
+        if self._emit_fn is not None:
+            self._deferred.call_later(ACTIVITY_INTERVAL_S, self._flush_activity, key='activity')
+        typ = msg.type
+        if typ == 'control_change' or typ == 'program_change':
+            self._note_input_state(parts, msg)
+
+    # ── pedali per parte (keys.pedal) ──
+
+    def _on_pedal(self, ip, msg, gate, now):
+        """CC64/66/67 dalla tastiera: solo alle parti col pedale acceso (prima della traduzione del MIDI learn)."""
+        ch, v = msg.channel, msg.value
+        k = PEDAL_CCS.index(msg.control)
+        with self._ped_lock:
+            i = ch * 3 + k
+            last, ip.ped[i] = ip.ped[i], v
+            match, mon = ip.pedal                              # letta qui dentro: vedi _release_pedals
+            match, mon = match[ch], mon[ch]
+            if ip.ped_wait:
+                wait = {t for t in match if (t, ch, k) in ip.ped_wait}
+                if wait and last < 64 and v > last:             # il piede e' risceso: da qui il pedale vale
+                    ip.ped_wait.difference_update([(t, ch, k) for t in wait])
+                elif wait:
+                    mon = tuple(t for t in mon if t not in wait)
+                    match = tuple(t for t in match if t not in wait)
+            down, bit = self._ped_down, 1 << k
+            for t in match:
+                down[t] = down[t] | bit if v else down[t] & ~bit
+            self._on_control(mon, match, msg, gate, now)
+
+    def _hold_pedals(self, t, part):
+        """Pedale della parte che si sta riaccendendo: quelli gia' premuti valgono dalla pressione successiva."""
+        chan = part['input']['channel']
+        with self._cfg_lock:
+            ips = [ip for ip in self._ins.values() if part['input']['device_alias'] in ip.aliases]
+        with self._ped_lock:
+            for ip in ips:
+                for ch in (range(16) if chan is None else (chan,)):
+                    ip.ped_wait.update((t, ch, k) for k in range(3) if ip.ped[ch * 3 + k])
+
+    def _release_pedals(self, t, part):
+        """Pedale della parte appena spento (tabelle gia' nuove): rilascio immediato di quelli premuti, dal vivo e nel
+        take. Una pressione in corso nel thread del MIDI o ha gia' finito (la vediamo in _ped_down) o vedra' le tabelle
+        nuove. Se un'altra traccia suona lo stesso canale e tiene il pedale, il suono lo tiene: e' un pedale solo."""
+        with self._cfg_lock:
+            ips = list(self._ins.values())
+        with self._ped_lock:
+            for ip in ips:
+                ip.ped_wait = {w for w in ip.ped_wait if w[0] != t}
+            bits, self._ped_down[t] = self._ped_down[t], 0
+            for k, cc in enumerate(PEDAL_CCS):
+                if not bits & (1 << k):
+                    continue
+                msg = mido.Message('control_change', channel=part['destination']['channel'], control=cc, value=0)
+                for m, parts in self._translate_cc((t,), msg, {}):
+                    if part['monitor'] and not (m is msg and self._pedal_held_by_others(t, part, 1 << k)):
+                        self.send_track(t, m, live=True)
+                    self._receive(parts, m, time.time())
+
+    def _pedal_held_by_others(self, t, part, bit):
+        d = part['destination']
+        xf = self._xf.get(d['device_alias'])
+        one_channel = xf is not None and not xf[1]           # strumento con un pedale solo per tutti i canali
+        for i, p in enumerate(self._parts):
+            o = p['destination']
+            if i != t and self._ped_down[i] & bit and p['monitor'] and (o['kind'], o['device_alias']) == (
+                    d['kind'], d['device_alias']) and (one_channel or o['channel'] == d['channel']):
+                return True
+        return False
+
+    # ── tasti suonati per la finestra "Estensione tastiera" ──
+
+    def set_keys_listener(self, fn):
+        """fn([[tasto fisico, velocity (0 = lasciato), parti che lo ricevono]]): a 25 Hz al massimo, dal thread
+        differito. None (finestra chiusa) la toglie: nessun lavoro in piu' nel thread del MIDI."""
+        self._keys_fn = fn
+
+    def _key_seen(self, note, velocity, row):
+        with self._gn_lock:
+            if len(self._keys_seen) < 256:
+                self._keys_seen.append((note, velocity, row))
+        self._deferred.call_later(NOTES_INTERVAL_S, self._flush_keys, key='keys')
+
+    def _flush_keys(self):
+        with self._gn_lock:
+            seen, self._keys_seen = self._keys_seen, []
+        fn = self._keys_fn
+        if seen and fn is not None:
+            try:
+                fn([[n, v, sorted(t for _, _, match in row for t in match)] for n, v, row in seen])
+            except Exception as e:
+                print(f'[Router] Ascolto dei tasti: {e}')
 
     def set_input_tap(self, alias, fn):
         """fn([(canale, cc, valore)]): CC arrivati dalla tastiera e inoltrati a parti che suonano con `alias`
@@ -2233,6 +2463,8 @@ class MidiRouter:
                         if part['sound'] != sound:
                             part['sound'] = dict(sound)
                             changed.append(t)
+                if any('keys' in self._parts[t] for t in changed):
+                    self._rebuild_tables()          # diventata (o non piu') batteria: l'ottava cambia
             if changed and self._on_input_state is not None:
                 self._on_input_state(sorted(changed), sorted(changed))
         except Exception as e:
@@ -2286,7 +2518,7 @@ class MidiRouter:
 
     def set_preset_pc_handler(self, handler):
         """handler: oggetto con apply(t, alias, msb, lsb, pc), save(t, alias) -> stato, restore(t, alias, stato).
-        Banco e Program Change verso organo, piano elettrico, Solina, Amsynth, Classica, DX7 non arrivano al
+        Banco e Program Change verso organo, piano elettrico, Solina, Mellotron, Amsynth, Classica, DX7 non arrivano al
         motore: si traducono qui, dal playback e dalla tastiera."""
         self._pc_bank = {}
         self._pc_pending = {}
@@ -2354,6 +2586,8 @@ class MidiRouter:
             _vfail('part_id', 'intero 0..15 atteso')
         validate_part(part, t)
         new = copy.deepcopy(part)
+        if pedal_on(new) and not pedal_on(self._parts[t]):
+            self._hold_pedals(t, new)              # prima delle tabelle nuove: niente valori a meta' corsa
         with self._cfg_lock:
             old = self._parts[t]
             old_op, old_ch = self._routes[t]       # porta e canale letti insieme (L1)
@@ -2377,6 +2611,11 @@ class MidiRouter:
             # Solo input/monitor cambiati: solo le note live, il cui note-off
             # non arrivera' piu' a questa destinazione; il playback continua.
             self._release_out(old_op, [old_ch], scope='all' if dest_changed else 'live')
+        if old['input'] != new['input']:
+            with self._ped_lock:
+                self._ped_down[t] = 0              # premuti su un altro ingresso
+        if pedal_on(old) and not pedal_on(new):
+            self._release_pedals(t, new)
         if send == 'none':
             include_sound, keys = False, []
         elif send == 'all' or dest_changed:

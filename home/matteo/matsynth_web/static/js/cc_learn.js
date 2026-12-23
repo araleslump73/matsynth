@@ -1,5 +1,5 @@
 /* MatSynth - cc_learn.js
- * MIDI learn nei pannelli degli strumenti (DX7, piano elettrico, Solina, organo): pulsante "Learn", poi si tocca
+ * MIDI learn nei pannelli degli strumenti (DX7, piano elettrico, Solina, Mellotron, organo): pulsante "Learn", poi si tocca
  * un comando del pannello e si muove un controller della tastiera. Le assegnazioni stanno sul server
  * (cc_learn.py): GET/POST /api/<strumento>/midi ({learn} | {target, cc, mode} | {reset}), evento `<strumento>_midi`.
  * Mentre il learn e' acceso i comandi non cambiano valore: toccarli li sceglie soltanto. */

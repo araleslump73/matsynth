@@ -62,7 +62,7 @@
     function engineOf(part) {
         var d = part && part.destination;
         if (!d || d.kind !== 'external') return 'pi';
-        var known = ['mug73', 'organ', 'epiano', 'solina', 'dx7', 'matdrum', 'amsynth', 'cguitar'];
+        var known = ['mug73', 'organ', 'epiano', 'solina', 'mellotron', 'dx7', 'matdrum', 'amsynth', 'cguitar'];
         if (known.indexOf(d.device_alias) >= 0) return d.device_alias;
         var inAlias = part.input ? part.input.device_alias : null;
         return inAlias && d.device_alias === inAlias ? 'keyboard' : 'external';
@@ -351,7 +351,31 @@
         var slotRow = h(doc, 'div', { class: 'mxs-slots', role: 'group', 'aria-label': tx('mixer.effetti') });
         var openBtn = h(doc, 'button', { type: 'button', class: 'mx-btn mxs-open' }, [tx('mix_strip.apri_nel_mixer'), ' ', h(doc, 'i', { class: 'fas fa-chevron-right', 'aria-hidden': 'true' })]);
         openBtn.addEventListener('click', function () { openMixer(null); });
-        var el = h(doc, 'div', { class: 'mxs' }, [h(doc, 'div', { class: 'mxs-top' }, [knobRow, openBtn]), slotRow]);
+        var top = h(doc, 'div', { class: 'mxs-top' }, [knobRow, openBtn]);
+        var el = h(doc, 'div', { class: 'mxs' }, [top, slotRow]);
+
+        // Estensione tastiera (keys_range.js): solo tracce MIDI, sopra "Apri nel Mixer". La chip e' legata a una traccia.
+        var state = o.state || MS.state, chip = null, chipBox = null, unsubs = [];
+        function chipUpdate() {
+            if (dead || !chip || !state) return;
+            var daw = state.get('daw') || {}, pal = MS.studioModel && MS.studioModel.TRACK_PALETTE;
+            var idx = daw.track_colors && daw.track_colors[index] !== undefined ? daw.track_colors[index] : index;
+            chip.update(state.getPart(index), pal ? pal[((idx % 16) + 16) % 16] : undefined);
+        }
+        function chipBuild() {
+            if (!MS.keysRange || !state) return;
+            if (chip) { chipBox.removeChild(chip.el); chip = null; }
+            if (index >= 16) {                              // traccia audio: la riga torna com'era
+                if (chipBox) { top.appendChild(openBtn); top.removeChild(chipBox); chipBox = null; }
+                return;
+            }
+            chip = MS.keysRange.chip(index, { api: http, state: state, pp: pp, say: say });
+            if (!chipBox) { chipBox = h(doc, 'div', { class: 'mxs-side' }, [openBtn]); top.appendChild(chipBox); }
+            chipBox.insertBefore(chip.el, openBtn);
+            chipUpdate();
+        }
+        chipBuild();
+        if (MS.keysRange && state && state.subscribe) unsubs = [state.subscribe('parts', chipUpdate), state.subscribe('daw', chipUpdate)];
 
         var coal = pp.createCoalescer(function (key, v, meta) { meta.send(v, meta.final); }, SEND_MS);
         var sent = {};                                   // ultimo livello inviato per ritorno durante il trascinamento
@@ -410,9 +434,9 @@
         draw((o.getMixer && o.getMixer()) || store.data);
         return {
             el: el,
-            setIndex: function (i) { if (i === index) return; coal.flush(); index = i; sig = ''; draw((o.getMixer && o.getMixer()) || store.data); },
+            setIndex: function (i) { if (i === index) return; coal.flush(); index = i; sig = ''; chipBuild(); draw((o.getMixer && o.getMixer()) || store.data); },
             update: function (mixer) { draw(mixer); },
-            destroy: function () { dead = true; coal.flush(); store.subs = store.subs.filter(function (f) { return f !== onData; }); }
+            destroy: function () { dead = true; coal.flush(); unsubs.forEach(function (f) { if (f) f(); }); unsubs = []; store.subs = store.subs.filter(function (f) { return f !== onData; }); }
         };
     }
 

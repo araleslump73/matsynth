@@ -309,9 +309,12 @@ class SetupParamsTest(unittest.TestCase):
                 ch = osu.preset_changes(group, name)
                 self.assertTrue(ch and all(v is not None for v in ch.values()), (group, name))
         self.assertIsNone(osu.preset_changes('eq', 'nope'))
-        # "Nessuno" cambia anche il modello: con 'click' l'attacco schiocca pure a livello 0
+        # "Nessuno" cambia anche il modello: nel setBfree del pacchetto 'click' schiocca pure a livello 0
         self.assertEqual(osu.preset_changes('click', 'none')['osc.attack.model'], 'cosine')
         self.assertEqual(osu.preset_changes('click', 'standard')['osc.attack.model'], 'click')
+        # Il livello e' la forza del click: le scorciatoie vanno dalla piu' leggera alla piu' forte
+        levels = [osu.preset_changes('click', n)['osc.attack.click.level'] for n in ('none', 'light', 'standard', 'strong')]
+        self.assertEqual(levels, sorted(set(levels)))
         self.assertIn('osc.attack.model=cosine',
                       osu.config_text(osu.normalize(osu.preset_changes('click', 'none'))))
         self.assertEqual(osu.preset_changes('horn_tone', 'sharp')['whirl.horn.filter.b.gain'], -48.0)

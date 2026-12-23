@@ -6,6 +6,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'home', 'matteo
 import amsynth_params
 import epiano_params
 import guitar_params
+import mellotron_params
 import organ_presets
 import solina_params
 import sound_marks as sm
@@ -18,6 +19,8 @@ class FactoryOrderTest(unittest.TestCase):
         fixed = {
             'epiano': (['default', 'bright', 'mellow', 'autopan', 'tremolo'], [p['id'] for p in epiano_params.PRESETS]),
             'solina': (['strings', 'violin', 'viola', 'cello', 'full'], [p['id'] for p in solina_params.PRESETS]),
+            'mellotron': (['violins', 'flute', 'choir', 'stchoir', 'brass', 'worn'],
+                          [p['id'] for p in mellotron_params.PRESETS]),
             'amsynth': (['init'], [p['id'] for p in amsynth_params.PRESETS]),
             'cguitar': (['nylon', 'dark', 'flamenco', 'arpeggio', 'pick'],
                         [p['id'] for p in guitar_params.MODELS['cguitar'].PRESETS]),

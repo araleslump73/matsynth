@@ -2,7 +2,7 @@
 
 Un cambio di suono in una traccia e' sempre CC0 (banco MSB) + CC32 (banco LSB) + Program Change allo stesso beat.
 - SoundFont, tastiere esterne, Mug-73: il PC va alla destinazione cosi' com'e' (Mug-73 lo capisce da se').
-- Motori a preset (organo, piano elettrico, Solina, Amsynth, Classica, DX7): il router NON inoltra banco e PC; li
+- Motori a preset (organo, piano elettrico, Solina, Mellotron, Amsynth, Classica, DX7): il router NON inoltra banco e PC; li
   passa ad app.py che applica il preset con i CC (o la voce SysEx del DX7) di sempre.
 
 Numerazione dei motori a preset, stabile come quella di Mug-73:
@@ -17,7 +17,7 @@ Solo funzioni pure: gli elenchi li passa chi chiama.
 
 import re
 
-PRESET_ENGINES = ('organ', 'epiano', 'solina', 'amsynth', 'cguitar', 'dx7')
+PRESET_ENGINES = ('organ', 'epiano', 'solina', 'mellotron', 'amsynth', 'cguitar', 'dx7')
 FACTORY, USER = 0, 1
 _USER_RE = re.compile(r'u:(\d+)')
 

@@ -1,5 +1,6 @@
 #!/bin/bash
-# Compila setBfree 0.8.13 (sorgenti del pacchetto Debian) con il volume generale di MatSynth (matsynth-volume.patch)
+# Compila setBfree 0.8.13 (sorgenti del pacchetto Debian) con le modifiche di MatSynth (matsynth-volume.patch:
+# volume generale dopo il Leslie, livello del click dei tasti che va davvero da niente a pieno)
 # per il Pi Zero 2 W: Debian 13, aarch64, Cortex-A53. Serve Docker; cross-compilazione (aarch64-linux-gnu-gcc su amd64, niente qemu).
 # Solo il programma JACK (niente interfaccia grafica ne' plugin LV2). Risultato: ./setBfree, da copiare sul Pi in
 # /home/matteo/setbfree/ (startfluid.sh lo preferisce a /usr/bin/setBfree, che resta come riserva).

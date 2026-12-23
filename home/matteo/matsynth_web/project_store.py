@@ -20,6 +20,7 @@ Scelte per il Raspberry Pi Zero 2 W (416 MiB):
 import organ_params
 import epiano_params
 import solina_params
+import mellotron_params
 import amsynth_params
 import guitar_params
 import dx7_params
@@ -178,12 +179,13 @@ def new_project_id():
 # tests/test_persistence_store.py verifica che i due validatori concordino.
 
 PART_KEYS = ('part_id', 'input', 'destination', 'monitor', 'sound', 'cc')
+PART_OPTIONAL = ('keys',)              # estensione di tastiera: se manca, tutta la tastiera, ottava 0, pedale acceso
 INTERNAL_SOUND_KEYS = ('bank', 'program', 'name')
 EXTERNAL_SOUND_KEYS = ('bank_msb', 'bank_lsb', 'program', 'name')
 
 
 def validate_part(p, path='', index=None):
-    _keys(p, path, PART_KEYS)
+    _keys(p, path, PART_KEYS, PART_OPTIONAL)
     _int_range(p['part_id'], 0, 15, _join(path, 'part_id'))
     if index is not None and p['part_id'] != index:
         _fail(_join(path, 'part_id'), "deve essere uguale all'indice")
@@ -234,6 +236,18 @@ def validate_part(p, path='', index=None):
         for k in REQUIRED_CC_KEYS:
             if k not in cc:
                 _fail(_join(cp, k), 'obbligatorio per parte interna')
+
+    if 'keys' in p:
+        kp = _join(path, 'keys')
+        k = p['keys']
+        _keys(k, kp, ('lo', 'hi', 'octave'), ('pedal',))
+        _int_range(k['lo'], 0, 127, _join(kp, 'lo'))
+        _int_range(k['hi'], 0, 127, _join(kp, 'hi'))
+        if k['lo'] > k['hi']:
+            _fail(_join(kp, 'hi'), 'deve essere >= lo')
+        _int_range(k['octave'], -4, 4, _join(kp, 'octave'))
+        if not isinstance(k.get('pedal', True), bool):
+            _fail(_join(kp, 'pedal'), 'bool atteso')
 
 
 def default_part(n):
@@ -300,6 +314,15 @@ def validate_solina(o, path='solina'):
         _fail(path, 'oggetto {comando: valore} atteso')
     for k, v in o.items():
         if not solina_params.valid(k, v):
+            _fail(_join(path, k), 'comando o valore non valido')
+
+
+def validate_mellotron(o, path='mellotron'):
+    """Comandi del Mellotron dentro una scena o un brano ({nome: intero}). Facoltativo."""
+    if not isinstance(o, dict) or not o:
+        _fail(path, 'oggetto {comando: valore} atteso')
+    for k, v in o.items():
+        if not mellotron_params.valid(k, v):
             _fail(_join(path, k), 'comando o valore non valido')
 
 
@@ -388,6 +411,8 @@ def _validate_sound_body(doc, path):
         validate_epiano(doc['epiano'], _join(path, 'epiano'))
     if 'solina' in doc:
         validate_solina(doc['solina'], _join(path, 'solina'))
+    if 'mellotron' in doc:
+        validate_mellotron(doc['mellotron'], _join(path, 'mellotron'))
     if 'dx7' in doc:
         validate_dx7(doc['dx7'], _join(path, 'dx7'))
     if 'matdrum' in doc:
@@ -437,7 +462,7 @@ SCENE_KEYS = ('format', 'schema_version', 'id', 'name', 'created', 'modified',
               'soundfont', 'globals', 'parts')
 # Assenti nelle scene salvate prima: il richiamo allora non tocca Mug-73, mixer e tempo. `drum_kit` assente
 # invece vale "batteria dal SoundFont" (com'era quando la scena e' stata salvata): il richiamo la rimette.
-SCENE_OPTIONAL_KEYS = ('mug73', 'organ', 'epiano', 'solina', 'dx7', 'matdrum', 'amsynth', 'cguitar', 'mix', 'transport', 'drum_kit')
+SCENE_OPTIONAL_KEYS = ('mug73', 'organ', 'epiano', 'solina', 'mellotron', 'dx7', 'matdrum', 'amsynth', 'cguitar', 'mix', 'transport', 'drum_kit')
 MIX_KEYS = ('active', 'mute', 'solo', 'name', 'color')
 
 
@@ -705,7 +730,7 @@ def validate_project(doc):
     if lp['enabled'] and lp['end_beat'] <= lp['start_beat']:
         _fail('transport.loop.end_beat', 'end_beat > start_beat con loop attivo')
 
-    _keys(doc['sound'], 'sound', ('soundfont', 'globals', 'parts'), ('mug73', 'organ', 'epiano', 'solina', 'dx7', 'matdrum', 'amsynth', 'cguitar', 'drum_kit', 'fx'))
+    _keys(doc['sound'], 'sound', ('soundfont', 'globals', 'parts'), ('mug73', 'organ', 'epiano', 'solina', 'mellotron', 'dx7', 'matdrum', 'amsynth', 'cguitar', 'drum_kit', 'fx'))
     _validate_sound_body(doc['sound'], 'sound')
 
     src = doc.get('source_scene')

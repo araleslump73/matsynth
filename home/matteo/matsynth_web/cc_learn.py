@@ -1,5 +1,5 @@
 """MIDI learn degli strumenti: quale controller della tastiera comanda quale funzione. Usato da DX7, piano
-elettrico, Solina, Mug-73 e organo (organ_link.OrganMidi).
+elettrico, Solina, Mellotron, Mug-73 e organo (organ_link.OrganMidi).
 
 Mappa = {cc: {target, mode}}: un controller per funzione e una funzione per controller. `mode` e' "abs" (il
 comando segue il valore: manopole, rotelle, pulsanti a due stati) o "press" (ogni pressione, valore >= 64, fa
@@ -148,20 +148,30 @@ class CcLearn:
         return self._apply(entry, channel, value)
 
 
-def cc_instrument(native, state, on_change, saved=None, on_map=None, now=time.monotonic):
+def cc_instrument(native, state, on_change, saved=None, on_map=None, now=time.monotonic, ranges=None):
     """MIDI learn di uno strumento che capisce i propri comandi come CC 0..127 (DX7, piano elettrico, Solina).
 
     native: {funzione: il suo CC nello strumento}. Mappa iniziale = ogni CC al suo posto (com'era prima del
     learn). Un controller assegnato diventa il CC nativo della funzione, e il pannello si riallinea
     (`on_change({funzione: valore})`, dal thread del MIDI: va rimandato altrove). In "press" la funzione
-    alterna spento (0) e acceso (127)."""
+    alterna spento (0) e acceso (127).
+
+    ranges: {funzione: (min, max)} per i comandi a scatti che non vanno 0..127 (i nastri del Mellotron): il
+    controller si scala sui passi, in "press" ogni pressione passa al successivo."""
+    ranges = ranges or {}
 
     def apply(entry, _channel, value):
         name = entry['target']
+        steps = ranges.get(name)
         if entry['mode'] == 'press':
             if value < 64:
                 return None
-            value = 0 if state.values()[name] >= 64 else 127
+            if steps:
+                value = next_step(state.values()[name], *steps)
+            else:
+                value = 0 if state.values()[name] >= 64 else 127
+        elif steps:
+            value = scaled(value, *steps, steps=True)
         changed = state.update({name: value})
         if changed:
             on_change(changed)

@@ -1007,3 +1007,12 @@ test('shell: toast con bottone azione (type=button, una volta, poi chiude)', () 
     assert.match(sh, /ms-toast-action/);
     assert.match(code('static/css/style.css'), /\.ms-toast-action\b/);
 });
+
+test('estensione tastiera: etichetta sotto la sorgente, solo se keys_range.js c\'e\'', () => {
+    const src = code('static/js/live.js');
+    assert.match(src, /var chip = MS\.keysRange \? MS\.keysRange\.chip\(i, /);
+    assert.match(src, /\[sel, src, chip && chip\.el, mdBtn,/);
+    assert.match(src, /if \(r\.chip\) r\.chip\.update\(part, trackColorOf\(daw, k\)\)/);
+    // le strisce audio non hanno l'etichetta: stesso spazio per restare allineate
+    assert.match(read('static/css/live.css'), /:has\(\.lv-strip > \.kr-chip\) \.lv-strip-au \.lv-strip-src \{ margin-bottom/);
+});

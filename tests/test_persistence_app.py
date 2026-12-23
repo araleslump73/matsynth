@@ -947,13 +947,13 @@ class MidiRouteTests(_AppCase):
         self.assertEqual(self.app.daw.bpm, 300)
 
     def test_import_puts_pi_instruments_back_on_fluidsynth(self):
-        # Traccia 3 sul Solina (strumento del Pi): un MIDI nuovo riparte in General MIDI su FluidSynth.
-        import solina_link
+        # Traccia 3 sul Mellotron (strumento del Pi): un MIDI nuovo riparte in General MIDI su FluidSynth.
+        import mellotron_link
         with self.app.router._cfg_lock:
-            self.app.router._devices[solina_link.SOLINA_ALIAS] = dict(solina_link.SOLINA_DEVICE,
-                                                                      alias=solina_link.SOLINA_ALIAS)
+            self.app.router._devices[mellotron_link.MELLOTRON_ALIAS] = dict(mellotron_link.MELLOTRON_DEVICE,
+                                                                            alias=mellotron_link.MELLOTRON_ALIAS)
         p3 = midi_router.default_part(3)
-        p3['destination'] = {'kind': 'external', 'device_alias': solina_link.SOLINA_ALIAS, 'channel': 0}
+        p3['destination'] = {'kind': 'external', 'device_alias': mellotron_link.MELLOTRON_ALIAS, 'channel': 0}
         p3['sound'], p3['cc'] = midi_router.default_external_sound(), {}
         self.app.router.apply_part(p3, send='none')
         self._smf_file('gm.mid', program=5, channel=3)

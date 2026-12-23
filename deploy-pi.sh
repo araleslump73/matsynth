@@ -15,6 +15,7 @@
 #
 # Non copia mai: dati dell'utente sul Pi (progetti, preset, last_state.json...: nessun file sul Pi viene cancellato),
 # SoundFont e kit di batteria (/usr/share/sounds/sf2, non sono nel repo), pacchetti apt.
+# I nastri del Mellotron (mellotron/tapes/, fuori da git) si copiano se qui ci sono; se mancano, quelli del Pi restano.
 set -euo pipefail
 
 usage() {
@@ -75,6 +76,7 @@ ENGINES=(
   "guitar|guitard|guitard.cpp guitard_flat_engine.h build.sh Dockerfile"
   "setbfree|setBfree|matsynth-volume.patch build.sh Dockerfile"
   "solina|solinad|solinad.cpp build.sh Dockerfile"
+  "mellotron|mellotrond|mellotrond.cpp build.sh Dockerfile"
   "matdrum|matdrumd|matdrumd.cpp matdrum_fx.c matdrum_fx.h ../mateq/*.h build.sh Dockerfile"
 )
 STAMP=.build-src.sha256
@@ -182,7 +184,7 @@ else
   echo "==> Sul Pi i file erano gia' aggiornati"
 fi
 pi "cd '$DEST' && chmod 755 *.sh mateq/*.sh 2>/dev/null; chmod 755 mateq/matfx mateq/matape mateq/matrec mateq/matlisten \
-  amsynth/amsynth dx7/dx7d epiano/epianod guitar/guitard guitar/guitard_flat setbfree/setBfree solina/solinad matdrum/matdrumd 2>/dev/null; true"
+  amsynth/amsynth dx7/dx7d epiano/epianod guitar/guitard guitar/guitard_flat setbfree/setBfree solina/solinad mellotron/mellotrond matdrum/matdrumd 2>/dev/null; true"
 
 # ---------------------------------------------------------------------------------------------------------------
 # 3b. Wi-Fi sempre sveglio (NetworkManager): vale subito con iw, senza riavviare il servizio (non fa perdere la sessione)

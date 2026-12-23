@@ -1,4 +1,4 @@
-"""Motori audio a richiesta: Mug-73, organo, piano elettrico, Solina, DX7, Matdrum (batteria), Amsynth e chitarra classica.
+"""Motori audio a richiesta: Mug-73, organo, piano elettrico, Solina, Mellotron, DX7, Matdrum (batteria), Amsynth e chitarra classica.
 
 Un motore parte quando una traccia attiva lo usa come destinazione e si ferma LINGER_S secondi dopo che nessuna
 traccia lo usa piu'. JACK, FluidSynth e matfx restano di startfluid.sh. Cosa mandare a un motore appena partito
@@ -29,6 +29,7 @@ BINARIES = {
     'mug73': '/home/matteo/mug73/mug73d',
     'epiano': '/home/matteo/epiano/epianod',
     'solina': '/home/matteo/solina/solinad',
+    'mellotron': '/home/matteo/mellotron/mellotrond',
     'dx7': '/home/matteo/dx7/dx7d',
     'matdrum': '/home/matteo/matdrum/matdrumd',
     'amsynth': '/home/matteo/amsynth/amsynth',
@@ -36,11 +37,11 @@ BINARIES = {
 }
 # nomi dei processi (/proc/<pid>/comm), nell'ordine in cui si fermano
 PROCESSES = {
-    'mug73': ('mug73d',), 'epiano': ('epianod',), 'solina': ('solinad',), 'dx7': ('dx7d',), 'matdrum': ('matdrumd',), 'amsynth': ('amsynth',),
+    'mug73': ('mug73d',), 'epiano': ('epianod',), 'solina': ('solinad',), 'mellotron': ('mellotrond',), 'dx7': ('dx7d',), 'matdrum': ('matdrumd',), 'amsynth': ('amsynth',),
     'cguitar': ('guitard',), 'organ': ('setBfree', 'a2jmidid'),
 }
 LOGS = {
-    'mug73': '/tmp/mug73d.log', 'epiano': '/tmp/epianod.log', 'solina': '/tmp/solinad.log',
+    'mug73': '/tmp/mug73d.log', 'epiano': '/tmp/epianod.log', 'solina': '/tmp/solinad.log', 'mellotron': '/tmp/mellotrond.log',
     'dx7': '/tmp/dx7d.log', 'matdrum': '/tmp/matdrumd.log', 'amsynth': '/tmp/amsynth.log', 'cguitar': '/tmp/guitard-classical.log', 'organ': organ_link.LOG_PATH,
 }
 KEYS = tuple(PROCESSES)

@@ -231,3 +231,14 @@ Backend MIDI ricablato sul router unico (`midi_router.py`); il frontend non e' c
 - Trasporto, PANIC, preview: busta nuova (`ok`, `error.code`) con `status`/`message` invariati per i chiamanti legacy. Coperti da `tests/test_routing.py` e `tests/test_baseline_smoke.py`.
 - Browser headless: shell senza errori JS, dati letti da `/api/parts`.
 - Da verificare sul Pi: righe di registrazione/playback/monitor con la tastiera reale, in `legacy` (default) e in `managed`; vedi `docs/handoff/ui-routing.md`.
+
+### Mellotron (2026-12-23)
+
+- Test automatici: `tests/test_mellotron_link.py`, `tests/test_mellotron_presets.py` e le voci `mellotron` nei test di scene/brani, rotte JACK, matfx e MIDI learn.
+- Da verificare sul Pi: nastri in `/home/matteo/mellotron/tapes/`, CPU/RAM/xrun con 8 note, pannello, Record dei comandi, richiamo di scena, orecchio.
+
+### Estensione di tastiera per traccia (2026-12-23)
+
+- Test automatici: `tests/test_keys_range.py` (estremi, ottava, note fuori 0..127, split, layer, cambio a nota tenuta, stessa nota da due ingressi, pedale spento e riacceso a pedale premuto, MIDI learn, registrazione e riproduzione, scene e brani vecchi, `keys_sub`), `tests/js/keys_range.test.js` (logica della finestra ed etichetta), etichette nelle strisce in `live`, `studio`, `mixer`, `mix_strip`.
+- Browser (Chrome headless, 360x800, 768x1024, 1366x768, porte MIDI finte): "Dividi qui" con Impara, stesso ingresso, interruttori del pedale, tasti e fasce accesi, bordi delle fasce sui tasti, comandi >= 44 px, apertura da Suona e Studio.
+- Da verificare sul Pi: split e layer con la tastiera vera, pedale vero (anche continuo) spento e riacceso mentre e' premuto, latenza a orecchio, trascinamento col dito su telefono e tablet reali.

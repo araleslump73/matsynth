@@ -401,3 +401,8 @@
     .mx-chain.is-dragging .mx-crow, .mx-switch-knob, .mx-switch::before, .mx-crow.is-leaving { transition: none; }
     .mx-cmenu { animation: none; }
 }
+
+/* Estensione tastiera nella riga send dell'inspector: l'etichetta sta sopra "Apri nel Mixer". */
+.mxs-side { margin-left: auto; display: flex; flex-direction: column; align-items: stretch; gap: 6px; min-width: 112px; }
+.mxs-side > .kr-chip { flex: 0 0 24px; height: 24px; min-height: 0; }
+.mxs-side > .mxs-open { margin-left: 0; justify-content: center; }

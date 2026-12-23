@@ -111,3 +111,44 @@ diff -ruN a/src/midi.c b/src/midi.c
  	loadCCMap (m, "swellpedal2", 11, m->ctrlUseA, m->ctrlUseB, m->ctrlUseC);
  
  	loadCCMap (m, "upper.drawbar16", 70, m->ctrlUseA, NULL, NULL);
+diff -ruN a/src/tonegen.c b/src/tonegen.c
+--- a/src/tonegen.c
++++ b/src/tonegen.c
+@@ -2347,6 +2347,21 @@
+ }
+ 
+ /**
++ * MatSynth: the click model closes every contact with a full step, which clicks loudly whatever the level is.
++ * Blend it with the silent cosine curve instead: 0 = no click, 1 = the original click, in proportion in between.
++ * Both curves go from 0 to 1, so the level of the sustained note does not change.
++ */
++static void
++scaleClick (float* env, double level)
++{
++	int i;
++	for (i = 0; i < BUFFER_SIZE_SAMPLES; i++) {
++		const double soft = 0.5 - 0.5 * cos (M_PI * (double)i / (double)(BUFFER_SIZE_SAMPLES - 1));
++		env[i]            = soft + level * (env[i] - soft);
++	}
++}
++
++/**
+  * This routine initialises the envelope shape tables.
+  */
+ static void
+@@ -2394,6 +2409,7 @@
+ 				}
+ 			}
+ #endif
++			scaleClick (t->attackEnv[b], t->envAttackClickLevel);
+ 		}
+ 
+ 		if (t->envAttackModel == ENV_SHELF) {
+@@ -2444,6 +2460,7 @@
+ 			for (i = 1; i < bss; i++) {
+ 				t->releaseEnv[b][i] = (t->releaseEnv[b][i - 1] + t->releaseEnv[b][i]) / 2.0;
+ 			}
++			scaleClick (t->releaseEnv[b], t->envReleaseClickLevel);
+ 		}
+ 
+ 		/* cos(0)=1.0, cos(PI/2)=0, cos(PI)=-1.0 */

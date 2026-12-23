@@ -200,11 +200,14 @@ PRESETS = {
         'worn': {'osc.compartment-crosstalk': 0.05, 'osc.transformer-crosstalk': 0.02,
                  'osc.terminalstrip-crosstalk': 0.05, 'osc.wiring-crosstalk': 0.05},
     },
-    # Con il modello 'click' l'attacco e' un gradino anche a livello 0 (tonegen.c, initEnvelopes): per toglierlo
-    # serve un modello morbido.
+    # Il livello e' la forza del click solo nel setBfree di MatSynth (matsynth-volume.patch, scaleClick: 0 = niente,
+    # 1 = l'originale) e solo col modello 'click'. In quello del pacchetto Debian l'attacco e' un gradino pieno anche
+    # a livello 0: per questo "none" passa al modello morbido, che va bene con tutti e due.
     'click': {
         'none': {'osc.attack.model': 'cosine', 'osc.release.model': 'linear',
                  'osc.attack.click.level': 0.0, 'osc.release.click.level': 0.0},
+        'light': {'osc.attack.model': 'click', 'osc.release.model': 'linear',
+                  'osc.attack.click.level': 0.16, 'osc.release.click.level': 0.0},
         'standard': {'osc.attack.model': 'click', 'osc.release.model': 'linear',
                      'osc.attack.click.level': 0.5, 'osc.release.click.level': 0.25},
         'strong': {'osc.attack.model': 'click', 'osc.release.model': 'linear',

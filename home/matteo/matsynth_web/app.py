@@ -67,6 +67,9 @@ import fx_types
 import solina_link
 import solina_params
 import solina_presets
+import mellotron_link
+import mellotron_params
+import mellotron_presets
 import amsynth_bank
 import amsynth_link
 import amsynth_params
@@ -483,6 +486,27 @@ if solina_enabled:
             print("[Solina] Strumento 'solina' aggiunto ai dispositivi MIDI")
     except Exception as e:
         print(f"[Solina] Registrazione dello strumento non riuscita: {e}")
+
+mellotron_enabled = 'mellotron' in ENGINES
+mellotron_state = mellotron_link.MellotronState(get_last_state().get('mellotron_settings'))
+
+def _mellotron_send_all():
+    """Comandi di un mellotrond appena avviato (non conserva nulla)."""
+    for cc, val in mellotron_params.all_messages(mellotron_state.values()):
+        if not router.send_device(mellotron_link.MELLOTRON_ALIAS, mido.Message('control_change', channel=0, control=cc, value=val)):
+            return False
+    return True
+
+def _mellotron_changed(changes, origin=''):
+    router.call_later(1.0, lambda: save_state('mellotron_settings', mellotron_state.values()), key='mellotron_save')
+    socketio.emit('mellotron_changed', {'values': changes, 'origin': origin})
+
+if mellotron_enabled:
+    try:
+        if mellotron_link.ensure_device(router):
+            print("[Mellotron] Strumento 'mellotron' aggiunto ai dispositivi MIDI")
+    except Exception as e:
+        print(f"[Mellotron] Registrazione dello strumento non riuscita: {e}")
 
 amsynth_enabled = 'amsynth' in ENGINES
 amsynth_params.set_factory(amsynth_bank.read())       # i 26 preset del banco di amsynth (se c'e')
@@ -2068,7 +2092,8 @@ def _band_taken():
 # Suoni della band. Spec: {'kind':'gm','bank','program'} (SoundFont, parte interna) | {'kind':'track','track'} (copia
 # destinazione + suono della parte di quella traccia, adesso) | {'kind':'engine','alias'} (motore nostro). None =
 # predefinito: basso GM 33, risposta BAND_ANSWER_PROGRAM, pad/piano come comper.PROGRAMS.
-BAND_SOUND_ENGINES = {'mug73': 'Mug-73', 'epiano': 'Piano elettrico', 'solina': 'Solina', 'dx7': 'DX7',
+BAND_SOUND_ENGINES = {'mug73': 'Mug-73', 'epiano': 'Piano elettrico', 'solina': 'Solina', 'mellotron': 'Mellotron',
+                      'dx7': 'DX7',
                       'amsynth': 'Amsynth'}
 # (id, programma GM, nome inglese): label i18n = band.snd_<id>
 _BAND_SOUND_PRESETS = {
@@ -2393,12 +2418,20 @@ def _band_jam_commit(jam):
     _band_jam['result'] = result
 
 
+def _keep_keys(part, src):
+    """L'estensione di tastiera (`keys`) di `part` diventa quella di `src` (predefinita se `src` non ne ha)."""
+    part.pop('keys', None)
+    if 'keys' in src:
+        part['keys'] = dict(src['keys'])
+
+
 def _band_jam_part(t, cur, snap):
     """La parte `snap` (quella che suonava la band) portata sulla traccia `t` della jam; l'ingresso resta quello di
     `t`. None se non e' valida."""
     want = copy.deepcopy(snap)
     want['part_id'] = t
     want['input'] = cur['input']
+    _keep_keys(want, cur)
     d = want['destination']
     if d['kind'] == 'internal':
         d['channel'] = cur['destination']['channel'] if cur['destination']['kind'] == 'internal' else t
@@ -2970,6 +3003,35 @@ def on_meters_sub(data=None):
         _meter_subs[request.sid] = (ids, time.monotonic() + METER_TTL)
         if _meter_task is None:
             _meter_task = socketio.start_background_task(_meter_loop)
+
+# Finestra "Estensione tastiera": i tasti suonati arrivano solo alle pagine che la tengono aperta (`keys_sub` rinnovato
+# ogni 2 s, come i meter). A finestre chiuse il router non raccoglie niente.
+_keys_subs = {}                                # sid -> scadenza
+_keys_subs_lock = threading.Lock()
+
+
+def _keys_push(notes):
+    now = time.monotonic()
+    with _keys_subs_lock:
+        for sid in [s for s, until in _keys_subs.items() if until < now]:
+            del _keys_subs[sid]
+        if not _keys_subs:
+            router.set_keys_listener(None)
+        sids = list(_keys_subs)
+    for sid in sids:
+        socketio.emit('keys_played', {'notes': notes}, to=sid)
+
+
+@socketio.on('keys_sub')
+def on_keys_sub(data=None):
+    on = isinstance(data, dict) and data.get('on') is True
+    with _keys_subs_lock:
+        if on:
+            _keys_subs[request.sid] = time.monotonic() + METER_TTL
+        else:
+            _keys_subs.pop(request.sid, None)
+        router.set_keys_listener(_keys_push if _keys_subs else None)
+
 
 # Impostazioni > Audio e hardware > Carico del Pi: acceso/spento e ogni quanti secondi. Il cambio va a tutte le pagine.
 @app.route('/api/sys_monitor', methods=['GET'])
@@ -3705,7 +3767,7 @@ def _emit_mug73_params():
     socketio.emit('mug73_changed', {'reason': 'params', 'origin': _mug73_params_origin[0]})
 
 
-# ── MIDI learn di DX7, piano elettrico, Solina e Mug-73 (cc_learn.py; l'organo ha il suo, organ_link.OrganMidi) ──
+# ── MIDI learn di DX7, piano elettrico, Solina, Mellotron e Mug-73 (cc_learn.py; l'organo ha il suo, organ_link.OrganMidi) ──
 # Il router passa a ogni strumento i controller della tastiera diretti alle sue parti: quelli assegnati
 # diventano la funzione scelta. Le assegnazioni sono dell'impianto (`<strumento>_midi_map`), non di scene e brani.
 cc_learns = {}
@@ -3742,13 +3804,16 @@ for _inst, _enabled, _alias, _native, _state, _changed in (
          epiano_state, _epiano_changed),
         ('solina', solina_enabled, solina_link.SOLINA_ALIAS, {k: v[0] for k, v in solina_params.CONTROLS.items()},
          solina_state, _solina_changed),
+        ('mellotron', mellotron_enabled, mellotron_link.MELLOTRON_ALIAS,
+         {k: v[0] for k, v in mellotron_params.CONTROLS.items()}, mellotron_state, _mellotron_changed),
         ('amsynth', amsynth_enabled, amsynth_link.AMSYNTH_ALIAS, {k: v[0] for k, v in amsynth_params.CONTROLS.items()},
          amsynth_state, _amsynth_changed),
         *((k, guitar_enabled[k], k, {n: v[0] for n, v in guitar_params.MODELS[k].CONTROLS.items()}, guitar_state[k],
            functools.partial(_guitar_changed, k)) for k in guitar_params.KEYS)):
     cc_learns[_inst] = cc_learn.cc_instrument(
         _native, _state, _learn_moved(_inst, lambda ch, fn=_changed: fn(ch, '')),
-        saved=get_last_state().get(_inst + '_midi_map'), on_map=lambda i=_inst: _learn_map_saved(i))
+        saved=get_last_state().get(_inst + '_midi_map'), on_map=lambda i=_inst: _learn_map_saved(i),
+        ranges=mellotron_params.RANGES if _inst == 'mellotron' else None)
     if _enabled:
         router.set_input_transform(_alias, cc_learns[_inst].translate, per_channel=False)
 
@@ -3765,7 +3830,7 @@ if mug73 is not None:
     router.set_input_transform(mug73_link.MUG73_ALIAS, cc_learns['mug73'].translate, per_channel=False)
 
 
-@app.route('/api/<any(dx7,epiano,solina,amsynth,mug73,cguitar):inst>/midi', methods=['GET', 'POST'])
+@app.route('/api/<any(dx7,epiano,solina,mellotron,amsynth,mug73,cguitar):inst>/midi', methods=['GET', 'POST'])
 def api_instrument_midi(inst):
     """GET: assegnazioni. POST: {learn: funzione | null} | {target, cc: n | null, mode} | {reset: true}."""
     learn = cc_learns[inst]
@@ -4804,6 +4869,7 @@ def daw_drummer_track():
         if res['new_track']:
             try:
                 part = copy.deepcopy(router.get_parts()[ch])
+                part.pop('keys', None)             # traccia nuova: tutta la tastiera
                 if matdrum_enabled and matdrum_link.available():
                     # batteria nuova = Matdrum (campioni a strati); il canale 10 di FluidSynth resta nel selettore
                     # strumento e i brani gia' fatti tengono la loro destinazione. Round robin: lo fa matdrumd (il
@@ -4885,6 +4951,7 @@ def _copy_part_config(src, dest):
     new['sound'] = part['sound']
     new['cc'] = part['cc']
     new['monitor'] = part['monitor']
+    _keep_keys(new, part)
     try:
         router.apply_part(new, send='all')
     except midi_router.RouterError as e:
@@ -4898,7 +4965,7 @@ def _copy_part_config(src, dest):
 def _own_synths():
     """Alias degli strumenti che stanno nel Pi: si scelgono traccia per traccia, non sono cablaggio."""
     return (organ_link.ORGAN_ALIAS, mug73_link.MUG73_ALIAS, epiano_link.EPIANO_ALIAS,
-            solina_link.SOLINA_ALIAS, dx7_link.DX7_ALIAS, matdrum_link.MATDRUM_ALIAS,
+            solina_link.SOLINA_ALIAS, mellotron_link.MELLOTRON_ALIAS, dx7_link.DX7_ALIAS, matdrum_link.MATDRUM_ALIAS,
             amsynth_link.AMSYNTH_ALIAS) + guitar_params.KEYS
 
 
@@ -5649,6 +5716,90 @@ def api_solina_preset_delete(pid):
             return _respond(err('DISK_ERROR', 'preset non cancellato: %s' % e))
     body = _solina_presets_body(keep)
     socketio.emit('solina_presets', body)
+    return jsonify(ok(**body))
+
+
+MELLOTRON_PRESETS_FILE = '/home/matteo/matsynth_web/mellotron_presets.json'   # i tuoi preset del Mellotron
+_mellotron_presets_lock = threading.Lock()
+
+
+def _mellotron_presets_body(user=None):
+    """Elenco (di fabbrica e tuoi) e preset in uso."""
+    if user is None:
+        user, _n = mellotron_presets.read_user(MELLOTRON_PRESETS_FILE)
+    return dict(presets=mellotron_presets.listing(user), preset=mellotron_presets.current(mellotron_state.values(), user))
+
+
+@app.route('/api/mellotron')
+def api_mellotron():
+    return jsonify(ok(enabled=mellotron_enabled, values=mellotron_state.values(), tapes=list(mellotron_params.TAPES),
+                      **_mellotron_presets_body()))
+
+
+@app.route('/api/mellotron', methods=['POST'])
+def api_mellotron_set():
+    """{changes: {comando: 0..127, nastri 0..9}} oppure {preset: id}; origin facoltativo (il pannello che ha mosso)."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _respond(err('BAD_REQUEST', 'corpo JSON atteso', {'field': ''}))
+    if 'preset' in data:
+        user, _n = mellotron_presets.read_user(MELLOTRON_PRESETS_FILE)
+        p = mellotron_presets.resolve(data['preset'], user)
+        if p is None:
+            return _respond(err('BAD_REQUEST', 'preset sconosciuto', {'field': 'preset'}))
+        changes = dict(p['values'])
+    else:
+        changes = data.get('changes')
+        bad = mellotron_params.check_changes(changes)
+        if bad:
+            return _respond(err('BAD_REQUEST', bad, {'field': 'changes'}))
+    for name, value in changes.items():
+        cc, val = mellotron_params.message(name, value)
+        if not router.send_device(mellotron_link.MELLOTRON_ALIAS, mido.Message('control_change', channel=0, control=cc, value=val)):
+            return _respond(err('SYNTH_UNAVAILABLE', 'Mellotron non raggiungibile'))
+    changed = mellotron_state.update(changes)
+    if changed:
+        daw.record_device_cc(mellotron_link.MELLOTRON_ALIAS, [(mellotron_params.message(k, v)) for k, v in changed.items()])
+        _sound_changed()                       # le manopole si salvano con scene e brani
+        origin = data.get('origin')
+        _mellotron_changed(changed, origin[:40] if isinstance(origin, str) else '')
+    return jsonify(ok(values=mellotron_state.values(), **_mellotron_presets_body()))
+
+
+@app.route('/api/mellotron/presets', methods=['POST'])
+def api_mellotron_preset_save():
+    """{name}: salva i comandi del Mellotron come preset tuo. Un nome gia' usato (maiuscole a parte)
+    sostituisce quel preset."""
+    data = request.get_json(silent=True)
+    name = data.get('name') if isinstance(data, dict) else None
+    with _mellotron_presets_lock:
+        user, nxt = mellotron_presets.read_user(MELLOTRON_PRESETS_FILE)
+        user, nxt, entry, bad = mellotron_presets.save_user(user, nxt, name, mellotron_state.values())
+        if bad:
+            return _respond(err('BAD_REQUEST', bad, {'field': 'name'}))
+        try:
+            mellotron_presets.write_user(MELLOTRON_PRESETS_FILE, user, nxt)
+        except OSError as e:
+            return _respond(err('DISK_ERROR', 'preset non salvato: %s' % e))
+    body = _mellotron_presets_body(user)
+    socketio.emit('mellotron_presets', body)
+    return jsonify(ok(id='u:%d' % entry['id'], **body))
+
+
+@app.route('/api/mellotron/presets/<pid>', methods=['DELETE'])
+def api_mellotron_preset_delete(pid):
+    """Cancella uno dei tuoi ("u:<n>"); il numero non torna in uso."""
+    with _mellotron_presets_lock:
+        user, nxt = mellotron_presets.read_user(MELLOTRON_PRESETS_FILE)
+        keep = mellotron_presets.delete_user(user, pid)
+        if keep is None:
+            return _respond(err('NOT_FOUND', 'preset sconosciuto', {'field': 'id'}))
+        try:
+            mellotron_presets.write_user(MELLOTRON_PRESETS_FILE, keep, nxt)
+        except OSError as e:
+            return _respond(err('DISK_ERROR', 'preset non cancellato: %s' % e))
+    body = _mellotron_presets_body(keep)
+    socketio.emit('mellotron_presets', body)
     return jsonify(ok(**body))
 
 
@@ -6646,10 +6797,13 @@ def _parts_capture(ids):
 
 
 def _parts_restore(parts):
-    """Annulla/Ripristina di un cambio di strumento: la parte torna com'era, come un PATCH ma senza reset dei controlli."""
+    """Annulla/Ripristina di un cambio di strumento: la parte torna com'era, come un PATCH ma senza reset dei controlli.
+    L'estensione di tastiera resta quella di adesso: non e' parte dello strumento."""
     done = []
     for t, saved in parts.items():
         current = router.get_part(t)
+        saved = dict(saved)
+        _keep_keys(saved, current)
         if saved == current:
             continue
         if _guitar_busy_track(t, current, saved) is not None:
@@ -7388,7 +7542,7 @@ def _apply_organ(block):
 
 
 def _apply_instrument_block(key, block, enabled, state, params, changed_fn, send_all, code, label):
-    """Manopole di epiano/Solina (e voce del DX7) salvate in una scena o in un brano. Ritorna un warning o None."""
+    """Manopole di epiano/Solina/Mellotron (e voce del DX7) salvate in una scena o in un brano. Ritorna un warning o None."""
     if not block:
         return None
     changes = state.update(params.normalize(block))
@@ -7407,6 +7561,11 @@ def _apply_epiano(block):
 def _apply_solina(block):
     return _apply_instrument_block('solina', block, solina_enabled, solina_state, solina_params, _solina_changed,
                                    _solina_send_all, 'SOLINA_NOT_APPLIED', 'Solina')
+
+
+def _apply_mellotron(block):
+    return _apply_instrument_block('mellotron', block, mellotron_enabled, mellotron_state, mellotron_params, _mellotron_changed,
+                                   _mellotron_send_all, 'MELLOTRON_NOT_APPLIED', 'Mellotron')
 
 
 def _apply_matdrum(block):
@@ -7467,6 +7626,7 @@ def _capture_scene(scene_id, name, created=None, previous=None):
     elif (previous or {}).get('organ'):
         extras['organ'] = previous['organ']       # salvando a organo spento il suo suono resta
     for key, enabled, state in (('epiano', epiano_enabled, epiano_state), ('solina', solina_enabled, solina_state),
+                                ('mellotron', mellotron_enabled, mellotron_state),
                                 ('dx7', dx7_enabled, dx7_state), ('matdrum', matdrum_enabled, matdrum_state),
                                 ('amsynth', amsynth_enabled, amsynth_state),
                                 *((k, guitar_enabled[k], guitar_state[k]) for k in guitar_params.KEYS)):
@@ -7974,6 +8134,7 @@ def _apply_sound(sound, preflight, scene=None, reset_controllers=False):
     warnings = [w for w in (kit_warning, _apply_mug73(sound.get('mug73'), sound['parts']),
                             _apply_organ(sound.get('organ')), _apply_epiano(sound.get('epiano')),
                             _apply_solina(sound.get('solina')), _apply_dx7(sound.get('dx7')),
+                            _apply_mellotron(sound.get('mellotron')),
                             _apply_matdrum(sound.get('matdrum')),
                             _apply_amsynth(sound.get('amsynth')),
                             *(_apply_guitar(k, sound.get(k)) for k in guitar_params.KEYS)) if w]
@@ -8106,7 +8267,8 @@ def _stored_sound_block(pid, key):
         if key in guitar_params.KEYS:
             ps.validate_guitar(key, block)
         else:
-            {'epiano': ps.validate_epiano, 'solina': ps.validate_solina, 'dx7': ps.validate_dx7, 'matdrum': ps.validate_matdrum,
+            {'epiano': ps.validate_epiano, 'solina': ps.validate_solina, 'mellotron': ps.validate_mellotron,
+             'dx7': ps.validate_dx7, 'matdrum': ps.validate_matdrum,
              'amsynth': ps.validate_amsynth}[key](block)
         return block
     except (ps.ContractError, ps.StoreError, KeyError, TypeError, AttributeError):
@@ -8214,6 +8376,7 @@ def _build_current_project_doc(pid, name, created, source_scene, previous_pid=No
     if organ:
         sound['organ'] = organ
     for key, enabled, state in (('epiano', epiano_enabled, epiano_state), ('solina', solina_enabled, solina_state),
+                                ('mellotron', mellotron_enabled, mellotron_state),
                                 ('dx7', dx7_enabled, dx7_state), ('matdrum', matdrum_enabled, matdrum_state),
                                 ('amsynth', amsynth_enabled, amsynth_state),
                                 *((k, guitar_enabled[k], guitar_state[k]) for k in guitar_params.KEYS)):
@@ -9551,7 +9714,8 @@ def _engine_ready(key):
         socketio.emit('mug73_changed', {'reason': 'sound'})
         return
     _engine_parts(key)
-    send_all = {'epiano': _epiano_send_all, 'solina': _solina_send_all, 'dx7': _dx7_send_all, 'matdrum': _matdrum_send_all, 'amsynth': _amsynth_send_all,
+    send_all = {'epiano': _epiano_send_all, 'solina': _solina_send_all, 'mellotron': _mellotron_send_all,
+                'dx7': _dx7_send_all, 'matdrum': _matdrum_send_all, 'amsynth': _amsynth_send_all,
                 'cguitar': functools.partial(_guitar_send_all, 'cguitar')}[key]
     if not send_all():
         print(f'[Motori] Comandi di {key} non tutti inviati')

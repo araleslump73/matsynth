@@ -757,3 +757,14 @@ test('buildRequest di gruppo: trasponi, sposta, incolla, loop, svuota', () => {
     assert.deepEqual(m.selectionAfter('duplicate', s, { new_items: [{ track: 0, id: 9 }, { track: 1, id: 10 }] }),
         { kind: 'clip', track: 0, clip_ids: [9], items: [{ track: 0, id: 9 }, { track: 1, id: 10 }] });
 });
+
+test('estensione tastiera: etichetta solo sulle tracce MIDI, senza gesti sulla riga', () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../home/matteo/matsynth_web/static/js/studio.js'), 'utf8');
+    const build = src.slice(src.indexOf('function buildKeysChips'), src.indexOf('function buildSwatches'));
+    assert.match(build, /if \(!MS\.keysRange\) return;/);
+    assert.match(build, /if \(model\.isAudio\(t\)\) continue;/);
+    assert.match(src, /closest\('input, select, textarea, \.kr-chip'\)\) return;/);
+    assert.match(src, /closest\('\.kr-chip'\)\) return;\s*\/\/ l'etichetta non apre il menu/);
+    const css = fs.readFileSync(path.join(__dirname, '../../home/matteo/matsynth_web/static/css/studio.css'), 'utf8');
+    assert.match(css, /data-size="compact"\] \.st-head-btns\.has-kr > \.kr-chip \{ display: none; \}/);
+});

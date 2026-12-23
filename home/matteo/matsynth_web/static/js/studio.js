@@ -340,12 +340,12 @@
         var d = part.destination || {};
         var inAlias = part.input ? part.input.device_alias : null;
         var kind = d.kind !== 'external' ? 'pi' : d.device_alias === 'organ' ? 'organ' : d.device_alias === 'mug73' ? 'mug73'
-            : d.device_alias === 'epiano' ? 'epiano' : d.device_alias === 'solina' ? 'solina' : d.device_alias === 'dx7' ? 'dx7' : d.device_alias === 'amsynth' ? 'amsynth' : d.device_alias === 'matdrum' ? 'matdrum'
+            : d.device_alias === 'epiano' ? 'epiano' : d.device_alias === 'solina' ? 'solina' : d.device_alias === 'mellotron' ? 'mellotron' : d.device_alias === 'dx7' ? 'dx7' : d.device_alias === 'amsynth' ? 'amsynth' : d.device_alias === 'matdrum' ? 'matdrum'
             : d.device_alias === 'cguitar' ? 'cguitar' : (inAlias && d.device_alias === inAlias ? 'keyboard' : 'external');
         // organo: il legno dice gia' "organo", la pillola nomina solo la tastiera (come nel mobile di Suona)
         var manual = ['live.organo_man_sup', 'live.organo_man_inf', 'live.organo_man_ped'][d.channel];
         var src = kind === 'pi' ? 'Pi' : kind === 'keyboard' ? tx('studio.tastiera_2') : kind === 'mug73' ? 'Mug-73'
-            : kind === 'organ' ? tx(manual || 'live.organo') : kind === 'epiano' ? 'E-Piano' : kind === 'solina' ? 'Solina' : kind === 'dx7' ? 'DX7' : kind === 'amsynth' ? 'Amsynth' : kind === 'matdrum' ? 'Matdrum'
+            : kind === 'organ' ? tx(manual || 'live.organo') : kind === 'epiano' ? 'E-Piano' : kind === 'solina' ? 'Solina' : kind === 'mellotron' ? 'Mellotron' : kind === 'dx7' ? 'DX7' : kind === 'amsynth' ? 'Amsynth' : kind === 'matdrum' ? 'Matdrum'
             : kind === 'cguitar' ? tx('guitar.classica_breve') : (d.device_alias || tx('studio.esterno'));
         var title = pp.soundTitle(part, pp.instruments && pp.instruments.loaded ? pp.instruments.list : null);
         return { src: src, snd: title.name, kind: kind, kit: title.kit || null };   // kit: batteria AVL (Pearl, Zeppelin) sul canale 10
@@ -369,6 +369,7 @@
     function renderHeadSound(head, t) {
         var hs = headSound(t);
         var srcEl = head.querySelector('.st-head-src');
+        if (head.krChip) head.krChip.update(state.getPart ? state.getPart(t) : null, trackColor(daw(), t));
         setText(srcEl, hs.src);
         if (srcEl.getAttribute('data-src') !== hs.kind) srcEl.setAttribute('data-src', hs.kind);
         // organo, Mug-73, piano elettrico e DX7: l'intestazione prende il "mobile" dello strumento (studio.css, come nel mixer di Suona)
@@ -377,7 +378,7 @@
         // batteria MatSynth: l'intestazione prende i colori del kit (studio.css, come nel pannello di Suona)
         if (head.getAttribute('data-kit') !== hs.kit) { if (hs.kit) head.setAttribute('data-kit', hs.kit); else head.removeAttribute('data-kit'); }
         // DX7: il nome della voce in uso, nel piccolo LCD verde dell'intestazione (studio.css)
-        var snd = hs.kind === 'dx7' ? dx7VoiceText() : hs.kind === 'keyboard' || hs.kind === 'epiano' || hs.kind === 'solina' || hs.kind === 'amsynth' || hs.kind === 'matdrum'
+        var snd = hs.kind === 'dx7' ? dx7VoiceText() : hs.kind === 'keyboard' || hs.kind === 'epiano' || hs.kind === 'solina' || hs.kind === 'mellotron' || hs.kind === 'amsynth' || hs.kind === 'matdrum'
             || hs.kind === 'cguitar' ? '' : hs.snd;
         setText(head.querySelector('.st-head-snd'), snd);
         var vol = head.querySelector('.st-head-vol');
@@ -610,6 +611,19 @@
         }
         el.rows.appendChild(frag);
         el.rowEls = el.rows.querySelectorAll('.st-row');
+        buildKeysChips();
+    }
+
+    // Estensione tastiera (keys_range.js): etichetta sotto i pulsanti R M S delle sole tracce MIDI.
+    function buildKeysChips() {
+        if (!MS.keysRange) return;
+        for (var t = 0; t < model.ROWS; t++) {
+            if (model.isAudio(t)) continue;
+            var head = el.rowEls[t].firstChild, btns = head.querySelector('.st-head-btns');
+            head.krChip = MS.keysRange.chip(t, { api: api, state: state, pp: MS.partPanel, say: showReason });
+            btns.classList.add('has-kr');
+            btns.appendChild(head.krChip.el);
+        }
     }
 
     function buildSwatches() {
@@ -1761,7 +1775,7 @@
 
     function onPointerDown(e) {
         if (e.button !== undefined && e.button !== 0) return;
-        if (e.target.closest && e.target.closest('input, select, textarea')) return;   // volume della traccia: e' un cursore
+        if (e.target.closest && e.target.closest('input, select, textarea, .kr-chip')) return;   // volume (cursore) ed estensione tastiera
         stopInertia();
         if (isTouch(e)) {
             ui.touches = ui.touches || {};
@@ -2126,6 +2140,7 @@
     // Tasto destro (mouse) sulle tracce: stesso menu del "tieni premuto". Su Android il menu di Chrome non si apre mai.
     function onContextMenu(e) {
         e.preventDefault();
+        if (e.target.closest('.kr-chip')) return;                      // l'etichetta non apre il menu della traccia
         if (ui.lastTouch && Date.now() - ui.lastTouch < 1500) return;  // col dito ci pensa il tieni premuto
         var clipEl = e.target.closest('.st-clip'), lane = e.target.closest('.st-lane');
         var ht = lane ? null : headTrack(e.target);

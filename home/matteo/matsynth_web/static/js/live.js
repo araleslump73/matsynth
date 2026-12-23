@@ -115,6 +115,7 @@
     // alias d'ingresso), 'mug73' (il synth Mug-73 sul Pi, alias MUG73_ALIAS), 'external' (altro strumento esterno).
     // `label` e' il testo breve della strip.
     var MUG73_ALIAS = 'mug73', ORGAN_ALIAS = 'organ', EPIANO_ALIAS = 'epiano', SOLINA_ALIAS = 'solina', DX7_ALIAS = 'dx7', AMSYNTH_ALIAS = 'amsynth', MATDRUM_ALIAS = 'matdrum';
+    var MELLOTRON_ALIAS = 'mellotron';
     var CGUITAR_ALIAS = 'cguitar';
     function sourceOf(part) {
         if (!part || !part.destination) return { kind: 'pi', label: 'Pi' };
@@ -123,6 +124,7 @@
         if (d.device_alias === MUG73_ALIAS) return { kind: 'mug73', label: 'Mug-73' };
         if (d.device_alias === EPIANO_ALIAS) return { kind: 'epiano', label: tx('live.piano_elettrico') };
         if (d.device_alias === SOLINA_ALIAS) return { kind: 'solina', label: 'Solina' };
+        if (d.device_alias === MELLOTRON_ALIAS) return { kind: 'mellotron', label: 'Mellotron' };
         if (d.device_alias === DX7_ALIAS) return { kind: 'dx7', label: 'DX7' };
         if (d.device_alias === MATDRUM_ALIAS) return { kind: 'matdrum', label: 'Matdrum' };
         if (d.device_alias === AMSYNTH_ALIAS) return { kind: 'amsynth', label: 'Amsynth' };
@@ -175,6 +177,7 @@
         if (target === 'mug73') return { patch: { destination: { kind: 'external', device_alias: MUG73_ALIAS, channel: ch }, monitor: true } };
         if (target === 'epiano') return { patch: { destination: { kind: 'external', device_alias: EPIANO_ALIAS, channel: ch }, monitor: true } };
         if (target === 'solina') return { patch: { destination: { kind: 'external', device_alias: SOLINA_ALIAS, channel: ch }, monitor: true } };
+        if (target === 'mellotron') return { patch: { destination: { kind: 'external', device_alias: MELLOTRON_ALIAS, channel: ch }, monitor: true } };
         if (target === 'matdrum') return { patch: { destination: { kind: 'external', device_alias: MATDRUM_ALIAS, channel: ch }, monitor: true } };
         if (target === 'amsynth') return { patch: { destination: { kind: 'external', device_alias: AMSYNTH_ALIAS, channel: ch }, monitor: true } };
         if (target === 'dx7') return { patch: { destination: { kind: 'external', device_alias: DX7_ALIAS, channel: ch }, monitor: true } };
@@ -200,7 +203,7 @@
     // Prossima sorgente al tocco: Pi -> Tastiera -> Mug-73 -> Pi, saltando quelle non disponibili. Se oltre al Pi non
     // c'e' nulla si propone la tastiera, cosi' sourcePatch spiega cosa manca.
     function nextSource(cur, ok) {
-        var order = ['pi', 'keyboard', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'matdrum', 'amsynth', 'cguitar'];
+        var order = ['pi', 'keyboard', 'mug73', 'organ', 'epiano', 'solina', 'mellotron', 'dx7', 'matdrum', 'amsynth', 'cguitar'];
         var i = order.indexOf(cur);
         if (i < 0) i = order.length - 1;       // da un altro strumento esterno si torna al Pi
         for (var k = 1; k <= order.length; k++) {
@@ -599,10 +602,12 @@
             // Matdrum: tasto che apre la console batteria (scheda Suono della parte), visibile solo se la destinazione e' lei
             var mdBtn = h('button', { type: 'button', class: 'lv-md-open', 'data-act': 'matdrum', hidden: true, title: tx('live.console_batteria'),
                 'aria-label': tx('live.console_batteria') }, [h('i', { class: 'fas fa-drum', 'aria-hidden': 'true' }), h('span', { text: tx('matdrum.console_breve') })]);
-            var li = h('li', { class: 'lv-strip', 'data-part': i }, [sel, src, mdBtn, pan.el, h('div', { class: 'lv-fader-wrap' }, [fader, val]),
+            // Estensione tastiera (keys_range.js): etichetta sotto la sorgente, apre da sola la finestra sulla traccia.
+            var chip = MS.keysRange ? MS.keysRange.chip(i, { api: api, state: state, pp: pp, say: mixSay }) : null;
+            var li = h('li', { class: 'lv-strip', 'data-part': i }, [sel, src, chip && chip.el, mdBtn, pan.el, h('div', { class: 'lv-fader-wrap' }, [fader, val]),
                 h('div', { class: 'lv-strip-ms' }, [mute, solo]), arm, h('div', { class: 'lv-og-bars', 'aria-hidden': 'true' }, ogBars), ogPlate, mgPlate, epPlate, dxPlate]);
             stripList.appendChild(li);
-            strips.push({ li: li, md: mdBtn, sel: sel, name: sName, flag: sFlag, led: sLed, src: src, fader: fader, val: val, mute: mute, solo: solo, arm: arm, pan: pan,
+            strips.push({ li: li, chip: chip, md: mdBtn, sel: sel, name: sName, flag: sFlag, led: sLed, src: src, fader: fader, val: val, mute: mute, solo: solo, arm: arm, pan: pan,
                 v: -1, srcKey: '', ledTimer: null, ogBars: ogBars, ogPlate: ogPlate, ogState: ogState,
                 mgPlate: mgPlate, trace: mgPlate.querySelector('.lv-mg-trace'), env: 0, epPlate: epPlate, dxPlate: dxPlate, dxLed: dxLed, dxLcd: dxLcd,
                 horn: ogPlate.querySelector('.lv-rotor-horn'), drum: ogPlate.querySelector('.lv-rotor-drum') });
@@ -909,6 +914,12 @@
             });
         }
 
+        function trackColorOf(daw, t) {
+            var pal = MS.studioModel && MS.studioModel.TRACK_PALETTE;
+            if (!pal) return undefined;
+            var idx = daw && daw.track_colors && daw.track_colors[t] !== undefined ? daw.track_colors[t] : t;
+            return pal[((idx % 16) + 16) % 16];
+        }
         function drawParts() {
             var partsState = state.get('parts');
             var conflicts = partsState && partsState.conflicts ? partsState.conflicts : [];
@@ -950,6 +961,7 @@
                     r.src.title = tx('live.suona_con_2') + (so.kind === 'pi' ? tx('live.il_pi_fluidsynth') : so.label) + '. ' + tx('ipk.tocca_per_scegliere');
                 }
                 r.src.disabled = !part || !!srcBusy[k];
+                if (r.chip) r.chip.update(part, trackColorOf(daw, k));
                 if (r.md.hidden !== (so.kind !== 'matdrum')) r.md.hidden = so.kind !== 'matdrum';
                 var dev = pp.isExternal(part) ? pp.devices.get(part.destination.device_alias) : null;
                 var okCC = part ? pp.allowedControls(part, dev) : [];

@@ -1,6 +1,6 @@
 /* MatSynth - instrument_picker.js
  * Selettore dello strumento di una traccia MIDI: un tocco apre la griglia (Pi, Tastiera, Mug-73, Organo, Piano
- * elettrico, Solina, DX7, Chitarra), un secondo tocco sceglie. Lo usano Suona (pillola della strip), Studio (pillola
+ * elettrico, Solina, Mellotron, DX7, Chitarra), un secondo tocco sceglie. Lo usano Suona (pillola della strip), Studio (pillola
  * nell'intestazione) e il pannello traccia (pulsante "Strumento").
  *  - Le regole del cambio sono quelle di live.js (sourcePatch, freeManual, deviceReady): qui non si duplicano.
  *  - Le caselle non disponibili restano visibili, spente, con il motivo scritto sotto.
@@ -27,14 +27,14 @@
 
     /* ══════════════════ Parte pura ══════════════════ */
 
-    var ORDER = ['pi', 'keyboard', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'matdrum', 'amsynth', 'guitar'];
-    var ALIAS = { mug73: 'mug73', organ: 'organ', epiano: 'epiano', solina: 'solina', dx7: 'dx7', matdrum: 'matdrum', amsynth: 'amsynth' };
+    var ORDER = ['pi', 'keyboard', 'mug73', 'organ', 'epiano', 'solina', 'mellotron', 'dx7', 'matdrum', 'amsynth', 'guitar'];
+    var ALIAS = { mug73: 'mug73', organ: 'organ', epiano: 'epiano', solina: 'solina', mellotron: 'mellotron', dx7: 'dx7', matdrum: 'matdrum', amsynth: 'amsynth' };
     var ICON = { pi: 'fa-microchip', keyboard: 'fa-keyboard', mug73: 'fa-sliders-h', organ: 'fa-grip-lines-vertical',
-        epiano: 'fa-music', solina: 'fa-water', dx7: 'fa-wave-square', matdrum: 'fa-drum', amsynth: 'fa-chart-line', guitar: 'fa-guitar' };
+        epiano: 'fa-music', solina: 'fa-water', mellotron: 'fa-tape', dx7: 'fa-wave-square', matdrum: 'fa-drum', amsynth: 'fa-chart-line', guitar: 'fa-guitar' };
 
     function label(id) {
         return id === 'pi' ? 'Pi' : id === 'keyboard' ? tx('live.tastiera_2') : id === 'mug73' ? 'Mug-73'
-            : id === 'organ' ? tx('live.organo') : id === 'epiano' ? tx('live.piano_elettrico') : id === 'solina' ? 'Solina'
+            : id === 'organ' ? tx('live.organo') : id === 'epiano' ? tx('live.piano_elettrico') : id === 'solina' ? 'Solina' : id === 'mellotron' ? 'Mellotron'
             : id === 'guitar' ? tx('guitar.chitarra') : id === 'amsynth' ? 'Amsynth' : id === 'matdrum' ? 'Matdrum' : 'DX7';
     }
 
@@ -77,7 +77,7 @@
                 c.sub = gm ? GM().label(gm) : tx('ipk.sub_guitar');   // le chitarre del SoundFont ci sono sempre
             } else {
                 c.sub = id === 'mug73' ? tx('ipk.sub_mug73') : id === 'organ' ? tx('ipk.sub_organ') : id === 'epiano' ? tx('ipk.sub_epiano')
-                    : id === 'solina' ? tx('ipk.sub_solina') : id === 'amsynth' ? tx('ipk.sub_amsynth') : id === 'matdrum' ? tx('ipk.sub_matdrum') : tx('ipk.sub_dx7');
+                    : id === 'solina' ? tx('ipk.sub_solina') : id === 'mellotron' ? tx('ipk.sub_mellotron') : id === 'amsynth' ? tx('ipk.sub_amsynth') : id === 'matdrum' ? tx('ipk.sub_matdrum') : tx('ipk.sub_dx7');
                 if (!ctx.loaded) { c.ok = false; c.reason = tx('ipk.lettura'); }
                 else if (!live.deviceReady(dev(ALIAS[id]))) { c.ok = false; c.reason = tx('ipk.non_disponibile'); }
                 else if (id === 'organ' && cur !== 'organ' && live.freeManual(ctx.others) === null) { c.ok = false; c.reason = tx('ipk.organo_pieno'); }
@@ -100,6 +100,7 @@
             : target === 'organ' ? p + tx('live.suona_con_l_organo') + ch + ').'
             : target === 'epiano' ? p + tx('live.suona_con_il_piano_elettrico') + ch + ').'
             : target === 'solina' ? p + tx('live.suona_con_la_solina') + ch + ').'
+            : target === 'mellotron' ? p + tx('live.suona_con_il_mellotron') + ch + ').'
             : target === 'dx7' ? p + tx('live.suona_con_il_dx7') + ch + ').'
             : target === 'matdrum' ? p + tx('live.suona_con_la_matdrum') + ch + ').'
             : target === 'amsynth' ? p + tx('live.suona_con_l_amsynth') + ch + ').'

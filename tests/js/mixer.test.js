@@ -47,3 +47,8 @@ test('undoPlan: togli, aggiungi, interruttore, catena caricata', () => {
     p = M.undoPlan({ order: ['comp1', 'eq2'], on: { comp1: true, eq2: true }, added: [] }, now);
     assert.deepEqual(p.order, ['comp1', 'eq2']);
 });
+
+test('Console in Suona: le aggiunte vanno dopo l\'etichetta dell\'estensione tastiera', () => {
+    const src = require('node:fs').readFileSync(path.join(WEB, 'static', 'js', 'mixer.js'), 'utf8');
+    assert.match(src, /var after = chip \|\| src;\s*li\.insertBefore\(rec\.ext, after \? after\.nextSibling : li\.firstChild\)/);
+});

@@ -28,7 +28,7 @@ UDP_HOST = '127.0.0.1'
 UDP_PORT = 7393
 MAX_INSTANCES = 16
 MAX_REV = fx_types.max_of('rev')  # il riverbero e' la parte pesante: al massimo quattro
-SOURCE_KEYS = ('fluidsynth', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'matdrum', 'amsynth', 'cguitar', 'matape')    # come jack_routes.SOURCES
+SOURCE_KEYS = ('fluidsynth', 'mug73', 'organ', 'epiano', 'solina', 'mellotron', 'dx7', 'matdrum', 'amsynth', 'cguitar', 'matape')    # come jack_routes.SOURCES
 # Sorgenti "virtuali": i bus ausiliari di matape (porte matape:aux<k>_L/R, send per traccia audio). Nei send di un
 # ritorno stanno a livello 1: il livello vero e' quello della traccia dentro matape. Nome valido per matfx
 # (minuscole, cifre, '_'; fino a 15 caratteri).

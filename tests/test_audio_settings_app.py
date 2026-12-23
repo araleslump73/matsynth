@@ -98,10 +98,10 @@ class AudioSettingsApiTest(unittest.TestCase):
     def test_routes_get_without_jack(self):
         self._write_state({'mug73': True, 'mug73_outputs': '3,4'})
         body = self.client.get('/api/audio_routes').get_json()
-        self.assertEqual(body['routes'], {'fluidsynth': ['1,2'], 'mug73': ['3,4'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'dx7': ['1,2'], 'matdrum': ['1,2'], 'amsynth': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']})
+        self.assertEqual(body['routes'], {'fluidsynth': ['1,2'], 'mug73': ['3,4'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'mellotron': ['1,2'], 'dx7': ['1,2'], 'matdrum': ['1,2'], 'amsynth': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']})
         self.assertFalse(body['saved'])
         self.assertFalse(body['jack']['running'])           # niente libjack qui
-        self.assertEqual([s['id'] for s in body['sources']], ['fluidsynth', 'mug73', 'organ', 'epiano', 'solina', 'dx7', 'matdrum', 'amsynth', 'cguitar', 'matape'])
+        self.assertEqual([s['id'] for s in body['sources']], ['fluidsynth', 'mug73', 'organ', 'epiano', 'solina', 'mellotron', 'dx7', 'matdrum', 'amsynth', 'cguitar', 'matape'])
 
     def test_routes_post_saves_merges_and_applies_without_restart(self):
         self._write_state({'mug73': True, 'audio_device': 'plughw:CARD=F08'})
@@ -111,7 +111,7 @@ class AudioSettingsApiTest(unittest.TestCase):
             r = self.client.post('/api/audio_routes', json={'routes': {'mug73': ['5,6', '3,4']}})
         self.assertEqual(r.status_code, 200)
         s = self._state()
-        self.assertEqual(s['audio_routes'], {'fluidsynth': ['1,2'], 'mug73': ['3,4', '5,6'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'dx7': ['1,2'], 'matdrum': ['1,2'], 'amsynth': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']})
+        self.assertEqual(s['audio_routes'], {'fluidsynth': ['1,2'], 'mug73': ['3,4', '5,6'], 'organ': ['1,2'], 'epiano': ['1,2'], 'solina': ['1,2'], 'mellotron': ['1,2'], 'dx7': ['1,2'], 'matdrum': ['1,2'], 'amsynth': ['1,2'], 'cguitar': ['1,2'], 'matape': ['1,2']})
         self.assertEqual(s['mug73_outputs'], '3,4')
         self.assertEqual(calls, [s['audio_routes']])       # anche i motori spenti: apply salta chi non c'e'
         time.sleep(1.3)

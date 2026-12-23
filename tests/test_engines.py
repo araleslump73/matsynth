@@ -255,7 +255,7 @@ class AppGlueTest(unittest.TestCase):
             self.assertEqual(self.a._engines_wanted(), {'amsynth', 'cguitar', 'dx7'})
 
     def test_ready_connects_then_sends_parts_and_controls(self):
-        for key in ('epiano', 'solina', 'dx7', 'matdrum', 'amsynth', 'cguitar'):
+        for key in ('epiano', 'solina', 'mellotron', 'dx7', 'matdrum', 'amsynth', 'cguitar'):
             self.sent.clear()
             self.cc.clear()
             self.a._engine_ready(key)

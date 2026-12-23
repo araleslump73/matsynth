@@ -148,6 +148,9 @@ home/matteo/setbfree/setBfree
 home/matteo/setbfree/bench-*
 home/matteo/epiano/epianod
 home/matteo/solina/solinad
+home/matteo/mellotron/mellotrond
+# nastri del Mellotron: campioni, mai nel repo
+home/matteo/mellotron/tapes/
 home/matteo/amsynth/amsynth
 home/matteo/amsynth/amsynth_factory.bank
 home/matteo/amsynth/home/

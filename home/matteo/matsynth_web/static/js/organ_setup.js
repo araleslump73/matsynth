@@ -60,7 +60,8 @@
         'osc.eq.p4y': ['organ_setup.p_p4y'], 'osc.eq.r4y': ['organ_setup.p_r4y'],
         'osc.compartment-crosstalk': ['organ_setup.p_xt_comp'], 'osc.transformer-crosstalk': ['organ_setup.p_xt_trans'],
         'osc.terminalstrip-crosstalk': ['organ_setup.p_xt_term'], 'osc.wiring-crosstalk': ['organ_setup.p_xt_wiring'],
-        'osc.attack.click.level': ['organ_setup.p_click_att'], 'osc.release.click.level': ['organ_setup.p_click_rel'],
+        'osc.attack.click.level': ['organ_setup.p_click_att', 'organ_setup.h_click_att'],
+        'osc.release.click.level': ['organ_setup.p_click_rel', 'organ_setup.h_click_rel'],
         'osc.attack.click.minlength': ['organ_setup.p_click_min', 'organ_setup.h_click_len'],
         'osc.attack.click.maxlength': ['organ_setup.p_click_max'],
         'osc.attack.model': ['organ_setup.p_model_att'], 'osc.release.model': ['organ_setup.p_model_rel'],
@@ -91,7 +92,8 @@
     var PRESET_KEYS = { classic: 'organ_setup.pr_classic', lazy: 'organ_setup.pr_lazy', snappy: 'organ_setup.pr_snappy',
         mellow: 'organ_setup.pr_mellow', sharp: 'organ_setup.pr_sharp', flat: 'organ_setup.pr_flat', bassy: 'organ_setup.pr_bassy',
         middy: 'organ_setup.pr_middy', scoop: 'organ_setup.pr_scoop', trebly: 'organ_setup.pr_trebly', clean: 'organ_setup.pr_clean',
-        standard: 'organ_setup.pr_standard', worn: 'organ_setup.pr_worn', none: 'organ_setup.pr_none', strong: 'organ_setup.pr_strong' };
+        standard: 'organ_setup.pr_standard', worn: 'organ_setup.pr_worn', none: 'organ_setup.pr_none', light: 'organ_setup.pr_light',
+        strong: 'organ_setup.pr_strong' };
 
     function labelOf(key) { var k = PARAM_KEYS[key]; return k ? tx(k[0]) : key; }
     function hintOf(key) { var k = PARAM_KEYS[key]; return k && k[1] ? tx(k[1]) : ''; }
