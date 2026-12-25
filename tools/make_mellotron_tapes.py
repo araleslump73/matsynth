@@ -29,7 +29,9 @@ Scelte:
   oltre KEEP_DB rispetto ai tasti vicini;
 - silenzio iniziale: tolto solo oltre SILENCE_MS;
 - loop: il font non ne ha. Correlazione normalizzata fra la fine e ogni inizio possibile, meno le differenze di livello
-  e di timbro ai due capi e il calo rispetto al corpo della nota, piu' un premio alla lunghezza.
+  e di timbro ai due capi e il calo rispetto al corpo della nota, piu' un premio alla lunghezza;
+- vibrato: dove la copia del nastro lo ha piu' debole dell'originale (VIBRATO) si allarga quello gia' inciso, rileggendo
+  il campione a velocita' appena variabile: tempi e irregolarita' restano quelli dell'esecutore.
 Richiede numpy; gira sul PC, non sul Pi.
 """
 
@@ -66,6 +68,8 @@ KEEP_DB = 3.0              # differenza fra tasti vicini lasciata com'e'
 KEEP_CENTS = 20.0          # stonatura del singolo tasto lasciata com'e'
 SILENCE_DB, SILENCE_MS = -50.0, 5.0
 XFADE_S = 0.30
+VIBRATO = {'mk2_flute': 2.0}         # ampiezza rispetto al font: misurata il 2026-12-23 contro la demo Nord dello stesso nastro
+VIB_HZ, VIB_MAX_CENTS = (3.5, 8.0), 25.0
 LOOP_MIN_S, LOOP_MAX_S, LOOP_FROM_S = 2.0, 5.0, 0.8
 G_COARSE, G_FINE, G_SCALE = 51, 52, 56
 DEFAULT_OUT = os.path.join(HERE, '..', 'home', 'matteo', 'mellotron', 'tapes')
@@ -150,6 +154,56 @@ def measure_cents(x, rate, key):
     return float(c[inner][int(np.argmax(score[inner]))])
 
 
+def vibrato_curve(x, rate, key):
+    """Vibrato inciso, in cent campione per campione: frequenza istantanea dell'armonica piu' forte, banda VIB_HZ."""
+    n = len(x)
+    size = 1 << int(math.ceil(math.log2(n + rate)))          # coda muta: la FFT non deve richiudersi sulla nota
+    spec = np.fft.rfft(x, size)
+    f = np.arange(len(spec)) * rate / size
+    power, f0 = np.abs(spec) ** 2, 440.0 * 2 ** ((key - 69) / 12)
+    near = [(f > f0 * h * 0.96) & (f < f0 * h * 1.04) for h in (1, 2, 3, 4)]
+    band = near[int(np.argmax([power[b].sum() for b in near]))]
+    mid = float((f[band] * power[band]).sum() / power[band].sum())
+    width = max(18.0, 0.02 * mid)                             # deve contenere le bande laterali del vibrato
+    full = np.zeros(size, complex)
+    full[:len(spec)] = 2 * spec * np.exp(-0.5 * ((f - mid) / width) ** 4)
+    z = np.fft.ifft(full)[:n]
+    step = np.angle(z[1:] * np.conj(z[:-1])) * rate / (2 * math.pi)
+    amp = np.abs(z[1:])
+    ok = amp > 0.1 * np.median(amp)                           # dove l'armonica sparisce la fase non vuol dire niente
+    cents = np.where(ok, 1200 * np.log2(np.maximum(step, 1.0) / mid), 0.0)
+    cents = np.clip(np.append(cents[:1], cents), -100, 100)
+    cents -= np.median(cents)
+    pad = min(rate // 2, n - 1)
+    y = np.pad(cents, pad, 'reflect')
+    q = np.fft.rfftfreq(len(y), 1.0 / rate)
+    lo, hi = VIB_HZ
+    gate = np.clip((q - lo + 0.5) / 0.5, 0, 1) * np.clip((hi + 1.0 - q) / 1.0, 0, 1)
+    vib = np.fft.irfft(np.fft.rfft(y) * gate, len(y))[pad:pad + n]
+    edge = min(int(0.12 * rate), n // 4)                      # attacco e coda restano com'erano
+    ramp = np.ones(n)
+    ramp[:edge] = np.linspace(0, 1, edge)
+    ramp[n - edge:] = np.linspace(1, 0, edge)
+    return np.clip(vib, -VIB_MAX_CENTS, VIB_MAX_CENTS) * ramp
+
+
+def widen_vibrato(x, rate, key, amount):
+    """Il campione col vibrato inciso largo `amount` volte (1 = uguale); stessa lunghezza."""
+    n = len(x)
+    speed = 2.0 ** ((amount - 1.0) * vibrato_curve(x, rate, key) / 1200.0)
+    pos = np.concatenate(([0.0], np.cumsum(speed)[:-1]))
+    pos = np.clip(pos, 0, n - 1)
+    base = np.floor(pos).astype(int)
+    frac = pos - base
+    half = 16
+    src = np.pad(x, half)
+    out, win = np.zeros(n), np.i0(8.0)
+    for k in range(-half + 1, half + 1):                      # sinc di 32 punti con finestra di Kaiser
+        d = frac - k
+        out += src[base + k + half] * np.sinc(d) * np.i0(8.0 * np.sqrt(np.maximum(0, 1 - (d / half) ** 2))) / win
+    return out
+
+
 def _bands(x, rate):
     p = np.abs(np.fft.rfft(x * np.hanning(len(x)))) ** 2
     f = np.fft.rfftfreq(len(x), 1.0 / rate)
@@ -230,7 +284,7 @@ def level_gains(loud):
     return TARGET_DB - med - (rest - np.clip(rest, -KEEP_DB, KEEP_DB))
 
 
-def build_tape(font, tid, name, program, out, keys=KEYS, tune=True):
+def build_tape(font, tid, name, program, out, keys=KEYS, tune=True, vibrato=1.0):
     """Scrive un nastro; -> elenco di misure per il resoconto."""
     notes, rate = [], None
     for key in keys:
@@ -242,6 +296,9 @@ def build_tape(font, tid, name, program, out, keys=KEYS, tune=True):
         cut = lead_silence(pcm / 32768.0, rate)
         pcm = pcm[cut:]
         x = pcm / 32768.0
+        if vibrato != 1.0:
+            x = widen_vibrato(x, rate, key, vibrato)
+            pcm = np.clip(np.rint(x * 32768.0), -32768, 32767).astype('<i2')
         body = x[int(0.3 * rate):int(6.0 * rate)] if len(x) > rate else x
         dev = measure_cents(x * 1.0, rate, key) + cents if abs(cents) < 100 else 0.0
         notes.append({'key': key, 'pcm': pcm, 'cut': cut, 'font_cents': cents, 'dev': dev,
@@ -322,7 +379,8 @@ def main(argv=None):
         font = K.SoundFont(a.sf2)
         for tid, name, program in TAPES:
             if only is None or tid in only:
-                report(tid, build_tape(font, tid, name, program, a.out, tune=not a.no_tune))
+                report(tid, build_tape(font, tid, name, program, a.out, tune=not a.no_tune,
+                                       vibrato=VIBRATO.get(tid, 1.0)))
     except (OSError, K.Sf2Error, TapeError) as e:
         print('errore: %s' % e, file=sys.stderr)
         return 1

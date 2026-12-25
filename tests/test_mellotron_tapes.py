@@ -119,6 +119,23 @@ class TapeTest(unittest.TestCase):
         self.assertFalse(raw[end:].any())
         self.assertEqual(len(raw) - end, M.PAD)
 
+    def test_wider_vibrato(self):
+        t = np.arange(4 * RATE) / RATE
+        cents = 4.0 * np.sin(2 * np.pi * 5.3 * t) * np.clip(t / 0.5, 0, 1)
+        phase = 2 * np.pi * np.cumsum(440.0 * 2 ** (cents / 1200)) / RATE
+        x = 0.3 * np.sin(phase) + 0.1 * np.sin(2 * phase)
+        mid = slice(RATE, 3 * RATE)
+        self.assertAlmostEqual(np.ptp(M.vibrato_curve(x, RATE, 69)[mid]) / 2, 4.0, delta=0.3)
+        y = M.widen_vibrato(x, RATE, 69, 1.6)
+        self.assertEqual(len(y), len(x))
+        wide = M.vibrato_curve(y, RATE, 69)[mid]
+        self.assertAlmostEqual(np.ptp(wide) / 2, 6.4, delta=0.5)
+        self.assertAlmostEqual(M.measure_cents(y, RATE, 69), M.measure_cents(x, RATE, 69), delta=1.0)
+        self.assertGreater(np.corrcoef(wide, cents[mid])[0, 1], 0.98)    # stessi tempi, solo piu' largo
+        np.testing.assert_allclose(M.widen_vibrato(x, RATE, 69, 1.0), x, atol=1e-3)
+        steady = _tone(69, secs=4.0)
+        np.testing.assert_allclose(M.widen_vibrato(steady, RATE, 69, 1.6)[mid], steady[mid], atol=5e-3)
+
     def test_same_tapes_as_the_daemon(self):
         with open(os.path.join(ROOT, 'home/matteo/mellotron/mellotrond.cpp'), encoding='utf-8') as f:
             src = f.read()

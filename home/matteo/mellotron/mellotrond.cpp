@@ -302,7 +302,9 @@ public:
 
 private:
     static constexpr float kHold = .1f;       // silenzio prima di fermarsi (s)
-    static constexpr float kLevel = .6f;      // -4,4 dB: 2,7 LUFS sopra gli altri motori, piu' un margine perche' suona sempre a piena forza (dyn spenta)
+    // -8 dB: alla pari con FluidSynth a tocco normale (velocity 75, 5 LUFS sotto la 100). Qui il tocco non conta (dyn
+    // spenta), quindi tarato a velocity 100 risultava 3 LUFS sopra gli altri appena si suonava meno forte.
+    static constexpr float kLevel = .4f;
     static constexpr float kEndS = .08f;      // dissolvenza in fondo al nastro (s di nastro)
     static constexpr float kMotorHz[4] = {.53f, 1.27f, 6.3f, 9.7f};
 
